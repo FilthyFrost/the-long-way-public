@@ -167,6 +167,7 @@ export class NdPlace implements System<GameContext> {
   }
 
   dispose(): void {
+    for (const pp of this.pops) this.ctx?.loose.setPlacementAnimating(pp.l, false);
     this.off?.();
     this.stop();
     this.ghost?.group.removeFromParent();
@@ -1121,6 +1122,7 @@ export class NdPlace implements System<GameContext> {
       }
     }
     this.placed++;
+    ctx.loose.setPlacementAnimating(l, true);
     this.pops.push({ l, t: 0 });
     ctx.sound('putdown', massOf(h));
     this.stop();
@@ -1133,7 +1135,10 @@ export class NdPlace implements System<GameContext> {
       pp.t += dt;
       const k = pp.t >= PLACE.popS ? 1 : outBack(pp.t / PLACE.popS);
       pp.l.obj.scale.setScalar(PLACE.popFrom + (1 - PLACE.popFrom) * k);
-      if (pp.t >= PLACE.popS) this.pops.splice(i, 1);
+      if (pp.t >= PLACE.popS) {
+        this.ctx?.loose.setPlacementAnimating(pp.l, false);
+        this.pops.splice(i, 1);
+      }
     }
   }
 

@@ -298,9 +298,11 @@ export class LooseThings {
   private mergedLook: CarLook | null = null;
   private mergeDirty = true;
   private readonly mergeJobs: PendingLooseMerge[] = [];
-  readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0, leaseReads: 0, leaseReadMs: 0, leaseReadMaxMs: 0, publishGuards: 0, publishGuardMs: 0, publishGuardMaxMs: 0, captureArrays: 0, captureBytes: 0 };
+  readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0, leaseReads: 0, leaseReadMs: 0, leaseReadMaxMs: 0, publishGuards: 0, publishGuardMs: 0, publishGuardMaxMs: 0, captureArrays: 0, captureBytes: 0, quietStarts: 0, quietFrames: 0 };
   private readonly leasesOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergeleases') === '1';
   private readonly captureOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergecapture') === '1';
+  private readonly quietOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergequiet') === '1';
+  private readonly placementAnimating = new WeakSet<Loose>();
   private readonly jobsOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('loosemergejobs') === '1';
   private highlighted: Loose | null = null;
   private highlightedOwner = '';
@@ -688,6 +690,12 @@ export class LooseThings {
   private tryMerge(): void {
     if (this.mergeDirty && this.mergeJobs.length) this.unmerge();
     if (!this.mergeDirty || this.loads.size || this.list.some((l) => !l.resting)) return;
+    // The placement producer owns the exact interval; the originals keep their complete pop animation.
+    if (this.quietOn && this.list.some(l => this.placementAnimating.has(l) && !l.riding
+      && !this.grimeHeld.has(l.uid) && !this.paintHeld.has(l.uid) && !this.apart.has(l.uid) && !l.obj.userData.ownLook)) {
+      this.mergeStats.quietFrames++;
+      return;
+    }
     this.mergeDirty = false;
     if (this.merged || this.matteMerges.size) this.unmerge();
     this.mergeDirty = false;
@@ -835,6 +843,7 @@ export class LooseThings {
   }
 
   remove(l: Loose): void {
+    this.placementAnimating.delete(l);
     this.shapeStamp?.forget(l.obj);
     if (!this.jobsOn || !this.removeFromMerge(l)) this.unmerge();
     if (this.highlighted === l) this.highlight(null);
@@ -1502,6 +1511,17 @@ export class LooseThings {
     if (on) this.apart.add(uid);
     else this.apart.delete(uid);
     this.unmerge();
+  }
+
+  /** Exact placement-pop lifetime; only batch preparation waits, never drawing, input or physics. */
+  setPlacementAnimating(l: Loose, active: boolean): void {
+    if (!this.quietOn || this.placementAnimating.has(l) === active) return;
+    if (active) {
+      this.placementAnimating.add(l);
+      this.mergeStats.quietStarts++;
+      // A newly started animation must retain originals even if an earlier batch already exists.
+      if (this.list.includes(l)) this.unmerge();
+    } else this.placementAnimating.delete(l);
   }
 
   /** a thing is being cleaned (its mask on) or not: the merge goes without it, or with it */
