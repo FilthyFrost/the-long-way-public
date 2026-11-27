@@ -5,9 +5,13 @@ import { CarLook } from './carMaterials';
 import { globals } from './shaderlib';
 import { inDepthRoomScope } from './depthRoomScope';
 
-export const DEPTH_PREPASS_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthprepass')==='1';
+// The exact pass is now the normal path.  `depthprepass=0` remains a control
+// switch for diagnostics; unknown/non-browser environments stay disabled.
+export const DEPTH_PREPASS_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthprepass')!=='0';
 export const DEPTH_CARS_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthcars')==='1';
-export const DEPTH_ROOM_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthroom')==='1';
+// Scope the pass to the active room by default.  Outside the conservative room
+// bounds renderMain falls back to the original single main pass.
+export const DEPTH_ROOM_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthroom')!=='0';
 export interface DepthPreparationReceipt {status:'pending'|'ready'|'skipped'|'failed'|'stale';objects:number;materials:number;retained:number;programsBefore:number;programsAfter:number;submitMs:number;elapsedMs:number;reason?:string;}
 const CHEAP_FRAGMENT='void main() { gl_FragColor = vec4(0.0); }';
 const SURFACE=new Set(['RT_FLAT','RT_MAP','RT_DOUBLE','RT_NOFOG','RT_SNOW','RT_INK','RT_INK_BASE','RT_CABIN','RT_CABIN_LIFT','RT_BRUSH','RT_MASON','RT_BLOCK','RT_MASK','RT_BACKLIGHT','RT_RIM','RT_GLINT','RT_DETAIL','RT_SHEEN','RT_SOFT','RT_BELLY']);
