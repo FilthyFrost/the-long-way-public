@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { globals } from './shaderlib';
 import { STYLE } from './style';
+import { OUTLINE_BOUNDS_ENABLED, OutlineBounds } from './outlineBounds';
 
 const fullscreenVertex = /* glsl */ `
 varying vec2 vUv;
@@ -118,6 +119,7 @@ export class Frame {
   private readonly outlineScene = new THREE.Scene();
   private readonly outlinePool: THREE.Mesh[] = [];
   private readonly outlineStack: THREE.Object3D[] = [];
+  private readonly outlineBounds = OUTLINE_BOUNDS_ENABLED ? new OutlineBounds() : null;
   private outlineMat: THREE.ShaderMaterial | null = null;
   private outlinePartMat: THREE.ShaderMaterial | null = null;
   private readonly samples: number;
@@ -223,6 +225,7 @@ export class Frame {
       uniform float uLayerEdge;      // its faces' opacity outside the window at full fade
       uniform sampler2D tOutline;    // silhouette mask of the aimed target (r=1 inside, depthTest off)
       uniform float uOutline;        // 1 when an aimed target outline is active
+      uniform vec4 uOutlineRect;     // conservative exact-zero sample rejection only
       varying vec2 vUv;
 
       // The inked line of a cel-painted thing (the vehicle): its parts write small alphas of their own
@@ -390,7 +393,7 @@ export class Frame {
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
         c = toSrgb(max(mix(vec3(l), c, uSat), 0.0));
         // Aimed target silhouette contour: 4.6 px (at 1080p) pure solid white, visible through occluders, zero interior tint
-        if (uOutline > 0.5) {
+        if (uOutline > 0.5${OUTLINE_BOUNDS_ENABLED ? ' && all(greaterThanEqual(vUv, uOutlineRect.xy)) && all(lessThanEqual(vUv, uOutlineRect.zw))' : ''}) {
           float c0 = texture2D(tOutline, vUv).r;
           if (c0 < 0.5) {
             vec2 px = uPaintTexel * (4.6 * max(0.5, 1.0 / (uPaintTexel.y * 1080.0)));
@@ -441,6 +444,7 @@ export class Frame {
         uLayerEdge: { value: 1 },
         tOutline: { value: this.noLayer },
         uOutline: { value: 0 },
+        uOutlineRect: { value: new THREE.Vector4(0, 0, 1, 1) },
       },
     );
   }
@@ -537,6 +541,7 @@ export class Frame {
   /** Render the aimed target's solid silhouette mask using pooled proxy meshes (zero per-frame alloc). */
   private drawOutline(out: OutlineTarget, camera: THREE.PerspectiveCamera, w: number, h: number): boolean {
     const rt = this.ensureOutline(w, h);
+    this.outlineBounds?.begin(camera, w, h);
     const partId = out.partId ?? -1;
     const partMat = this.outlinePartMat!;
     const plainMat = this.outlineMat!;
@@ -557,6 +562,7 @@ export class Frame {
       proxy.matrix.copy(m.matrixWorld);
       proxy.matrixWorld.copy(m.matrixWorld);
       proxy.visible = true;
+      this.outlineBounds?.include(m.geometry, m.matrixWorld);
       count++;
     };
     if (out.meshes && out.meshes.length > 0) {
@@ -593,6 +599,7 @@ export class Frame {
     }
     for (let i = count; i < this.outlinePool.length; i++) this.outlinePool[i].visible = false;
     if (count === 0) return false;
+    if (this.outlineBounds) this.finalMat.uniforms.uOutlineRect.value.copy(this.outlineBounds.finish());
     const r = this.renderer;
     r.setRenderTarget(rt);
     r.setClearColor(0x000000, 0);
