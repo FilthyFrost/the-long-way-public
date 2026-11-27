@@ -83,6 +83,7 @@ export class OutlineBounds {
     if (partId !== undefined && this.parts) {
       box = this.parts.get(geometry, partId, this.scanBudget);
       this.scanBudget -= this.parts.scannedVertices; this.stats.scannedVertices += this.parts.scannedVertices;
+      if (this.parts.empty) return;
       if (this.parts.fallback) box = this.bounds(geometry);
     } else box = this.bounds(geometry);
     if (!box) { this.fallback = true; return; }

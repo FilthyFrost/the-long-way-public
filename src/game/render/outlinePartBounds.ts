@@ -16,9 +16,10 @@ export class OutlinePartBounds {
   private readonly records = new WeakMap<THREE.BufferGeometry, Census>();
   scannedVertices = 0;
   fallback = false;
+  empty = false;
 
   get(geometry: THREE.BufferGeometry, id: number, budget: number): THREE.Box3 | null {
-    this.scannedVertices = 0; this.fallback = false;
+    this.scannedVertices = 0; this.fallback = false; this.empty = false;
     const position = geometry.getAttribute('position'), ids = geometry.getAttribute('aPartId'), index = geometry.index;
     // Each outline proxy uses ONE material; Three ignores groups in that path.
     // Scan the entire index stream (a superset of drawRange), whose triangle
@@ -61,7 +62,9 @@ export class OutlinePartBounds {
     // No partial bounds escape: every triangle must be validated first.
     if (record.cursor < count) return null;
     const box = record.boxes.get(id);
-    if (!box) this.fallback = true;
+    // Only after the entire constant-ID census: absent ID proves this material
+    // bucket's original mask is zero. Its draw remains unchanged; omit bounds.
+    if (!box) this.empty = true;
     return box ?? null;
   }
 }

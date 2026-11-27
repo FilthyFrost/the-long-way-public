@@ -81,7 +81,7 @@ it('uses whole bounds for unsupported layouts, unknown IDs, bad indices and unal
     expect(p.get(g, 1, 2048)).toBeNull(); expect(p.fallback).toBe(true); expect(rect(g, 1).toArray()).toEqual(full); g.dispose();
   }
   const g = geometry(), p = new OutlinePartBounds();
-  expect(p.get(g, 22, 2048)).toBeNull(); expect(p.fallback).toBe(true);
+  expect(p.get(g, 22, 2048)).toBeNull(); expect(p.fallback).toBe(false); expect(p.empty).toBe(true);
   expect(p.get(g, .5, 2048)).toBeNull(); expect(p.fallback).toBe(true); g.dispose();
 });
 
@@ -91,4 +91,19 @@ it('retains excluded triangles conservatively and does not use mutable geometry 
   expect(p.get(g, 1, 2048)?.min.z).toBe(-4);
   g.clearGroups(); g.setDrawRange(0, 6); expect(p.get(g, 1, 2048)?.min.z).toBe(-4); expect(p.scannedVertices).toBe(0);
   g.setDrawRange(1, 3); expect(p.get(g, 1, 2048)).toBeNull(); expect(p.fallback).toBe(true); g.dispose();
+});
+
+it('omits only proven zero-mask material buckets missing the requested part after a complete census', () => {
+  const target = geometry(true); target.setIndex([0, 1, 2]);
+  const other = geometry(true); other.setIndex([3, 4, 5]);
+  const bounds = new OutlineBounds(new OutlinePartBounds()), c = new THREE.PerspectiveCamera(60, 16 / 9, .06, 100);
+  c.updateMatrixWorld(true); bounds.begin(c, 2560, 1440);
+  bounds.include(other, new THREE.Matrix4(), 1); bounds.include(target, new THREE.Matrix4(), 1);
+  const both = bounds.finish().clone(); expect(both.toArray()).toEqual(rect(target, 1).toArray());
+  expect((both.z - both.x) * (both.w - both.y)).toBeLessThan(.01);
+  const pending = new OutlinePartBounds(); expect(pending.get(other, 1, 0)).toBeNull(); expect(pending.empty).toBe(false);
+  expect(pending.get(other, 1, 3)).toBeNull(); expect(pending.empty).toBe(true);
+  other.getAttribute('aPartId').setX(3, 1); other.getAttribute('aPartId').needsUpdate = true;
+  expect(pending.get(other, 1, 3)).toBeNull(); expect(pending.empty).toBe(false); expect(pending.fallback).toBe(true);
+  target.dispose(); other.dispose();
 });
