@@ -31,6 +31,7 @@ import { roadStyleAt } from '../../core/world/roadStyles';
 import { RAIL_AT, RAIL_STEP, type RailRun, type RoadPost } from '../../core/world/furniture';
 import { ModelBuilder } from '../vehicle/builder';
 import { PaintBuilder } from './paintBuilder';
+import { cacheBlockedTerrainIndex, TERRAIN_CACHE_ORDER_ENABLED } from './terrainCacheOrder';
 import { globals } from '../render/shaderlib';
 import { STYLE, styleOf } from '../render/style';
 import { GROUND_FAR, ON_LANDFORM } from '../render/terrainMaterials';
@@ -386,7 +387,7 @@ function terrainIndex(): THREE.BufferAttribute {
     quad(base + 2 * V + i + 1, base + 2 * V + i, (i + 1) * V, i * V); // x-min
     quad((i + 1) * V + N, i * V + N, base + 3 * V + i + 1, base + 3 * V + i); // x-max
   }
-  sharedIndex = new THREE.BufferAttribute(idx, 1);
+  sharedIndex = new THREE.BufferAttribute(TERRAIN_CACHE_ORDER_ENABLED ? cacheBlockedTerrainIndex(idx, N) : idx, 1);
   return sharedIndex;
 }
 
