@@ -19,7 +19,7 @@ export async function uniformCacheParity(page){
   try{
    cache.enabled=true;pause();pair('actual-current-scene');
    // Real current-game lamp instances, not proxy materials. Their ordinary lateUpdate fills local arrays.
-   g.frame=frame;const w=g.player.walker;
+   g.frame=frame;const w=g.seated?{x:g.seated.sim.px,z:g.seated.sim.pz}:g.player.walker;
    for(const[id,dx]of [['junk_lamp',1.5],['junk_solar_lamp',2.5]]){const it=newItem(id),x=w.x+dx,z=w.z+1,surface=g.loose.surfaceAt(x,z,1e6);appState(it).on=false;g.loose.addItem(it,x,surface+.4,z);fixtures.push(it.uid);}
    await g.loose.settled();await normal(650);
    const items=()=>fixtures.map(uid=>g.loose.list.find(l=>l.item?.uid===uid));
@@ -29,7 +29,7 @@ export async function uniformCacheParity(page){
    if(!Array.from(globals.uLocalLampP.value).some((x,i)=>i%4===3&&x>0))throw Error('Actual portable lamps did not fill local light arrays');
    pair('actual-portable-lamps-night-on');
    if(g.garage)g.garage.lampsOn=true;await normal(300);pair('actual-room-lamps-on');
-   if(v){v.sys.lights='low';await normal(200);pair('actual-car-low-beam');v.sys.lights='high';await normal(200);pair('actual-car-high-beam');}
+   if(v&&v.sys.hasPart('headlight')&&v.sys.hasPart('battery')){v.sys.lights='low';await normal(200);if(!globals.uHeadColor.value.toArray().some(x=>x>0))throw Error('Low-beam fixture remained dark');pair('actual-car-low-beam');v.sys.lights='high';await normal(200);if(!globals.uHeadColor.value.toArray().some(x=>x>0))throw Error('High-beam fixture remained dark');pair('actual-car-high-beam');}
    // Adversarial in-place array mutation: cache must detect contents, not only typed-array identity.
    const savedP=globals.uLocalLampP.value.slice(),savedC=globals.uLocalLampC.value.slice();
    globals.uLocalLampP.value[0]+=.125;globals.uLocalLampC.value[0]*=.731;pair('in-place-local-array-mutation');
@@ -37,6 +37,7 @@ export async function uniformCacheParity(page){
    for(const l of items())appState(l.item).on=false;await normal(450);pair('actual-portable-lamps-off-again');
    const error=gl.getError();if(error)throw Error('Cache parity GL error '+error);
    return{action:'uniform-cache-native-reference-parity',setupOnly:true,reference:'Same material/program/geometry/state: cache.enabled=false calls original native setters; first/hot/re-enabled frames compared.',rows,passed:rows.every(x=>x.exact)&&rows.some(x=>x.skipsDuringCandidate>0),fixtures,coverage:'Actual room and portable lamps plus vehicle light states and mutable-array invalidation. Does not claim origin-rebase/context-loss coverage.'};
-  }finally{g.frame=frame;g.env.clock.setHour(oldHour,g.time);if(g.garage)g.garage.lampsOn=oldGarage;if(v)v.sys.lights=oldLight;for(const l of [...g.loose.list])if(fixtures.includes(l.item?.uid))g.loose.remove(l);g.saveOff=oldSaveOff;cache.enabled=enabled;}
+  }catch(error){return{action:'uniform-cache-native-reference-parity',setupOnly:true,passed:false,failure:String(error),rows,fixtures,state:receipt()};}
+  finally{g.frame=frame;g.env.clock.setHour(oldHour,g.time);if(g.garage)g.garage.lampsOn=oldGarage;if(v)v.sys.lights=oldLight;for(const l of [...g.loose.list])if(fixtures.includes(l.item?.uid))g.loose.remove(l);g.saveOff=oldSaveOff;cache.enabled=enabled;}
  });
 }

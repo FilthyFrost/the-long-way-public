@@ -1,7 +1,7 @@
 // Native capacity only: normal game loop, unchanged high quality, no synthetic render loop.
 import fs from 'node:fs';
 import path from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import {chromium} from 'playwright-core';
@@ -10,6 +10,9 @@ import {outlineParity} from './perf_outline_parity_20261128.mjs';
 import {installGlDiagnostic} from './perf_gl_diag_20261128.mjs';
 import {uniformCacheParity} from './perf_cache_parity_20261128.mjs';
 import {interactionPerfLive} from './perf_interaction_live_20261128.mjs';
+import {aimNativeBattery} from './perf_aim_native_20261128.mjs';
+import {installGpuDiagnostic} from './perf_gpu_diag_20261128.mjs';
+import {installGpuDrawDiagnostic} from './perf_gpu_draw_diag_20261128.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const mode=process.env.PERF_MODE??'garage',label=(process.env.PERF_LABEL??`baseline-${mode}`).replace(/[^a-zA-Z0-9_-]/g,'_');
 if(!['garage','drive'].includes(mode))throw Error('PERF_MODE must be garage or drive');
@@ -26,7 +29,7 @@ function processAudit(phase){
   return receipt;
 }
 const stats=a=>{const s=[...a].sort((a,b)=>a-b),p=q=>s[Math.max(0,Math.ceil(s.length*q)-1)]??null;return{n:s.length,mean:s.length?s.reduce((a,b)=>a+b,0)/s.length:null,p50:p(.5),p95:p(.95),p99:p(.99),max:p(1),over4_167:s.filter(v=>v>1000/240).length,over8_333:s.filter(v=>v>1000/120).length,over16_667:s.filter(v=>v>1000/60).length,over50:s.filter(v=>v>50).length};};
-let server,browser,page,profile,profileActive=false;
+let server,browser,page,profile,profileActive=false,gpuMonitor;
 try{
   report.before=processAudit('before');
   server=await createServer({root:ROOT,configLoader:'runner',cacheDir:path.join(ROOT,'node_modules','.vite-perf-native-20261128'),logLevel:'error',server:{host:'127.0.0.1',port:5219,strictPort:false,hmr:false}});await server.listen();
@@ -58,6 +61,9 @@ try{
   await page.evaluate(()=>{const g=window.__rt.game;g.params.keep=true;g.saveT=0;});
   report.results.push({action:'audio-running',state:await page.evaluate(()=>window.__rt.game.audio.context.state)});
   await phase('warm-idle');await page.waitForTimeout(3000);
+  if(process.env.PERF_AIM==='1'){if(mode!=='garage')throw Error('Aim fixture requires garage');await phase('aim-setup');report.results.push(await aimNativeBattery(page));}
+  if(process.env.PERF_GPU_DIAGNOSTIC==='1'){report.gpuQueries=true;report.gpuDiagnosticSetup=await installGpuDiagnostic(page);report.gpuHardwareSamples=[];gpuMonitor=setInterval(()=>execFile('nvidia-smi',['--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,clocks.current.graphics,power.draw,pstate','--format=csv,noheader'],{timeout:1500},(error,stdout)=>report.gpuHardwareSamples.push({at:new Date().toISOString(),error:error?String(error):null,csv:stdout.trim()})),2000);}
+  if(process.env.PERF_GPU_DRAW_DIAGNOSTIC==='1'){if(report.gpuQueries)throw Error('Draw/stage query diagnostics must be separate');report.gpuQueries=true;report.gpuDrawSetup=await installGpuDrawDiagnostic(page);}
   if(report.profile){profile=await page.context().newCDPSession(page);await profile.send('Profiler.enable');await profile.send('Profiler.setSamplingInterval',{interval:500});await profile.send('Profiler.start');profileActive=true;await phase('profiler-settle');await page.waitForTimeout(1000);}
   if(mode==='drive'){
     await phase('drive-setup');
@@ -72,14 +78,17 @@ try{
   report.data=await page.evaluate(()=>{const s=window.__perf,g=window.__rt.game;s.active=false;return{samples:s.samples,longTasks:s.longTasks,saveEvents:s.saveEvents,lastError:window.__rt.lastError,storage:Object.keys(localStorage).map(key=>({key,bytes:localStorage.getItem(key)?.length??0,hasJpeg:localStorage.getItem(key)?.includes('data:image/jpeg')??false})),audio:g.audio.context?.state,audioResources:performance.getEntriesByType('resource').filter(x=>x.name.includes('/audio-archive/')||x.name.includes('/audio/modcar/engines/')).map(x=>({url:x.name,duration:x.duration,transferSize:x.transferSize,decodedBodySize:x.decodedBodySize})),quality:{...g.core.quality},flushSubmission:g.core.flushSubmission??null,outlineStats:g.core.frame.outlineBounds?.stats??null,outlineActive:!!g.core.frame.outline,target:g.player.telemetry().target};});
   report.summaries=[...new Set(report.data.samples.map(s=>s.phase))].map(phase=>{const rows=report.data.samples.filter(s=>s.phase===phase),gaps=rows.filter(s=>s.gapFromPhase===phase),elapsed=gaps.reduce((sum,s)=>sum+s.gap,0);return{phase,renderedFrames:rows.reduce((sum,s)=>sum+s.rendered,0),actualRenderedFps:elapsed?gaps.reduce((sum,s)=>sum+s.rendered,0)*1000/elapsed:null,elapsedMs:elapsed,simulationSeconds:rows.reduce((sum,s)=>sum+s.dt,0),cpu:stats(rows.map(s=>s.cpu)),gap:stats(gaps.map(s=>s.gap)),nonRenderedFrames:rows.filter(s=>s.rendered!==1).length};});
   report.data.archive=await page.evaluate(async()=>{const{soundArchive}=await import('/src/game/modcar/soundArchive.ts');return soundArchive()?.debug()??null;});
-  report.data.candidates=await page.evaluate(()=>{const g=window.__rt.game;return{uniformCache:g.core.uniformArrayCache?{enabled:g.core.uniformArrayCache.enabled,...g.core.uniformArrayCache.stats}:null,shapeStamp:g.loose.shapeStamp?.stats??null};});
+  report.data.candidates=await page.evaluate(()=>{const g=window.__rt.game;return{uniformCache:g.core.uniformArrayCache?{enabled:g.core.uniformArrayCache.enabled,...g.core.uniformArrayCache.stats}:null,shapeStamp:g.loose.shapeStamp?.stats??null,foleyReference:g.foleyReferenceState??null,audioSampleRate:g.audio.context?.sampleRate??null};});
   if(report.glInstrumented)report.data.glDiagnostic=await page.evaluate(()=>({groups:[...window.__glDiag.groups.values()],events:window.__glDiag.events}));
+  if(report.gpuDiagnosticSetup)report.data.gpuDiagnostic=await page.evaluate(()=>window.__gpuDiag.finish());
+  if(report.gpuDrawSetup)report.data.gpuDrawDiagnostic=await page.evaluate(()=>window.__gpuDrawDiag.finish());
   if(report.data.lastError||report.errors.length)throw Error('Game/console errors retained in report');
   if(report.interactionFailure)throw Error('Actual interaction failed: '+report.interactionFailure);
   if(process.env.PERF_CACHE_PARITY==='1'){const result=await uniformCacheParity(page);report.results.push(result);if(!result.passed)throw Error('Uniform cache parity failed');}
   if(process.env.PERF_OUTLINE_PARITY==='1'){const result=await outlineParity(page);report.results.push(result);if(!result.passed)throw Error('Outline original shader parity failed');}
   if(process.env.PERF_SAVE_PARITY==='1'){const result=await saveShotParity(page);report.results.push(result);if(!result.bytesExact||!result.pixelsExact)throw Error('Save thumbnail original parity failed');report.results.push(await saveReloadReceipt(page));}
 }catch(error){report.failure=String(error);console.error(report.failure);}finally{
+  if(gpuMonitor)clearInterval(gpuMonitor);
   if(profileActive)try{const p=await profile.send('Profiler.stop');fs.writeFileSync(path.join(out,'live.cpuprofile'),JSON.stringify(p.profile));}catch{}
   if(page&&!report.data)try{report.partial=await page.evaluate(()=>({perf:window.__perf,lastError:window.__rt?.lastError}));}catch{}
   if(browser)await browser.close();if(server)await server.close();try{report.after=processAudit('after');}catch(e){report.auditFailure=String(e);}
