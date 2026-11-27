@@ -347,7 +347,9 @@ class Garage implements GarageScene {
     for (const mesh of statics) {
       const material = Array.isArray(mesh.material) ? null : mesh.material;
       const geometry = mesh.geometry;
-      if (!material || !geometry || geometry.groups.length || geometry.morphAttributes && Object.keys(geometry.morphAttributes).length || mesh.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) continue;
+      // Transparent, alpha-tested, and custom-blended surfaces depend on draw
+      // order; leave them on the original path.
+      if (!material || material.transparent || material.depthWrite === false || material.blending !== THREE.NormalBlending || material.alphaTest > 0 || material.alphaHash || !geometry || geometry.groups.length || geometry.morphAttributes && Object.keys(geometry.morphAttributes).length || mesh.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) continue;
       const attrs = Object.keys(geometry.attributes).sort().map(name => {
         const a = geometry.getAttribute(name);
         return `${name}:${a.itemSize}:${a.normalized ? 1 : 0}:${a.array.constructor.name}`;
