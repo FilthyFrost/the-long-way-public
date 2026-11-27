@@ -26,6 +26,7 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
     for(const method of ['getItem','setItem','removeItem'])wrap(Storage.prototype,method,'storage.'+method,args=>({key:typeof args[0]==='string'?args[0].slice(0,100):null,valueBytes:typeof args[1]==='string'?args[1].length:null}));
     wrap(HTMLCanvasElement.prototype,'getContext','canvas.getContext',args=>({type:args[0]}));
     for(const type of [window.WebGLRenderingContext,window.WebGL2RenderingContext])for(const method of ['compileShader','linkProgram','getProgramParameter','getShaderParameter','texImage2D','texStorage2D','bufferData'])wrap(type?.prototype,method,'gl.'+method);
+    wrap(window.WebGL2RenderingContext?.prototype,'getExtension','gl.getExtension',args=>({name:args[0]}));
     wrap(window.AudioContext?.prototype,'resume','audio.resume');
     wrap(window.AudioBufferSourceNode?.prototype,'start','audio.bufferStart');
     const attach=rt=>{
@@ -37,7 +38,7 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
           if(!state.active)return compile.apply(this,args);
           const at=performance.now(),root=args[0],label=root?.name??'';
           if(label==='warmup')warmRoot=root;
-          event('compileAsync.begin',{label,children:root?.children?.length??0});
+          event('compileAsync.begin',{label,children:root?.children?.length??0,detached:root?.parent==null,targetIsOriginalScene:args[2]===g.core.scene});
           const pending=compile.apply(this,args);timed('compileAsync.submit',at,{label});
           if(pending?.then)pending.then(()=>{if(state.active)event('compileAsync.resolved',{label,elapsed:performance.now()-at,parent:root?.parent?.name??null});},()=>{if(state.active)event('compileAsync.rejected',{label});});
           return pending;
