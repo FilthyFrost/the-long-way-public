@@ -13,4 +13,4 @@ The user explicitly resumed the goal on 2026-11-28 using the latest game, supers
 - Advance through measurements, bounded changes, functional checks, identical-state original-reference visual checks and native reruns. Do not promise a particular algorithm or claim success without supporting evidence.
 - Cindy discovery currently exposes goal defaults but no current-session goal activation operation. This document records the user's goal; it does not activate native `/goal` mode.
 
-Status: active; fresh baseline measurement pending.
+Status: active. Fresh native baseline and first candidate measurements completed; goal unmet. See OPTIMIZATION_STATUS.md and loop/optimization-20261128/round1-benchmark.md.
