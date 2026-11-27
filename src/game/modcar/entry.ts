@@ -194,8 +194,10 @@ function holdLeft(seconds: number) {
 }
 
 let programPreparation:StartupProgramReceipt|null=null;
+let depthPreparation: unknown = null;
 const rt = {
   get programPreparation(){return programPreparation;},
+  get depthPreparation(){return depthPreparation;},
   ready: false,
   /** the last error a frame threw (the loop goes on past it) */
   lastError: '' as string,
@@ -923,6 +925,10 @@ void game.ready.then(async () => {
   const compilation = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: programReady || q.get('warmisolate') === '1' });
   const warm=compilation.catch(()=>0);
   if(programReady){
+    // Prepare the exact depth sibling programs before the global program inventory is checked.
+    // The detached pass never advances the game or renders a frame; its target state is restored before awaiting.
+    const depth = game.core.depthPrepass;
+    if (depth) depthPreparation = await depth.prepare(game.core.renderer, game.core.scene, game.core.camera, game.core.frame.rtScene);
     programPreparation=await prepareStartupPrograms(game.core.renderer,game.core.scene,game.core.camera,game.core.frame.rtScene,compilation);
     game.ui.showLoading(null);
   }
