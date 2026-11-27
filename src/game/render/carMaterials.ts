@@ -38,6 +38,7 @@ import { skyUniforms } from '../env/sky';
 import { GLSL_COMMON, GLSL_FRAGMENT_PARS, GLSL_VERTEX_MAIN, GLSL_VERTEX_PARS, globals } from './shaderlib';
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from './shadow';
 import { headlightGlintZeroShader, HEADLIGHT_ZERO_ENABLED } from './lightZeroShader';
+import { uniformWearColorShader, UNIFORM_WEAR_COLOR_ENABLED } from './zeroWearUniformShader';
 
 /** the conventional material names (tools/blender/lib/modcar.py MAT_NAMES) */
 export const CAR_MATERIAL_NAMES = [
@@ -250,7 +251,7 @@ const GLSL_CAR_VERTEX = /* glsl */ `
   }
 `;
 
-const GLSL_CAR_FRAGMENT = headlightGlintZeroShader(/* glsl */ `
+const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* glsl */ `
   ${GLSL_FRAGMENT_PARS}
   ${GLSL_COMMON}
   uniform vec3 uBase;
@@ -1315,7 +1316,7 @@ const GLSL_CAR_FRAGMENT = headlightGlintZeroShader(/* glsl */ `
     }
     #endif
   }
-`, HEADLIGHT_ZERO_ENABLED);
+`, HEADLIGHT_ZERO_ENABLED), UNIFORM_WEAR_COLOR_ENABLED);
 
 // ------------------------------------------------------------------------------------------ materials
 
