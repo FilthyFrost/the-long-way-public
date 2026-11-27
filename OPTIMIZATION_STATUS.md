@@ -66,4 +66,6 @@ Round 12–16 startup and interaction work: frame-finish and exact-depth program
 
 Round 18 made the previously validated room-scoped exact depth prepass the default (`depthprepass=0` remains a control). At 2560×1440/high/Vulkan, the clean garage comparison measured 153.670 FPS with the default pass versus 140.495 FPS with it disabled (+9.38% in this matched run); the road was 162.985 versus 162.947 FPS because the room scope skips the pass outside the room. The garage run used 37 exact depth calls and 185,229 triangles, with no runtime errors.
 
+Round 17's indoor garage shader specialization was rejected and removed: the clean pair was 153.52 versus 153.33 FPS, with no meaningful gain and no basis to widen the visual-parity claim.
+
 The native ceiling remains unmet: the matched high-quality runs are still GPU-bound around 6–6.5 ms per frame in the garage/road fixtures, below 240 FPS (4.167 ms). Real interaction runs still contain operation-specific gaps above the 4.167 ms budget. No universal no-stutter or 240 FPS acceptance claim is made.
