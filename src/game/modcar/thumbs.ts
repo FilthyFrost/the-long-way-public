@@ -55,6 +55,10 @@ export class PartThumbs {
   private readonly jobs = new Map<string, Job>();
   private readonly order: string[] = [];
   private busy = false;
+  /** Handle for the deferred, off-frame icon draw. Keeping the renderer work out of the
+   * interaction callback prevents a thumbnail from consuming the next frame's budget. */
+  private idleHandle: number | null = null;
+  private idleResolve: ((url: string | null) => void) | null = null;
   private warming = false;
   private readonly warmOwned = new Set<THREE.Material>();
   readonly prepareStats = { models: 0, failed: 0, completed: false, totalMs: 0, waitMaxMs: 0, reason: '' };
@@ -105,6 +109,29 @@ export class PartThumbs {
     this.order.push(key);
   }
 
+  /** Let the game and input event finish before doing the small WebGL icon render.
+   * The image is still produced by the exact same scene, camera and materials; only
+   * the scheduling boundary changes. A bounded timeout prevents a hidden/background
+   * tab from starving the parts bin forever. */
+  private deferDraw(obj: THREE.Object3D | null, paint?: number, paint2?: number): Promise<string | null> {
+    if (this.disposed) return Promise.resolve(null);
+    if (typeof requestIdleCallback === 'function') {
+      return new Promise(resolve => {
+        this.idleResolve = resolve;
+        this.idleHandle = requestIdleCallback(() => {
+          this.idleHandle = null;
+          this.idleResolve = null;
+          if (this.disposed) return resolve(null);
+          try { resolve(this.draw(obj, paint, paint2)); } catch { resolve(null); }
+        }, { timeout: 1000 });
+      });
+    }
+    // Test/embedded runtimes without an idle scheduler retain the original
+    // microtask behavior; browsers with requestIdleCallback take the deferred
+    // path above.
+    try { return Promise.resolve(this.draw(obj, paint, paint2)); } catch { return Promise.resolve(null); }
+  }
+
   /** draw the next waiting picture (one at a time; call every frame while the bin is open) */
   pump(): void {
     if (this.disposed || this.busy || this.warming || !this.order.length) return;
@@ -114,7 +141,7 @@ export class PartThumbs {
     this.busy = true;
     void Promise.resolve()
       .then(() => this.disposed ? null : job.load())
-      .then((obj) => this.disposed ? null : this.draw(obj, job.paint, job.paint2))
+      .then((obj) => this.disposed ? null : this.deferDraw(obj, job.paint, job.paint2))
       .catch(() => null)
       .then((url) => {
         if (this.disposed || this.jobs.get(key) !== job) return;
@@ -182,6 +209,10 @@ export class PartThumbs {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true; this.png?.dispose();
+    this.idleResolve?.(null);
+    this.idleResolve = null;
+    if (this.idleHandle !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(this.idleHandle);
+    this.idleHandle = null;
     this.jobs.clear(); this.order.length = 0; this.urls.clear();
     this.renderer?.dispose(); this.renderer = null;
     for (const material of this.toon.values()) material.dispose();
