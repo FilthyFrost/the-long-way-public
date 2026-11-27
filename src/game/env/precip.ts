@@ -109,6 +109,8 @@ class Layer {
         uniform vec3 uHeadPos;
         uniform vec3 uHeadDir;
         uniform vec3 uHeadColor;
+        uniform vec4 uHeadCone;
+        uniform float uHeadReach;
         uniform vec4 uRoomMin;
         uniform vec4 uRoomMax;
         varying vec2 vQ;
