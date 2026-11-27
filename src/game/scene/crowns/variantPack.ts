@@ -14,7 +14,10 @@ export interface VariantPack {
   variants: number;
   /** the triangles of one tree drawn from it: the variants' mean (for the budget's sake) */
   trianglesEach: number;
+  /** Producer-certified contiguous index ranges; absent for unknown/invalid topology. */
+  ranges?: readonly VariantRange[];
 }
+export interface VariantRange { variant: number; start: number; count: number }
 
 /** the variants' geometries (one level, the same attributes) as one, every corner with its variant's number in aVar */
 export function packVariants(models: readonly THREE.BufferGeometry[]): VariantPack {
@@ -37,8 +40,11 @@ export function packVariants(models: readonly THREE.BufferGeometry[]): VariantPa
   const index = corners > 65535 ? new Uint32Array(indices) : new Uint16Array(indices);
   let base = 0;
   let at = 0;
+  const ranges: VariantRange[] = [];
+  let validRanges = true;
   models.forEach((g, v) => {
     const n = g.getAttribute('position').count;
+    const first = at;
     for (const [name, size] of sizes) {
       const a = g.getAttribute(name) as THREE.BufferAttribute | undefined;
       if (!a) continue;
@@ -50,18 +56,24 @@ export function packVariants(models: readonly THREE.BufferGeometry[]): VariantPa
     variant.fill(v, base, base + n);
     if (g.index) {
       const ix = g.index;
-      for (let i = 0; i < ix.count; i++) index[at + i] = base + ix.getX(i);
+      for (let i = 0; i < ix.count; i++) {
+        const value = ix.getX(i);
+        if (!Number.isInteger(value) || value < 0 || value >= n) validRanges = false;
+        index[at + i] = base + value;
+      }
       at += ix.count;
     } else {
       for (let i = 0; i < n; i++) index[at + i] = base + i;
       at += n;
     }
     base += n;
+    ranges.push({ variant: v, start: first, count: at - first });
+    if ((at - first) % 3 !== 0) validRanges = false;
   });
   for (const [name, size] of sizes) out.setAttribute(name, new THREE.BufferAttribute(arrays.get(name)!, size));
   out.setAttribute('aVar', new THREE.BufferAttribute(variant, 1));
   out.setIndex(new THREE.BufferAttribute(index, 1));
   out.computeBoundingSphere();
   out.computeBoundingBox();
-  return { geometry: out, variants: models.length, trianglesEach: indices / 3 / models.length };
+  return { geometry: out, variants: models.length, trianglesEach: indices / 3 / models.length, ranges: validRanges ? ranges : undefined };
 }

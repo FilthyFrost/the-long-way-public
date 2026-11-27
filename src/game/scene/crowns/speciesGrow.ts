@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { CROWN_LEVELS, type CrownModel } from './grow';
 import { GROUND_VARIANTS, KIT_OF, SPECIES, VARIANTS, groundKind, growSpeciesModel, variantsOf } from './species';
-import { packVariants, type VariantPack } from './variantPack';
+import { packVariants, type VariantPack, type VariantRange } from './variantPack';
 import { floraKind, growFlora } from '../flora/catalog';
 import { shadowCaster } from '../flora/shadowCards';
 
@@ -141,6 +141,7 @@ export interface PackArrays {
   geometry: GeometryArrays;
   variants: number;
   trianglesEach: number;
+  ranges?: readonly VariantRange[];
 }
 
 export interface GrownArrays {
@@ -173,8 +174,8 @@ export function fromArrays(a: GeometryArrays): THREE.BufferGeometry {
   return g;
 }
 
-const packOut = (p: VariantPack): PackArrays => ({ geometry: toArrays(p.geometry), variants: p.variants, trianglesEach: p.trianglesEach });
-const packIn = (p: PackArrays): VariantPack => ({ geometry: fromArrays(p.geometry), variants: p.variants, trianglesEach: p.trianglesEach });
+const packOut = (p: VariantPack): PackArrays => ({ geometry: toArrays(p.geometry), variants: p.variants, trianglesEach: p.trianglesEach, ranges: p.ranges });
+const packIn = (p: PackArrays): VariantPack => ({ geometry: fromArrays(p.geometry), variants: p.variants, trianglesEach: p.trianglesEach, ranges: p.ranges });
 
 export function grownToArrays(g: GrownSpecies): { arrays: GrownArrays; transfer: ArrayBuffer[] } {
   const arrays: GrownArrays = { family: g.family, kit: g.kit, near: packOut(g.near), mid: packOut(g.mid), shadow: g.shadow ? packOut(g.shadow) : null, far: g.far.map(toArrays) };

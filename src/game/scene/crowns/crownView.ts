@@ -15,6 +15,7 @@ import { atlasLayers, atlasRowsOf, putLayer } from './crownAtlas';
 import { put3, vec3s } from '../../render/uniformArrays';
 import { bakeLater, bakeNow, type Baked } from './crownBake';
 import type { VariantPack } from './variantPack';
+import { VariantIndexPruner, VARIANT_PRUNE_ENABLED } from './variantPrune';
 import { GROUND_KIT, GROUND_VARIANTS, KIT_OF, SPECIES, VARIANTS, floraKitOn, groundFamily, type SpeciesDef } from './species';
 import { floraKind } from '../flora/catalog';
 import { growOne, measureOf, sizeOf, type OneTree } from './speciesGrow';
@@ -55,6 +56,7 @@ function fadeWidth(edge: number): number {
 }
 
 interface Draw {
+  variantPruner?: VariantIndexPruner | null;
   /** a species' far trees: the model of each variant its far picture is baked from (a layer each) */
   atlasModels?: THREE.BufferGeometry[];
   /** which layers are in, and which are being baked in the worker */
@@ -484,6 +486,7 @@ export class CrownView implements CrownLookup {
   /** a draw of a species' variants, packed (crowns/variantPack.ts) */
   private makePack(pack: VariantPack, material: THREE.Material, shadow: boolean, order = 0): Draw {
     const d = this.makeDraw(pack.geometry, material, shadow, order);
+    if (VARIANT_PRUNE_ENABLED && !shadow) d.variantPruner = VariantIndexPruner.create(pack);
     d.packed = true;
     d.perTris = pack.trianglesEach;
     d.mesh.userData.trisEach = d.perTris;
@@ -841,6 +844,7 @@ export class CrownView implements CrownLookup {
       }
       dr.dirtyFrom = Infinity;
       dr.dirtyTo = 0;
+      dr.variantPruner?.apply(dr.mesh.geometry, dr.pick, count);
       if (dr.shadow) shadows += count;
       else triangles += count * dr.perTris;
     };
