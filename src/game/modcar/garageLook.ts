@@ -28,21 +28,25 @@ interface GroupLook {
   light?: boolean;
   /** the inside of a lamp's shade: its glow brightest round the bulb, falling to the rim */
   shade?: boolean;
+  /** Optional exact-scene specialization: all fragments are inside the garage room box.
+   * Kept behind a diagnostic query until native HDR parity proves the asset invariant. */
+  inside?: boolean;
 }
 
 const GROUPS: Record<string, GroupLook> = {
   bld: { brush: 0.6 },
   bld2: { brush: 0.5, double: true },
-  prop: { ink: true, spec: 0.22 },
-  shiny: { ink: true, spec: 0.9 },
-  prop2: { ink: true, spec: 0.05, double: true },
-  bulb: { glow: true, light: true },
-  led: { glow: true, ink: true, light: true },
-  dial: { glow: true, ink: true, light: true },
-  fire: { glow: true, light: true },
-  lamp_out: { glow: true, light: true },
-  shade_in: { glow: true, ink: true, shade: true },
+  prop: { ink: true, spec: 0.22, inside: true },
+  shiny: { ink: true, spec: 0.9, inside: true },
+  prop2: { ink: true, spec: 0.05, double: true, inside: true },
+  bulb: { glow: true, light: true, inside: true },
+  led: { glow: true, ink: true, light: true, inside: true },
+  dial: { glow: true, ink: true, light: true, inside: true },
+  fire: { glow: true, light: true, inside: true },
+  lamp_out: { glow: true, light: true, inside: true },
+  shade_in: { glow: true, ink: true, shade: true, inside: true },
 };
+const GARAGE_INSIDE_SPECIALIZATION = typeof location !== 'undefined' && new URLSearchParams(location.search).get('garageinside') === '1';
 
 /** the glass, as before: its own meshes (sRGB tint, opacity) */
 const GLASS: Record<string, [number, number]> = {
@@ -88,7 +92,11 @@ const GLSL_GARAGE_SUN = garageBoundsShader(garageShadowZeroShader(/* glsl */ `
     return 0.25 * (rtShadowMap(q + (t1 + t2) * r, n) + rtShadowMap(q + (t1 - t2) * r, n) + rtShadowMap(q - (t1 + t2) * r, n) + rtShadowMap(q - (t1 - t2) * r, n));
   }
   float garageSun(vec3 pos, vec3 n, out vec3 sunCol) {
+    #ifdef RT_ROOM_INSIDE
+    float inside = 1.0;
+    #else
     float inside = rtInRoom(pos);
+    #endif
     sunCol = uSunColor * mix(vec3(1.0), GARAGE_WARM, inside);
     if (inside < 0.5) return rtShadow(pos, n);
     // (the looks spread over the receiving surface itself: off it, a floor would shade its own lookups)
@@ -148,6 +156,7 @@ export function garageCelMaterial(o: GroupLook): THREE.ShaderMaterial {
   if (o.double) defines.RT_DOUBLE = '';
   if (!o.light) defines.RT_CAP = '';
   if (o.shade) defines.RT_SHADE = '';
+  if (o.inside && GARAGE_INSIDE_SPECIALIZATION) defines.RT_ROOM_INSIDE = '';
   return new THREE.ShaderMaterial({
     defines,
     side: o.double ? THREE.DoubleSide : THREE.FrontSide,
