@@ -75,3 +75,5 @@ The native ceiling remains unmet: the matched high-quality runs are still GPU-bo
 Round 20 enabled the already parity-validated ordered multi-draw paths for tree and ground variant packs by default (`variantmulti=0&variantmultiground=0` remain diagnostic controls). Under the same 2560×1440/high/MSAA4+SMAA/Vulkan contract, garage throughput was 131.639 → 134.750 FPS (+2.36%) and road throughput was 142.492 → 147.034 FPS (+3.19%). The candidate runs completed without harness errors; the strict original-pixel gate for this implementation remains in force. Road CPU p99 was 21.3 ms with a 69.4 ms maximum gap, so the 240 FPS and universal no-stutter goals remain unmet.
 
 Current validated source is `d0f84fa`. The independent copy's CPU gate is 242 test files, 3260 passed and 4 skipped; TypeScript is clean. The original `D:/tlw-v3` worktree remains untouched at `92b3f823`.
+
+Round 21 tested the opt-in terrain index cache order (complete 8×8 grid quad reordering only). It was slightly slower in matched native runs: garage 136.153 → 135.988 FPS (−0.12%), road 147.602 → 147.185 FPS (−0.28%); it remains disabled by default.
