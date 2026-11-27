@@ -25,6 +25,7 @@ import { itemNow } from './itemTime';
 import { applyMaterials, matNames, type CarMaterials, type LookOf } from './materials';
 import { castMesh } from '../render/triGrid';
 import { glassName } from './grime';
+import { LooseShapeStamp } from './looseShapeStamp';
 import { footprint, rectsOverlap } from '../../core/v3/nd/place';
 import type { Solid } from '../../core/world/solids';
 
@@ -741,6 +742,7 @@ export class LooseThings {
   }
 
   remove(l: Loose): void {
+    this.shapeStamp?.forget(l.obj);
     this.unmerge();
     this.rev++;
     // (what lay on it comes down onto what is under it)
@@ -1042,6 +1044,7 @@ export class LooseThings {
   }
 
   private unseat(l: Loose): void {
+    this.shapeStamp?.forget(l.obj);
     l.seat = undefined;
     l.seatLow = undefined;
     l.seatHow = undefined;
@@ -1262,10 +1265,13 @@ export class LooseThings {
         // (just come to rest: whoever drew it falling may set it straight now — its shape looked at again)
         l.fresh += dt;
         const was = this.snugBoxOf(l);
-        this.hitBoxes.delete(l.obj);
+        if (!this.shapeStamp || this.shapeStamp.changed(l.obj)) this.hitBoxes.delete(l.obj);
         const box = this.snugBoxOf(l);
         if (box && was && (Math.abs(box.minY - was.minY) > 1e-3 || Math.abs(box.maxX - was.maxX) > 1e-3 || Math.abs(box.minX - was.minX) > 1e-3 || Math.abs(box.maxZ - was.maxZ) > 1e-3 || Math.abs(box.minZ - was.minZ) > 1e-3)) this.reshaped(l);
-        if (l.fresh !== undefined && l.fresh > FRESH_S) l.fresh = undefined;
+        if (l.fresh === undefined || l.fresh > FRESH_S) {
+          l.fresh = undefined;
+          this.shapeStamp?.forget(l.obj);
+        }
       }
       if (!l.riding) {
         l.obj.position.set(l.x, l.y, l.z);
@@ -1436,6 +1442,8 @@ export class LooseThings {
 
   /** each thing's box as its model stands, in its own frame, and how many children it had when measured (a model come in: again) */
   private readonly hitBoxes = new WeakMap<THREE.Object3D, { box: THREE.Box3; n: number; low: number; raw: THREE.Box3; base: THREE.Box3 }>();
+  /** Optional exact fresh-landing input cache; no approximated collision shape. */
+  readonly shapeStamp = typeof location !== 'undefined' && new URLSearchParams(location.search).get('looseshapestamp') === '1' ? new LooseShapeStamp() : null;
   private readonly hbInv = new THREE.Matrix4();
   private readonly hbRel = new THREE.Matrix4();
   private readonly hbBox = new THREE.Box3();
