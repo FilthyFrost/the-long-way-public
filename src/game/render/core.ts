@@ -11,6 +11,7 @@ import { STYLE } from './style';
 import { skyDomeMaterial } from '../env/sky';
 import { ShadowPass } from './shadow';
 import { MirrorPass } from './mirror';
+import { installUniformArrayCache, type UniformArrayCache } from './uniformCache';
 
 export type Quality = 'low' | 'med' | 'high';
 
@@ -36,6 +37,7 @@ export const QUALITY: Record<Quality, QualitySettings> = {
 
 export class RenderCore {
   readonly renderer: THREE.WebGLRenderer;
+  readonly uniformArrayCache: UniformArrayCache | null;
   readonly scene = new THREE.Scene();
   // (the far plane beyond the land's last leaves: scene/worldView.ts draws it out to HORIZON_LAND, 90 km)
   readonly camera = new THREE.PerspectiveCamera(STYLE.pipeline.fov, 16 / 9, 0.06, 130000);
@@ -78,6 +80,8 @@ export class RenderCore {
     const want = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('depth') : null;
     this.reversedDepth = want !== 'log' && canReverseDepth();
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: !this.reversedDepth, reversedDepthBuffer: this.reversedDepth, powerPreference: 'high-performance', alpha: false });
+    this.uniformArrayCache = typeof location !== 'undefined' && new URLSearchParams(location.search).get('uniformcache') === '1'
+      ? installUniformArrayCache(this.renderer.getContext() as WebGL2RenderingContext) : null;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap));
     this.renderer.info.autoReset = false;
     this.renderer.setClearColor(0x000000, 0);
