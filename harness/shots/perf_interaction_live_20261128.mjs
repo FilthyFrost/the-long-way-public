@@ -83,7 +83,7 @@ export async function interactionPerfLive(page, phase, { origin = [15, 0], timeo
       finally{if(mode==='secondary')await page.keyboard.up('KeyE');else await page.mouse.up();}
     }
     await page.waitForFunction(uid=>(window.__rt.game.player.held?.item??window.__rt.game.player.held?.inst)?.uid===uid,uid,{timeout:3000,polling:'raf'});
-    return receipt('pickup-'+mode,name,before,uid);
+    const row=await receipt('pickup-'+mode,name,before,uid);if(process.env.PERF_HELD_DEPTH_PARITY==='1'&&!result.heldDepthParity){await phase('held-depth-parity-untimed');const {variantParity}=await import('./perf_variant_parity_20261128.mjs');result.heldDepthParity=await variantParity(page,{mode:process.env.PERF_DEPTH_MODE??'depth'});result.heldDepthState=await snap();}return row;
   };
   const place = async (uid,label) => {
     await phase('setup-interaction-place-'+label);
@@ -150,7 +150,7 @@ export async function interactionPerfLive(page, phase, { origin = [15, 0], timeo
     before=supportRow.before;name=supportRow.phase;await settled(ids.small);
     await receipt('support-removal-and-dependent-physical-fall',name,before,ids.table);
     require(await page.evaluate(uid=>!window.__interactionPerf.find(uid)?.under,ids.small),'Stack kept stale removed support');
-    result.passed=true;result.coverage={firstAndRepeatPickup:true,firstAndRepeatPlacement:true,chargedThrow:true,supportRemoval:true,normalFramesOnly:true,highVertexModels:result.fixture.models,scope:'Diagnostic scripted fixtures with real input; not sustained capacity or all-world acceptance'};
+    if(result.heldDepthParity&&!result.heldDepthParity.passed)throw Error('Held-overlay production depth parity failed after actual pickup; all action receipts retained');result.passed=true;result.coverage={firstAndRepeatPickup:true,firstAndRepeatPlacement:true,chargedThrow:true,supportRemoval:true,normalFramesOnly:true,highVertexModels:result.fixture.models,scope:'Diagnostic scripted fixtures with real input; not sustained capacity or all-world acceptance'};
   } catch(error) { result.failure=String(error);try{result.failureState=await snap();}catch{} }
   finally {
     await phase('setup-interaction-cleanup');
