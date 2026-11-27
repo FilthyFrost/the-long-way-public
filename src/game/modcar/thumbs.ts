@@ -55,6 +55,9 @@ export class PartThumbs {
   private readonly jobs = new Map<string, Job>();
   private readonly order: string[] = [];
   private busy = false;
+  private warming = false;
+  private readonly warmOwned = new Set<THREE.Material>();
+  readonly prepareStats = { models: 0, failed: 0, completed: false, totalMs: 0, waitMaxMs: 0, reason: '' };
   private readonly toon = new Map<string, THREE.MeshToonMaterial>();
   private readonly ramp: THREE.DataTexture;
   private readonly ink: THREE.ShaderMaterial;
@@ -104,7 +107,7 @@ export class PartThumbs {
 
   /** draw the next waiting picture (one at a time; call every frame while the bin is open) */
   pump(): void {
-    if (this.disposed || this.busy || !this.order.length) return;
+    if (this.disposed || this.busy || this.warming || !this.order.length) return;
     const key = this.order.shift()!;
     const job = this.jobs.get(key);
     if (!job) return;
@@ -124,6 +127,56 @@ export class PartThumbs {
       .finally(() => { this.busy = false; });
   }
 
+  /** Loading only: render already-loaded exact source models through this same icon pipeline.
+   * No image readback/cache publication; actual model attribute/skin/morph/map layouts are retained. */
+  async prepare(models: readonly THREE.Object3D[]): Promise<void> {
+    if (this.disposed || this.warming || this.busy) return;
+    this.warming = true;
+    const started = performance.now();
+    try {
+      const renderer = this.ensure();
+      if (!renderer) { this.prepareStats.reason = 'no-context'; return; }
+      for (const model of models) {
+        if (this.disposed) { this.prepareStats.reason = 'disposed'; return; }
+        if (performance.now() - started >= 30000) { this.prepareStats.reason = 'loading-budget'; return; }
+        const previousChildren = new Set(this.scene.children);
+        try {
+          await this.draw(model, undefined, undefined, true);
+          const waitStarted = performance.now();
+          const reason = await this.waitSubmitted(renderer);
+          this.prepareStats.waitMaxMs = Math.max(this.prepareStats.waitMaxMs, performance.now() - waitStarted);
+          if (reason) { this.prepareStats.reason = reason; return; }
+          this.prepareStats.models++;
+        } catch { this.prepareStats.failed++; }
+        finally { for (const child of [...this.scene.children]) if (!previousChildren.has(child)) this.scene.remove(child); }
+      }
+      this.prepareStats.completed = !this.disposed;
+    } finally {
+      this.prepareStats.totalMs = performance.now() - started;
+      this.warming = false;
+    }
+  }
+
+  /** Poll completion without blocking; unsupported/failed fences safely abandon warmup. */
+  private async waitSubmitted(renderer: THREE.WebGLRenderer): Promise<string> {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (!gl.fenceSync) return 'no-fence';
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) return 'no-fence';
+    const deadline = performance.now() + 10000;
+    try {
+      gl.flush();
+      while (!this.disposed) {
+        const result = gl.clientWaitSync(fence, 0, 0);
+        if (result === gl.ALREADY_SIGNALED || result === gl.CONDITION_SATISFIED) return '';
+        if (result === gl.WAIT_FAILED || gl.isContextLost()) return 'fence-failed';
+        if (performance.now() >= deadline) return 'fence-timeout';
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      }
+      return 'disposed';
+    } finally { gl.deleteSync(fence); }
+  }
+
   get snapshotStats(): ThumbPng['stats'] | null { return this.png?.stats ?? null; }
 
   dispose(): void {
@@ -132,6 +185,8 @@ export class PartThumbs {
     this.jobs.clear(); this.order.length = 0; this.urls.clear();
     this.renderer?.dispose(); this.renderer = null;
     for (const material of this.toon.values()) material.dispose();
+    for (const material of this.warmOwned) material.dispose();
+    this.warmOwned.clear();
     this.toon.clear(); this.ramp.dispose(); this.ink.dispose();
   }
 
@@ -166,7 +221,7 @@ export class PartThumbs {
     return m;
   }
 
-  private draw(obj: THREE.Object3D | null, paint?: number, paint2?: number): string | null | Promise<string | null> {
+  private draw(obj: THREE.Object3D | null, paint?: number, paint2?: number, prepareOnly = false): string | null | Promise<string | null> {
     const r = this.ensure();
     if (!r || !obj) return null;
     const root = obj.clone(true);
@@ -184,6 +239,7 @@ export class PartThumbs {
         const src = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.ShaderMaterial;
         const map = (src.uniforms?.uMap?.value as THREE.Texture | null) ?? null;
         mesh.material = new THREE.MeshToonMaterial({ map, vertexColors: !map && vc, color: 0xffffff, gradientMap: this.ramp, side: THREE.DoubleSide });
+        if (prepareOnly) this.warmOwned.add(mesh.material);
       } else {
         const mats = names.map((n, i) => this.material(kept?.[i] ?? n, vc, paint, paint2));
         mesh.material = Array.isArray(mesh.material) ? mats : mats[0];
@@ -225,21 +281,21 @@ export class PartThumbs {
         box.makeEmpty();
         for (const mesh of meshes) box.union(part.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
         this.scene.add(wrap);
-        const url = this.shoot(r, box);
+        const url = this.shoot(r, box, prepareOnly);
         this.scene.remove(wrap);
         for (const l of outlines) l.removeFromParent();
         return url;
       }
     }
     this.scene.add(root);
-    const url = this.shoot(r, box);
+    const url = this.shoot(r, box, prepareOnly);
     this.scene.remove(root);
     for (const l of outlines) l.removeFromParent();
     return url;
   }
 
   /** the picture of what is in the scene now, framed on `box` */
-  private shoot(r: THREE.WebGLRenderer, box: THREE.Box3): string | Promise<string | null> {
+  private shoot(r: THREE.WebGLRenderer, box: THREE.Box3, prepareOnly = false): string | null | Promise<string | null> {
     const c = box.getCenter(new THREE.Vector3());
     const radius = Math.max(0.05, box.getSize(new THREE.Vector3()).length() / 2);
     // from three-quarters in front, on its right, a little above
@@ -252,6 +308,7 @@ export class PartThumbs {
     this.cam.updateProjectionMatrix();
     this.ink.uniforms.uWidth.value = 0.0035;
     r.render(this.scene, this.cam);
+    if (prepareOnly) return null;
     if (this.asyncPng) return (this.png ??= new ThumbPng()).capture(r.domElement);
     return r.domElement.toDataURL('image/png');
   }

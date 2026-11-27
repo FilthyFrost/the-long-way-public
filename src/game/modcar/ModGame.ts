@@ -50,7 +50,7 @@ import { GlacierView } from '../scene/glaciers';
 import { WorldView } from '../scene/worldView';
 import { drawnHeight } from '../scene/worldBuild';
 import { BeaconView } from '../scene/beacons';
-import { cloneModel, frameModel, itemGlb, panelPaint, partModel, preload, seatTyres, standInFrame, toolGlb } from './assets';
+import { cloneModel, frameModel, itemGlb, loadedThumbModels, panelPaint, partModel, preload, seatTyres, standInFrame, toolGlb } from './assets';
 import { TONE_COLOUR } from './cards';
 import type { Dock } from './held';
 import type { Action } from './hudItems';
@@ -886,7 +886,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.tabPages.unshift(this.carPage.page);
     this.devTabs.add(soundTab({ status: () => this.soundStatus(), test: (what) => this.soundTest(what), setArchive: (on) => this.setArchive(on) }));
     const soundReferencesReady = this.prepareSoundReferences();
-    this.ready = Promise.all([this.populate(), soundReferencesReady]).then(() => {
+    this.ready = Promise.all([this.populate(), soundReferencesReady]).then(async () => {
+      if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('thumbprepare') === '1') {
+        if (this.thumbPreparationCancelled) return;
+        this.icons ??= new PartThumbs();
+        await this.icons.prepare(await loadedThumbModels());
+        if (this.thumbPreparationCancelled) return;
+      }
       if (this.params.keep && !this.params.shot && !this.saveOff) {
         this.cardShot ??= new SaveShot();
         const src = this.core.renderer.domElement;
@@ -905,6 +911,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   dispose(): void {
     this.cardShotVersion++;
     this.cardShot?.dispose();
+    this.thumbPreparationCancelled = true;
     this.icons?.dispose();
     this.kernel.dispose();
   }
@@ -3115,6 +3122,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   // ------------------------------------------------------------------ the hotbar's pictures, the keys in the seat
 
   private icons: PartThumbs | null = null;
+  private thumbPreparationCancelled = false;
   private readonly iconUrl = new Map<string, string | null>();
   private readonly dockMouth = new THREE.Vector3();
   private readonly dockOut = new THREE.Vector3();

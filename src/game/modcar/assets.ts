@@ -775,6 +775,18 @@ export function preload(partIds: Iterable<string>): Promise<unknown> {
   return Promise.all([...new Set(partIds)].map((id) => partModel(id)));
 }
 
+/** Only models already requested: no new network work or synthetic attribute layouts for icon startup. */
+export async function loadedThumbModels(): Promise<THREE.Object3D[]> {
+  const pending = [...cache.values(), ...items.values(), ...tools.values(), ...panels.values(), ...addons.values()];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.allSettled(pending).then(results => [...new Set(results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value.scene] : []))]),
+      new Promise<THREE.Object3D[]>(resolve => { timer = setTimeout(() => resolve([]), 10000); }),
+    ]);
+  } finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
 // ------------------------------------------------------------------ stand-ins
 
 const mats = new Map<string, THREE.MeshStandardMaterial>();
