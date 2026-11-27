@@ -68,4 +68,6 @@ Round 18 made the previously validated room-scoped exact depth prepass the defau
 
 Round 17's indoor garage shader specialization was rejected and removed: the clean pair was 153.52 versus 153.33 FPS, with no meaningful gain and no basis to widen the visual-parity claim.
 
+Round 19's static garage mesh merge prototype was also rejected: the clean pair was 153.14 versus 153.17 FPS, so reducing the static draw list did not improve this GPU-bound scene. The prototype was removed.
+
 The native ceiling remains unmet: the matched high-quality runs are still GPU-bound around 6–6.5 ms per frame in the garage/road fixtures, below 240 FPS (4.167 ms). Real interaction runs still contain operation-specific gaps above the 4.167 ms budget. No universal no-stutter or 240 FPS acceptance claim is made.
