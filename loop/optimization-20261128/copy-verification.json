@@ -1,0 +1,14 @@
+{
+  "source": "D:\\tlw-v3",
+  "destination": "D:\\tlw-240fps-20261128",
+  "roots": [
+    "src",
+    "public",
+    "specs",
+    "tools"
+  ],
+  "files": 3547,
+  "bytes": 383225752,
+  "mismatches": [],
+  "sourceManifestSha256": "8282b5015862000bc8befe604b7acb4a2a6d4ff1ca0925b2ee5d839789b0654e"
+}
