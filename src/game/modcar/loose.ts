@@ -19,7 +19,7 @@ import type { ThingBox } from '../../core/modcar/cargo';
 import type { PartInstance } from '../../core/modcar/types';
 import type { RenderCore } from '../render/core';
 import type { CarLook } from '../render/carMaterials';
-import { MergedCar } from '../render/carMerge';
+import { MergedCar, MergeLeaseInvalidated } from '../render/carMerge';
 import { MergeSnapshot } from '../render/mergeSnapshot';
 import { cloneModel, itemGlb, panelPaint, partModel, seatTyres, toolGlb } from './assets';
 import { itemNow } from './itemTime';
@@ -298,7 +298,8 @@ export class LooseThings {
   private mergedLook: CarLook | null = null;
   private mergeDirty = true;
   private readonly mergeJobs: PendingLooseMerge[] = [];
-  readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0 };
+  readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0, leaseReads: 0, leaseReadMs: 0, leaseReadMaxMs: 0, publishGuards: 0, publishGuardMs: 0, publishGuardMaxMs: 0 };
+  private readonly leasesOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergeleases') === '1';
   private readonly jobsOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('loosemergejobs') === '1';
   private highlighted: Loose | null = null;
   private highlightedOwner = '';
@@ -727,7 +728,21 @@ export class LooseThings {
         this.mergeStats.snapshotMs += elapsed;
         this.mergeStats.snapshotMaxMs = Math.max(this.mergeStats.snapshotMaxMs, elapsed);
         this.mergeStats.queued++;
-        this.mergeJobs.push({ merged: new MergedCar(this.root, lot, moves, true), entries: lot, snapshot, matte: gloss });
+        const lease = this.leasesOn ? {
+          beforeMesh: (mesh: THREE.Mesh): boolean => {
+            const start = performance.now(), valid = snapshot.validMesh(mesh), ms = performance.now() - start;
+            this.mergeStats.leaseReads++; this.mergeStats.leaseReadMs += ms;
+            this.mergeStats.leaseReadMaxMs = Math.max(this.mergeStats.leaseReadMaxMs, ms);
+            return valid;
+          },
+          beforePublish: (): boolean => {
+            const start = performance.now(), valid = snapshot.valid(), ms = performance.now() - start;
+            this.mergeStats.publishGuards++; this.mergeStats.publishGuardMs += ms;
+            this.mergeStats.publishGuardMaxMs = Math.max(this.mergeStats.publishGuardMaxMs, ms);
+            return valid;
+          },
+        } : undefined;
+        this.mergeJobs.push({ merged: new MergedCar(this.root, lot, moves, true, lease), entries: lot, snapshot, matte: gloss });
       };
       if(entries.length) queue(entries);
       for(const [gloss,lot] of matte) queue(lot,gloss);
@@ -757,13 +772,15 @@ export class LooseThings {
     const job = this.mergeJobs[0];
     if (this.mergeDirty || !job) return;
     const guardAt = performance.now();
-    const valid = job.snapshot.valid();
+    const valid = job.snapshot.valid(!this.leasesOn);
     const guardMs = performance.now() - guardAt;
     this.mergeStats.guardMs += guardMs;
     this.mergeStats.guardMaxMs = Math.max(this.mergeStats.guardMaxMs, guardMs);
     if (!valid) { this.unmerge(); return; }
     const buildAt = performance.now();
-    const ready = job.merged.step(0.5);
+    let ready: boolean;
+    try { ready = job.merged.step(0.5); }
+    catch (error) { if (error instanceof MergeLeaseInvalidated) { this.unmerge(); return; } throw error; }
     const buildMs = performance.now() - buildAt;
     this.mergeStats.buildMs += buildMs;
     this.mergeStats.buildMaxMs = Math.max(this.mergeStats.buildMaxMs, buildMs);

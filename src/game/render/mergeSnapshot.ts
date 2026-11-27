@@ -15,18 +15,20 @@ const schema = (a: Attribute): string => {
   return [a.count,a.itemSize,a.normalized,interleaved?a.offset:0,interleaved?a.data.stride:0].join(':');
 };
 const arrayStamp = (a: Attribute): ArrayStamp => ({attribute:a,array:a.array,values:new GeometryBytes(a.array),schema:schema(a)});
-const sameArray = (s: ArrayStamp, a: Attribute): boolean => {
+const sameArray = (s: ArrayStamp, a: Attribute, bytes = true): boolean => {
   if(s.attribute!==a||s.array!==a.array||s.schema!==schema(a))return false;
-  return s.values.matches();
+  return !bytes || s.values.matches();
 };
 const tags = (o: THREE.Object3D): string => JSON.stringify([o.userData.mat,o.userData.mover,o.userData.ghostDepth,o.userData.ghostXray,(o as THREE.Mesh).geometry?.userData.crustGroups]);
 const materialNames = (m: THREE.Material[]): string[] => m.map(x=>JSON.stringify([x.name,x.userData.carName]));
 const groups = (g: THREE.BufferGeometry): string => JSON.stringify([g.groups,g.drawRange]);
 
-/** Conservative exact pre-publication lease. No tolerance or geometry version-only assumptions.
- * Guard cost is O(source attribute values), outside the merge's soft time budget: measure it. */
+/** Exact source snapshot. valid(false) checks metadata only and must be paired with
+ * an atomic validMesh check before each read AND valid() before publication.
+ * Full guards retain raw byte checks, without geometry version-only assumptions. */
 export class MergeSnapshot {
   private readonly nodes: NodeStamp[] = [];
+  private readonly meshes = new Map<THREE.Object3D, NodeStamp[]>();
   private readonly frameMatrix: THREE.Matrix4;
   private readonly roots: THREE.Object3D[];
   private readonly looks: string[];
@@ -41,8 +43,24 @@ export class MergeSnapshot {
         attrs:geometry?Object.entries(geometry.attributes).map(([k,a])=>[k,arrayStamp(a)]):[],
         index:geometry?.index?arrayStamp(geometry.index):null,materials,materialNames:materialNames(materials),tags:tags(node),groups:geometry?groups(geometry):''});
     });
+    for (const stamp of this.nodes) if (stamp.geometry) {
+      const list = this.meshes.get(stamp.node);
+      if (list) list.push(stamp); else this.meshes.set(stamp.node, [stamp]);
+    }
   }
-  valid(): boolean {
+  /** Exact bytes immediately before one synchronous mesh copy. */
+  validMesh(mesh: THREE.Mesh): boolean {
+    const stamps = this.meshes.get(mesh);
+    if (!stamps?.length) return false;
+    return stamps.every(s => {
+      const g = mesh.geometry;
+      if (g !== s.geometry) return false;
+      const attrs = Object.entries(g.attributes);
+      return attrs.length === s.attrs.length && attrs.every(([k,a],i) => k === s.attrs[i][0] && sameArray(s.attrs[i][1],a))
+        && (g.index ? !!s.index && sameArray(s.index,g.index) : !s.index);
+    });
+  }
+  valid(bytes = true): boolean {
     this.frame.updateMatrixWorld(true);
     if(!this.frame.matrixWorld.equals(this.frameMatrix)||this.sources.length!==this.roots.length)return false;
     let at=0,valid=true;
@@ -58,8 +76,8 @@ export class MergeSnapshot {
         const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
         if(materials.length!==s.materials.length||materials.some((m,i)=>m!==s.materials[i])||JSON.stringify(materialNames(materials))!==JSON.stringify(s.materialNames)||groups(geometry)!==s.groups){valid=false;return;}
         const attrs=Object.entries(geometry.attributes);
-        if(attrs.length!==s.attrs.length||attrs.some(([k,a],i)=>k!==s.attrs[i][0]||!sameArray(s.attrs[i][1],a))){valid=false;return;}
-        if(geometry.index?(!s.index||!sameArray(s.index,geometry.index)):!!s.index)valid=false;
+        if(attrs.length!==s.attrs.length||attrs.some(([k,a],i)=>k!==s.attrs[i][0]||!sameArray(s.attrs[i][1],a,bytes))){valid=false;return;}
+        if(geometry.index?(!s.index||!sameArray(s.index,geometry.index,bytes)):!!s.index)valid=false;
       });
     }
     return valid&&at===this.nodes.length;

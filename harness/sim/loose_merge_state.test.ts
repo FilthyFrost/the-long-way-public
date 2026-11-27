@@ -20,8 +20,9 @@ function world(jobs:boolean){
   return{things,base:make(0,.05,1),top:make(0,1.3,.25),other:make(3,.2,.4)};
 }
 const state=(l:Loose)=>({x:l.x,y:l.y,z:l.z,yaw:l.yaw,vy:l.vy,resting:l.resting,fly:l.fly?{...l.fly}:null,under:!!l.under,seat:l.seat,seatHow:l.seatHow});
-it('preserves current stack dropAbove, repeated throw and picking while only merge scheduling differs',async()=>{
-  const a=world(false),b=world(true);await Promise.all([a.things.settled(),b.things.settled()]);
+it.each([false,true])('preserves stack dropAbove, throw and picking with exact read leases %s',async(leases)=>{
+  const a=world(false),b=world(true);Object.defineProperty(b.things,'leasesOn',{value:leases});
+  await Promise.all([a.things.settled(),b.things.settled()]);
   for(let frame=0;frame<1200;frame++){
     for(const f of [a,b]){
       if(frame===350){expect(f.top.under).toBe(f.base);f.things.remove(f.base);}

@@ -190,6 +190,9 @@ function collect(
   return buckets;
 }
 
+export interface MergeReadLease { beforeMesh(mesh: THREE.Mesh): boolean; beforePublish(): boolean }
+export class MergeLeaseInvalidated extends Error { constructor() { super('Merge source changed before publication'); } }
+
 /** collect, a source mesh at a time (a yield after each: MergedCar's merge made over several frames) */
 function* collectSteps(
   parts: { object: THREE.Object3D; id: number; paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4 }[],
@@ -199,10 +202,12 @@ function* collectSteps(
   boxes?: Map<number, THREE.Box3>,
   sources?: THREE.Mesh[],
   owners?: Map<number, THREE.Mesh[]>,
+  lease?: MergeReadLease,
 ): Generator<void> {
   for (const p of parts) {
     p.object.updateMatrixWorld(true);
     for (const mesh of meshesOf(p.object, skip)) {
+      if (lease && !lease.beforeMesh(mesh)) throw new MergeLeaseInvalidated();
       const m = toFrame.clone().multiply(mesh.matrixWorld);
       for (const piece of pieces(mesh)) {
         const name = meshCarMaterialName(mesh, piece.slot) ?? (Array.isArray(mesh.material) ? mesh.material[piece.slot] : mesh.material)?.name ?? 'plastic_int';
@@ -309,6 +314,7 @@ export class MergedCar {
     entries: MergeEntry[],
     skip: (o: THREE.Object3D) => boolean = defaultSkip,
     sliced = false,
+    private readonly readLease?: MergeReadLease,
   ) {
     this.group.name = 'merged';
     const steps = this.assemble(entries, skip);
@@ -352,7 +358,7 @@ export class MergedCar {
     const sources: THREE.Mesh[] = [];
     const buckets = new Map<string, Collected[]>();
     try {
-      yield* collectSteps(list, toFrame, skip, buckets, this.boxes, sources, this.sourceOwners);
+      yield* collectSteps(list, toFrame, skip, buckets, this.boxes, sources, this.sourceOwners, this.readLease);
       for (const [name, l] of buckets) {
         // where each part's vertices land: the pieces are laid end to end in the order given
         const counts = l.map((c) => c.geo.getAttribute('position').count);
@@ -377,6 +383,7 @@ export class MergedCar {
         this.group.add(mesh);
         yield;
       }
+      if (this.readLease && !this.readLease.beforePublish()) throw new MergeLeaseInvalidated();
       for (const m of sources) {
         if (!m.visible) continue;
         m.visible = false;
