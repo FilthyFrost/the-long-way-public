@@ -13,6 +13,7 @@ import { ShadowPass } from './shadow';
 import { MirrorPass } from './mirror';
 import { installUniformArrayCache, type UniformArrayCache } from './uniformCache';
 import { installOpeningWeightTable, OPENING_WEIGHT_ENABLED, type OpeningWeightController } from './openingWeightTable';
+import { installCarPatternLiteral, PATTERN_LITERAL_ENABLED } from './carPatternLiteral';
 
 export type Quality = 'low' | 'med' | 'high';
 
@@ -90,6 +91,7 @@ export class RenderCore {
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.openingWeights = OPENING_WEIGHT_ENABLED ? installOpeningWeightTable(this.renderer) : null;
     this.frame = new Frame(this.renderer, { samples: this.quality.msaa, paint: this.quality.paintRadius, smaa: this.quality.smaa, reversed: this.reversedDepth });
+    if (PATTERN_LITERAL_ENABLED) installCarPatternLiteral(this.renderer, this.frame.rtScene);
     this.shadows = this.quality.shadowSize > 0 ? new ShadowPass(this.quality.shadowSize, this.reversedDepth) : null;
     this.mirror = new MirrorPass(this.reversedDepth);
     this.sky = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 4), skyDomeMaterial());

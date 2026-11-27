@@ -39,6 +39,7 @@ import { GLSL_COMMON, GLSL_FRAGMENT_PARS, GLSL_VERTEX_MAIN, GLSL_VERTEX_PARS, gl
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from './shadow';
 import { headlightGlintZeroShader, HEADLIGHT_ZERO_ENABLED } from './lightZeroShader';
 import { uniformWearColorShader, UNIFORM_WEAR_COLOR_ENABLED } from './zeroWearUniformShader';
+import { PATTERN_LITERAL_ENABLED, registerCarPatternLiteral } from './carPatternLiteral';
 
 /** the conventional material names (tools/blender/lib/modcar.py MAT_NAMES) */
 export const CAR_MATERIAL_NAMES = [
@@ -1505,6 +1506,7 @@ export class CarLook {
     mat.name = `car:${name}`;
     mat.userData.carName = name;
     if (v.crustCut) mat.userData.crustCut = true;
+    if (PATTERN_LITERAL_ENABLED && r.family === 'matte') registerCarPatternLiteral(mat);
     return mat;
   }
 
