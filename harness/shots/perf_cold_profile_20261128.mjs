@@ -6,7 +6,7 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
   await cdp.send('Profiler.setSamplingInterval',{interval:samplingUs});
   const beforeMetrics=await cdp.send('Performance.getMetrics');
   await page.addInitScript(({afterFirstFrameMs,loadingDeadlineMs})=>{
-    const state=window.__coldDiag={active:true,completed:false,reason:null,firstFrame:null,events:[],frames:[],longTasks:[],totals:{},startPerf:performance.now(),timeOrigin:performance.timeOrigin,gpuQueries:false};
+    const state=window.__coldDiag={active:true,completed:false,reason:null,firstFrame:null,events:[],frames:[],programs:[],initialGameplay:null,longTasks:[],totals:{},startPerf:performance.now(),timeOrigin:performance.timeOrigin,gpuQueries:false};
     const restores=[];let observer,warmRoot=null,firstFrameTimer=null,lastFrame=null,frameId=0;
     const event=(kind,extra={})=>{if(state.events.length<5000)state.events.push({kind,at:performance.now(),frameId,...extra});};
     const timed=(name,at,extra={})=>{const ms=performance.now()-at,t=state.totals[name]??={calls:0,totalMs:0,maxMs:0};t.calls++;t.totalMs+=ms;t.maxMs=Math.max(t.maxMs,ms);if(ms>=.25||name.startsWith('storage.')||name==='loading.hide')event(name,{start:at,ms,...extra});};
@@ -31,14 +31,15 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
     wrap(window.AudioBufferSourceNode?.prototype,'start','audio.bufferStart');
     const attach=rt=>{
       const g=rt?.game;if(!g||!state.active)return;event('rt.assigned',{ready:rt.ready});
-      const renderer=g.core.renderer;
+      const renderer=g.core.renderer,seenPrograms=new Set();
+      const collectPrograms=phase=>{for(const p of renderer.info.programs??[]){if(seenPrograms.has(p.id))continue;seenPrograms.add(p.id);state.programs.push({id:p.id,name:p.name,type:p.type,cacheKey:p.cacheKey,firstSeenPhase:phase,frameId,at:performance.now()});}};
       const compile=renderer.compileAsync;
       if(typeof compile==='function'){
         function wrappedCompile(...args){
           if(!state.active)return compile.apply(this,args);
           const at=performance.now(),root=args[0],label=root?.name??'';
           if(label==='warmup')warmRoot=root;
-          event('compileAsync.begin',{label,children:root?.children?.length??0,detached:root?.parent==null,targetIsOriginalScene:args[2]===g.core.scene});
+          event('compileAsync.begin',{label,children:root?.children?.length??0,detached:root?.parent==null,sourceIsOriginalScene:root===g.core.scene,targetIsOriginalScene:(args[2]??root)===g.core.scene,targetIsMainHdr:renderer.getRenderTarget()===g.core.frame.rtScene});
           const pending=compile.apply(this,args);timed('compileAsync.submit',at,{label});
           if(pending?.then)pending.then(()=>{if(state.active)event('compileAsync.resolved',{label,elapsed:performance.now()-at,parent:root?.parent?.name??null});},()=>{if(state.active)event('compileAsync.rejected',{label});});
           return pending;
@@ -51,16 +52,18 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
       const show=g.ui.showLoading;
       function showLoading(...args){if(state.active&&args[0]===null)event('loading.hide');return show.apply(this,args);}
       g.ui.showLoading=showLoading;restores.push(()=>{if(g.ui.showLoading===showLoading)g.ui.showLoading=show;});
-      g.ready.then(()=>{if(state.active)event('game.ready.resolved',{thumbPreparation:g.icons?.prepareStats??null,audio:g.audio.context?.state??null,audioOutput:!!g.audio.output});},()=>{if(state.active)event('game.ready.rejected');});
+      g.ready.then(()=>{if(state.active)event('game.ready.resolved',{resources:g.startupResources??null,thumbPreparation:g.icons?.prepareStats??null,audio:g.audio.context?.state??null,audioOutput:!!g.audio.output});},()=>{if(state.active)event('game.ready.rejected');});
       const original=g.frame;
       function frame(dt){
         if(!state.active)return original.call(this,dt);
         const at=performance.now();frameId++;
         if(state.firstFrame===null){state.firstFrame=at;event('first.game.frame');firstFrameTimer=setTimeout(()=>finish('cold-window-complete'),afterFirstFrameMs);}
         const gap=lastFrame===null?null:at-lastFrame;lastFrame=at;
+        collectPrograms('before-frame');
+        if(frameId===1)state.initialGameplay={time:g.time,roadS:g.roadS,dt,walker:g.player?.walker?{x:g.player.walker.x,z:g.player.walker.z,heading:g.player.walker.heading}:null,seated:!!g.seated,look:[g.input.lookYaw,g.input.lookPitch],camera:g.core.camera.matrixWorld.toArray(),quality:{...g.core.quality},priorGameSteps:state.totals['game.step']?.calls??0,priorGameRenders:state.totals['game.render']?.calls??0,resources:g.startupResources??null,programPreparation:rt.programPreparation??null};
         const prePrograms=renderer.info.programs?.length??null;
         try{return original.call(this,dt);}
-        finally{if(state.frames.length<3000)state.frames.push({id:frameId,at,gap,dt,cpu:performance.now()-at,ready:rt.ready,programsBefore:prePrograms,programsAfter:renderer.info.programs?.length??null,warmChildrenInScene:warmRoot?.parent===g.core.scene?warmRoot.children.length:0,calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,pending:g.worldView?.pending??null,audio:g.audio.context?.state??null,audioOutput:!!g.audio.output,quality:{...g.core.quality}});}
+        finally{collectPrograms('after-frame');if(state.frames.length<3000)state.frames.push({id:frameId,at,gap,dt,cpu:performance.now()-at,ready:rt.ready,programsBefore:prePrograms,programsAfter:renderer.info.programs?.length??null,warmChildrenInScene:warmRoot?.parent===g.core.scene?warmRoot.children.length:0,calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,pending:g.worldView?.pending??null,audio:g.audio.context?.state??null,audioOutput:!!g.audio.output,quality:{...g.core.quality}});}
       }
       g.frame=frame;restores.push(()=>{if(g.frame===frame)g.frame=original;});
     };
