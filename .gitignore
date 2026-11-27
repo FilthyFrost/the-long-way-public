@@ -1,0 +1,42 @@
+node_modules/
+dist/
+dist-viewer/
+*.log
+.DS_Store
+# harness/session artefacts that are not source
+.prompt.txt
+.go*.txt
+# screenshots are evidence, not source: keep them out of history
+loop/shots/**
+!loop/shots/.gitkeep
+.watchdog.sh
+.go*.txt
+# third-party reference material: kept on disk for study, not versioned
+refs/painted-valley/
+refs/painted-valley-zip/
+refs/_raw/
+# freely licensed landscape photos for node L (each one's author, licence and source page are in its manifest.md)
+refs/landscape-photos/
+refs/artstation-1NKWJK/*
+!refs/artstation-1NKWJK/README.md
+refs/rv-reference/*
+!refs/rv-reference/README.md
+# the owner's design document repository: cloned for reading, not versioned here
+refs/design-doc/
+# agent worktrees and local tool state
+.claude/
+
+# keep copies of the owner task briefs in the public handoff pack
+!docs/handoff/instructions/.go*.txt
+# engine-sim tuning leftovers
+tools/enginesim/engines/_tune_*.mr
+tools/enginesim/__pycache__/
+__pycache__/
+# the developer panel's saved dials (to be written into the game, not versioned)
+loop/dev-tune*.json
+loop/dev-tune*.txt
+
+# the owner's character reference sheet: kept on disk for study, not versioned
+refs/character/
+# scratch pictures of the character tools
+.char-work/

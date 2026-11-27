@@ -1,0 +1,6037 @@
+{
+ "_conventions": [
+  "Written by tools/blender/parts/*.py (python: tools/blender/build.py -- parts/<group> all). Do not edit.",
+  "Frame: GAME part frame, x forward, y up, z right, metres; game(x, y, z) = blender(x, z, -y).",
+  "bbox: [[minx, miny, minz], [maxx, maxy, maxz]] of all meshes (PART and moving children).",
+  "triangles: after modifiers, PART + movers. materials: conventional names used.",
+  "eye (seats): the occupant eye position (EYE empty) in the part frame.",
+  "fit_nominal (stretch parts): [length, width, height] of the nominal box the part was modelled for.",
+  "radius/width (rims): bead-seat radius and width; tyres: radius = outer radius, inner_radius = bead,",
+  "  width = section width, sidewall = radius - inner_radius. Tyre variant files: <tyre>@<rim>.glb.",
+  "mounts: child empties M_* (sub-mounts); mount_tf: their pos and quat (x, y, z, w) in the part frame.",
+  "movers: child meshes that move (pivot = their origin in the part frame).",
+  "Origins: engines bottom centre on the mount, crank along x, pulleys +x; gearbox bottom of the case, input +x;",
+  "  radiator/battery/tanks bottom centre; rims/tyres wheel centre, axle along z (game), outer face -z (left);",
+  "  seats floor attach centre facing +x; steering column end, wheel faces -x, turns about x (bar: about y);",
+  "  lamps/mirror body mount; stretch parts: centre of the face that touches the body (bumpers: x = 0 plane,",
+  "  front bumper extends +x, rear -x; roof: bottom face; armour: inner face, extends to -z = outwards left).",
+  "  exhausts: inlet flange (front end), the system runs rearwards (-x). turbo: turbine inlet flange, sits +y.",
+  "Gear levers: LEVER is the moving lever, its origin the pivot; the game turns it about z. Floor levers pivot",
+  "  under the floor; gl_foot (moto, LEFT side) on the selector shaft axis, the toe peg forward-up (+x +y) and",
+  "  out to the left (-z), shaft and seal 2.5 cm inboard (+z); a positive z angle lifts the peg.",
+  "Add-ons (not in the catalogue): door_armor_overlay / door_cage_overlay / door_fridge_handle sit on a left door",
+  "  skin (inner face at the origin, standing out to -z); hood_scoop_overlay sits on a bonnet (flat underside at",
+  "  y = 0, origin at the centre of its base, mouth towards +x); all are paint-coloured and carry fit_nominal.",
+  "Variants: <tyre>@<rim> (tyres per rim), exh_side@moto (the side pipe shaped for a motorcycle: along its left side",
+  "  under the footpeg; exh_side itself runs out to a car sill 0.93 m to the left of the mount)."
+ ],
+ "parts": {
+  "arm_planks": {
+   "bbox": [
+    [
+     -1.0071,
+     -0.36,
+     -0.041
+    ],
+    [
+     1.0107,
+     0.3142,
+     0.0
+    ]
+   ],
+   "triangles": 1860,
+   "materials": [
+    "rust",
+    "steel",
+    "wood"
+   ],
+   "fit_nominal": [
+    2.0,
+    0.02,
+    0.6
+   ]
+  },
+  "arm_plates": {
+   "bbox": [
+    [
+     -1.0,
+     -0.2999,
+     -0.0463
+    ],
+    [
+     1.0,
+     0.2999,
+     -0.0004
+    ]
+   ],
+   "triangles": 2392,
+   "materials": [
+    "rust",
+    "steel"
+   ],
+   "fit_nominal": [
+    2.0,
+    0.02,
+    0.6
+   ]
+  },
+  "bat_house": {
+   "bbox": [
+    [
+     -0.2799,
+     0.0,
+     -0.116
+    ],
+    [
+     0.2799,
+     0.2395,
+     0.116
+    ]
+   ],
+   "triangles": 2714,
+   "materials": [
+    "paint",
+    "paint_b",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "bat_moto": {
+   "bbox": [
+    [
+     -0.079,
+     0.0,
+     -0.0475
+    ],
+    [
+     0.079,
+     0.136,
+     0.0492
+    ]
+   ],
+   "triangles": 782,
+   "materials": [
+    "paint",
+    "paint_b",
+    "steel",
+    "trim"
+   ]
+  },
+  "bat_std": {
+   "bbox": [
+    [
+     -0.13,
+     0.0,
+     -0.092
+    ],
+    [
+     0.13,
+     0.207,
+     0.092
+    ]
+   ],
+   "triangles": 2222,
+   "materials": [
+    "paint",
+    "paint_b",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "bat_truck": {
+   "bbox": [
+    [
+     -0.139,
+     0.0,
+     -0.0935
+    ],
+    [
+     0.139,
+     0.2395,
+     0.0935
+    ]
+   ],
+   "triangles": 2466,
+   "materials": [
+    "paint",
+    "paint_b",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "bf_bullbar": {
+   "bbox": [
+    [
+     -0.01,
+     -0.11,
+     -0.8268
+    ],
+    [
+     0.2155,
+     0.461,
+     0.8268
+    ]
+   ],
+   "triangles": 2944,
+   "materials": [
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "fit_nominal": [
+    0.25,
+    1.6,
+    0.22
+   ]
+  },
+  "bf_plow": {
+   "bbox": [
+    [
+     0.0,
+     -0.13,
+     -0.95
+    ],
+    [
+     0.5973,
+     0.99,
+     0.95
+    ]
+   ],
+   "triangles": 2472,
+   "materials": [
+    "chrome",
+    "lens_amber",
+    "paint",
+    "rubber",
+    "steel"
+   ],
+   "fit_nominal": [
+    0.25,
+    1.6,
+    0.22
+   ]
+  },
+  "bf_ram": {
+   "bbox": [
+    [
+     -0.01,
+     -0.1304,
+     -0.8071
+    ],
+    [
+     0.6867,
+     0.16,
+     0.8096
+    ]
+   ],
+   "triangles": 4308,
+   "materials": [
+    "chrome",
+    "rust",
+    "steel"
+   ],
+   "fit_nominal": [
+    0.25,
+    1.6,
+    0.22
+   ]
+  },
+  "bf_stock": {
+   "bbox": [
+    [
+     0.0,
+     -0.095,
+     -0.809
+    ],
+    [
+     0.182,
+     0.1181,
+     0.809
+    ]
+   ],
+   "triangles": 2172,
+   "materials": [
+    "chrome",
+    "rubber",
+    "steel"
+   ],
+   "fit_nominal": [
+    0.25,
+    1.6,
+    0.22
+   ]
+  },
+  "br_spikes": {
+   "bbox": [
+    [
+     -0.348,
+     -0.1154,
+     -0.9521
+    ],
+    [
+     0.02,
+     0.08,
+     0.9521
+    ]
+   ],
+   "triangles": 2324,
+   "materials": [
+    "chrome",
+    "rust",
+    "steel"
+   ],
+   "fit_nominal": [
+    0.25,
+    1.6,
+    0.22
+   ]
+  },
+  "br_stock": {
+   "bbox": [
+    [
+     -0.182,
+     -0.1043,
+     -0.809
+    ],
+    [
+     0.0,
+     0.1181,
+     0.809
+    ]
+   ],
+   "triangles": 2584,
+   "materials": [
+    "chrome",
+    "rubber",
+    "steel"
+   ],
+   "fit_nominal": [
+    0.25,
+    1.6,
+    0.22
+   ]
+  },
+  "brakes_disc": {
+   "bbox": [
+    [
+     -0.1245,
+     -0.115,
+     -0.0048
+    ],
+    [
+     0.115,
+     0.115,
+     0.0849
+    ]
+   ],
+   "triangles": 1778,
+   "materials": [
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "brakes_drum": {
+   "bbox": [
+    [
+     -0.1275,
+     -0.1275,
+     -0.0048
+    ],
+    [
+     0.1275,
+     0.1275,
+     0.0899
+    ]
+   ],
+   "triangles": 2152,
+   "materials": [
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "brakes_moto": {
+   "bbox": [
+    [
+     -0.1198,
+     -0.1102,
+     -0.0048
+    ],
+    [
+     0.1102,
+     0.1102,
+     0.039
+    ]
+   ],
+   "triangles": 2544,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "brakes_sport": {
+   "bbox": [
+    [
+     -0.1293,
+     -0.1155,
+     -0.0049
+    ],
+    [
+     0.1155,
+     0.1155,
+     0.0878
+    ]
+   ],
+   "triangles": 2500,
+   "materials": [
+    "alu",
+    "paint",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "brakes_vented": {
+   "bbox": [
+    [
+     -0.1276,
+     -0.115,
+     -0.0048
+    ],
+    [
+     0.115,
+     0.115,
+     0.0892
+    ]
+   ],
+   "triangles": 2408,
+   "materials": [
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "diff_locked": {
+   "bbox": [
+    [
+     -0.1683,
+     -0.134,
+     -0.3125
+    ],
+    [
+     0.264,
+     0.134,
+     0.3125
+    ]
+   ],
+   "triangles": 4080,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "diff_lsd": {
+   "bbox": [
+    [
+     -0.1768,
+     -0.134,
+     -0.3125
+    ],
+    [
+     0.264,
+     0.134,
+     0.3125
+    ]
+   ],
+   "triangles": 2810,
+   "materials": [
+    "alu",
+    "paint",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "diff_open": {
+   "bbox": [
+    [
+     -0.1683,
+     -0.134,
+     -0.3125
+    ],
+    [
+     0.264,
+     0.134,
+     0.3125
+    ]
+   ],
+   "triangles": 2818,
+   "materials": [
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "door_armor_overlay": {
+   "bbox": [
+    [
+     -0.5,
+     -0.25,
+     -0.04
+    ],
+    [
+     0.5,
+     0.244,
+     0.0
+    ]
+   ],
+   "triangles": 1176,
+   "materials": [
+    "rust",
+    "steel"
+   ],
+   "fit_nominal": [
+    1.0,
+    0.03,
+    0.5
+   ]
+  },
+  "door_cage_overlay": {
+   "bbox": [
+    [
+     -0.4,
+     -0.21,
+     -0.0342
+    ],
+    [
+     0.4,
+     0.21,
+     -0.0
+    ]
+   ],
+   "triangles": 1200,
+   "materials": [
+    "steel"
+   ],
+   "fit_nominal": [
+    0.8,
+    0.03,
+    0.42
+   ]
+  },
+  "door_fridge_handle": {
+   "bbox": [
+    [
+     -0.0828,
+     -0.1695,
+     -0.0716
+    ],
+    [
+     0.0828,
+     0.281,
+     0.0
+    ]
+   ],
+   "triangles": 858,
+   "materials": [
+    "ceramic",
+    "chrome"
+   ]
+  },
+  "eng_2t": {
+   "bbox": [
+    [
+     -0.2164,
+     -0.0,
+     -0.185
+    ],
+    [
+     0.3613,
+     0.4198,
+     0.25
+    ]
+   ],
+   "triangles": 5680,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_exhaust_out2"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      0.34375,
+      0.0672,
+      0.068
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      -0.130526,
+      0.991445
+     ]
+    },
+    "M_exhaust_out2": {
+     "pos": [
+      0.34375,
+      0.0672,
+      -0.068
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      -0.130526,
+      0.991445
+     ]
+    }
+   }
+  },
+  "eng_boxer4": {
+   "bbox": [
+    [
+     -0.322,
+     0.0,
+     -0.3922
+    ],
+    [
+     0.202,
+     0.55,
+     0.3922
+    ]
+   ],
+   "triangles": 14154,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_exhaust_out2"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.292,
+      0.05,
+      0.28324
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    },
+    "M_exhaust_out2": {
+     "pos": [
+      -0.292,
+      0.05,
+      -0.28324
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "eng_d1": {
+   "bbox": [
+    [
+     -0.397,
+     0.0,
+     -0.267
+    ],
+    [
+     0.399,
+     0.664,
+     0.324
+    ]
+   ],
+   "triangles": 8630,
+   "materials": [
+    "alu",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      0.1941,
+      0.56316,
+      0.19
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.820276,
+      0.571968
+     ]
+    }
+   }
+  },
+  "eng_d6": {
+   "bbox": [
+    [
+     -0.517,
+     -0.0,
+     -0.32
+    ],
+    [
+     0.5905,
+     0.9238,
+     0.36
+    ]
+   ],
+   "triangles": 14520,
+   "materials": [
+    "alu",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_turbo",
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_turbo": {
+     "pos": [
+      -0.02,
+      0.728,
+      0.255
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "M_exhaust_out": {
+     "pos": [
+      -0.15,
+      0.43,
+      0.272
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.887011,
+      0.461749
+     ]
+    }
+   }
+  },
+  "eng_flat6": {
+   "bbox": [
+    [
+     -0.445,
+     -0.009,
+     -0.38
+    ],
+    [
+     0.306,
+     0.532,
+     0.38
+    ]
+   ],
+   "triangles": 12210,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_exhaust_out2",
+    "M_turbo"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.352,
+      0.05,
+      0.255
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    },
+    "M_exhaust_out2": {
+     "pos": [
+      -0.352,
+      0.05,
+      -0.255
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    },
+    "M_turbo": {
+     "pos": [
+      -0.4,
+      0.08,
+      0.28
+     ],
+     "quat": [
+      0.0,
+      0.707107,
+      0.0,
+      0.707107
+     ]
+    }
+   }
+  },
+  "eng_i3": {
+   "bbox": [
+    [
+     -0.2481,
+     -0.0,
+     -0.225
+    ],
+    [
+     0.2072,
+     0.5425,
+     0.207
+    ]
+   ],
+   "triangles": 12196,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_turbo",
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_turbo": {
+     "pos": [
+      -0.02,
+      0.358,
+      0.158
+     ],
+     "quat": [
+      -0.0,
+      -0.707107,
+      -0.0,
+      0.707107
+     ]
+    },
+    "M_exhaust_out": {
+     "pos": [
+      -0.078,
+      0.2,
+      0.172
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.866025,
+      0.5
+     ]
+    }
+   }
+  },
+  "eng_i4": {
+   "bbox": [
+    [
+     -0.302,
+     -0.0,
+     -0.273
+    ],
+    [
+     0.3204,
+     0.658,
+     0.263
+    ]
+   ],
+   "triangles": 13036,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_turbo"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.075,
+      0.255,
+      0.222
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.866025,
+      0.5
+     ]
+    },
+    "M_turbo": {
+     "pos": [
+      -0.035,
+      0.43,
+      0.205
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   }
+  },
+  "eng_i4d": {
+   "bbox": [
+    [
+     -0.352,
+     -0.0,
+     -0.2901
+    ],
+    [
+     0.3727,
+     0.7325,
+     0.279
+    ]
+   ],
+   "triangles": 12656,
+   "materials": [
+    "alu",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_turbo",
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_turbo": {
+     "pos": [
+      -0.04,
+      0.576,
+      0.215
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "M_exhaust_out": {
+     "pos": [
+      -0.1,
+      0.345,
+      0.232
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.887011,
+      0.461749
+     ]
+    }
+   }
+  },
+  "eng_i4tc": {
+   "bbox": [
+    [
+     -0.3588,
+     -0.0,
+     -0.2887
+    ],
+    [
+     0.3292,
+     0.603,
+     0.259
+    ]
+   ],
+   "triangles": 14648,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_turbo",
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_turbo": {
+     "pos": [
+      -0.025,
+      0.297,
+      0.215
+     ],
+     "quat": [
+      -0.0,
+      -0.707107,
+      -0.0,
+      0.707107
+     ]
+    },
+    "M_exhaust_out": {
+     "pos": [
+      -0.085,
+      0.151,
+      0.222
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.866025,
+      0.5
+     ]
+    }
+   }
+  },
+  "eng_i6": {
+   "bbox": [
+    [
+     -0.422,
+     -0.0,
+     -0.273
+    ],
+    [
+     0.3875,
+     0.6505,
+     0.258
+    ]
+   ],
+   "triangles": 14676,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_turbo",
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_turbo": {
+     "pos": [
+      -0.06,
+      0.481,
+      0.2
+     ],
+     "quat": [
+      -0.0,
+      -0.707107,
+      -0.0,
+      0.707107
+     ]
+    },
+    "M_exhaust_out": {
+     "pos": [
+      -0.13,
+      0.27,
+      0.213
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.866025,
+      0.5
+     ]
+    }
+   }
+  },
+  "eng_i6d": {
+   "bbox": [
+    [
+     -0.51,
+     -0.0,
+     -0.3064
+    ],
+    [
+     0.4935,
+     0.88,
+     0.324
+    ]
+   ],
+   "triangles": 14548,
+   "materials": [
+    "alu",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_turbo",
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_turbo": {
+     "pos": [
+      -0.06,
+      0.677,
+      0.232
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "M_exhaust_out": {
+     "pos": [
+      -0.3025,
+      0.4,
+      0.252
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.887011,
+      0.461749
+     ]
+    }
+   }
+  },
+  "eng_moto4": {
+   "bbox": [
+    [
+     -0.215,
+     0.0,
+     -0.12
+    ],
+    [
+     0.2368,
+     0.4374,
+     0.1215
+    ]
+   ],
+   "triangles": 7802,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "rubber",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.208,
+      0.046,
+      -0.0
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "eng_mower": {
+   "bbox": [
+    [
+     -0.228,
+     -0.065,
+     -0.201
+    ],
+    [
+     0.3037,
+     0.337,
+     0.148
+    ]
+   ],
+   "triangles": 3378,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      0.17,
+      0.018,
+      0.13
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.707107,
+      0.707107
+     ]
+    }
+   }
+  },
+  "eng_single": {
+   "bbox": [
+    [
+     -0.2064,
+     -0.0,
+     -0.115
+    ],
+    [
+     0.2379,
+     0.4442,
+     0.19
+    ]
+   ],
+   "triangles": 3836,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      0.22534,
+      0.32129,
+      -0.0
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      -0.461749,
+      0.887011
+     ]
+    }
+   }
+  },
+  "eng_v12": {
+   "bbox": [
+    [
+     -0.5802,
+     -0.0,
+     -0.3851
+    ],
+    [
+     0.4702,
+     0.656,
+     0.3851
+    ]
+   ],
+   "triangles": 14456,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_exhaust_out2"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.548,
+      0.268,
+      0.3381
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    },
+    "M_exhaust_out2": {
+     "pos": [
+      -0.523,
+      0.268,
+      -0.3381
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "eng_v6": {
+   "bbox": [
+    [
+     -0.308,
+     -0.0,
+     -0.3272
+    ],
+    [
+     0.3086,
+     0.635,
+     0.3396
+    ]
+   ],
+   "triangles": 13804,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_exhaust_out2",
+    "M_turbo"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.242,
+      0.238,
+      0.28224
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.707107,
+      0.707107
+     ]
+    },
+    "M_exhaust_out2": {
+     "pos": [
+      -0.212,
+      0.238,
+      -0.28224
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.707107,
+      0.707107
+     ]
+    },
+    "M_turbo": {
+     "pos": [
+      -0.01,
+      0.36045,
+      0.31345
+     ],
+     "quat": [
+      0.382683,
+      0.0,
+      0.0,
+      0.92388
+     ]
+    }
+   }
+  },
+  "eng_v8": {
+   "bbox": [
+    [
+     -0.392,
+     -0.0044,
+     -0.381
+    ],
+    [
+     0.4124,
+     0.689,
+     0.4066
+    ]
+   ],
+   "triangles": 14410,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_exhaust_out2",
+    "M_turbo"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.312,
+      0.22,
+      0.335
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.707107,
+      0.707107
+     ]
+    },
+    "M_exhaust_out2": {
+     "pos": [
+      -0.312,
+      0.22,
+      -0.335
+     ],
+     "quat": [
+      -0.0,
+      -0.0,
+      -0.707107,
+      0.707107
+     ]
+    },
+    "M_turbo": {
+     "pos": [
+      0.06,
+      0.318,
+      0.378
+     ],
+     "quat": [
+      0.382683,
+      0.0,
+      0.0,
+      0.92388
+     ]
+    }
+   }
+  },
+  "eng_vtwin": {
+   "bbox": [
+    [
+     -0.286,
+     0.0,
+     -0.1335
+    ],
+    [
+     0.2182,
+     0.4634,
+     0.171
+    ]
+   ],
+   "triangles": 8024,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "steel",
+    "trim"
+   ],
+   "mounts": [
+    "M_exhaust_out",
+    "M_exhaust_out2"
+   ],
+   "mount_tf": {
+    "M_exhaust_out": {
+     "pos": [
+      -0.244,
+      0.055,
+      0.128
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    },
+    "M_exhaust_out2": {
+     "pos": [
+      -0.287,
+      0.15,
+      0.12
+     ],
+     "quat": [
+      -0.0,
+      -1.0,
+      -0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "exh_moto": {
+   "bbox": [
+    [
+     -0.8782,
+     -0.263,
+     -0.03
+    ],
+    [
+     0.0942,
+     0.0292,
+     0.1833
+    ]
+   ],
+   "triangles": 1112,
+   "materials": [
+    "chrome",
+    "steel",
+    "trim"
+   ]
+  },
+  "exh_side": {
+   "bbox": [
+    [
+     -1.624,
+     -0.1055,
+     -0.9897
+    ],
+    [
+     0.0096,
+     0.071,
+     0.0543
+    ]
+   ],
+   "triangles": 2012,
+   "materials": [
+    "chrome",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ]
+  },
+  "exh_side@moto": {
+   "bbox": [
+    [
+     -0.624,
+     -0.4255,
+     -0.2204
+    ],
+    [
+     0.0497,
+     0.0619,
+     0.0543
+    ]
+   ],
+   "triangles": 1664,
+   "materials": [
+    "chrome",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ]
+  },
+  "exh_sport": {
+   "bbox": [
+    [
+     -1.63,
+     -0.0925,
+     -0.175
+    ],
+    [
+     0.006,
+     0.1241,
+     0.175
+    ]
+   ],
+   "triangles": 2240,
+   "materials": [
+    "chrome",
+    "rubber",
+    "rust",
+    "steel"
+   ]
+  },
+  "exh_stock": {
+   "bbox": [
+    [
+     -1.6693,
+     -0.1688,
+     -0.2004
+    ],
+    [
+     0.006,
+     0.0988,
+     0.0804
+    ]
+   ],
+   "triangles": 1708,
+   "materials": [
+    "chrome",
+    "rubber",
+    "rust",
+    "steel"
+   ]
+  },
+  "gb_3": {
+   "bbox": [
+    [
+     -0.219,
+     0.0,
+     -0.1223
+    ],
+    [
+     0.197,
+     0.21,
+     0.1158
+    ]
+   ],
+   "triangles": 3546,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "gb_4": {
+   "bbox": [
+    [
+     -0.274,
+     0.0,
+     -0.115
+    ],
+    [
+     0.197,
+     0.214,
+     0.1197
+    ]
+   ],
+   "triangles": 3378,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "gb_5": {
+   "bbox": [
+    [
+     -0.294,
+     0.0,
+     -0.12
+    ],
+    [
+     0.197,
+     0.215,
+     0.1208
+    ]
+   ],
+   "triangles": 3910,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "gb_moto": {
+   "bbox": [
+    [
+     -0.28,
+     -0.0125,
+     -0.107
+    ],
+    [
+     0.12,
+     0.1693,
+     0.11
+    ]
+   ],
+   "triangles": 1698,
+   "materials": [
+    "alu",
+    "chrome",
+    "glass_dark",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "gl_foot": {
+   "bbox": [
+    [
+     -0.0255,
+     -0.0155,
+     -0.0669
+    ],
+    [
+     0.1746,
+     0.0813,
+     0.0245
+    ]
+   ],
+   "triangles": 1452,
+   "materials": [
+    "rubber",
+    "steel",
+    "trim"
+   ],
+   "movers": {
+    "LEVER": {
+     "pivot": [
+      0.0,
+      0.0,
+      -0.0
+     ]
+    }
+   }
+  },
+  "gl_short": {
+   "bbox": [
+    [
+     -0.065,
+     -0.04,
+     -0.065
+    ],
+    [
+     0.065,
+     0.198,
+     0.065
+    ]
+   ],
+   "triangles": 1044,
+   "materials": [
+    "alu",
+    "chrome",
+    "leather",
+    "steel",
+    "trim"
+   ],
+   "movers": {
+    "LEVER": {
+     "pivot": [
+      0.0,
+      -0.04,
+      -0.0
+     ]
+    }
+   }
+  },
+  "gl_stock": {
+   "bbox": [
+    [
+     -0.07,
+     -0.04,
+     -0.07
+    ],
+    [
+     0.07,
+     0.3381,
+     0.07
+    ]
+   ],
+   "triangles": 1372,
+   "materials": [
+    "chrome",
+    "gauge",
+    "rubber",
+    "trim"
+   ],
+   "movers": {
+    "LEVER": {
+     "pivot": [
+      0.0,
+      -0.04,
+      -0.0
+     ]
+    }
+   }
+  },
+  "hb_drift": {
+   "bbox": [
+    [
+     -0.094,
+     -0.0236,
+     -0.04
+    ],
+    [
+     0.2218,
+     0.542,
+     0.04
+    ]
+   ],
+   "triangles": 1072,
+   "materials": [
+    "alu",
+    "glass",
+    "paint",
+    "steel",
+    "trim"
+   ],
+   "movers": {
+    "LEVER": {
+     "pivot": [
+      0.0,
+      0.06,
+      -0.0
+     ]
+    }
+   }
+  },
+  "hb_stock": {
+   "bbox": [
+    [
+     -0.2234,
+     -0.0228,
+     -0.039
+    ],
+    [
+     0.1628,
+     0.1363,
+     0.039
+    ]
+   ],
+   "triangles": 1040,
+   "materials": [
+    "chrome",
+    "plastic_int",
+    "steel",
+    "trim"
+   ],
+   "movers": {
+    "LEVER": {
+     "pivot": [
+      0.08,
+      0.065,
+      -0.0
+     ]
+    }
+   }
+  },
+  "hitch_ball": {
+   "bbox": [
+    [
+     -0.225,
+     -0.05,
+     -0.13
+    ],
+    [
+     0.006,
+     0.1,
+     0.13
+    ]
+   ],
+   "triangles": 1604,
+   "materials": [
+    "chrome",
+    "steel"
+   ],
+   "fit_nominal": [
+    0.24,
+    0.26,
+    0.12
+   ]
+  },
+  "hl_round": {
+   "bbox": [
+    [
+     -0.014,
+     -0.101,
+     -0.101
+    ],
+    [
+     0.09,
+     0.101,
+     0.101
+    ]
+   ],
+   "triangles": 1448,
+   "materials": [
+    "chrome",
+    "emit",
+    "glass",
+    "lens_head",
+    "steel",
+    "trim"
+   ]
+  },
+  "hl_spot": {
+   "bbox": [
+    [
+     -0.035,
+     0.0,
+     -0.132
+    ],
+    [
+     0.114,
+     0.298,
+     0.132
+    ]
+   ],
+   "triangles": 1836,
+   "materials": [
+    "chrome",
+    "emit",
+    "glass",
+    "lens_head",
+    "steel",
+    "trim"
+   ]
+  },
+  "hl_square": {
+   "bbox": [
+    [
+     -0.014,
+     -0.076,
+     -0.106
+    ],
+    [
+     0.085,
+     0.076,
+     0.106
+    ]
+   ],
+   "triangles": 926,
+   "materials": [
+    "chrome",
+    "emit",
+    "glass",
+    "lens_head",
+    "steel",
+    "trim"
+   ]
+  },
+  "hood_scoop_overlay": {
+   "bbox": [
+    [
+     -0.287,
+     0.0,
+     -0.2429
+    ],
+    [
+     0.275,
+     0.09,
+     0.2429
+    ]
+   ],
+   "triangles": 872,
+   "materials": [
+    "chrome",
+    "paint",
+    "trim"
+   ],
+   "fit_nominal": [
+    0.55,
+    0.486,
+    0.09
+   ]
+  },
+  "horn_air": {
+   "bbox": [
+    [
+     -0.2034,
+     -0.0351,
+     -0.0847
+    ],
+    [
+     0.3606,
+     0.08,
+     0.0923
+    ]
+   ],
+   "triangles": 1060,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel"
+   ]
+  },
+  "horn_beep": {
+   "bbox": [
+    [
+     -0.045,
+     -0.068,
+     -0.048
+    ],
+    [
+     0.0425,
+     0.0621,
+     0.048
+    ]
+   ],
+   "triangles": 680,
+   "materials": [
+    "chrome",
+    "steel",
+    "trim"
+   ]
+  },
+  "horn_trumpet": {
+   "bbox": [
+    [
+     -0.1615,
+     -0.06,
+     -0.1161
+    ],
+    [
+     0.2818,
+     0.1796,
+     0.1009
+    ]
+   ],
+   "triangles": 2504,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "ign_button": {
+   "bbox": [
+    [
+     -0.033,
+     -0.025,
+     -0.045
+    ],
+    [
+     0.0,
+     0.025,
+     0.045
+    ]
+   ],
+   "triangles": 744,
+   "materials": [
+    "chrome",
+    "lens_tail",
+    "paint",
+    "trim"
+   ],
+   "movers": {
+    "BUTTON": {
+     "pivot": [
+      -0.008,
+      0.0,
+      0.015
+     ]
+    },
+    "COVER": {
+     "pivot": [
+      -0.007,
+      0.021,
+      0.015
+     ]
+    }
+   }
+  },
+  "ign_key": {
+   "bbox": [
+    [
+     -0.066,
+     -0.04,
+     -0.025
+    ],
+    [
+     0.0916,
+     0.025,
+     0.025
+    ]
+   ],
+   "triangles": 890,
+   "materials": [
+    "chrome",
+    "gauge",
+    "paint",
+    "steel",
+    "trim"
+   ],
+   "movers": {
+    "KEY": {
+     "pivot": [
+      0.0,
+      0.0,
+      -0.0
+     ]
+    }
+   }
+  },
+  "ladder": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     1.3652,
+     0.32
+    ]
+   ],
+   "triangles": 2484,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@buffalo": {
+   "bbox": [
+    [
+     -0.175,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.325,
+     1.4538,
+     0.44
+    ]
+   ],
+   "triangles": 2604,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@camel": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     2.4352,
+     0.445
+    ]
+   ],
+   "triangles": 3092,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@elephant": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     2.6102,
+     0.425
+    ]
+   ],
+   "triangles": 3132,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@fox": {
+   "bbox": [
+    [
+     -0.175,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.285,
+     0.696,
+     0.5
+    ]
+   ],
+   "triangles": 2168,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@goat": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     1.2132,
+     0.47
+    ]
+   ],
+   "triangles": 2432,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@pickup": {
+   "bbox": [
+    [
+     -0.175,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.425,
+     1.2737,
+     0.44
+    ]
+   ],
+   "triangles": 2472,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@rhino": {
+   "bbox": [
+    [
+     -0.175,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.285,
+     1.746,
+     0.42
+    ]
+   ],
+   "triangles": 2736,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@sedan": {
+   "bbox": [
+    [
+     -0.175,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.445,
+     0.7508,
+     0.46
+    ]
+   ],
+   "triangles": 2168,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@snail": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     1.8852,
+     0.43
+    ]
+   ],
+   "triangles": 2828,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@turtle": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     2.2852,
+     0.46
+    ]
+   ],
+   "triangles": 3000,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@van": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     1.5902,
+     0.33
+    ]
+   ],
+   "triangles": 2524,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "ladder@wagon": {
+   "bbox": [
+    [
+     -0.185,
+     -0.075,
+     -0.0215
+    ],
+    [
+     0.185,
+     0.8922,
+     0.46
+    ]
+   ],
+   "triangles": 2260,
+   "materials": [
+    "alu",
+    "rubber",
+    "steel"
+   ]
+  },
+  "mir_stock": {
+   "bbox": [
+    [
+     -0.037,
+     -0.0195,
+     -0.183
+    ],
+    [
+     0.037,
+     0.158,
+     0.0022
+    ]
+   ],
+   "triangles": 844,
+   "materials": [
+    "chrome",
+    "trim"
+   ]
+  },
+  "mir_truck": {
+   "bbox": [
+    [
+     -0.044,
+     -0.127,
+     -0.385
+    ],
+    [
+     0.025,
+     0.34,
+     -0.0
+    ]
+   ],
+   "triangles": 624,
+   "materials": [
+    "chrome",
+    "steel",
+    "trim"
+   ]
+  },
+  "moto_rack": {
+   "bbox": [
+    [
+     -0.561,
+     -0.05,
+     -1.046
+    ],
+    [
+     0.006,
+     0.9138,
+     1.04
+    ]
+   ],
+   "triangles": 2228,
+   "materials": [
+    "chrome",
+    "lens_tail",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "moto_rack@fox": {
+   "bbox": [
+    [
+     -0.631,
+     -0.05,
+     -1.046
+    ],
+    [
+     0.006,
+     0.9138,
+     1.04
+    ]
+   ],
+   "triangles": 2244,
+   "materials": [
+    "chrome",
+    "lens_tail",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "moto_rack@goat": {
+   "bbox": [
+    [
+     -0.851,
+     -0.05,
+     -1.046
+    ],
+    [
+     0.006,
+     0.9138,
+     1.04
+    ]
+   ],
+   "triangles": 2260,
+   "materials": [
+    "chrome",
+    "lens_tail",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "moto_rack@rhino": {
+   "bbox": [
+    [
+     -0.721,
+     -0.05,
+     -1.046
+    ],
+    [
+     0.006,
+     0.9138,
+     1.04
+    ]
+   ],
+   "triangles": 2244,
+   "materials": [
+    "chrome",
+    "lens_tail",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "moto_rack@rv": {
+   "bbox": [
+    [
+     -0.661,
+     -0.05,
+     -1.046
+    ],
+    [
+     0.006,
+     0.9138,
+     1.04
+    ]
+   ],
+   "triangles": 2244,
+   "materials": [
+    "chrome",
+    "lens_tail",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "moto_rack@snail": {
+   "bbox": [
+    [
+     -0.621,
+     -0.05,
+     -1.046
+    ],
+    [
+     0.006,
+     0.9138,
+     1.04
+    ]
+   ],
+   "triangles": 2244,
+   "materials": [
+    "chrome",
+    "lens_tail",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "rad_big": {
+   "bbox": [
+    [
+     -0.15,
+     0.0,
+     -0.422
+    ],
+    [
+     0.042,
+     0.5,
+     0.422
+    ]
+   ],
+   "triangles": 3120,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "rad_small": {
+   "bbox": [
+    [
+     -0.0595,
+     0.0,
+     -0.272
+    ],
+    [
+     0.032,
+     0.34,
+     0.272
+    ]
+   ],
+   "triangles": 2154,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "rad_std": {
+   "bbox": [
+    [
+     -0.0595,
+     0.0,
+     -0.332
+    ],
+    [
+     0.0345,
+     0.4,
+     0.332
+    ]
+   ],
+   "triangles": 2198,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "radio_old": {
+   "bbox": [
+    [
+     -0.0385,
+     -0.029,
+     -0.095
+    ],
+    [
+     0.144,
+     0.029,
+     0.095
+    ]
+   ],
+   "triangles": 1456,
+   "materials": [
+    "chrome",
+    "gauge",
+    "glass",
+    "paint",
+    "steel",
+    "trim"
+   ],
+   "movers": {
+    "KNOB_L": {
+     "pivot": [
+      -0.015,
+      0.0,
+      -0.077
+     ]
+    },
+    "KNOB_R": {
+     "pivot": [
+      -0.015,
+      0.0,
+      0.077
+     ]
+    }
+   }
+  },
+  "radio_tape": {
+   "bbox": [
+    [
+     -0.035,
+     -0.025,
+     -0.09
+    ],
+    [
+     0.15,
+     0.026,
+     0.09
+    ]
+   ],
+   "triangles": 1036,
+   "materials": [
+    "chrome",
+    "gauge",
+    "glass_dark",
+    "paint",
+    "paint_b",
+    "steel",
+    "trim"
+   ],
+   "movers": {
+    "TAPE_DOOR": {
+     "pivot": [
+      -0.016,
+      -0.017,
+      -0.012
+     ]
+    },
+    "N_cassette": {
+     "pivot": [
+      -0.012,
+      -0.002,
+      -0.012
+     ]
+    },
+    "KNOB_L": {
+     "pivot": [
+      -0.015,
+      0.0,
+      -0.074
+     ]
+    },
+    "KNOB_R": {
+     "pivot": [
+      -0.015,
+      0.0,
+      0.074
+     ]
+    }
+   }
+  },
+  "rim_alloy15": {
+   "bbox": [
+    [
+     -0.2078,
+     -0.2078,
+     -0.0902
+    ],
+    [
+     0.2078,
+     0.2078,
+     0.089
+    ]
+   ],
+   "triangles": 2514,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber"
+   ],
+   "mounts": [
+    "M_tire"
+   ],
+   "mount_tf": {
+    "M_tire": {
+     "pos": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   },
+   "radius": 0.19,
+   "width": 0.17,
+   "tire": true
+  },
+  "rim_cart": {
+   "bbox": [
+    [
+     -0.065,
+     -0.065,
+     -0.026
+    ],
+    [
+     0.065,
+     0.065,
+     0.026
+    ]
+   ],
+   "triangles": 1824,
+   "materials": [
+    "paint",
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.065,
+   "width": 0.04,
+   "tire": false
+  },
+  "rim_dually": {
+   "bbox": [
+    [
+     -0.27,
+     -0.27,
+     -0.2445
+    ],
+    [
+     0.27,
+     0.27,
+     0.2445
+    ]
+   ],
+   "triangles": 5246,
+   "materials": [
+    "chrome",
+    "rubber",
+    "steel"
+   ],
+   "mounts": [
+    "M_tire",
+    "M_tire2"
+   ],
+   "mount_tf": {
+    "M_tire": {
+     "pos": [
+      0.0,
+      0.0,
+      -0.135
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "M_tire2": {
+     "pos": [
+      0.0,
+      0.0,
+      0.135
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   },
+   "radius": 0.25,
+   "width": 0.42,
+   "tire": true,
+   "dual": true,
+   "rim_width_each": 0.21,
+   "tire_offsets": [
+    0.135,
+    -0.135
+   ]
+  },
+  "rim_moto18": {
+   "bbox": [
+    [
+     -0.24,
+     -0.24,
+     -0.081
+    ],
+    [
+     0.24,
+     0.24,
+     0.081
+    ]
+   ],
+   "triangles": 2836,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel"
+   ],
+   "mounts": [
+    "M_tire"
+   ],
+   "mount_tf": {
+    "M_tire": {
+     "pos": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   },
+   "radius": 0.229,
+   "width": 0.07,
+   "tire": true
+  },
+  "rim_off16": {
+   "bbox": [
+    [
+     -0.221,
+     -0.221,
+     -0.104
+    ],
+    [
+     0.221,
+     0.221,
+     0.104
+    ]
+   ],
+   "triangles": 2938,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint_b",
+    "rubber",
+    "steel"
+   ],
+   "mounts": [
+    "M_tire"
+   ],
+   "mount_tf": {
+    "M_tire": {
+     "pos": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   },
+   "radius": 0.203,
+   "width": 0.2,
+   "tire": true
+  },
+  "rim_steel13": {
+   "bbox": [
+    [
+     -0.181,
+     -0.181,
+     -0.0685
+    ],
+    [
+     0.181,
+     0.181,
+     0.0685
+    ]
+   ],
+   "triangles": 2390,
+   "materials": [
+    "chrome",
+    "rubber",
+    "steel"
+   ],
+   "mounts": [
+    "M_tire"
+   ],
+   "mount_tf": {
+    "M_tire": {
+     "pos": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   },
+   "radius": 0.165,
+   "width": 0.13,
+   "tire": true
+  },
+  "rim_truck19": {
+   "bbox": [
+    [
+     -0.27,
+     -0.27,
+     -0.1045
+    ],
+    [
+     0.27,
+     0.27,
+     0.1045
+    ]
+   ],
+   "triangles": 2798,
+   "materials": [
+    "chrome",
+    "rubber",
+    "steel"
+   ],
+   "mounts": [
+    "M_tire"
+   ],
+   "mount_tf": {
+    "M_tire": {
+     "pos": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "quat": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    }
+   },
+   "radius": 0.25,
+   "width": 0.2,
+   "tire": true
+  },
+  "roof_lightbar": {
+   "bbox": [
+    [
+     0.3763,
+     -0.0035,
+     -0.51
+    ],
+    [
+     0.532,
+     0.332,
+     0.51
+    ]
+   ],
+   "triangles": 3260,
+   "materials": [
+    "chrome",
+    "emit",
+    "lens_head",
+    "rubber",
+    "steel",
+    "trim"
+   ],
+   "fit_nominal": [
+    1.2,
+    1.0,
+    0.15
+   ]
+  },
+  "roof_rack": {
+   "bbox": [
+    [
+     -0.5933,
+     0.0,
+     -0.4933
+    ],
+    [
+     0.5933,
+     0.139,
+     0.4933
+    ]
+   ],
+   "triangles": 2668,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "fit_nominal": [
+    1.2,
+    1.0,
+    0.15
+   ]
+  },
+  "roof_solar": {
+   "bbox": [
+    [
+     -0.6156,
+     0.0,
+     -0.46
+    ],
+    [
+     0.56,
+     0.09,
+     0.46
+    ]
+   ],
+   "triangles": 1368,
+   "materials": [
+    "alu",
+    "glass_dark",
+    "steel",
+    "trim"
+   ],
+   "fit_nominal": [
+    1.2,
+    1.0,
+    0.15
+   ]
+  },
+  "roof_spikes": {
+   "bbox": [
+    [
+     -0.6465,
+     0.0,
+     -0.5416
+    ],
+    [
+     0.7371,
+     0.3023,
+     0.5416
+    ]
+   ],
+   "triangles": 4832,
+   "materials": [
+    "chrome",
+    "rust",
+    "steel"
+   ],
+   "fit_nominal": [
+    1.2,
+    1.0,
+    0.15
+   ]
+  },
+  "seat_armchair": {
+   "bbox": [
+    [
+     -0.4141,
+     0.0,
+     -0.4205
+    ],
+    [
+     0.404,
+     0.9707,
+     0.4205
+    ]
+   ],
+   "triangles": 4928,
+   "materials": [
+    "fabric",
+    "paint_b",
+    "wood"
+   ],
+   "eye": [
+    -0.17,
+    1.06,
+    -0.0
+   ]
+  },
+  "seat_bench": {
+   "bbox": [
+    [
+     -0.4518,
+     0.0,
+     -0.5972
+    ],
+    [
+     0.2582,
+     0.7421,
+     0.5972
+    ]
+   ],
+   "triangles": 3308,
+   "materials": [
+    "chrome",
+    "fabric",
+    "leather",
+    "paint",
+    "steel",
+    "trim"
+   ],
+   "eye": [
+    -0.15,
+    0.88,
+    -0.0
+   ]
+  },
+  "seat_bucket": {
+   "bbox": [
+    [
+     -0.4894,
+     0.0,
+     -0.289
+    ],
+    [
+     0.2548,
+     1.0132,
+     0.269
+    ]
+   ],
+   "triangles": 3592,
+   "materials": [
+    "chrome",
+    "fabric",
+    "leather",
+    "steel",
+    "trim"
+   ],
+   "eye": [
+    -0.16,
+    0.9,
+    -0.0
+   ]
+  },
+  "seat_crate": {
+   "bbox": [
+    [
+     -0.25,
+     0.002,
+     -0.205
+    ],
+    [
+     0.25,
+     0.417,
+     0.2063
+    ]
+   ],
+   "triangles": 1972,
+   "materials": [
+    "fabric",
+    "paint",
+    "steel",
+    "wood"
+   ],
+   "eye": [
+    0.0,
+    1.1,
+    -0.0
+   ]
+  },
+  "seat_office": {
+   "bbox": [
+    [
+     -0.3298,
+     0.002,
+     -0.2982
+    ],
+    [
+     0.31,
+     1.0167,
+     0.2982
+    ]
+   ],
+   "triangles": 4520,
+   "materials": [
+    "chrome",
+    "fabric",
+    "plastic_int",
+    "rubber",
+    "steel",
+    "trim"
+   ],
+   "eye": [
+    -0.12,
+    1.12,
+    -0.0
+   ]
+  },
+  "seat_race": {
+   "bbox": [
+    [
+     -0.4108,
+     0.0,
+     -0.2887
+    ],
+    [
+     0.2489,
+     0.932,
+     0.2887
+    ]
+   ],
+   "triangles": 3044,
+   "materials": [
+    "fabric",
+    "paint",
+    "steel",
+    "trim"
+   ],
+   "eye": [
+    -0.18,
+    0.8,
+    -0.0
+   ]
+  },
+  "seat_saddle": {
+   "bbox": [
+    [
+     -0.35,
+     -0.027,
+     -0.152
+    ],
+    [
+     0.3,
+     0.135,
+     0.152
+    ]
+   ],
+   "triangles": 2290,
+   "materials": [
+    "chrome",
+    "leather",
+    "steel",
+    "trim"
+   ],
+   "eye": [
+    0.06,
+    0.84,
+    -0.0
+   ]
+  },
+  "seat_toilet": {
+   "bbox": [
+    [
+     -0.47,
+     0.0,
+     -0.21
+    ],
+    [
+     0.1176,
+     0.8199,
+     0.21
+    ]
+   ],
+   "triangles": 2832,
+   "materials": [
+    "ceramic",
+    "chrome",
+    "glass",
+    "wood"
+   ],
+   "eye": [
+    -0.18,
+    1.0,
+    -0.0
+   ],
+   "movers": {
+    "LID": {
+     "pivot": [
+      -0.235,
+      0.42,
+      -0.0
+     ]
+    }
+   }
+  },
+  "steer_bad": {
+   "bbox": [
+    [
+     -0.087,
+     -0.1948,
+     -0.1948
+    ],
+    [
+     0.024,
+     0.1948,
+     0.1973
+    ]
+   ],
+   "triangles": 1822,
+   "materials": [
+    "alu",
+    "paint",
+    "paint_b",
+    "rust",
+    "steel",
+    "trim"
+   ]
+  },
+  "steer_bar": {
+   "bbox": [
+    [
+     -0.1519,
+     -0.1219,
+     -0.4063
+    ],
+    [
+     0.0632,
+     0.1507,
+     0.4063
+    ]
+   ],
+   "triangles": 2112,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "rubber",
+    "trim"
+   ]
+  },
+  "steer_ship": {
+   "bbox": [
+    [
+     -0.08,
+     -0.2815,
+     -0.2815
+    ],
+    [
+     0.025,
+     0.2815,
+     0.2815
+    ]
+   ],
+   "triangles": 2522,
+   "materials": [
+    "chrome",
+    "steel",
+    "wood"
+   ]
+  },
+  "steer_sport": {
+   "bbox": [
+    [
+     -0.0995,
+     -0.1772,
+     -0.1772
+    ],
+    [
+     0.024,
+     0.1772,
+     0.1772
+    ]
+   ],
+   "triangles": 2286,
+   "materials": [
+    "alu",
+    "chrome",
+    "leather",
+    "paint_b",
+    "steel",
+    "trim"
+   ]
+  },
+  "steer_std": {
+   "bbox": [
+    [
+     -0.084,
+     -0.1948,
+     -0.1948
+    ],
+    [
+     0.024,
+     0.1948,
+     0.1948
+    ]
+   ],
+   "triangles": 2568,
+   "materials": [
+    "alu",
+    "chrome",
+    "leather",
+    "steel",
+    "trim"
+   ]
+  },
+  "susp_leaf": {
+   "bbox": [
+    [
+     -0.4682,
+     -0.0749,
+     -0.0434
+    ],
+    [
+     0.4516,
+     0.421,
+     0.1055
+    ]
+   ],
+   "triangles": 2584,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "susp_lift": {
+   "bbox": [
+    [
+     -0.0852,
+     -0.0248,
+     -0.0476
+    ],
+    [
+     0.0735,
+     0.4813,
+     0.1329
+    ]
+   ],
+   "triangles": 2554,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "susp_soft": {
+   "bbox": [
+    [
+     -0.0675,
+     -0.0218,
+     -0.0529
+    ],
+    [
+     0.0675,
+     0.4594,
+     0.126
+    ]
+   ],
+   "triangles": 2456,
+   "materials": [
+    "chrome",
+    "rubber",
+    "rust",
+    "steel"
+   ]
+  },
+  "susp_sport": {
+   "bbox": [
+    [
+     -0.0589,
+     -0.0218,
+     -0.0219
+    ],
+    [
+     0.0589,
+     0.3886,
+     0.1095
+    ]
+   ],
+   "triangles": 2558,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "susp_stock": {
+   "bbox": [
+    [
+     -0.0715,
+     -0.0218,
+     -0.0552
+    ],
+    [
+     0.0715,
+     0.4133,
+     0.1226
+    ]
+   ],
+   "triangles": 2214,
+   "materials": [
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "tank_big": {
+   "bbox": [
+    [
+     -0.502,
+     -0.011,
+     -0.4089
+    ],
+    [
+     0.5508,
+     0.41,
+     0.334
+    ]
+   ],
+   "triangles": 3384,
+   "materials": [
+    "alu",
+    "steel",
+    "trim"
+   ]
+  },
+  "tank_drum": {
+   "bbox": [
+    [
+     -0.298,
+     0.0,
+     -0.298
+    ],
+    [
+     0.3469,
+     0.9578,
+     0.321
+    ]
+   ],
+   "triangles": 3212,
+   "materials": [
+    "chrome",
+    "paint",
+    "rubber",
+    "rust",
+    "steel"
+   ]
+  },
+  "tank_moto": {
+   "bbox": [
+    [
+     -0.2488,
+     -0.0854,
+     -0.1413
+    ],
+    [
+     0.2488,
+     0.264,
+     0.1413
+    ]
+   ],
+   "triangles": 1754,
+   "materials": [
+    "chrome",
+    "paint",
+    "paint_b",
+    "rubber",
+    "trim"
+   ]
+  },
+  "tank_std": {
+   "bbox": [
+    [
+     -0.236,
+     0.001,
+     -0.383
+    ],
+    [
+     0.236,
+     0.1595,
+     0.3913
+    ]
+   ],
+   "triangles": 3260,
+   "materials": [
+    "alu",
+    "chrome",
+    "rubber",
+    "steel",
+    "trim"
+   ]
+  },
+  "tire_at": {
+   "bbox": [
+    [
+     -0.295,
+     -0.295,
+     -0.1064
+    ],
+    [
+     0.295,
+     0.295,
+     0.1055
+    ]
+   ],
+   "triangles": 3872,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.295,
+   "inner_radius": 0.165,
+   "width": 0.215,
+   "sidewall": 0.13,
+   "rim": "rim_steel13"
+  },
+  "tire_at@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2836,
+     -0.2836,
+     -0.1064
+    ],
+    [
+     0.2836,
+     0.2836,
+     0.1055
+    ]
+   ],
+   "triangles": 4052,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2836,
+   "inner_radius": 0.19,
+   "width": 0.215,
+   "sidewall": 0.0936,
+   "rim": "rim_alloy15"
+  },
+  "tire_at@rim_dually": {
+   "bbox": [
+    [
+     -0.38,
+     -0.38,
+     -0.1169
+    ],
+    [
+     0.38,
+     0.38,
+     0.116
+    ]
+   ],
+   "triangles": 3980,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.38,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.13,
+   "rim": "rim_dually"
+  },
+  "tire_at@rim_moto18": {
+   "bbox": [
+    [
+     -0.359,
+     -0.359,
+     -0.1064
+    ],
+    [
+     0.359,
+     0.359,
+     0.1055
+    ]
+   ],
+   "triangles": 3956,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.359,
+   "inner_radius": 0.229,
+   "width": 0.215,
+   "sidewall": 0.13,
+   "rim": "rim_moto18"
+  },
+  "tire_at@rim_off16": {
+   "bbox": [
+    [
+     -0.333,
+     -0.333,
+     -0.1119
+    ],
+    [
+     0.333,
+     0.333,
+     0.111
+    ]
+   ],
+   "triangles": 3920,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.333,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.13,
+   "rim": "rim_off16"
+  },
+  "tire_at@rim_steel13": {
+   "bbox": [
+    [
+     -0.295,
+     -0.295,
+     -0.1064
+    ],
+    [
+     0.295,
+     0.295,
+     0.1055
+    ]
+   ],
+   "triangles": 3872,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.295,
+   "inner_radius": 0.165,
+   "width": 0.215,
+   "sidewall": 0.13,
+   "rim": "rim_steel13"
+  },
+  "tire_at@rim_truck19": {
+   "bbox": [
+    [
+     -0.38,
+     -0.38,
+     -0.1119
+    ],
+    [
+     0.38,
+     0.38,
+     0.111
+    ]
+   ],
+   "triangles": 3980,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.38,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.13,
+   "rim": "rim_truck19"
+  },
+  "tire_eco": {
+   "bbox": [
+    [
+     -0.2849,
+     -0.2832,
+     -0.0775
+    ],
+    [
+     0.2849,
+     0.2832,
+     0.076
+    ]
+   ],
+   "triangles": 3376,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_eco@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2763,
+     -0.2747,
+     -0.0975
+    ],
+    [
+     0.2763,
+     0.2747,
+     0.096
+    ]
+   ],
+   "triangles": 3592,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2764,
+   "inner_radius": 0.19,
+   "width": 0.196,
+   "sidewall": 0.0864,
+   "rim": "rim_alloy15"
+  },
+  "tire_eco@rim_dually": {
+   "bbox": [
+    [
+     -0.3699,
+     -0.3677,
+     -0.1175
+    ],
+    [
+     0.3699,
+     0.3677,
+     0.116
+    ]
+   ],
+   "triangles": 3496,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.12,
+   "rim": "rim_dually"
+  },
+  "tire_eco@rim_moto18": {
+   "bbox": [
+    [
+     -0.3489,
+     -0.3468,
+     -0.072
+    ],
+    [
+     0.3489,
+     0.3468,
+     0.0705
+    ]
+   ],
+   "triangles": 3460,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.349,
+   "inner_radius": 0.229,
+   "width": 0.145,
+   "sidewall": 0.12,
+   "rim": "rim_moto18"
+  },
+  "tire_eco@rim_off16": {
+   "bbox": [
+    [
+     -0.3229,
+     -0.321,
+     -0.1125
+    ],
+    [
+     0.3229,
+     0.321,
+     0.111
+    ]
+   ],
+   "triangles": 3448,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.323,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_off16"
+  },
+  "tire_eco@rim_steel13": {
+   "bbox": [
+    [
+     -0.2849,
+     -0.2832,
+     -0.0775
+    ],
+    [
+     0.2849,
+     0.2832,
+     0.076
+    ]
+   ],
+   "triangles": 3376,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_eco@rim_truck19": {
+   "bbox": [
+    [
+     -0.3699,
+     -0.3677,
+     -0.1125
+    ],
+    [
+     0.3699,
+     0.3677,
+     0.111
+    ]
+   ],
+   "triangles": 3496,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_truck19"
+  },
+  "tire_moto": {
+   "bbox": [
+    [
+     -0.2448,
+     -0.2448,
+     -0.0799
+    ],
+    [
+     0.2448,
+     0.2448,
+     0.0799
+    ]
+   ],
+   "triangles": 2592,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.245,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.08,
+   "rim": "rim_steel13"
+  },
+  "tire_moto@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2475,
+     -0.2475,
+     -0.0992
+    ],
+    [
+     0.2475,
+     0.2475,
+     0.0992
+    ]
+   ],
+   "triangles": 2952,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2476,
+   "inner_radius": 0.19,
+   "width": 0.196,
+   "sidewall": 0.0576,
+   "rim": "rim_alloy15"
+  },
+  "tire_moto@rim_dually": {
+   "bbox": [
+    [
+     -0.3298,
+     -0.3298,
+     -0.1194
+    ],
+    [
+     0.3298,
+     0.3298,
+     0.1194
+    ]
+   ],
+   "triangles": 2796,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.33,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.08,
+   "rim": "rim_dually"
+  },
+  "tire_moto@rim_moto18": {
+   "bbox": [
+    [
+     -0.3087,
+     -0.3087,
+     -0.0523
+    ],
+    [
+     0.3087,
+     0.3087,
+     0.0523
+    ]
+   ],
+   "triangles": 2736,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.309,
+   "inner_radius": 0.229,
+   "width": 0.1,
+   "sidewall": 0.08,
+   "rim": "rim_moto18"
+  },
+  "tire_moto@rim_off16": {
+   "bbox": [
+    [
+     -0.2828,
+     -0.2828,
+     -0.1145
+    ],
+    [
+     0.2828,
+     0.2828,
+     0.1145
+    ]
+   ],
+   "triangles": 2700,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.283,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.08,
+   "rim": "rim_off16"
+  },
+  "tire_moto@rim_steel13": {
+   "bbox": [
+    [
+     -0.2448,
+     -0.2448,
+     -0.0799
+    ],
+    [
+     0.2448,
+     0.2448,
+     0.0799
+    ]
+   ],
+   "triangles": 2592,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.245,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.08,
+   "rim": "rim_steel13"
+  },
+  "tire_moto@rim_truck19": {
+   "bbox": [
+    [
+     -0.3298,
+     -0.3298,
+     -0.1145
+    ],
+    [
+     0.3298,
+     0.3298,
+     0.1145
+    ]
+   ],
+   "triangles": 2796,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.33,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.08,
+   "rim": "rim_truck19"
+  },
+  "tire_moto_off": {
+   "bbox": [
+    [
+     -0.253,
+     -0.253,
+     -0.083
+    ],
+    [
+     0.253,
+     0.253,
+     0.083
+    ]
+   ],
+   "triangles": 2760,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.255,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.09,
+   "rim": "rim_steel13"
+  },
+  "tire_moto_off@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2536,
+     -0.2536,
+     -0.099
+    ],
+    [
+     0.2536,
+     0.2536,
+     0.099
+    ]
+   ],
+   "triangles": 3072,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2548,
+   "inner_radius": 0.19,
+   "width": 0.196,
+   "sidewall": 0.0648,
+   "rim": "rim_alloy15"
+  },
+  "tire_moto_off@rim_dually": {
+   "bbox": [
+    [
+     -0.3381,
+     -0.3381,
+     -0.1193
+    ],
+    [
+     0.3381,
+     0.3381,
+     0.1193
+    ]
+   ],
+   "triangles": 2928,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.34,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.09,
+   "rim": "rim_dually"
+  },
+  "tire_moto_off@rim_moto18": {
+   "bbox": [
+    [
+     -0.3167,
+     -0.3167,
+     -0.0625
+    ],
+    [
+     0.3167,
+     0.3167,
+     0.0625
+    ]
+   ],
+   "triangles": 2892,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.319,
+   "inner_radius": 0.229,
+   "width": 0.11,
+   "sidewall": 0.09,
+   "rim": "rim_moto18"
+  },
+  "tire_moto_off@rim_off16": {
+   "bbox": [
+    [
+     -0.2911,
+     -0.2911,
+     -0.1148
+    ],
+    [
+     0.2911,
+     0.2911,
+     0.1148
+    ]
+   ],
+   "triangles": 2832,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.293,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.09,
+   "rim": "rim_off16"
+  },
+  "tire_moto_off@rim_steel13": {
+   "bbox": [
+    [
+     -0.253,
+     -0.253,
+     -0.083
+    ],
+    [
+     0.253,
+     0.253,
+     0.083
+    ]
+   ],
+   "triangles": 2760,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.255,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.09,
+   "rim": "rim_steel13"
+  },
+  "tire_moto_off@rim_truck19": {
+   "bbox": [
+    [
+     -0.3381,
+     -0.3381,
+     -0.1148
+    ],
+    [
+     0.3381,
+     0.3381,
+     0.1148
+    ]
+   ],
+   "triangles": 2928,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.34,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.09,
+   "rim": "rim_truck19"
+  },
+  "tire_mud": {
+   "bbox": [
+    [
+     -0.3249,
+     -0.3249,
+     -0.1245
+    ],
+    [
+     0.3249,
+     0.3249,
+     0.1245
+    ]
+   ],
+   "triangles": 2892,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.325,
+   "inner_radius": 0.165,
+   "width": 0.255,
+   "sidewall": 0.16,
+   "rim": "rim_steel13"
+  },
+  "tire_mud@rim_alloy15": {
+   "bbox": [
+    [
+     -0.3051,
+     -0.3051,
+     -0.1245
+    ],
+    [
+     0.3051,
+     0.3051,
+     0.1245
+    ]
+   ],
+   "triangles": 3048,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.3052,
+   "inner_radius": 0.19,
+   "width": 0.255,
+   "sidewall": 0.1152,
+   "rim": "rim_alloy15"
+  },
+  "tire_mud@rim_dually": {
+   "bbox": [
+    [
+     -0.4099,
+     -0.4099,
+     -0.1245
+    ],
+    [
+     0.4099,
+     0.4099,
+     0.1245
+    ]
+   ],
+   "triangles": 2976,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.41,
+   "inner_radius": 0.25,
+   "width": 0.255,
+   "sidewall": 0.16,
+   "rim": "rim_dually"
+  },
+  "tire_mud@rim_moto18": {
+   "bbox": [
+    [
+     -0.3889,
+     -0.3889,
+     -0.1245
+    ],
+    [
+     0.3889,
+     0.3889,
+     0.1245
+    ]
+   ],
+   "triangles": 2964,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.389,
+   "inner_radius": 0.229,
+   "width": 0.255,
+   "sidewall": 0.16,
+   "rim": "rim_moto18"
+  },
+  "tire_mud@rim_off16": {
+   "bbox": [
+    [
+     -0.3629,
+     -0.3629,
+     -0.1245
+    ],
+    [
+     0.3629,
+     0.3629,
+     0.1245
+    ]
+   ],
+   "triangles": 2928,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.363,
+   "inner_radius": 0.203,
+   "width": 0.255,
+   "sidewall": 0.16,
+   "rim": "rim_off16"
+  },
+  "tire_mud@rim_steel13": {
+   "bbox": [
+    [
+     -0.3249,
+     -0.3249,
+     -0.1245
+    ],
+    [
+     0.3249,
+     0.3249,
+     0.1245
+    ]
+   ],
+   "triangles": 2892,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.325,
+   "inner_radius": 0.165,
+   "width": 0.255,
+   "sidewall": 0.16,
+   "rim": "rim_steel13"
+  },
+  "tire_mud@rim_truck19": {
+   "bbox": [
+    [
+     -0.4099,
+     -0.4099,
+     -0.1245
+    ],
+    [
+     0.4099,
+     0.4099,
+     0.1245
+    ]
+   ],
+   "triangles": 2976,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.41,
+   "inner_radius": 0.25,
+   "width": 0.255,
+   "sidewall": 0.16,
+   "rim": "rim_truck19"
+  },
+  "tire_offroad": {
+   "bbox": [
+    [
+     -0.3049,
+     -0.3037,
+     -0.1184
+    ],
+    [
+     0.3049,
+     0.3037,
+     0.1175
+    ]
+   ],
+   "triangles": 2948,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.305,
+   "inner_radius": 0.165,
+   "width": 0.235,
+   "sidewall": 0.14,
+   "rim": "rim_steel13"
+  },
+  "tire_offroad@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2907,
+     -0.2896,
+     -0.1183
+    ],
+    [
+     0.2907,
+     0.2896,
+     0.1175
+    ]
+   ],
+   "triangles": 3056,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2908,
+   "inner_radius": 0.19,
+   "width": 0.235,
+   "sidewall": 0.1008,
+   "rim": "rim_alloy15"
+  },
+  "tire_offroad@rim_dually": {
+   "bbox": [
+    [
+     -0.3899,
+     -0.3884,
+     -0.1189
+    ],
+    [
+     0.3899,
+     0.3884,
+     0.118
+    ]
+   ],
+   "triangles": 3020,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.39,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.14,
+   "rim": "rim_dually"
+  },
+  "tire_offroad@rim_moto18": {
+   "bbox": [
+    [
+     -0.3689,
+     -0.3675,
+     -0.1184
+    ],
+    [
+     0.3689,
+     0.3675,
+     0.1175
+    ]
+   ],
+   "triangles": 2996,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.369,
+   "inner_radius": 0.229,
+   "width": 0.235,
+   "sidewall": 0.14,
+   "rim": "rim_moto18"
+  },
+  "tire_offroad@rim_off16": {
+   "bbox": [
+    [
+     -0.3429,
+     -0.3416,
+     -0.1184
+    ],
+    [
+     0.3429,
+     0.3416,
+     0.1175
+    ]
+   ],
+   "triangles": 2972,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.343,
+   "inner_radius": 0.203,
+   "width": 0.235,
+   "sidewall": 0.14,
+   "rim": "rim_off16"
+  },
+  "tire_offroad@rim_steel13": {
+   "bbox": [
+    [
+     -0.3049,
+     -0.3037,
+     -0.1184
+    ],
+    [
+     0.3049,
+     0.3037,
+     0.1175
+    ]
+   ],
+   "triangles": 2948,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.305,
+   "inner_radius": 0.165,
+   "width": 0.235,
+   "sidewall": 0.14,
+   "rim": "rim_steel13"
+  },
+  "tire_offroad@rim_truck19": {
+   "bbox": [
+    [
+     -0.3899,
+     -0.3884,
+     -0.1184
+    ],
+    [
+     0.3899,
+     0.3884,
+     0.1175
+    ]
+   ],
+   "triangles": 3020,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.39,
+   "inner_radius": 0.25,
+   "width": 0.235,
+   "sidewall": 0.14,
+   "rim": "rim_truck19"
+  },
+  "tire_road": {
+   "bbox": [
+    [
+     -0.285,
+     -0.285,
+     -0.0773
+    ],
+    [
+     0.285,
+     0.285,
+     0.076
+    ]
+   ],
+   "triangles": 3228,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_road@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2764,
+     -0.2764,
+     -0.0973
+    ],
+    [
+     0.2764,
+     0.2764,
+     0.096
+    ]
+   ],
+   "triangles": 3408,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2764,
+   "inner_radius": 0.19,
+   "width": 0.196,
+   "sidewall": 0.0864,
+   "rim": "rim_alloy15"
+  },
+  "tire_road@rim_dually": {
+   "bbox": [
+    [
+     -0.37,
+     -0.37,
+     -0.1173
+    ],
+    [
+     0.37,
+     0.37,
+     0.116
+    ]
+   ],
+   "triangles": 3336,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.12,
+   "rim": "rim_dually"
+  },
+  "tire_road@rim_moto18": {
+   "bbox": [
+    [
+     -0.349,
+     -0.349,
+     -0.0768
+    ],
+    [
+     0.349,
+     0.349,
+     0.0755
+    ]
+   ],
+   "triangles": 3312,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.349,
+   "inner_radius": 0.229,
+   "width": 0.155,
+   "sidewall": 0.12,
+   "rim": "rim_moto18"
+  },
+  "tire_road@rim_off16": {
+   "bbox": [
+    [
+     -0.323,
+     -0.323,
+     -0.1123
+    ],
+    [
+     0.323,
+     0.323,
+     0.111
+    ]
+   ],
+   "triangles": 3288,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.323,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_off16"
+  },
+  "tire_road@rim_steel13": {
+   "bbox": [
+    [
+     -0.285,
+     -0.285,
+     -0.0773
+    ],
+    [
+     0.285,
+     0.285,
+     0.076
+    ]
+   ],
+   "triangles": 3228,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.156,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_road@rim_truck19": {
+   "bbox": [
+    [
+     -0.37,
+     -0.37,
+     -0.1123
+    ],
+    [
+     0.37,
+     0.37,
+     0.111
+    ]
+   ],
+   "triangles": 3336,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_truck19"
+  },
+  "tire_slick": {
+   "bbox": [
+    [
+     -0.255,
+     -0.255,
+     -0.1133
+    ],
+    [
+     0.255,
+     0.255,
+     0.1125
+    ]
+   ],
+   "triangles": 1932,
+   "materials": [
+    "paint_b",
+    "rubber"
+   ],
+   "radius": 0.255,
+   "inner_radius": 0.165,
+   "width": 0.225,
+   "sidewall": 0.09,
+   "rim": "rim_steel13"
+  },
+  "tire_slick@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2548,
+     -0.2548,
+     -0.1132
+    ],
+    [
+     0.2548,
+     0.2548,
+     0.1125
+    ]
+   ],
+   "triangles": 2172,
+   "materials": [
+    "paint_b",
+    "rubber"
+   ],
+   "radius": 0.2548,
+   "inner_radius": 0.19,
+   "width": 0.225,
+   "sidewall": 0.0648,
+   "rim": "rim_alloy15"
+  },
+  "tire_slick@rim_dually": {
+   "bbox": [
+    [
+     -0.34,
+     -0.34,
+     -0.1188
+    ],
+    [
+     0.34,
+     0.34,
+     0.118
+    ]
+   ],
+   "triangles": 2076,
+   "materials": [
+    "paint_b",
+    "rubber"
+   ],
+   "radius": 0.34,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.09,
+   "rim": "rim_dually"
+  },
+  "tire_slick@rim_moto18": {
+   "bbox": [
+    [
+     -0.319,
+     -0.319,
+     -0.1133
+    ],
+    [
+     0.319,
+     0.319,
+     0.1125
+    ]
+   ],
+   "triangles": 2028,
+   "materials": [
+    "paint_b",
+    "rubber"
+   ],
+   "radius": 0.319,
+   "inner_radius": 0.229,
+   "width": 0.225,
+   "sidewall": 0.09,
+   "rim": "rim_moto18"
+  },
+  "tire_slick@rim_off16": {
+   "bbox": [
+    [
+     -0.293,
+     -0.293,
+     -0.1138
+    ],
+    [
+     0.293,
+     0.293,
+     0.113
+    ]
+   ],
+   "triangles": 1992,
+   "materials": [
+    "paint_b",
+    "rubber"
+   ],
+   "radius": 0.293,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.09,
+   "rim": "rim_off16"
+  },
+  "tire_slick@rim_steel13": {
+   "bbox": [
+    [
+     -0.255,
+     -0.255,
+     -0.1133
+    ],
+    [
+     0.255,
+     0.255,
+     0.1125
+    ]
+   ],
+   "triangles": 1932,
+   "materials": [
+    "paint_b",
+    "rubber"
+   ],
+   "radius": 0.255,
+   "inner_radius": 0.165,
+   "width": 0.225,
+   "sidewall": 0.09,
+   "rim": "rim_steel13"
+  },
+  "tire_slick@rim_truck19": {
+   "bbox": [
+    [
+     -0.34,
+     -0.34,
+     -0.1138
+    ],
+    [
+     0.34,
+     0.34,
+     0.113
+    ]
+   ],
+   "triangles": 2076,
+   "materials": [
+    "paint_b",
+    "rubber"
+   ],
+   "radius": 0.34,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.09,
+   "rim": "rim_truck19"
+  },
+  "tire_snow": {
+   "bbox": [
+    [
+     -0.2849,
+     -0.2842,
+     -0.0889
+    ],
+    [
+     0.2849,
+     0.2842,
+     0.0875
+    ]
+   ],
+   "triangles": 3504,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.175,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_snow@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2763,
+     -0.2756,
+     -0.0993
+    ],
+    [
+     0.2763,
+     0.2756,
+     0.098
+    ]
+   ],
+   "triangles": 3696,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2764,
+   "inner_radius": 0.19,
+   "width": 0.196,
+   "sidewall": 0.0864,
+   "rim": "rim_alloy15"
+  },
+  "tire_snow@rim_dually": {
+   "bbox": [
+    [
+     -0.3698,
+     -0.369,
+     -0.1194
+    ],
+    [
+     0.3698,
+     0.369,
+     0.118
+    ]
+   ],
+   "triangles": 3600,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.12,
+   "rim": "rim_dually"
+  },
+  "tire_snow@rim_moto18": {
+   "bbox": [
+    [
+     -0.3489,
+     -0.3481,
+     -0.0889
+    ],
+    [
+     0.3489,
+     0.3481,
+     0.0875
+    ]
+   ],
+   "triangles": 3576,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.349,
+   "inner_radius": 0.229,
+   "width": 0.175,
+   "sidewall": 0.12,
+   "rim": "rim_moto18"
+  },
+  "tire_snow@rim_off16": {
+   "bbox": [
+    [
+     -0.3229,
+     -0.3221,
+     -0.1144
+    ],
+    [
+     0.3229,
+     0.3221,
+     0.113
+    ]
+   ],
+   "triangles": 3528,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.323,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_off16"
+  },
+  "tire_snow@rim_steel13": {
+   "bbox": [
+    [
+     -0.2849,
+     -0.2842,
+     -0.0889
+    ],
+    [
+     0.2849,
+     0.2842,
+     0.0875
+    ]
+   ],
+   "triangles": 3504,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.175,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_snow@rim_truck19": {
+   "bbox": [
+    [
+     -0.3698,
+     -0.369,
+     -0.1144
+    ],
+    [
+     0.3698,
+     0.369,
+     0.113
+    ]
+   ],
+   "triangles": 3600,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_truck19"
+  },
+  "tire_sport": {
+   "bbox": [
+    [
+     -0.265,
+     -0.265,
+     -0.1017
+    ],
+    [
+     0.265,
+     0.265,
+     0.1005
+    ]
+   ],
+   "triangles": 3356,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.265,
+   "inner_radius": 0.165,
+   "width": 0.205,
+   "sidewall": 0.1,
+   "rim": "rim_steel13"
+  },
+  "tire_sport@rim_alloy15": {
+   "bbox": [
+    [
+     -0.262,
+     -0.262,
+     -0.1017
+    ],
+    [
+     0.262,
+     0.262,
+     0.1005
+    ]
+   ],
+   "triangles": 3608,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.262,
+   "inner_radius": 0.19,
+   "width": 0.205,
+   "sidewall": 0.072,
+   "rim": "rim_alloy15"
+  },
+  "tire_sport@rim_dually": {
+   "bbox": [
+    [
+     -0.35,
+     -0.35,
+     -0.1172
+    ],
+    [
+     0.35,
+     0.35,
+     0.116
+    ]
+   ],
+   "triangles": 3500,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.35,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.1,
+   "rim": "rim_dually"
+  },
+  "tire_sport@rim_moto18": {
+   "bbox": [
+    [
+     -0.329,
+     -0.329,
+     -0.1017
+    ],
+    [
+     0.329,
+     0.329,
+     0.1005
+    ]
+   ],
+   "triangles": 3464,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.329,
+   "inner_radius": 0.229,
+   "width": 0.205,
+   "sidewall": 0.1,
+   "rim": "rim_moto18"
+  },
+  "tire_sport@rim_off16": {
+   "bbox": [
+    [
+     -0.303,
+     -0.303,
+     -0.1122
+    ],
+    [
+     0.303,
+     0.303,
+     0.111
+    ]
+   ],
+   "triangles": 3416,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.303,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.1,
+   "rim": "rim_off16"
+  },
+  "tire_sport@rim_steel13": {
+   "bbox": [
+    [
+     -0.265,
+     -0.265,
+     -0.1017
+    ],
+    [
+     0.265,
+     0.265,
+     0.1005
+    ]
+   ],
+   "triangles": 3356,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.265,
+   "inner_radius": 0.165,
+   "width": 0.205,
+   "sidewall": 0.1,
+   "rim": "rim_steel13"
+  },
+  "tire_sport@rim_truck19": {
+   "bbox": [
+    [
+     -0.35,
+     -0.35,
+     -0.1122
+    ],
+    [
+     0.35,
+     0.35,
+     0.111
+    ]
+   ],
+   "triangles": 3500,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.35,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.1,
+   "rim": "rim_truck19"
+  },
+  "tire_studded": {
+   "bbox": [
+    [
+     -0.2849,
+     -0.2849,
+     -0.0868
+    ],
+    [
+     0.2849,
+     0.2849,
+     0.0855
+    ]
+   ],
+   "triangles": 3980,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.175,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_studded@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2763,
+     -0.2763,
+     -0.0973
+    ],
+    [
+     0.2763,
+     0.2763,
+     0.096
+    ]
+   ],
+   "triangles": 4148,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.2764,
+   "inner_radius": 0.19,
+   "width": 0.196,
+   "sidewall": 0.0864,
+   "rim": "rim_alloy15"
+  },
+  "tire_studded@rim_dually": {
+   "bbox": [
+    [
+     -0.3699,
+     -0.3699,
+     -0.1173
+    ],
+    [
+     0.3699,
+     0.3699,
+     0.116
+    ]
+   ],
+   "triangles": 4088,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.12,
+   "rim": "rim_dually"
+  },
+  "tire_studded@rim_moto18": {
+   "bbox": [
+    [
+     -0.3489,
+     -0.3489,
+     -0.0868
+    ],
+    [
+     0.3489,
+     0.3489,
+     0.0855
+    ]
+   ],
+   "triangles": 4052,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.349,
+   "inner_radius": 0.229,
+   "width": 0.175,
+   "sidewall": 0.12,
+   "rim": "rim_moto18"
+  },
+  "tire_studded@rim_off16": {
+   "bbox": [
+    [
+     -0.3229,
+     -0.3229,
+     -0.1123
+    ],
+    [
+     0.3229,
+     0.3229,
+     0.111
+    ]
+   ],
+   "triangles": 4016,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.323,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_off16"
+  },
+  "tire_studded@rim_steel13": {
+   "bbox": [
+    [
+     -0.2849,
+     -0.2849,
+     -0.0868
+    ],
+    [
+     0.2849,
+     0.2849,
+     0.0855
+    ]
+   ],
+   "triangles": 3980,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.175,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_studded@rim_truck19": {
+   "bbox": [
+    [
+     -0.3699,
+     -0.3699,
+     -0.1123
+    ],
+    [
+     0.3699,
+     0.3699,
+     0.111
+    ]
+   ],
+   "triangles": 4088,
+   "materials": [
+    "rubber",
+    "steel"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_truck19"
+  },
+  "tire_tractor": {
+   "bbox": [
+    [
+     -0.4633,
+     -0.4638,
+     -0.16
+    ],
+    [
+     0.4635,
+     0.4632,
+     0.16
+    ]
+   ],
+   "triangles": 3444,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.465,
+   "inner_radius": 0.165,
+   "width": 0.32,
+   "sidewall": 0.3,
+   "rim": "rim_steel13"
+  },
+  "tire_tractor@rim_alloy15": {
+   "bbox": [
+    [
+     -0.4044,
+     -0.4049,
+     -0.16
+    ],
+    [
+     0.4046,
+     0.4044,
+     0.16
+    ]
+   ],
+   "triangles": 3516,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.406,
+   "inner_radius": 0.19,
+   "width": 0.32,
+   "sidewall": 0.216,
+   "rim": "rim_alloy15"
+  },
+  "tire_tractor@rim_dually": {
+   "bbox": [
+    [
+     -0.5481,
+     -0.5487,
+     -0.16
+    ],
+    [
+     0.5483,
+     0.5479,
+     0.16
+    ]
+   ],
+   "triangles": 3516,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.55,
+   "inner_radius": 0.25,
+   "width": 0.32,
+   "sidewall": 0.3,
+   "rim": "rim_dually"
+  },
+  "tire_tractor@rim_moto18": {
+   "bbox": [
+    [
+     -0.5271,
+     -0.5277,
+     -0.16
+    ],
+    [
+     0.5274,
+     0.527,
+     0.16
+    ]
+   ],
+   "triangles": 3516,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.529,
+   "inner_radius": 0.229,
+   "width": 0.32,
+   "sidewall": 0.3,
+   "rim": "rim_moto18"
+  },
+  "tire_tractor@rim_off16": {
+   "bbox": [
+    [
+     -0.5012,
+     -0.5017,
+     -0.16
+    ],
+    [
+     0.5014,
+     0.5011,
+     0.16
+    ]
+   ],
+   "triangles": 3480,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.503,
+   "inner_radius": 0.203,
+   "width": 0.32,
+   "sidewall": 0.3,
+   "rim": "rim_off16"
+  },
+  "tire_tractor@rim_steel13": {
+   "bbox": [
+    [
+     -0.4633,
+     -0.4638,
+     -0.16
+    ],
+    [
+     0.4635,
+     0.4632,
+     0.16
+    ]
+   ],
+   "triangles": 3444,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.465,
+   "inner_radius": 0.165,
+   "width": 0.32,
+   "sidewall": 0.3,
+   "rim": "rim_steel13"
+  },
+  "tire_tractor@rim_truck19": {
+   "bbox": [
+    [
+     -0.5481,
+     -0.5487,
+     -0.16
+    ],
+    [
+     0.5483,
+     0.5479,
+     0.16
+    ]
+   ],
+   "triangles": 3516,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.55,
+   "inner_radius": 0.25,
+   "width": 0.32,
+   "sidewall": 0.3,
+   "rim": "rim_truck19"
+  },
+  "tire_truck": {
+   "bbox": [
+    [
+     -0.3049,
+     -0.3049,
+     -0.1061
+    ],
+    [
+     0.3049,
+     0.3049,
+     0.1055
+    ]
+   ],
+   "triangles": 3080,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.305,
+   "inner_radius": 0.165,
+   "width": 0.215,
+   "sidewall": 0.14,
+   "rim": "rim_steel13"
+  },
+  "tire_truck@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2907,
+     -0.2907,
+     -0.1061
+    ],
+    [
+     0.2907,
+     0.2907,
+     0.1055
+    ]
+   ],
+   "triangles": 3236,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.2908,
+   "inner_radius": 0.19,
+   "width": 0.215,
+   "sidewall": 0.1008,
+   "rim": "rim_alloy15"
+  },
+  "tire_truck@rim_dually": {
+   "bbox": [
+    [
+     -0.3899,
+     -0.3899,
+     -0.1166
+    ],
+    [
+     0.3899,
+     0.3899,
+     0.116
+    ]
+   ],
+   "triangles": 3188,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.39,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.14,
+   "rim": "rim_dually"
+  },
+  "tire_truck@rim_moto18": {
+   "bbox": [
+    [
+     -0.3689,
+     -0.3689,
+     -0.1061
+    ],
+    [
+     0.3689,
+     0.3689,
+     0.1055
+    ]
+   ],
+   "triangles": 3164,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.369,
+   "inner_radius": 0.229,
+   "width": 0.215,
+   "sidewall": 0.14,
+   "rim": "rim_moto18"
+  },
+  "tire_truck@rim_off16": {
+   "bbox": [
+    [
+     -0.3429,
+     -0.3429,
+     -0.1116
+    ],
+    [
+     0.3429,
+     0.3429,
+     0.111
+    ]
+   ],
+   "triangles": 3128,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.343,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.14,
+   "rim": "rim_off16"
+  },
+  "tire_truck@rim_steel13": {
+   "bbox": [
+    [
+     -0.3049,
+     -0.3049,
+     -0.1061
+    ],
+    [
+     0.3049,
+     0.3049,
+     0.1055
+    ]
+   ],
+   "triangles": 3080,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.305,
+   "inner_radius": 0.165,
+   "width": 0.215,
+   "sidewall": 0.14,
+   "rim": "rim_steel13"
+  },
+  "tire_truck@rim_truck19": {
+   "bbox": [
+    [
+     -0.3899,
+     -0.3899,
+     -0.1116
+    ],
+    [
+     0.3899,
+     0.3899,
+     0.111
+    ]
+   ],
+   "triangles": 3188,
+   "materials": [
+    "rubber"
+   ],
+   "radius": 0.39,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.14,
+   "rim": "rim_truck19"
+  },
+  "tire_whitewall": {
+   "bbox": [
+    [
+     -0.2848,
+     -0.2835,
+     -0.08
+    ],
+    [
+     0.2848,
+     0.2835,
+     0.08
+    ]
+   ],
+   "triangles": 3552,
+   "materials": [
+    "ceramic",
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.16,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_whitewall@rim_alloy15": {
+   "bbox": [
+    [
+     -0.2762,
+     -0.2749,
+     -0.098
+    ],
+    [
+     0.2762,
+     0.2749,
+     0.098
+    ]
+   ],
+   "triangles": 3768,
+   "materials": [
+    "ceramic",
+    "rubber"
+   ],
+   "radius": 0.2764,
+   "inner_radius": 0.19,
+   "width": 0.196,
+   "sidewall": 0.0864,
+   "rim": "rim_alloy15"
+  },
+  "tire_whitewall@rim_dually": {
+   "bbox": [
+    [
+     -0.3698,
+     -0.3681,
+     -0.118
+    ],
+    [
+     0.3698,
+     0.3681,
+     0.118
+    ]
+   ],
+   "triangles": 3696,
+   "materials": [
+    "ceramic",
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.236,
+   "sidewall": 0.12,
+   "rim": "rim_dually"
+  },
+  "tire_whitewall@rim_moto18": {
+   "bbox": [
+    [
+     -0.3488,
+     -0.3472,
+     -0.08
+    ],
+    [
+     0.3488,
+     0.3472,
+     0.08
+    ]
+   ],
+   "triangles": 3672,
+   "materials": [
+    "ceramic",
+    "rubber"
+   ],
+   "radius": 0.349,
+   "inner_radius": 0.229,
+   "width": 0.16,
+   "sidewall": 0.12,
+   "rim": "rim_moto18"
+  },
+  "tire_whitewall@rim_off16": {
+   "bbox": [
+    [
+     -0.3228,
+     -0.3213,
+     -0.113
+    ],
+    [
+     0.3228,
+     0.3213,
+     0.113
+    ]
+   ],
+   "triangles": 3624,
+   "materials": [
+    "ceramic",
+    "rubber"
+   ],
+   "radius": 0.323,
+   "inner_radius": 0.203,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_off16"
+  },
+  "tire_whitewall@rim_steel13": {
+   "bbox": [
+    [
+     -0.2848,
+     -0.2835,
+     -0.08
+    ],
+    [
+     0.2848,
+     0.2835,
+     0.08
+    ]
+   ],
+   "triangles": 3552,
+   "materials": [
+    "ceramic",
+    "rubber"
+   ],
+   "radius": 0.285,
+   "inner_radius": 0.165,
+   "width": 0.16,
+   "sidewall": 0.12,
+   "rim": "rim_steel13"
+  },
+  "tire_whitewall@rim_truck19": {
+   "bbox": [
+    [
+     -0.3698,
+     -0.3681,
+     -0.113
+    ],
+    [
+     0.3698,
+     0.3681,
+     0.113
+    ]
+   ],
+   "triangles": 3696,
+   "materials": [
+    "ceramic",
+    "rubber"
+   ],
+   "radius": 0.37,
+   "inner_radius": 0.25,
+   "width": 0.226,
+   "sidewall": 0.12,
+   "rim": "rim_truck19"
+  },
+  "tl_round": {
+   "bbox": [
+    [
+     -0.06,
+     -0.064,
+     -0.063
+    ],
+    [
+     0.03,
+     0.063,
+     0.063
+    ]
+   ],
+   "triangles": 796,
+   "materials": [
+    "chrome",
+    "lens_head",
+    "lens_tail",
+    "trim"
+   ]
+  },
+  "tl_stock": {
+   "bbox": [
+    [
+     -0.063,
+     -0.063,
+     -0.138
+    ],
+    [
+     0.013,
+     0.063,
+     0.138
+    ]
+   ],
+   "triangles": 1168,
+   "materials": [
+    "chrome",
+    "emit",
+    "glass",
+    "lens_amber",
+    "lens_head",
+    "lens_tail",
+    "steel",
+    "trim"
+   ]
+  },
+  "turbo_big": {
+   "bbox": [
+    [
+     -0.1489,
+     -0.0378,
+     -0.193
+    ],
+    [
+     0.16,
+     0.2743,
+     0.1516
+    ]
+   ],
+   "triangles": 2574,
+   "materials": [
+    "alu",
+    "chrome",
+    "paint",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ]
+  },
+  "turbo_mid": {
+   "bbox": [
+    [
+     -0.1114,
+     -0.0054,
+     -0.2064
+    ],
+    [
+     0.1172,
+     0.3155,
+     0.1255
+    ]
+   ],
+   "triangles": 2494,
+   "materials": [
+    "alu",
+    "paint",
+    "rubber",
+    "rust",
+    "steel",
+    "trim"
+   ]
+  },
+  "turbo_small": {
+   "bbox": [
+    [
+     -0.0895,
+     -0.0029,
+     -0.145
+    ],
+    [
+     0.098,
+     0.1886,
+     0.104
+    ]
+   ],
+   "triangles": 2536,
+   "materials": [
+    "alu",
+    "rubber",
+    "rust",
+    "steel"
+   ]
+  }
+ }
+}

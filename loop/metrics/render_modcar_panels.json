@@ -1,0 +1,65 @@
+{
+  "system": "render",
+  "id": "modcar_panels",
+  "metrics": {
+    "shots_total": 4,
+    "shots_failed": 0,
+    "console_errors": 0,
+    "max_draw_calls": 388,
+    "max_triangles": 1182715
+  },
+  "shots": {
+    "sedan_armour_doors": {
+      "ok": true,
+      "ms": 12481,
+      "errors": [],
+      "calls": 374,
+      "triangles": 1180287,
+      "programs": 39,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "sedan_armour_right": {
+      "ok": true,
+      "ms": 1401,
+      "errors": [],
+      "calls": 366,
+      "triangles": 1182715,
+      "programs": 39,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "pickup_armour": {
+      "ok": true,
+      "ms": 2754,
+      "errors": [],
+      "calls": 388,
+      "triangles": 1113430,
+      "programs": 40,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "sedan_fridge_close": {
+      "ok": true,
+      "ms": 1342,
+      "errors": [],
+      "calls": 336,
+      "triangles": 1023512,
+      "programs": 38,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    }
+  }
+}

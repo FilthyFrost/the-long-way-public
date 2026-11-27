@@ -1,0 +1,104 @@
+{
+  "system": "render",
+  "id": "modcar_rv",
+  "metrics": {
+    "shots_total": 7,
+    "shots_failed": 0,
+    "console_errors": 0,
+    "max_draw_calls": 432,
+    "max_triangles": 1571450
+  },
+  "shots": {
+    "rv_front34": {
+      "ok": true,
+      "ms": 12069,
+      "errors": [],
+      "calls": 418,
+      "triangles": 1525168,
+      "programs": 41,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "rv_rear34": {
+      "ok": true,
+      "ms": 2304,
+      "errors": [],
+      "calls": 428,
+      "triangles": 1461580,
+      "programs": 39,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "rv_side": {
+      "ok": true,
+      "ms": 1736,
+      "errors": [],
+      "calls": 401,
+      "triangles": 1498882,
+      "programs": 39,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "rv_rear_wheels": {
+      "ok": true,
+      "ms": 1688,
+      "errors": [],
+      "calls": 407,
+      "triangles": 1547998,
+      "programs": 38,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "rv_cockpit": {
+      "ok": true,
+      "ms": 2008,
+      "errors": [],
+      "calls": 395,
+      "triangles": 1537391,
+      "programs": 38,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "rv_night": {
+      "ok": true,
+      "ms": 1426,
+      "errors": [],
+      "calls": 432,
+      "triangles": 1571450,
+      "programs": 41,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    },
+    "rv_apoc": {
+      "ok": true,
+      "ms": 1424,
+      "errors": [],
+      "calls": 419,
+      "triangles": 1551176,
+      "programs": 41,
+      "kmh": 0,
+      "exploded": false,
+      "drive": null,
+      "hashOk": null,
+      "audio": null
+    }
+  }
+}

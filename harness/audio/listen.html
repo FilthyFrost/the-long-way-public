@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>ModCar 声音试听台</title>
+    <style>
+      body { font: 14px/1.5 system-ui, sans-serif; background: #15171c; color: #e6e6e6; margin: 24px; max-width: 980px; }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      .hint { color: #9aa0aa; margin: 0 0 16px; }
+      fieldset { border: 1px solid #333844; border-radius: 8px; margin: 0 0 14px; padding: 10px 14px; }
+      legend { color: #9fc4ff; padding: 0 6px; }
+      label { margin-right: 16px; white-space: nowrap; }
+      button { background: #2a3040; color: #e6e6e6; border: 1px solid #44506a; border-radius: 6px; padding: 5px 10px; margin: 3px 4px 3px 0; cursor: pointer; }
+      button:active, button.on { background: #3d6bb3; }
+      #start { font-size: 16px; padding: 8px 18px; background: #2f6d3a; }
+      #status { font-family: ui-monospace, monospace; white-space: pre; color: #b8d8a8; }
+      input[type='range'] { width: 220px; vertical-align: middle; }
+      #scrubPad { height: 170px; margin: 8px 0; border: 1px dashed #5b6a8a; border-radius: 8px; background: repeating-linear-gradient(45deg, #1c2029, #1c2029 12px, #20252f 12px, #20252f 24px); cursor: crosshair; touch-action: none; user-select: none; }
+      #scrubPad.on { border-color: #9fc4ff; background: #232a38; }
+      #scrubStatus { font-family: ui-monospace, monospace; color: #b8d8a8; }
+    </style>
+  </head>
+  <body>
+    <h1>ModCar 声音试听台</h1>
+    <p class="hint">
+      先点“开始”（浏览器要求用户手势才能出声）。按住“钥匙”打火；W / ↑ 油门，S / ↓ 收油，Q / E 降挡 / 升挡，空格 = 拉满并憋到断油器。
+      所有发动机声来自 <code>public/audio/modcar/engines/</code> 的音色库，机械声全部是程序合成。
+    </p>
+    <button id="start">开始（出声）</button>
+
+    <fieldset>
+      <legend>车</legend>
+      <label>发动机 <select id="engine"></select></label>
+      <label>排气 <select id="exhaust">
+        <option value="exh_stock">原装 exh_stock</option>
+        <option value="exh_sport">运动 exh_sport</option>
+        <option value="exh_side">侧排 exh_side</option>
+        <option value="none">没装（开放歧管）</option>
+      </select></label>
+      <label><input type="checkbox" id="turbo" /> 涡轮 turbo_small</label>
+      <label><input type="checkbox" id="inside" checked /> 坐在车里</label>
+      <label>车厢开放 <input type="range" id="doors" min="0" max="1" step="0.05" value="0" /></label>
+      <label>电瓶 <input type="range" id="battery" min="0.15" max="1" step="0.05" value="1" /></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>开车</legend>
+      <button id="key">钥匙（按住打火）</button>
+      <button id="stop">熄火</button>
+      <button id="stall">憋熄火</button>
+      <button id="pull">拉绳（发电机 gen_d1：第二下着车）</button>
+      <label>油门 <input type="range" id="throttle" min="0" max="1" step="0.01" value="0" /></label>
+      <label>挡位 <select id="gear"><option value="0">空挡</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+      <label><input type="checkbox" id="hold" /> 测功机：按住转速</label>
+      <label>转速 <input type="range" id="rpm" min="0" max="10000" step="10" value="2000" /></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>机械声</legend>
+      <div id="foley"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>擦洗（按住鼠标在方框里来回擦：越快越响、越亮；停住不动就静音，松开停止）</legend>
+      <label>工具 / 表面 <select id="scrubTool">
+        <option value="scrape_glass">刮刀 · 玻璃上的污垢 scrape_glass</option>
+        <option value="scrape_metal" selected>刮刀 · 漆面上的污垢 scrape_metal</option>
+        <option value="scrape_rust">刮刀 · 锈皮 scrape_rust</option>
+        <option value="scrape_mud">刮刀 · 湿泥 scrape_mud</option>
+        <option value="brush_wire">钢丝刷 · 金属 brush_wire</option>
+        <option value="sponge_scrub">湿海绵 · 车身 sponge_scrub</option>
+      </select></label>
+      <label><input type="checkbox" id="scrubDone" checked /> 擦够了响“完成”提示</label>
+      <div id="scrubPad"></div>
+      <div id="scrubStatus">（先点“开始”）</div>
+      <div>循环开关按钮用的速度和力度：
+        <label>rate <input type="range" id="scrubRate" min="0.6" max="1.8" step="0.05" value="1" /> <span id="scrubRateV">1.00</span></label>
+        <label>gain <input type="range" id="scrubGain" min="0" max="1" step="0.05" value="1" /> <span id="scrubGainV">1.00</span></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>轮胎与路边废车（爆胎、瘪胎、钢圈磨地、撬开废车、开盖找到好东西、稀有零件的微光）</legend>
+      <div id="road"></div>
+      <div>瘪胎、钢圈跟着车速（rate 1 = 30 km/h）和负载走，微光跟着离零件的距离走（4 m 外听不到）：
+        <label>车速 <input type="range" id="roadKmh" min="5" max="110" step="1" value="30" /> <span id="roadKmhV">30 km/h</span></label>
+        <label>负载 gain <input type="range" id="roadGain" min="0" max="1" step="0.05" value="1" /> <span id="roadGainV">1.00</span></label>
+        <label>离稀有零件 <input type="range" id="glintDist" min="0.3" max="6" step="0.1" value="1" /> <span id="glintDistV">1.0 m</span></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>路边的地方（搜柜子箱子、民居和商店的门、加油站的油泵）</legend>
+      <label>容器 <select id="container">
+        <option value="wood" selected>柜子 / 衣柜 / 抽屉 wood</option>
+        <option value="crate">木箱 crate</option>
+        <option value="metal">工具箱 / 铁皮柜 / 货架 metal</option>
+        <option value="cloth">衣服 / 包 cloth</option>
+        <option value="card">商店货架（纸盒、罐头）card</option>
+      </select></label>
+      <label>搜得多急 rate <input type="range" id="searchRate" min="0.7" max="1.5" step="0.05" value="1" /> <span id="searchRateV">1.00</span></label>
+      <div id="places"></div>
+      <div>油泵：
+        <label>流量 gain <input type="range" id="pumpFlow" min="0" max="1" step="0.05" value="1" /> <span id="pumpFlowV">1.00</span></label>
+        <label>rate <input type="range" id="pumpRate" min="0.8" max="1.2" step="0.02" value="1" /> <span id="pumpRateV">1.00</span></label>
+      </div>
+    </fieldset>
+
+    <div id="status"></div>
+    <script type="module" src="./listen.ts"></script>
+  </body>
+</html>
