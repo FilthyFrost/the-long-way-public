@@ -3,7 +3,7 @@
  * room lighting on every draw. No renderer internals or global prototypes are
  * modified; mutations, aliases, other setters and relinks are tracked. */
 export interface UniformCacheStats { attempts: number; uploads: number; skipped: number; savedBytes: number }
-export interface UniformArrayCache { readonly stats: UniformCacheStats; reset(): void; dispose(): void }
+export interface UniformArrayCache { readonly stats: UniformCacheStats; enabled: boolean; reset(): void; dispose(): void }
 type Payload = { name: string; method: string; values: Float32Array; bits: Uint32Array; epoch: number };
 type FamilyState = { info?: WebGLActiveInfo; payload?: Payload };
 type ProgramState = { generation: number; families: Map<string, FamilyState> };
@@ -18,6 +18,7 @@ export function installUniformArrayCache(gl: WebGL2RenderingContext): UniformArr
   let sourceViews = new WeakMap<Float32Array, Uint32Array>();
   let current = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
   let disposed = false;
+  let enabled = true;
   let epoch = 0;
   const stats: UniformCacheStats = { attempts: 0, uploads: 0, skipped: 0, savedBytes: 0 };
   const original = new Map<string, (...args: any[]) => any>();
@@ -97,7 +98,7 @@ export function installUniformArrayCache(gl: WebGL2RenderingContext): UniformArr
       const info = address && address.family.info;
       const offset = srcOffset ?? 0;
       const length = (srcLength ?? 0) || (data?.length - offset);
-      const cacheable = !disposed && address && state && info && address.program === current &&
+      const cacheable = enabled && !disposed && address && state && info && address.program === current &&
         address.generation === state.generation && info.type === uniformType &&
         (data instanceof Float32Array || Array.isArray(data)) && Number.isInteger(offset) && offset >= 0 &&
         Number.isInteger(length) && length > 0 && offset + length <= data.length && length % components === 0 &&
@@ -149,7 +150,9 @@ export function installUniformArrayCache(gl: WebGL2RenderingContext): UniformArr
   }
   gl.canvas.addEventListener('webglcontextlost', reset);
   gl.canvas.addEventListener('webglcontextrestored', reset);
-  return { stats, reset, dispose() {
+  return { stats, get enabled() { return enabled; }, set enabled(value: boolean) {
+    if (enabled !== value) { enabled = value; epoch++; }
+  }, reset, dispose() {
     disposed = true;
     for (const [name, native] of original) if (context[name] === wrappers.get(name)) context[name] = native;
     gl.canvas.removeEventListener('webglcontextlost', reset);

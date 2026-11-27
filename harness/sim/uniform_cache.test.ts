@@ -30,6 +30,21 @@ function fixture() {
 }
 
 describe('renderer-local uniform array cache', () => {
+  it('can bypass native upload suppression reversibly without losing reflection metadata', () => {
+    const f = fixture(), data = new Float32Array([1,2,3,4,5,6]);
+    f.gl.uniform3fv(f.location, data); f.gl.uniform3fv(f.location, data);
+    expect(f.calls).toHaveLength(1); expect(f.cache.enabled).toBe(true);
+    f.cache.enabled = false;
+    f.gl.uniform3fv(f.location, data); f.gl.uniform3fv(f.location, data);
+    expect(f.calls).toHaveLength(3);
+    data[0] = 10; f.gl.uniform3fv(f.location, data);
+    f.cache.enabled = true;
+    f.gl.uniform3fv(f.location, data); f.gl.uniform3fv(f.location, data);
+    expect(f.calls).toHaveLength(5);
+    f.cache.enabled = true; f.gl.uniform3fv(f.location, data); expect(f.calls).toHaveLength(5);
+    f.cache.enabled = false; f.cache.enabled = true;
+    f.gl.uniform3fv(f.location, data); expect(f.calls).toHaveLength(6);
+  });
   it('compares float values rather than source identity and detects in-place mutations', () => {
     const f=fixture(), data=new Float32Array([1,2,3,4,5,6]);
     f.gl.uniform3fv(f.location,data); f.gl.uniform3fv(f.location,data.slice());
