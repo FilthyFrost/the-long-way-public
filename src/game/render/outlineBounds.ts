@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { OutlinePartBounds, OUTLINE_PARTS_ENABLED } from './outlinePartBounds';
 
 export const OUTLINE_BOUNDS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('outlinebounds') === '1';
 
@@ -21,6 +22,8 @@ export class OutlineBounds {
   private width = 1; private height = 1;
   private fallback = false; private count = 0;
   private left = Infinity; private bottom = Infinity; private right = -Infinity; private top = -Infinity;
+
+  constructor(private readonly parts: OutlinePartBounds | null = OUTLINE_PARTS_ENABLED ? new OutlinePartBounds() : null) {}
 
   begin(camera: THREE.PerspectiveCamera, width: number, height: number): void {
     this.camera = camera; this.width = width; this.height = height;
@@ -74,9 +77,14 @@ export class OutlineBounds {
     this.lo.set(this.outLo); this.hi.set(this.outHi); return true;
   }
 
-  include(geometry: THREE.BufferGeometry, matrixWorld: THREE.Matrix4): void {
+  include(geometry: THREE.BufferGeometry, matrixWorld: THREE.Matrix4, partId?: number): void {
     if (this.fallback) return;
-    const box = this.bounds(geometry);
+    let box: THREE.Box3 | null;
+    if (partId !== undefined && this.parts) {
+      box = this.parts.get(geometry, partId, this.scanBudget);
+      this.scanBudget -= this.parts.scannedVertices; this.stats.scannedVertices += this.parts.scannedVertices;
+      if (this.parts.fallback) box = this.bounds(geometry);
+    } else box = this.bounds(geometry);
     if (!box) { this.fallback = true; return; }
     this.lo[0] = box.min.x; this.lo[1] = box.min.y; this.lo[2] = box.min.z; this.lo[3] = 1;
     this.hi[0] = box.max.x; this.hi[1] = box.max.y; this.hi[2] = box.max.z; this.hi[3] = 1;

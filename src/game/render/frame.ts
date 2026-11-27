@@ -562,7 +562,7 @@ export class Frame {
       proxy.matrix.copy(m.matrixWorld);
       proxy.matrixWorld.copy(m.matrixWorld);
       proxy.visible = true;
-      this.outlineBounds?.include(m.geometry, m.matrixWorld);
+      this.outlineBounds?.include(m.geometry, m.matrixWorld, mat === partMat ? partId : undefined);
       count++;
     };
     if (out.meshes && out.meshes.length > 0) {
