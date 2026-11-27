@@ -919,7 +919,11 @@ if (!params.shot) {
 }
 
 void game.ready.then(async () => {
-  const programReady=q.get('programready')==='1'&&!params.shot;
+  // Keep startup shader readiness on for normal play: compiling while the loading
+  // card is visible removes first-use stalls from the first playable frames.
+  // `programready=0` remains an explicit diagnostic/control escape hatch, and
+  // shot mode keeps its capture-specific loading path unchanged.
+  const programReady=q.get('programready')!=='0'&&!params.shot;
   if(!programReady)game.ui.showLoading(null);
   // the shaders of whatever may come into view compiled ahead, in the background (render/warmup.ts): a wreck by the
   // road, a place, a bridge would otherwise each stop the game for a moment the first time one is drawn. (Awaited in
