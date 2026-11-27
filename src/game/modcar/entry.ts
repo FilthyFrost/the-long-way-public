@@ -194,9 +194,11 @@ function holdLeft(seconds: number) {
 }
 
 let programPreparation:StartupProgramReceipt|null=null;
+let framePreparation: unknown = null;
 let depthPreparation: unknown = null;
 const rt = {
   get programPreparation(){return programPreparation;},
+  get framePreparation(){return framePreparation;},
   get depthPreparation(){return depthPreparation;},
   ready: false,
   /** the last error a frame threw (the loop goes on past it) */
@@ -925,6 +927,9 @@ void game.ready.then(async () => {
   const compilation = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: programReady || q.get('warmisolate') === '1' });
   const warm=compilation.catch(()=>0);
   if(programReady){
+    // Compile the existing bloom/paint/SMAA materials while the loading card is
+    // visible, so their first real pass cannot block the first gameplay frame.
+    framePreparation = await game.core.frame.preparePrograms(game.core.camera);
     // Prepare the exact depth sibling programs before the global program inventory is checked.
     // The detached pass never advances the game or renders a frame; its target state is restored before awaiting.
     const depth = game.core.depthPrepass;

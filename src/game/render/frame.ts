@@ -31,6 +31,13 @@ export interface FrameOptions {
   reversed?: boolean;
 }
 
+export interface FramePreparationReceipt {
+  status: 'ready' | 'failed';
+  materials: number;
+  elapsedMs: number;
+  reason?: string;
+}
+
 /**
  * A thing drawn alone and laid over the frame, seen through about the mark (the thing carried: modcar/held.ts, as
  * Nomad Drive does — core/v3/nd/viewFade.ts). It is kept out of the scene's own pass and drawn into a layer of its own
@@ -651,6 +658,50 @@ export class Frame {
     this.quad.material = material;
     this.renderer.setRenderTarget(target);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Compile the frame finish materials while the loading card is still up.
+   *
+   * The normal render path is untouched: this only submits the existing bloom,
+   * paint and SMAA materials to Three's asynchronous compiler on a detached
+   * group. No target is rendered, no uniforms are changed, and the group is
+   * removed before the promise settles. It is intentionally opt-in from the
+   * startup program-readiness path because it moves shader work into loading.
+   */
+  async preparePrograms(camera: THREE.Camera): Promise<FramePreparationReceipt> {
+    const started = performance.now();
+    const receipt: FramePreparationReceipt = { status: 'failed', materials: 0, elapsedMs: 0 };
+    const group = new THREE.Group();
+    group.name = 'loading:frame-finish-programs';
+    const geometry = this.quad.geometry;
+    const materials: THREE.ShaderMaterial[] = [this.bloomFirst, this.bloomDown, this.bloomUp, this.finalMat];
+    // SMAAPass keeps these materials private in the addon. Reading them here
+    // avoids a render and leaves the addon itself unchanged; absent fields are
+    // simply unavailable on future Three revisions.
+    const smaa = this.smaaPass as unknown as Record<string, unknown> | null;
+    for (const key of ['_materialEdges', '_materialWeights', '_materialBlend']) {
+      const material = smaa?.[key];
+      if (material instanceof THREE.ShaderMaterial) materials.push(material);
+    }
+    for (const material of materials) {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.frustumCulled = false;
+      group.add(mesh);
+    }
+    receipt.materials = materials.length;
+    try {
+      const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+      this.fit(size.x, size.y);
+      await this.renderer.compileAsync(group, camera, this.scene);
+      receipt.status = 'ready';
+    } catch (error) {
+      receipt.reason = String(error);
+    } finally {
+      group.clear();
+      receipt.elapsedMs = performance.now() - started;
+    }
+    return receipt;
   }
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number): void {
