@@ -40,6 +40,8 @@ export class RenderCore {
   // (the far plane beyond the land's last leaves: scene/worldView.ts draws it out to HORIZON_LAND, 90 km)
   readonly camera = new THREE.PerspectiveCamera(STYLE.pipeline.fov, 16 / 9, 0.06, 130000);
   readonly quality: QualitySettings;
+  /** Optional nonblocking submission; keeps every draw and all original quality. */
+  readonly flushSubmission = typeof location !== 'undefined' && new URLSearchParams(location.search).get('flushsubmit') === '1';
   /** world position of render-space (0,0,0) */
   readonly origin = { x: 0, y: 0, z: 0 };
   readonly sky: THREE.Mesh;
@@ -179,6 +181,8 @@ export class RenderCore {
       const fns = this.afterFrame.splice(0);
       for (const fn of fns) fn(this.renderer.domElement);
     }
+    // Submit completed draw/snapshot commands without a fence, wait or frame cap.
+    if (this.flushSubmission) this.renderer.getContext().flush();
   }
 
   /** called once each, right after the next frame is drawn, with the canvas it is on (read it then: it is cleared after) */

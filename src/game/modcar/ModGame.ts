@@ -6117,6 +6117,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       if (this.atSite === null) {
         this.siteList.length = 0;
         for (const site of this.world.sites.between(s - 45, s + 45, this.siteList)) {
+          // between() yields broad-phase slots, including places never reached.
+          // Only an actual arrival may later trigger a departure autosave.
+          if (Math.abs(site.s - s) > 45) continue;
           this.atSite = site.s;
           break;
         }
