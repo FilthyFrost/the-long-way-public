@@ -164,6 +164,8 @@ interface Range {
   /** first vertex and vertex count of the part in the merged geometry */
   start: number;
   count: number;
+  indexStart: number;
+  indexCount: number;
   /** the bucket's material: paint or paint_b take the part's colours */
   paint: 0 | 1 | 2;
 }
@@ -180,9 +182,10 @@ function collect(
   skip: (o: THREE.Object3D) => boolean,
   boxes?: Map<number, THREE.Box3>,
   sources?: THREE.Mesh[],
+  owners?: Map<number, THREE.Mesh[]>,
 ): Map<string, Collected[]> {
   const buckets = new Map<string, Collected[]>();
-  const steps = collectSteps(parts, toFrame, skip, buckets, boxes, sources);
+  const steps = collectSteps(parts, toFrame, skip, buckets, boxes, sources, owners);
   while (!steps.next().done);
   return buckets;
 }
@@ -195,6 +198,7 @@ function* collectSteps(
   buckets: Map<string, Collected[]>,
   boxes?: Map<number, THREE.Box3>,
   sources?: THREE.Mesh[],
+  owners?: Map<number, THREE.Mesh[]>,
 ): Generator<void> {
   for (const p of parts) {
     p.object.updateMatrixWorld(true);
@@ -215,6 +219,7 @@ function* collectSteps(
         }
       }
       sources?.push(mesh);
+      if(owners){let list=owners.get(p.id);if(!list)owners.set(p.id,list=[]);list.push(mesh);}
       yield;
     }
   }
@@ -281,6 +286,7 @@ export class MergedCar {
   private readonly boxes = new Map<number, THREE.Box3>();
   private readonly looks = new Map<number, { paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4 }>();
   private readonly hidden: THREE.Mesh[] = [];
+  private readonly sourceOwners = new Map<number, THREE.Mesh[]>();
   /** the same, to ask of one (hides) */
   private readonly hiddenSet = new Set<THREE.Object3D>();
   private readonly tmpBox = new THREE.Box3();
@@ -345,34 +351,42 @@ export class MergedCar {
     });
     const sources: THREE.Mesh[] = [];
     const buckets = new Map<string, Collected[]>();
-    yield* collectSteps(list, toFrame, skip, buckets, this.boxes, sources);
-    for (const [name, l] of buckets) {
-      // where each part's vertices land: the pieces are laid end to end in the order given
-      const counts = l.map((c) => c.geo.getAttribute('position').count);
-      const mesh = meshOf(name, l);
-      let at = 0;
-      const paint = name === 'paint' ? 1 : name === 'paint_b' ? 2 : 0;
-      l.forEach((c, i) => {
-        let r = this.ranges.get(c.id);
-        if (!r) this.ranges.set(c.id, (r = []));
-        const last = r[r.length - 1];
-        if (last && last.mesh === mesh && last.start + last.count === at) last.count += counts[i];
-        else r.push({ mesh, start: at, count: counts[i], paint });
-        at += counts[i];
-      });
-      const see = name.startsWith('glass') || name.startsWith('lens');
-      if (!see) {
-        mesh.layers.enable(LAYER_SHADOW_FAR);
-        mesh.layers.enable(LAYER_SHADOW_NEAR);
+    try {
+      yield* collectSteps(list, toFrame, skip, buckets, this.boxes, sources, this.sourceOwners);
+      for (const [name, l] of buckets) {
+        // where each part's vertices land: the pieces are laid end to end in the order given
+        const counts = l.map((c) => c.geo.getAttribute('position').count);
+        const indexCounts=l.map(c=>c.geo.index!.count);
+        const mesh = meshOf(name, l);
+        buckets.delete(name);
+        let at = 0, indexAt=0;
+        const paint = name === 'paint' ? 1 : name === 'paint_b' ? 2 : 0;
+        l.forEach((c, i) => {
+          let r = this.ranges.get(c.id);
+          if (!r) this.ranges.set(c.id, (r = []));
+          const last = r[r.length - 1];
+          if (last && last.mesh === mesh && last.start + last.count === at) {last.count += counts[i];last.indexCount+=indexCounts[i];}
+          else r.push({ mesh, start: at, count: counts[i], indexStart:indexAt,indexCount:indexCounts[i],paint });
+          at += counts[i];indexAt+=indexCounts[i];
+        });
+        const see = name.startsWith('glass') || name.startsWith('lens');
+        if (!see) {
+          mesh.layers.enable(LAYER_SHADOW_FAR);
+          mesh.layers.enable(LAYER_SHADOW_NEAR);
+        }
+        this.group.add(mesh);
+        yield;
       }
-      this.group.add(mesh);
-      yield;
-    }
-    for (const m of sources) {
-      if (!m.visible) continue;
-      m.visible = false;
-      this.hidden.push(m);
-      this.hiddenSet.add(m);
+      for (const m of sources) {
+        if (!m.visible) continue;
+        m.visible = false;
+        this.hidden.push(m);
+        this.hiddenSet.add(m);
+      }
+    } finally {
+      // Unfinished buckets own prepared clones; completed buckets belong to group.
+      for (const bucket of buckets.values()) for (const piece of bucket) piece.geo.dispose();
+      buckets.clear();
     }
   }
 
@@ -384,6 +398,27 @@ export class MergedCar {
   /** the ids merged */
   get ids(): number[] {
     return [...this.ranges.keys()];
+  }
+
+  /** Erase one static loose part in-place, leaving every other attribute/buffer untouched. */
+  removePart(id: number): boolean {
+    if(this.steps||this.gone||this.pending||this.hull||this.farOne||this.twins[0]||this.twins[1])return false;
+    const ranges=this.ranges.get(id),sources=this.sourceOwners.get(id)??[];
+    if(!ranges||ranges.some(r=>!r.mesh.geometry.index||r.indexStart%3!==0||r.indexCount%3!==0))return false;
+    // Overlapping entry roots cannot safely restore one source independently.
+    for(const [other,meshes]of this.sourceOwners)if(other!==id&&meshes.some(m=>sources.includes(m)))return false;
+    for(const r of ranges){
+      const index=r.mesh.geometry.index!,values=index.array;
+      values.fill(values[r.indexStart],r.indexStart,r.indexStart+r.indexCount);
+      index.addUpdateRange(r.indexStart,r.indexCount);index.needsUpdate=true;
+    }
+    for(const mesh of sources){
+      if(!this.hiddenSet.delete(mesh))continue;
+      mesh.visible=true;
+      const at=this.hidden.indexOf(mesh);if(at>=0)this.hidden.splice(at,1);
+    }
+    this.sourceOwners.delete(id);this.ranges.delete(id);this.boxes.delete(id);this.looks.delete(id);
+    return true;
   }
 
   /**
@@ -455,7 +490,8 @@ export class MergedCar {
     const mesh = hit.object as THREE.Mesh;
     if (mesh.parent !== this.group) return null;
     const a = mesh.geometry.getAttribute('aPartId');
-    return a ? Math.round(a.getX(hit.face.a)) : null;
+    const id=a?Math.round(a.getX(hit.face.a)):null;
+    return id!==null&&this.ranges.has(id)?id:null;
   }
 
   /** the part whose box a world-space ray meets first (cheap: boxes, no triangles), within `far` metres */
@@ -477,6 +513,8 @@ export class MergedCar {
   /** put the originals back, free the merged geometry (merge again after a fit or a removal) */
   dispose(): void {
     this.gone = true;
+    this.steps?.return(undefined);
+    this.steps = null;
     if (this.farOne) {
       this.farOne.removeFromParent();
       this.farOne.geometry.dispose();
@@ -500,6 +538,8 @@ export class MergedCar {
     this.group.clear();
     this.ranges.clear();
     this.boxes.clear();
+    this.sourceOwners.clear();
+    this.looks.clear();
   }
 
   // ---- the middle distance and far off (docs/V3/nodes/P3-carfar.md) ----

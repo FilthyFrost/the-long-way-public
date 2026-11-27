@@ -20,6 +20,7 @@ import type { PartInstance } from '../../core/modcar/types';
 import type { RenderCore } from '../render/core';
 import type { CarLook } from '../render/carMaterials';
 import { MergedCar } from '../render/carMerge';
+import { MergeSnapshot } from '../render/mergeSnapshot';
 import { cloneModel, itemGlb, panelPaint, partModel, seatTyres, toolGlb } from './assets';
 import { itemNow } from './itemTime';
 import { applyMaterials, matNames, type CarMaterials, type LookOf } from './materials';
@@ -276,6 +277,13 @@ export interface BoardAim {
   put?(thing: { kind: 'part'; inst: PartInstance } | { kind: 'tool'; tool: Tool } | { kind: 'item'; item: ItemInstance }): number;
 }
 
+interface PendingLooseMerge {
+  merged: MergedCar;
+  entries: {id:number;uid:string;object:THREE.Object3D;look:LookOf;readLook?:()=>LookOf}[];
+  snapshot: MergeSnapshot;
+  matte?: number;
+}
+
 export class LooseThings {
   /** placed at the world's origin (render space): the things in it, and their merge, are in world metres */
   readonly root = new THREE.Group();
@@ -289,6 +297,11 @@ export class LooseThings {
   private merged: MergedCar | null = null;
   private mergedLook: CarLook | null = null;
   private mergeDirty = true;
+  private readonly mergeJobs: PendingLooseMerge[] = [];
+  readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0 };
+  private readonly jobsOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('loosemergejobs') === '1';
+  private highlighted: Loose | null = null;
+  private highlightedOwner = '';
   private readonly mergeIds = new Map<string, number>();
   private readonly mergedAs = new Map<number, { dirt: number; rust: number; paint: number }>();
   private litId = -1;
@@ -632,6 +645,7 @@ export class LooseThings {
 
   /** light up the thing the mark is on (null = none); or a look of a system's own (`owner`: a thing drawn in an open container, v3/nd-store) */
   highlight(l: Loose | null, owner = ''): void {
+    this.highlighted = l; this.highlightedOwner = owner;
     const id = l ? (this.mergeIds.get(l.uid) ?? -1) : -1;
     if (id !== this.litId) {
       this.mergedLook?.setHighlight(id > 0 ? id : null);
@@ -651,6 +665,9 @@ export class LooseThings {
 
   private unmerge(): void {
     this.mergeDirty = true;
+    this.mergeStats.cancelled += this.mergeJobs.length;
+    for (const job of this.mergeJobs) job.merged.dispose();
+    this.mergeJobs.length = 0;
     for (const m of this.matteMerges.values()) {
       if (m.lit > 0) m.look.setHighlight(null);
       m.merged.dispose();
@@ -667,11 +684,12 @@ export class LooseThings {
 
   /** merge what lies still, once every model is in and nothing is falling */
   private tryMerge(): void {
+    if (this.mergeDirty && this.mergeJobs.length) this.unmerge();
     if (!this.mergeDirty || this.loads.size || this.list.some((l) => !l.resting)) return;
     this.mergeDirty = false;
     if (this.merged || this.matteMerges.size) this.unmerge();
     this.mergeDirty = false;
-    type Entry = { id: number; uid: string; object: THREE.Object3D; look: { paint: number; paint2: number; dirt?: number; rust?: number; wear?: number } };
+    type Entry = { id: number; uid: string; object: THREE.Object3D; readLook?:()=>LookOf; look: { paint: number; paint2: number; dirt?: number; rust?: number; wear?: number } };
     const entries: Entry[] = [];
     const matte = new Map<number, Entry[]>();
     for (const l of this.list) {
@@ -695,6 +713,26 @@ export class LooseThings {
     if (!entries.length && !matte.size) return;
     this.root.updateMatrixWorld(true);
     const moves = (o: THREE.Object3D): boolean => MOVES.test(o.name) || !!o.userData.mover;
+    if (this.jobsOn) {
+      // Ids belong to a published batch only; original meshes keep drawing until it is complete.
+      this.mergeIds.clear(); this.mergedAs.clear();
+      const queue = (lot: Entry[], gloss?: number): void => {
+        for (const e of lot) {
+          const l = this.list.find(l => l.uid === e.uid)!;
+          e.readLook = () => l.part ? partLook(l.part) : l.item ? itemPaint(l.item) : toolLook(l.tool!);
+        }
+        const at = performance.now();
+        const snapshot = new MergeSnapshot(this.root, lot, moves);
+        const elapsed = performance.now() - at;
+        this.mergeStats.snapshotMs += elapsed;
+        this.mergeStats.snapshotMaxMs = Math.max(this.mergeStats.snapshotMaxMs, elapsed);
+        this.mergeStats.queued++;
+        this.mergeJobs.push({ merged: new MergedCar(this.root, lot, moves, true), entries: lot, snapshot, matte: gloss });
+      };
+      if(entries.length) queue(entries);
+      for(const [gloss,lot] of matte) queue(lot,gloss);
+      return;
+    }
     if (entries.length) {
       const merged = new MergedCar(this.root, entries, moves);
       this.root.add(merged.group);
@@ -712,6 +750,40 @@ export class LooseThings {
       look.setCarFrame(this.root.matrixWorld);
       this.matteMerges.set(gloss, { merged, look, ids: new Map(lot.map((e) => [e.uid, e.id])), lit: -1 });
     }
+  }
+
+  /** Soft work budget per mesh/material; exact snapshot validation is measured separately. */
+  private stepMerge(): void {
+    const job = this.mergeJobs[0];
+    if (this.mergeDirty || !job) return;
+    const guardAt = performance.now();
+    const valid = job.snapshot.valid();
+    const guardMs = performance.now() - guardAt;
+    this.mergeStats.guardMs += guardMs;
+    this.mergeStats.guardMaxMs = Math.max(this.mergeStats.guardMaxMs, guardMs);
+    if (!valid) { this.unmerge(); return; }
+    const buildAt = performance.now();
+    const ready = job.merged.step(0.5);
+    const buildMs = performance.now() - buildAt;
+    this.mergeStats.buildMs += buildMs;
+    this.mergeStats.buildMaxMs = Math.max(this.mergeStats.buildMaxMs, buildMs);
+    if (!ready) return;
+    this.mergeJobs.shift();
+    this.mergeStats.completed++;
+    const { merged, entries, matte } = job;
+    this.root.add(merged.group);
+    const look = this.mats.look(matte === undefined ? 'merged' : `merged:matte:${matte}`, { paint: 0x8f3a2c, paint2: 0xd8d4c8, ...(matte === undefined ? {} : { matte }) });
+    applyMaterials(merged.group, look, true);
+    look.setCarFrame(this.root.matrixWorld);
+    if (matte === undefined) {
+      for (const e of entries) {
+        this.mergeIds.set(e.uid, e.id);
+        this.mergedAs.set(e.id, { dirt: e.look.dirt ?? 0, rust: e.look.rust ?? 0, paint: e.look.paint });
+      }
+      this.merged = merged;
+      this.mergedLook = look;
+    } else this.matteMerges.set(matte, { merged, look, ids: new Map(entries.map(e => [e.uid, e.id])), lit: -1 });
+    this.highlight(this.highlighted, this.highlightedOwner);
   }
 
   private make(part: PartInstance | null, tool: Tool | null, x: number, y: number, z: number, yaw: number, item: ItemInstance | null = null): Loose {
@@ -743,7 +815,8 @@ export class LooseThings {
 
   remove(l: Loose): void {
     this.shapeStamp?.forget(l.obj);
-    this.unmerge();
+    if (!this.jobsOn || !this.removeFromMerge(l)) this.unmerge();
+    if (this.highlighted === l) this.highlight(null);
     this.rev++;
     // (what lay on it comes down onto what is under it)
     this.dropAbove(l);
@@ -752,6 +825,30 @@ export class LooseThings {
     l.obj.removeFromParent();
     this.mats.drop(ownerOf(l));
     this.mats.drop(`${ownerOf(l)}+tire`);
+  }
+
+  /** Remove only owned index ranges. Current dropAbove in remove() remains authoritative. */
+  private removeFromMerge(l: Loose): boolean {
+    if(this.mergeDirty||this.mergeJobs.length)return false;
+    const id=this.mergeIds.get(l.uid);
+    if(id!==undefined&&this.merged){
+      if(!this.merged.removePart(id))return false;
+      this.mergeStats.removals++;
+      this.mergeIds.delete(l.uid);this.mergedAs.delete(id);
+      if(this.litId===id){this.mergedLook?.setHighlight(null);this.litId=-1;}
+      if(!this.mergeIds.size){this.merged.dispose();this.merged=null;}
+      return true;
+    }
+    for(const [gloss,lot]of this.matteMerges){
+      const id=lot.ids.get(l.uid);if(id===undefined)continue;
+      if(!lot.merged.removePart(id))return false;
+      this.mergeStats.removals++;
+      lot.ids.delete(l.uid);
+      if(lot.lit===id){lot.look.setHighlight(null);lot.lit=-1;}
+      if(!lot.ids.size){lot.merged.dispose();this.matteMerges.delete(gloss);}
+      return true;
+    }
+    return true;
   }
 
   /** drop it from where it is: it falls onto the surface below (what lay on it comes down too) */
@@ -1305,6 +1402,7 @@ export class LooseThings {
       }
     }
     this.tryMerge();
+    if(this.jobsOn)this.stepMerge();
     if (this.mergedLook || this.matteMerges.size) {
       this.root.updateMatrixWorld();
       this.mergedLook?.setCarFrame(this.root.matrixWorld);
