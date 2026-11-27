@@ -706,6 +706,7 @@ ${n ? `<label class="check"><input type="checkbox" data-act="dials"> 同时把�
   }
 
   dispose(): void {
+    this.thumbs.dispose();
     this.setOpen(false);
     this.stopWatching();
     this.seen.disconnect();

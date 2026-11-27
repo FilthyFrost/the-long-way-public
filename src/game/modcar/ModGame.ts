@@ -905,6 +905,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   dispose(): void {
     this.cardShotVersion++;
     this.cardShot?.dispose();
+    this.icons?.dispose();
     this.kernel.dispose();
   }
 

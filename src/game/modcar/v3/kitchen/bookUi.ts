@@ -299,6 +299,7 @@ export class BookUi {
   }
 
   dispose(): void {
+    this.thumbs.dispose();
     this.offTab?.();
     this.offTab = null;
     window.removeEventListener('keydown', this.key, true);

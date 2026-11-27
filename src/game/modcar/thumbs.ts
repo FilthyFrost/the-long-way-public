@@ -5,6 +5,7 @@
  * touched. Asked for as tiles come into view, drawn a couple a frame.
  */
 import * as THREE from 'three';
+import { ThumbPng } from './thumbPng';
 
 const COLOURS: Record<string, number> = {
   paint: 0xa3472e,
@@ -43,6 +44,9 @@ interface Job {
 }
 
 export class PartThumbs {
+  private readonly asyncPng = typeof location !== 'undefined' && new URLSearchParams(location.search).get('thumbasync') === '1';
+  private png: ThumbPng | null = null;
+  private disposed = false;
   private renderer: THREE.WebGLRenderer | null = null;
   private failed = false;
   private readonly scene = new THREE.Scene();
@@ -84,6 +88,7 @@ export class PartThumbs {
 
   /** a picture of the thing `load` gives (the same key asked again: the same picture); null when none can be drawn */
   request(key: string, load: () => Promise<THREE.Object3D | null>, done: (url: string | null) => void, paint?: number, paint2?: number): void {
+    if (this.disposed) return;
     if (this.urls.has(key)) {
       done(this.urls.get(key) ?? null);
       return;
@@ -99,21 +104,35 @@ export class PartThumbs {
 
   /** draw the next waiting picture (one at a time; call every frame while the bin is open) */
   pump(): void {
-    if (this.busy || !this.order.length) return;
+    if (this.disposed || this.busy || !this.order.length) return;
     const key = this.order.shift()!;
     const job = this.jobs.get(key);
     if (!job) return;
     this.busy = true;
-    void job
-      .load()
-      .then((obj) => this.draw(obj, job.paint, job.paint2))
+    void Promise.resolve()
+      .then(() => this.disposed ? null : job.load())
+      .then((obj) => this.disposed ? null : this.draw(obj, job.paint, job.paint2))
       .catch(() => null)
       .then((url) => {
+        if (this.disposed || this.jobs.get(key) !== job) return;
         this.urls.set(key, url);
         this.jobs.delete(key);
-        for (const f of job.done) f(url);
-        this.busy = false;
-      });
+        for (const f of job.done) {
+          try { f(url); } catch { /* a stale view must not strand other queued pictures */ }
+        }
+      })
+      .finally(() => { this.busy = false; });
+  }
+
+  get snapshotStats(): ThumbPng['stats'] | null { return this.png?.stats ?? null; }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true; this.png?.dispose();
+    this.jobs.clear(); this.order.length = 0; this.urls.clear();
+    this.renderer?.dispose(); this.renderer = null;
+    for (const material of this.toon.values()) material.dispose();
+    this.toon.clear(); this.ramp.dispose(); this.ink.dispose();
   }
 
   private ensure(): THREE.WebGLRenderer | null {
@@ -147,7 +166,7 @@ export class PartThumbs {
     return m;
   }
 
-  private draw(obj: THREE.Object3D | null, paint?: number, paint2?: number): string | null {
+  private draw(obj: THREE.Object3D | null, paint?: number, paint2?: number): string | null | Promise<string | null> {
     const r = this.ensure();
     if (!r || !obj) return null;
     const root = obj.clone(true);
@@ -220,7 +239,7 @@ export class PartThumbs {
   }
 
   /** the picture of what is in the scene now, framed on `box` */
-  private shoot(r: THREE.WebGLRenderer, box: THREE.Box3): string {
+  private shoot(r: THREE.WebGLRenderer, box: THREE.Box3): string | Promise<string | null> {
     const c = box.getCenter(new THREE.Vector3());
     const radius = Math.max(0.05, box.getSize(new THREE.Vector3()).length() / 2);
     // from three-quarters in front, on its right, a little above
@@ -233,6 +252,7 @@ export class PartThumbs {
     this.cam.updateProjectionMatrix();
     this.ink.uniforms.uWidth.value = 0.0035;
     r.render(this.scene, this.cam);
+    if (this.asyncPng) return (this.png ??= new ThumbPng()).capture(r.domElement);
     return r.domElement.toDataURL('image/png');
   }
 }
