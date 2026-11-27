@@ -15,6 +15,7 @@ import { TerrainPoint } from '../../core/world/terrain';
 import type { RenderCore } from '../render/core';
 import { MEADOW_MAP, MEADOW_SCALE, meadowMaterial, meadowRingGeometry, meadowUniforms } from '../render/meadowMaterial';
 import { MeadowSample, meadowSample } from './worldBuild';
+import { meadowTileDead } from './meadowBare';
 
 /**
  * The rings: cell (m between blades), tile (m a side) × tiles a side the square of ground a ring covers round the eye,
@@ -229,6 +230,10 @@ export class Meadow {
   private readonly tp = new TerrainPoint();
   private readonly eye = new THREE.Vector3();
   private readonly off: () => void;
+  private readonly barePrune = typeof location !== 'undefined' && new URLSearchParams(location.search).get('meadowbare') === '1';
+  private bareUploaded: Float32Array | null = null;
+  private bareVersion = -1;
+  private readonly bareRings = new Map<string, { tested: number; rejected: number; triangles: number }>();
 
   constructor(
     private readonly core: RenderCore,
@@ -237,6 +242,7 @@ export class Meadow {
   ) {
     this.group.name = 'meadow';
     this.map = new MeadowMap(world);
+    if (this.barePrune) { this.bareUploaded = this.map.a.slice(); this.bareVersion = this.map.texA.version; }
     meadowUniforms.tMeadowA.value = this.map.texA;
     meadowUniforms.tMeadowB.value = this.map.texB;
     meadowUniforms.tMeadowC.value = this.map.texC;
@@ -314,7 +320,19 @@ export class Meadow {
       meadowUniforms.uMapBase.value.set(mod(m.i0, N), mod(m.j0, N));
     }
     meadowUniforms.uOriginY.value = o.y;
+    const uploadDue = m.dirty;
     m.upload();
+    if (this.bareUploaded && uploadDue) {
+      if (this.bareTextureValid()) { this.bareUploaded.set(m.a); this.bareVersion = m.texA.version; }
+      else this.bareVersion = -1;
+    }
+  }
+
+  private bareTextureValid(): boolean {
+    const m = this.map;
+    return m.texA.image.data === m.a && m.texA.image.width === N && m.texA.image.height === N
+      && m.texA.format === THREE.RGFormat && m.texA.type === THREE.FloatType
+      && !m.texA.flipY && m.texA.colorSpace === THREE.NoColorSpace && meadowUniforms.tMeadowA.value === m.texA;
   }
 
   /**
@@ -329,6 +347,11 @@ export class Meadow {
     const sx = Math.floor(ex / T);
     const sz = Math.floor(ez / T);
     const list = r.material.uniforms.uTiles.value as THREE.Vector2[];
+    const m = this.map;
+    const bareAllowed = this.barePrune && this.bareUploaded !== null
+      && this.bareTextureValid()
+      && (m.dirty || m.texA.version === this.bareVersion);
+    let tested = 0, rejected = 0;
     let k = 0;
     for (const tile of r.tiles) {
       const x0 = (sx + tile.i) * T;
@@ -342,11 +365,23 @@ export class Meadow {
       tileSphere.center.set(x0 + T / 2 - o.x, (tile.y === tile.y ? tile.y : o.y) - o.y + 0.3, z0 + T / 2 - o.z);
       tileSphere.radius = T * 0.9 + 3;
       if (!viewFrustum.intersectsSphere(tileSphere)) continue;
+      if (bareAllowed) {
+        tested++;
+        const result = meadowTileDead({ a: m.a, n: N, i0: m.i0, j0: m.j0, originX: o.x, originZ: o.z,
+          tileX: x0 - o.x, tileZ: z0 - o.z, cell: r.def.cell, tileSize: T,
+          uploaded: m.dirty ? undefined : this.bareUploaded! });
+        if (result.dead) { rejected++; continue; }
+      }
       list[k++].set(x0 - o.x, z0 - o.z);
     }
     r.shown = k;
     r.geometry.instanceCount = k * r.per;
     r.mesh.visible = k > 0;
+    if (this.barePrune) this.bareRings.set(r.def.name, { tested, rejected, triangles: rejected * r.per * (r.geometry.index?.count ?? 0) / 3 });
+  }
+
+  get bareStats(): { enabled: boolean; rings: Record<string, { tested: number; rejected: number; triangles: number }> } {
+    return { enabled: this.barePrune, rings: Object.fromEntries(this.bareRings) };
   }
 
   /** blades drawn this frame by ring (tiles in view × blades a tile): for the developer's figures */
