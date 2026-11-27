@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import type { VariantPack } from './variantPack';
-export const VARIANT_MULTI_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('variantmulti')==='1';
-export const VARIANT_MULTI_GROUND_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('variantmultiground')==='1';
+// The exact ordered multi-draw path is the normal renderer path now. Explicit
+// zero switches remain for matched diagnostics and emergency rollback.
+export const VARIANT_MULTI_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('variantmulti')!=='0';
+export const VARIANT_MULTI_GROUND_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('variantmultiground')!=='0';
 /** Small ground packs keep instancing: too little geometry per native subdraw. */
 export function variantMultiPackEligible(pack:VariantPack,ground=VARIANT_MULTI_GROUND_ENABLED):boolean {
   return pack.variants>=8||(ground&&pack.variants===3&&(pack.geometry.index?.count??0)>=1024);
