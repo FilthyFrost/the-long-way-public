@@ -32,10 +32,6 @@ import { Machines } from './garageMachines';
 import { buildOutdoors, surfaceKind, visibleHeight, type Outdoors } from './garageOutdoors';
 import type { ModVehicle } from './vehicle';
 
-/** Opt-in diagnostic prototype: merge only immutable garage meshes by material.
- * The normal path remains byte-for-byte unchanged until native pixel gates pass. */
-const GARAGE_BATCH_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('garagebatch') === '1';
-
 // ------------------------------------------------------------------ the layout file
 
 type V3 = [number, number, number];
@@ -330,55 +326,7 @@ class Garage implements GarageScene {
       }
     }
     for (const m of statics) m.matrixAutoUpdate = false;
-    if (GARAGE_BATCH_ENABLED) this.batchStaticMeshes(gltf.scene, statics);
     this.placeLeaves();
-  }
-
-  /**
-   * Merge immutable, non-mover GLB meshes that share a material and attribute
-   * layout. Positions/normals are transformed into the GLB root before merge,
-   * so the original garage shader and model transform path remain unchanged.
-   * Originals stay in the scene (hidden) to preserve object identity for any
-   * future interaction lookup; movers are never in `statics`.
-   */
-  private batchStaticMeshes(parent: THREE.Object3D, statics: readonly THREE.Mesh[]): void {
-    type Bucket = { material: THREE.Material; meshes: THREE.Mesh[]; signature: string };
-    const buckets = new Map<string, Bucket>();
-    for (const mesh of statics) {
-      const material = Array.isArray(mesh.material) ? null : mesh.material;
-      const geometry = mesh.geometry;
-      if (!material || !geometry || geometry.groups.length || geometry.morphAttributes && Object.keys(geometry.morphAttributes).length || mesh.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) continue;
-      const attrs = Object.keys(geometry.attributes).sort().map(name => {
-        const a = geometry.getAttribute(name);
-        return `${name}:${a.itemSize}:${a.normalized ? 1 : 0}:${a.array.constructor.name}`;
-      }).join('|');
-      const key = `${material.uuid}|${attrs}|${geometry.index ? geometry.index.array.constructor.name : 'nonindexed'}`;
-      let bucket = buckets.get(key);
-      if (!bucket) { bucket = { material, meshes: [], signature: attrs }; buckets.set(key, bucket); }
-      bucket.meshes.push(mesh);
-    }
-    for (const bucket of buckets.values()) {
-      if (bucket.meshes.length < 2) continue;
-      const parts: THREE.BufferGeometry[] = [];
-      const parentInverse = new THREE.Matrix4().copy(parent.matrixWorld).invert();
-      try {
-        for (const mesh of bucket.meshes) {
-          const part = mesh.geometry.clone();
-          part.applyMatrix4(new THREE.Matrix4().multiplyMatrices(parentInverse, mesh.matrixWorld));
-          parts.push(part);
-        }
-        const merged = mergeGeometries(parts, false);
-        if (!merged) continue;
-        const batch = new THREE.Mesh(merged, bucket.material);
-        batch.name = `garage:batch:${bucket.material.name}`;
-        batch.matrixAutoUpdate = false;
-        batch.frustumCulled = false;
-        parent.add(batch);
-        for (const mesh of bucket.meshes) mesh.visible = false;
-      } finally {
-        for (const part of parts) part.dispose();
-      }
-    }
   }
 
   // ------------------------------------------------------------------ devices
