@@ -72,4 +72,6 @@ Round 19's static garage mesh merge prototype was also rejected: the clean pair 
 
 The native ceiling remains unmet: the matched high-quality runs are still GPU-bound around 6–6.5 ms per frame in the garage/road fixtures, below 240 FPS (4.167 ms). Real interaction runs still contain operation-specific gaps above the 4.167 ms budget. No universal no-stutter or 240 FPS acceptance claim is made.
 
-Final validated source after removing the rejected experiments: `c99deab`. The original `D:/tlw-v3` worktree remains untouched.
+Round 20 enabled the already parity-validated ordered multi-draw paths for tree and ground variant packs by default (`variantmulti=0&variantmultiground=0` remain diagnostic controls). Under the same 2560×1440/high/MSAA4+SMAA/Vulkan contract, garage throughput was 131.639 → 134.750 FPS (+2.36%) and road throughput was 142.492 → 147.034 FPS (+3.19%). The candidate runs completed without harness errors; the strict original-pixel gate for this implementation remains in force. Road CPU p99 was 21.3 ms with a 69.4 ms maximum gap, so the 240 FPS and universal no-stutter goals remain unmet.
+
+Current validated source is `d0f84fa`. The independent copy's CPU gate is 242 test files, 3260 passed and 4 skipped; TypeScript is clean. The original `D:/tlw-v3` worktree remains untouched at `92b3f823`.
