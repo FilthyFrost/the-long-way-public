@@ -58,6 +58,7 @@ import { LiquidStream } from './stream';
 import { PartThumbs } from './thumbs';
 import { SaveShot } from './saveShot';
 import { prepareFoleyReferences, type FoleyReferenceReceipt } from './foleyReferenceBank';
+import { prepareFoleyPcm, type FoleyPcmReceipt } from './foleyPcmPrepare';
 import { DevPanel, type DevHost, type DevItem, type DevPoint } from './devPanel';
 import { Tune } from './devTune';
 import { DevWorld } from './devWorld';
@@ -4686,12 +4687,23 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private foley: Foley | null = null;
   private foleyReferenceState: FoleyReferenceReceipt | null = null;
 
-  /** Opt-in native comparison: prepare exact loudness references while the loading screen is up. */
+  private foleyPcmState: FoleyPcmReceipt | null = null;
+
+  /** Prepare exact optional audio banks on the actual device context during loading. */
   private async prepareSoundReferences(): Promise<void> {
-    if (new URLSearchParams(location.search).get('foleyloudbank') !== '1') return;
+    const query = new URLSearchParams(location.search);
+    const loud = query.get('foleyloudbank') === '1', pcm = query.get('foleypcmbank') === '1';
+    if (!loud && !pcm) return;
     const ctx = this.audio.prepareContext();
-    if (ctx) this.foleyReferenceState = await prepareFoleyReferences(ctx.sampleRate);
-    else this.foleyReferenceState = { sampleRate: 0, status: 'fallback', count: 0, ms: 0, reason: 'Audio context unavailable' };
+    if (!ctx) {
+      if (loud) this.foleyReferenceState = { sampleRate: 0, status: 'fallback', count: 0, ms: 0, reason: 'Audio context unavailable' };
+      if (pcm) this.foleyPcmState = { sampleRate: 0, status: 'fallback', keys: 0, buffers: 0, bytes: 0, ms: 0, reason: 'Audio context unavailable' };
+      return;
+    }
+    await Promise.all([
+      loud ? prepareFoleyReferences(ctx.sampleRate).then(receipt => { this.foleyReferenceState = receipt; }) : undefined,
+      pcm ? prepareFoleyPcm(ctx).then(receipt => { this.foleyPcmState = receipt; }) : undefined,
+    ]);
   }
   /** loops asked for this frame (spray, sponge, pour, the wrench) and the ones playing */
   private readonly loopsNow = new Map<FoleyLoop, FoleyOpts>();

@@ -27,6 +27,7 @@ import { Rng, biquad, burst, edges, mixInto, noise, normalize, ring, saturate, s
 import { dbToGain, momentaryMax, rmsOf as rmsWhole } from '../../core/audio/loudness';
 import type { Recording, SoundArchive } from './soundArchive';
 import { preparedFoleyLoudness } from './foleyReferenceCache';
+import { preparedFoleyBuffers } from './foleyPcmCache';
 
 export type FoleyShot =
   | 'door_open'
@@ -5003,6 +5004,12 @@ export function foleyKey(kind: string, o: FoleyOpts): string {
   return `${kind}|${CONTAINER_KINDS.has(kind) ? containerOf(o.material) : (o.material ?? '')}|${o.mass !== undefined ? massClass(o.mass) : ''}|${o.liquid ?? ''}${o.grind ? `|${o.grind}` : ''}${o.surface && kind === 'scrape_start' ? `|${o.surface}` : ''}${kind === 'loot_reveal' ? `|t${tierOf(o.tier)}` : ''}`;
 }
 
+/** Original per-kind variant count, shared with loading-time PCM generation. */
+export function foleyVariants(kind: FoleyShot | FoleyLoop): number {
+  if ((FOLEY_LOOPS as readonly string[]).includes(kind) || kind === 'horn_trumpet') return 1;
+  return SHOT_VARIANTS[kind as FoleyShot] ?? VARIANTS;
+}
+
 /** plays the mechanical sounds on an AudioContext (the game's, or an offline one) */
 export class Foley {
   readonly ctx: BaseAudioContext;
@@ -5035,14 +5042,18 @@ export class Foley {
 
   /** how many renderings of a one-shot to keep (a tune is the same every time: one is enough) */
   private variants(kind: FoleyShot | FoleyLoop): number {
-    if ((FOLEY_LOOPS as readonly string[]).includes(kind) || kind === 'horn_trumpet') return 1;
-    return SHOT_VARIANTS[kind as FoleyShot] ?? VARIANTS;
+    return foleyVariants(kind);
   }
 
   private buffers(kind: FoleyShot | FoleyLoop, o: FoleyOpts, variants: number): AudioBuffer[] {
     const k = this.key(kind, o);
     let list = this.cache.get(k);
     if (!list) {
+      const prepared = preparedFoleyBuffers(this.ctx, k);
+      if (prepared?.length === variants) {
+        this.cache.set(k, prepared);
+        return prepared;
+      }
       list = [];
       const r = recipe(kind, o);
       const sr = this.ctx.sampleRate;
