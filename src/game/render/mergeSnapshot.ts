@@ -1,8 +1,9 @@
+import { GeometryBytes } from './geometryBytes';
 import * as THREE from 'three';
 
 type Attribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
 type Source = { object: THREE.Object3D; look: object; readLook?: ()=>object };
-interface ArrayStamp { attribute: Attribute; array: ArrayLike<number>; values: Float64Array; schema: string; }
+interface ArrayStamp { attribute: Attribute; array: ArrayLike<number>; values: GeometryBytes; schema: string; }
 interface NodeStamp {
   node: THREE.Object3D; parent: THREE.Object3D | null; name: string; visible: boolean; skip: boolean;
   matrix: THREE.Matrix4; geometry: THREE.BufferGeometry | null;
@@ -13,11 +14,10 @@ const schema = (a: Attribute): string => {
   const interleaved = a instanceof THREE.InterleavedBufferAttribute;
   return [a.count,a.itemSize,a.normalized,interleaved?a.offset:0,interleaved?a.data.stride:0].join(':');
 };
-const arrayStamp = (a: Attribute): ArrayStamp => ({attribute:a,array:a.array,values:Float64Array.from(a.array),schema:schema(a)});
+const arrayStamp = (a: Attribute): ArrayStamp => ({attribute:a,array:a.array,values:new GeometryBytes(a.array),schema:schema(a)});
 const sameArray = (s: ArrayStamp, a: Attribute): boolean => {
-  if(s.attribute!==a||s.array!==a.array||s.schema!==schema(a)||s.values.length!==a.array.length)return false;
-  for(let i=0;i<s.values.length;i++)if(!Object.is(s.values[i],a.array[i]))return false;
-  return true;
+  if(s.attribute!==a||s.array!==a.array||s.schema!==schema(a))return false;
+  return s.values.matches();
 };
 const tags = (o: THREE.Object3D): string => JSON.stringify([o.userData.mat,o.userData.mover,o.userData.ghostDepth,o.userData.ghostXray,(o as THREE.Mesh).geometry?.userData.crustGroups]);
 const materialNames = (m: THREE.Material[]): string[] => m.map(x=>JSON.stringify([x.name,x.userData.carName]));
