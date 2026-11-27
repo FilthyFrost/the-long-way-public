@@ -29,7 +29,10 @@ try{
   page=await browser.newPage({viewport:{width,height},deviceScaleFactor:1});page.setDefaultTimeout(180000);
   page.on('pageerror',e=>report.errors.push(String(e)));page.on('console',m=>{if(m.type()==='error')report.errors.push(m.text());});
   const fixture=mode==='drive'?'start=road&build=stock:sedan&s=3180&view=cockpit':'new=1&kit=j5';
-  report.url=`http://127.0.0.1:${server.httpServer.address().port}/modcar.html?${fixture}&time=10&seed=7&world=7&quality=high&menu=0`;
+  const extra=new URLSearchParams(process.env.PERF_QUERY??'');
+  for(const key of ['quality','world','time','seed','shot','w','h','width','height','pixelRatio','dpr'])if(extra.has(key))throw Error('PERF_QUERY cannot override baseline quality/world/capture: '+key);
+  report.extraQuery=extra.toString();
+  report.url=`http://127.0.0.1:${server.httpServer.address().port}/modcar.html?${fixture}&time=10&seed=7&world=7&quality=high&menu=0${report.extraQuery?'&'+report.extraQuery:''}`;
   await page.goto(report.url,{waitUntil:'load'});await page.waitForFunction(()=>window.__rt?.ready===true);console.log('READY native '+mode);
   report.native=await page.evaluate(()=>{const g=window.__rt.game,r=g.core.renderer,gl=r.getContext(),debug=gl.getExtension('WEBGL_debug_renderer_info');return{renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):window.__rt.info.renderer,quality:{...g.core.quality},pixelRatio:r.getPixelRatio(),drawingBuffer:[gl.drawingBufferWidth,gl.drawingBufferHeight],reversedDepth:g.core.reversedDepth,glError:gl.getError(),visibility:document.visibilityState,query:location.search};});
   if(/swiftshader|llvmpipe|software|unknown/i.test(report.native.renderer)||!report.native.renderer)throw Error('Hardware renderer required');
