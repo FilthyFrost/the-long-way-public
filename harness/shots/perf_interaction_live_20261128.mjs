@@ -107,7 +107,7 @@ export async function interactionPerfLive(page, phase, { origin = [15, 0], timeo
       const g=window.__rt.game,p=window.__perf;
       if(!p?.active||g.audio.context?.state!=='running'||g.seated||g.menu.isOpen)throw Error('Requires active native garage loop, audio and on-foot play');
       if(window.__interactionPerf)throw Error('Interaction helper already installed');
-      const {newItem,itemDef}=await import('/src/core/modcar/items.ts');const {newInstance}=await import('/src/core/modcar/build.ts');const {partDef}=await import('/src/core/modcar/parts.ts');
+      const {PartThumbs}=await import('/src/game/modcar/thumbs.ts');const {newItem,itemDef}=await import('/src/core/modcar/items.ts');const {newInstance}=await import('/src/core/modcar/build.ts');const {partDef}=await import('/src/core/modcar/parts.ts');
       const a=window.__interactionPerf={uids:[],events:[],costs:[],outlines:[],aims:[],savedSlots:g.player.slots.slice(),savedSel:g.player.sel,wrappers:[],originalFrame:g.frame};
       a.uid=l=>(l?.item??l?.part??l?.inst)?.uid;a.find=uid=>g.loose.list.find(l=>a.uid(l)===uid);
       a.targetUid=()=>{const t=g.player.target;return a.uid(t?.kind==='loose'?t.loose:t?.kind==='device'?(t.device.loose??t.device.unit):null)??null;};
@@ -117,8 +117,8 @@ export async function interactionPerfLive(page, phase, { origin = [15, 0], timeo
         fixtures:a.uids.map(uid=>{const l=a.find(uid);return l?{uid,looseUid:l.uid,item:l.item?.item??l.part?.part,x:l.x,y:l.y,z:l.z,resting:l.resting,fresh:l.fresh??null,fly:l.fly?{...l.fly}:null,under:a.uid(l.under)??null}:null;}),
         conservation:a.uids.map(uid=>({uid,count:g.loose.list.filter(l=>a.uid(l)===uid).length+g.player.slots.filter(h=>a.uid(h)===uid).length})),
         walker:{x:g.player.walker.x,y:g.player.walker.y,z:g.player.walker.z},locked:g.input.locked});
-      for(const [owner,key]of [[g.player,'takeLoose'],[g.player,'throwHeld'],[g.loose,'addItem'],[g.loose,'remove'],[g.loose,'fling'],[g.loose,'tryMerge'],[g.loose,'stepMerge'],[g.loose,'unmerge'],[g.loose,'dropAbove'],[g.heldThing,'set'],[g.heldThing,'fit'],[g.player,'press'],[g,'mouseDown']]){
-        const original=owner?.[key];if(typeof original!=='function')continue;const wrapper=function(...args){const at=performance.now();try{return original.apply(this,args);}finally{const ms=performance.now()-at;if(!['tryMerge','stepMerge','set','fit'].includes(key)||ms>.1)a.costs.push({method:key,at,ms,phase:p.phase,frame:p.samples.length});}};owner[key]=wrapper;a.wrappers.push({owner,key,original,wrapper});
+      for(const [owner,key]of [[g.player,'takeLoose'],[g.player,'throwHeld'],[g.loose,'addItem'],[g.loose,'remove'],[g.loose,'fling'],[g.loose,'tryMerge'],[g.loose,'stepMerge'],[g.loose,'unmerge'],[g.loose,'dropAbove'],[g.heldThing,'set'],[g.heldThing,'fit'],[g.player,'press'],[g,'mouseDown'],[PartThumbs.prototype,'ensure'],[PartThumbs.prototype,'draw'],[PartThumbs.prototype,'shoot'],[HTMLCanvasElement.prototype,'toDataURL']]){
+        const original=owner?.[key];if(typeof original!=='function')continue;const wrapper=function(...args){const at=performance.now();try{return original.apply(this,args);}finally{const ms=performance.now()-at;if(!['tryMerge','stepMerge','set','fit'].includes(key)||ms>.1)a.costs.push({method:key,at,ms,phase:p.phase,frame:p.samples.length,canvas:key==='toDataURL'?{width:this.width,height:this.height,type:args[0]??null}:undefined});}};owner[key]=wrapper;a.wrappers.push({owner,key,original,wrapper});
       }
       a.event=e=>a.events.push({type:e.type,button:e.button??null,code:e.code??null,trusted:e.isTrusted,at:performance.now(),phase:p.phase,frame:p.samples.length,targetUid:a.targetUid()});
       for(const name of ['mousedown','mouseup','keydown','keyup'])window.addEventListener(name,a.event,true);
