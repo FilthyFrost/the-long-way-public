@@ -59,6 +59,7 @@ import { PartThumbs } from './thumbs';
 import { SaveShot } from './saveShot';
 import { prepareFoleyReferences, type FoleyReferenceReceipt } from './foleyReferenceBank';
 import { prepareFoleyPcm, type FoleyPcmReceipt } from './foleyPcmPrepare';
+import { prepareEnginePcm, type EnginePcmReceipt } from './enginePcmPrepare';
 import { DevPanel, type DevHost, type DevItem, type DevPoint } from './devPanel';
 import { Tune } from './devTune';
 import { DevWorld } from './devWorld';
@@ -4688,22 +4689,32 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private foleyReferenceState: FoleyReferenceReceipt | null = null;
 
   private foleyPcmState: FoleyPcmReceipt | null = null;
+  private enginePcmState: EnginePcmReceipt | null = null;
+  private audioGraphState: { ready: boolean; ms: number } | null = null;
 
   /** Prepare exact optional audio banks on the actual device context during loading. */
   private async prepareSoundReferences(): Promise<void> {
     const query = new URLSearchParams(location.search);
     const loud = query.get('foleyloudbank') === '1', pcm = query.get('foleypcmbank') === '1';
-    if (!loud && !pcm) return;
+    const enginePcm = query.get('enginepcmbank') === '1';
+    const graph = query.get('audiographprep') === '1';
+    if (!loud && !pcm && !enginePcm && !graph) return;
     const ctx = this.audio.prepareContext();
     if (!ctx) {
       if (loud) this.foleyReferenceState = { sampleRate: 0, status: 'fallback', count: 0, ms: 0, reason: 'Audio context unavailable' };
       if (pcm) this.foleyPcmState = { sampleRate: 0, status: 'fallback', keys: 0, buffers: 0, bytes: 0, ms: 0, reason: 'Audio context unavailable' };
+      if (enginePcm) this.enginePcmState = { sampleRate: 0, status: 'fallback', buffers: 0, bytes: 0, ms: 0, reason: 'Audio context unavailable' };
       return;
     }
     await Promise.all([
       loud ? prepareFoleyReferences(ctx.sampleRate).then(receipt => { this.foleyReferenceState = receipt; }) : undefined,
       pcm ? prepareFoleyPcm(ctx).then(receipt => { this.foleyPcmState = receipt; }) : undefined,
+      enginePcm ? prepareEnginePcm(ctx).then(receipt => { this.enginePcmState = receipt; }) : undefined,
     ]);
+    if (graph) {
+      const began = performance.now();
+      this.audioGraphState = { ready: this.audio.prepareGraph(), ms: performance.now() - began };
+    }
   }
   /** loops asked for this frame (spray, sponge, pour, the wrench) and the ones playing */
   private readonly loopsNow = new Map<FoleyLoop, FoleyOpts>();

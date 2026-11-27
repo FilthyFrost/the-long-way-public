@@ -3,6 +3,7 @@
  * noise. It starts on the first user gesture (browser policy) and follows core/audio/mix.
  */
 import { AudioMix, computeMix, type AudioInputs } from '../core/audio/mix';
+import { preparedEnginePcm } from './modcar/enginePcmCache';
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -44,6 +45,8 @@ export class AudioEngine {
   private volume = 1;
   /** the menu holds every voice where it is */
   private held = false;
+  private preparedGraph: { nodes: NonNullable<AudioEngine['nodes']>; sources: AudioScheduledSourceNode[] } | null = null;
+  private preparingSources: AudioScheduledSourceNode[] | null = null;
 
   /** the whole mix at so much of its level (the settings' volume) */
   setVolume(v: number): void {
@@ -65,18 +68,30 @@ export class AudioEngine {
       if (!this.held) void this.ctx.resume();
       return true;
     }
+    if (this.ctx && this.preparedGraph) {
+      const graph = this.preparedGraph;
+      this.preparedGraph = null;
+      if (!this.held && this.ctx.state === 'suspended') void this.ctx.resume();
+      graph.nodes.master.gain.value = 0.55 * this.volume;
+      for (const source of graph.sources) source.start();
+      this.nodes = graph.nodes;
+      return true;
+    }
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return false;
     const ctx = this.ctx ?? new AC();
     this.ctx = ctx;
-    if (!this.held && ctx.state === 'suspended') void ctx.resume();
+    if (!this.preparingSources && !this.held && ctx.state === 'suspended') void ctx.resume();
     // two seconds of white noise, looped, feeds every noise voice
-    const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let s = 22222;
-    for (let i = 0; i < data.length; i++) {
-      s = (Math.imul(s, 1664525) + 1013904223) | 0;
-      data[i] = (s >>> 8) / 8388608 - 1;
+    const prepared = preparedEnginePcm(ctx);
+    const buf = prepared?.mixNoise ?? ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    if (!prepared) {
+      const data = buf.getChannelData(0);
+      let s = 22222;
+      for (let i = 0; i < data.length; i++) {
+        s = (Math.imul(s, 1664525) + 1013904223) | 0;
+        data[i] = (s >>> 8) / 8388608 - 1;
+      }
     }
     const noise = ctx.createBufferSource();
     noise.buffer = buf;
@@ -175,17 +190,32 @@ export class AudioEngine {
     horn2.connect(hornF);
     hornF.connect(hornGain).connect(outside);
 
-    saw.start();
-    saw2.start();
-    sub.start();
-    noise.start();
-    starterWhine.start();
-    starterLfo.start();
-    flatLfo.start();
-    horn1.start();
-    horn2.start();
+    const sources = [saw, saw2, sub, noise, starterWhine, starterLfo, flatLfo, horn1, horn2];
+    if (this.preparingSources) this.preparingSources.push(...sources);
+    else for (const source of sources) source.start();
     this.nodes = { master, outside, saw, saw2, sub, engFilter, engGain, subGain, windFilter, windGain, roadFilter, roadGain, skidGain, rainGain, roofGain, hailGain, thunderGain, analyser, starterGain, starterLfo, starterWhine, thumpGain, rattleGain, flatGain, flatLfo, hornGain, horn1, horn2, noise: buf };
     return true;
+  }
+
+  /** Loading-only graph construction. No source starts, no resume and no output
+   * becomes visible to gameplay until the original user gesture calls start(). */
+  prepareGraph(): boolean {
+    if (this.nodes || this.preparedGraph) return true;
+    if (!this.prepareContext()) return false;
+    const sources: AudioScheduledSourceNode[] = [];
+    this.preparingSources = sources;
+    try {
+      if (!this.start() || !this.nodes) return false;
+      this.preparedGraph = { nodes: this.nodes, sources };
+      this.nodes = null;
+      return true;
+    } catch {
+      // Preserve the original gesture-time initialization path if preparation
+      // is unavailable. No prepared source has been started.
+      this.nodes = null;
+      this.preparedGraph = null;
+      return false;
+    } finally { this.preparingSources = null; }
   }
 
   /** Reserve the actual device sample rate without creating or playing any voices. */

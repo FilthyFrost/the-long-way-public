@@ -12,6 +12,7 @@
  * OfflineAudioContext (the render harness steps it with suspend/resume).
  */
 import { Rng, biquad, burst, edges, noise, normalize } from './synth';
+import { preparedEnginePcm } from './enginePcmCache';
 
 // ------------------------------------------------------------------ bank manifest
 
@@ -500,8 +501,9 @@ export class EngineVoice {
     this.pre.connect(this.cabinBoom).connect(cabinLow).connect(this.cabinLp).connect(this.intGain).connect(this.out);
 
     // two seconds of white noise for every noise layer
-    const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-    nb.copyToChannel(noise(nb.length, new Rng(0xabcdef)) as Float32Array<ArrayBuffer>, 0);
+    const prepared = preparedEnginePcm(ctx);
+    const nb = prepared?.noise ?? ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    if (!prepared) nb.copyToChannel(noise(nb.length, new Rng(0xabcdef)) as Float32Array<ArrayBuffer>, 0);
     const noiseSrc = (): AudioBufferSourceNode => {
       const s = ctx.createBufferSource();
       s.buffer = nb;
@@ -572,11 +574,18 @@ export class EngineVoice {
     noiseSrc().connect(f('highpass', 2200, 0.7)).connect(f('peaking', 5200, 0.9, 5)).connect(this.steamGain).connect(this.pre);
 
     // pops and the blow-off valve are pre-rendered one-shots
-    for (let k = 0; k < 6; k++) this.popBufs.push(this.makeBuffer(popSample(ctx.sampleRate, 101 + k, k % 3 === 2)));
-    // (two takes for each of the three sizes: small, medium, big)
-    for (const size of [0, 0.5, 1]) for (let k = 0; k < 2; k++) this.bovBufs.push(this.makeBuffer(blowOffSample(ctx.sampleRate, 211 + k + size * 10, size)));
-    for (let k = 0; k < 3; k++) this.knockBufs.push(this.makeBuffer(rodKnockSample(ctx.sampleRate, 307 + k)));
-    this.clickBuf = this.makeBuffer(solenoidSample(ctx.sampleRate, 401));
+    if (prepared) {
+      this.popBufs.push(...prepared.pops);
+      this.bovBufs.push(...prepared.blowOffs);
+      this.knockBufs.push(...prepared.knocks);
+      this.clickBuf = prepared.click;
+    } else {
+      for (let k = 0; k < 6; k++) this.popBufs.push(this.makeBuffer(popSample(ctx.sampleRate, 101 + k, k % 3 === 2)));
+      // (two takes for each of the three sizes: small, medium, big)
+      for (const size of [0, 0.5, 1]) for (let k = 0; k < 2; k++) this.bovBufs.push(this.makeBuffer(blowOffSample(ctx.sampleRate, 211 + k + size * 10, size)));
+      for (let k = 0; k < 3; k++) this.knockBufs.push(this.makeBuffer(rodKnockSample(ctx.sampleRate, 307 + k)));
+      this.clickBuf = this.makeBuffer(solenoidSample(ctx.sampleRate, 401));
+    }
   }
 
   private makeBuffer(x: Float32Array): AudioBuffer {
