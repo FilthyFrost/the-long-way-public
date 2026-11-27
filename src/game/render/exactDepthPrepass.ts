@@ -2,9 +2,13 @@ import * as THREE from 'three';
 import { surfaceMaterial } from './materials';
 import { garageCelMaterial, garageFloorMaterial } from '../modcar/garageLook';
 import { CarLook } from './carMaterials';
+import { globals } from './shaderlib';
+import { inDepthRoomScope } from './depthRoomScope';
 
 export const DEPTH_PREPASS_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthprepass')==='1';
 export const DEPTH_CARS_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthcars')==='1';
+export const DEPTH_ROOM_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('depthroom')==='1';
+export interface DepthPreparationReceipt {status:'pending'|'ready'|'skipped'|'failed'|'stale';objects:number;materials:number;retained:number;programsBefore:number;programsAfter:number;submitMs:number;elapsedMs:number;reason?:string;}
 const CHEAP_FRAGMENT='void main() { gl_FragColor = vec4(0.0); }';
 const SURFACE=new Set(['RT_FLAT','RT_MAP','RT_DOUBLE','RT_NOFOG','RT_SNOW','RT_INK','RT_INK_BASE','RT_CABIN','RT_CABIN_LIFT','RT_BRUSH','RT_MASON','RT_BLOCK','RT_MASK','RT_BACKLIGHT','RT_RIM','RT_GLINT','RT_DETAIL','RT_SHEEN','RT_SOFT','RT_BELLY']);
 const EMPTY_DEFINES=new Set<string>();
@@ -22,7 +26,9 @@ function knownDefines(m:THREE.ShaderMaterial,allowed:ReadonlySet<string>):boolea
 export class ExactDepthPrepass {
   enabled=true;
   carsEnabled:boolean;
-  readonly stats={frames:0,calls:0,triangles:0,eligible:0,carMeshes:0,materials:0,mutationFallbacks:0};
+  roomEnabled=DEPTH_ROOM_ENABLED;
+  preparation:DepthPreparationReceipt|null=null;
+  readonly stats={frames:0,calls:0,triangles:0,eligible:0,carMeshes:0,materials:0,mutationFallbacks:0,roomSkipped:0,scopedOut:false};
   private readonly scene=new THREE.Scene();
   private readonly pool:THREE.Mesh[]=[];
   private readonly records=new Map<THREE.ShaderMaterial,RecordEntry>();
@@ -74,10 +80,53 @@ export class ExactDepthPrepass {
     return record.depth;
   }
 
+  /** Compile current certified siblings during loading, without drawing or updating world matrices. */
+  async prepare(renderer:THREE.WebGLRenderer,source:THREE.Scene,camera:THREE.Camera,target:THREE.WebGLRenderTarget):Promise<DepthPreparationReceipt>{
+    const start=performance.now();
+    const receipt:DepthPreparationReceipt={status:'pending',objects:0,materials:0,retained:0,programsBefore:renderer.info.programs?.length??0,programsAfter:0,submitMs:0,elapsedMs:0,reason:undefined};
+    this.preparation=receipt;
+    const detached=new THREE.Group();detached.name='loading:exact-depth-programs';
+    const captured=new Map<THREE.ShaderMaterial,{version:number;depth:THREE.ShaderMaterial}>();
+    try{
+      if(this.disposed||!this.enabled||!renderer.capabilities.reversedDepthBuffer||!target.depthBuffer||source.overrideMaterial||source.background||source.onBeforeRender!==THREE.Scene.prototype.onBeforeRender||renderer.xr.enabled||renderer.clippingPlanes.length){receipt.status='skipped';return receipt;}
+      source.traverseVisible(object=>{
+        if(!object.layers.test(camera.layers)||!this.accepts(object))return;
+        const depth=this.depthMaterial(object.material);if(!depth)return;
+        // Actual geometry preserves program-key fields such as color attribute width.
+        // No parent, transform, visibility, uniforms or game time on the original scene is changed.
+        const proxy=new THREE.Mesh(object.geometry,depth);proxy.matrixAutoUpdate=false;proxy.matrixWorldAutoUpdate=false;proxy.layers.mask=object.layers.mask;
+        detached.add(proxy);receipt.objects++;captured.set(object.material,{version:object.material.version,depth});
+      });
+      receipt.materials=captured.size;this.stats.materials=this.records.size;
+      if(!receipt.objects){receipt.status='skipped';return receipt;}
+      this.scene.fog=source.fog;
+      const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),mip=renderer.getActiveMipmapLevel();
+      const viewport=renderer.getViewport(new THREE.Vector4()),scissor=renderer.getScissor(new THREE.Vector4()),scissorTest=renderer.getScissorTest();
+      let compilation:Promise<unknown>;const began=performance.now();
+      try{
+        renderer.setRenderTarget(target);
+        // Exact runtime depth scene, not the main scene: light-count fields affect program keys
+        // even for ShaderMaterial.lights=false. Runtime prepass has no Three lights.
+        compilation=renderer.compileAsync(detached,camera,this.scene);
+      }finally{
+        renderer.setRenderTarget(previous,face,mip);renderer.setViewport(viewport);renderer.setScissor(scissor);renderer.setScissorTest(scissorTest);receipt.submitMs=performance.now()-began;
+        // Three r187 compileAsync captures materials synchronously; no later object traversal.
+        detached.clear();
+      }
+      await compilation;
+      for(const [sourceMat,snapshot] of captured){const current=this.records.get(sourceMat);if(current?.depth===snapshot.depth&&sourceMat.version===snapshot.version&&STATE.every((k,i)=>Object.is(sourceMat[k],current.state[i]))&&sameRecord(sourceMat.defines,current.defines)&&sameRecord(sourceMat.extensions,current.extensions))receipt.retained++;}
+      receipt.status=!this.disposed&&receipt.retained===receipt.materials?'ready':'stale';
+    }catch(error){receipt.status='failed';receipt.reason=String(error);}
+    finally{detached.clear();receipt.elapsedMs=performance.now()-start;receipt.programsAfter=renderer.info.programs?.length??0;}
+    return receipt;
+  }
+
   /** Called only after Frame clears rtScene; retains its MSAA depth for the unchanged main pass. */
   renderMain(renderer:THREE.WebGLRenderer,source:THREE.Scene,camera:THREE.Camera,target:THREE.WebGLRenderTarget):void {
-    this.stats.calls=0;this.stats.triangles=0;this.stats.eligible=0;this.stats.carMeshes=0;
+    this.stats.calls=0;this.stats.triangles=0;this.stats.eligible=0;this.stats.carMeshes=0;this.stats.scopedOut=false;
     if(this.disposed||!this.enabled||!renderer.capabilities.reversedDepthBuffer||renderer.getRenderTarget()!==target||!target.depthBuffer||source.overrideMaterial||source.background||source.onBeforeRender!==THREE.Scene.prototype.onBeforeRender||renderer.xr.enabled||renderer.clippingPlanes.length){renderer.render(source,camera);return;}
+    // Camera and room bounds share the current render origin. Unknown parents use the original pass.
+    if(this.roomEnabled&&(camera.parent||!inDepthRoomScope(camera.position,globals.uRoomMin.value,globals.uRoomMax.value))){this.stats.roomSkipped++;this.stats.scopedOut=true;renderer.render(source,camera);return;}
     if(source.matrixWorldAutoUpdate)source.updateMatrixWorld();
     let used=0,cars=0;
     source.traverseVisible(object=>{
