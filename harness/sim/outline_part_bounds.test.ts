@@ -11,6 +11,16 @@ function geometry(indexed = false) {
   return g;
 }
 const full = [0, 0, 1, 1];
+
+it('rejects fixed-index primitive restart even when its numeric index fits the position array', () => {
+  const g = new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.BufferAttribute(new Float32Array(65536 * 3), 3))
+    .setAttribute('aPartId', new THREE.BufferAttribute(new Float32Array(65536).fill(1), 1));
+  g.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 65535, 1, 2, 3, 4]), 1));
+  const p = new OutlinePartBounds();
+  expect(p.get(g, 1, 2048)).toBeNull(); expect(p.fallback).toBe(true); expect(p.empty).toBe(false);
+  g.dispose();
+});
 function rect(g: THREE.BufferGeometry, id: number, bounds = new OutlineBounds(new OutlinePartBounds())) {
   const c = new THREE.PerspectiveCamera(60, 16 / 9, .06, 100); c.updateMatrixWorld(true);
   bounds.begin(c, 2560, 1440); bounds.include(g, new THREE.Matrix4(), id); return bounds.finish().clone();

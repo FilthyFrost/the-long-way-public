@@ -31,6 +31,7 @@ export class OutlinePartBounds {
       this.fallback = true; return null;
     }
     const count = index ? index.count : position.count;
+    const restart = index?.array instanceof Uint16Array ? 65535 : 4294967295;
     if (count % 3 !== 0) { this.fallback = true; return null; }
     let record = this.records.get(geometry);
     if (!record || !matches(record.position, position) || !matches(record.ids, ids) ||
@@ -44,7 +45,7 @@ export class OutlinePartBounds {
       const at = record.cursor;
       const a = index ? index.getX(at) : at, b = index ? index.getX(at + 1) : at + 1, c = index ? index.getX(at + 2) : at + 2;
       this.scannedVertices += 3;
-      if (a >= position.count || b >= position.count || c >= position.count) { record.failed = true; break; }
+      if ((index && (a === restart || b === restart || c === restart)) || a >= position.count || b >= position.count || c >= position.count) { record.failed = true; break; }
       const tag = ids.getX(a);
       if (!smallId(tag) || ids.getX(b) !== tag || ids.getX(c) !== tag) { record.failed = true; break; }
       let box = record.boxes.get(tag);
