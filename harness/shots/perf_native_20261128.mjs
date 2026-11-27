@@ -5,6 +5,8 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import {chromium} from 'playwright-core';
+import {saveShotParity,saveReloadReceipt} from './perf_save_parity_20261128.mjs';
+import {outlineParity} from './perf_outline_parity_20261128.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const mode=process.env.PERF_MODE??'garage',label=(process.env.PERF_LABEL??`baseline-${mode}`).replace(/[^a-zA-Z0-9_-]/g,'_');
 if(!['garage','drive'].includes(mode))throw Error('PERF_MODE must be garage or drive');
@@ -61,9 +63,11 @@ try{
   const measured=mode==='drive'?'drive-live':'garage-live';await phase(measured);await page.waitForTimeout(duration);
   if(profileActive){const p=await profile.send('Profiler.stop');profileActive=false;fs.writeFileSync(path.join(out,'live.cpuprofile'),JSON.stringify(p.profile));}
   await phase('save');report.results.push(await page.evaluate(()=>{const g=window.__rt.game;delete window.__perf.beforeFrame;g.scripted=null;const at=performance.now();g.save();return{action:'real-save',ms:performance.now()-at,drive:window.__perf.drive??null,keep:g.params.keep};}));await page.waitForTimeout(1500);
-  report.data=await page.evaluate(()=>{const s=window.__perf,g=window.__rt.game;s.active=false;return{samples:s.samples,longTasks:s.longTasks,saveEvents:s.saveEvents,lastError:window.__rt.lastError,storage:Object.keys(localStorage).map(key=>({key,bytes:localStorage.getItem(key)?.length??0,hasJpeg:localStorage.getItem(key)?.includes('data:image/jpeg')??false})),audio:g.audio.context?.state,quality:{...g.core.quality}};});
+  report.data=await page.evaluate(()=>{const s=window.__perf,g=window.__rt.game;s.active=false;return{samples:s.samples,longTasks:s.longTasks,saveEvents:s.saveEvents,lastError:window.__rt.lastError,storage:Object.keys(localStorage).map(key=>({key,bytes:localStorage.getItem(key)?.length??0,hasJpeg:localStorage.getItem(key)?.includes('data:image/jpeg')??false})),audio:g.audio.context?.state,audioResources:performance.getEntriesByType('resource').filter(x=>x.name.includes('/audio-archive/')||x.name.includes('/audio/modcar/engines/')).map(x=>({url:x.name,duration:x.duration,transferSize:x.transferSize,decodedBodySize:x.decodedBodySize})),quality:{...g.core.quality},flushSubmission:g.core.flushSubmission??null,outlineStats:g.core.frame.outlineBounds?.stats??null,outlineActive:!!g.core.frame.outline,target:g.player.telemetry().target};});
   report.summaries=[...new Set(report.data.samples.map(s=>s.phase))].map(phase=>{const rows=report.data.samples.filter(s=>s.phase===phase),gaps=rows.filter(s=>s.gapFromPhase===phase),elapsed=gaps.reduce((sum,s)=>sum+s.gap,0);return{phase,renderedFrames:rows.reduce((sum,s)=>sum+s.rendered,0),actualRenderedFps:elapsed?gaps.reduce((sum,s)=>sum+s.rendered,0)*1000/elapsed:null,elapsedMs:elapsed,simulationSeconds:rows.reduce((sum,s)=>sum+s.dt,0),cpu:stats(rows.map(s=>s.cpu)),gap:stats(gaps.map(s=>s.gap)),nonRenderedFrames:rows.filter(s=>s.rendered!==1).length};});
   if(report.data.lastError||report.errors.length)throw Error('Game/console errors retained in report');
+  if(process.env.PERF_OUTLINE_PARITY==='1'){const result=await outlineParity(page);report.results.push(result);if(!result.passed)throw Error('Outline original shader parity failed');}
+  if(process.env.PERF_SAVE_PARITY==='1'){const result=await saveShotParity(page);report.results.push(result);if(!result.bytesExact||!result.pixelsExact)throw Error('Save thumbnail original parity failed');report.results.push(await saveReloadReceipt(page));}
 }catch(error){report.failure=String(error);console.error(report.failure);}finally{
   if(profileActive)try{const p=await profile.send('Profiler.stop');fs.writeFileSync(path.join(out,'live.cpuprofile'),JSON.stringify(p.profile));}catch{}
   if(page&&!report.data)try{report.partial=await page.evaluate(()=>({perf:window.__perf,lastError:window.__rt?.lastError}));}catch{}
