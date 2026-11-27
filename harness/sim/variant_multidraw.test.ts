@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { packVariants } from '../../src/game/scene/crowns/variantPack';
-import { copyVariantRows, installVariantMulti, registerVariantMulti, variantMultiController, variantMultiVertex, VARIANT_MULTI_ENABLED } from '../../src/game/scene/crowns/variantMultiDraw';
+import { copyVariantRows, installVariantMulti, registerVariantMulti, variantMultiController, variantMultiVertex, variantMultiPackEligible, VARIANT_MULTI_ENABLED, VARIANT_MULTI_GROUND_ENABLED } from '../../src/game/scene/crowns/variantMultiDraw';
 import { crownMaterial } from '../../src/game/render/crownMaterial';
 
-function fixture(){
-  const models=Array.from({length:8},()=>new THREE.BoxGeometry());
+function fixture(variants=8,segments=1){
+  const models=Array.from({length:variants},()=>new THREE.BoxGeometry(1,1,1,segments,segments,segments));
   const pack=packVariants(models),g=pack.geometry;
   for(const[name,width]of [['aLook',4],['aTree',4],['aFade',3],['aPick',1]] as const)g.setAttribute(name,new THREE.InstancedBufferAttribute(Float32Array.from({length:3*width},(_,i)=>i*.13),width));
   (g.getAttribute('aPick') as THREE.InstancedBufferAttribute).array.set([2,0,2]);
@@ -54,3 +54,29 @@ it('falls back for unversioned replacement, unsupported extensions and source mu
   const g=fixture();registerVariantMulti(g.mesh,g.pack);g.renderer.extensions.has=()=>false;installVariantMulti(g.renderer,()=>true);g.draw();expect(g.calls[0].material).toBe(g.material);
 });
 
+
+it('ground opt-in accepts only three-variant substantial packs and leaves existing trees unchanged',()=>{
+  expect(VARIANT_MULTI_GROUND_ENABLED).toBe(false);
+  const trees=fixture(),small=fixture(3),large=fixture(3,4),two=fixture(2,4);
+  expect(variantMultiPackEligible(trees.pack,false)).toBe(true);
+  expect(variantMultiPackEligible(large.pack,false)).toBe(false);
+  expect(variantMultiPackEligible(large.pack,true)).toBe(true);
+  expect(variantMultiPackEligible(small.pack,true)).toBe(false);
+  expect(variantMultiPackEligible(two.pack,true)).toBe(false);
+  expect(registerVariantMulti(large.mesh,large.pack)).toBe(false);
+  expect(registerVariantMulti(small.mesh,small.pack,true)).toBe(false);
+  expect(registerVariantMulti(large.mesh,large.pack,true)).toBe(true);
+});
+it('toggles only ground draws while preserving exact selected ranges and all instance inputs',()=>{
+  const f=fixture(3,4);expect(registerVariantMulti(f.mesh,f.pack,true)).toBe(true);
+  const c=installVariantMulti(f.renderer,()=>true);f.draw();expect(f.calls.at(-1)?.material).toBe(f.material);
+  c.groundEnabled=true;f.draw();const call=f.calls.at(-1)!;
+  expect(call.batched).toBe(true);expect(call.identity).toBe(true);
+  expect(call.starts).toEqual([2304,0,2304]);expect(call.counts).toEqual([576,576,576]);
+  const candidate=call.material as THREE.ShaderMaterial;expect(candidate.fragmentShader).toBe(f.material.fragmentShader);
+  expect(candidate.uniforms.uWeather).toBe(f.material.uniforms.uWeather);expect(candidate.uniforms.uTime).toBe(f.material.uniforms.uTime);
+  const upload=c.stats.uploadedBytes;c.groundEnabled=false;f.draw();expect(f.calls.at(-1)?.material).toBe(f.material);
+  c.groundEnabled=true;f.draw();expect(c.stats.uploadedBytes).toBe(upload);expect(f.calls.at(-1)?.starts).toEqual(call.starts);
+  const trees=fixture();registerVariantMulti(trees.mesh,trees.pack);const t=installVariantMulti(trees.renderer,()=>true);
+  t.groundEnabled=false;trees.draw();expect(trees.calls.at(-1)?.batched).toBe(true);
+});

@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { VariantPack } from './variantPack';
 export const VARIANT_MULTI_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('variantmulti')==='1';
+export const VARIANT_MULTI_GROUND_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('variantmultiground')==='1';
+/** Small ground packs keep instancing: too little geometry per native subdraw. */
+export function variantMultiPackEligible(pack:VariantPack,ground=VARIANT_MULTI_GROUND_ENABLED):boolean {
+  return pack.variants>=8||(ground&&pack.variants===3&&(pack.geometry.index?.count??0)>=1024);
+}
 const NAMES=['aLook','aTree','aFade','aPick'] as const;
 const fields=['isBatchedMesh','_multiDrawStarts','_multiDrawCounts','_multiDrawCount','_colorsTexture','_matricesTexture','_indirectTexture'] as const;
 
@@ -31,17 +36,17 @@ export function copyVariantRows(target:Float32Array,attributes:readonly THREE.In
   return true;
 }
 interface Entry {
-  mesh:THREE.InstancedMesh;pack:VariantPack;index:THREE.BufferAttribute;indexArray:ArrayLike<number>;indexVersion:number;variant:THREE.BufferAttribute;variantArray:ArrayLike<number>;variantVersion:number;
+  mesh:THREE.InstancedMesh;ground:boolean;pack:VariantPack;index:THREE.BufferAttribute;indexArray:ArrayLike<number>;indexVersion:number;variant:THREE.BufferAttribute;variantArray:ArrayLike<number>;variantVersion:number;
   attrs:THREE.InstancedBufferAttribute[];arrays:ArrayLike<number>[];versions:number[];material:THREE.ShaderMaterial;materialVersion:number;vertex:string;fragment:string;candidate:THREE.ShaderMaterial;
   data:Float32Array;texture:THREE.DataTexture;starts:Int32Array;counts:Int32Array;count:number;indices:number;valid:boolean;
 }
 const entries=new WeakMap<THREE.InstancedMesh,Entry>();
 const controllers=new WeakMap<THREE.WebGLRenderer,VariantMultiController>();
-export interface VariantMultiController {enabled:boolean;stats:{candidates:number;draws:number;removedIndices:number;uploadedBytes:number;fallbacks:number};dispose:()=>void;}
+export interface VariantMultiController {enabled:boolean;groundEnabled:boolean;stats:{candidates:number;draws:number;removedIndices:number;uploadedBytes:number;fallbacks:number};dispose:()=>void;}
 export function variantMultiController(renderer:THREE.WebGLRenderer):VariantMultiController|undefined{return controllers.get(renderer);}
-export function registerVariantMulti(mesh:THREE.InstancedMesh,pack:VariantPack):boolean {
+export function registerVariantMulti(mesh:THREE.InstancedMesh,pack:VariantPack,ground=VARIANT_MULTI_GROUND_ENABLED):boolean {
   const geometry=mesh.geometry,index=geometry.index,variant=geometry.getAttribute('aVar'),material=mesh.material;
-  if(entries.has(mesh)||!index||index!==pack.geometry.index||!(index.array instanceof Uint16Array||index.array instanceof Uint32Array)||!(variant instanceof THREE.BufferAttribute)||variant!==pack.geometry.getAttribute('aVar')||!(material instanceof THREE.ShaderMaterial)||!pack.ranges||pack.ranges.length!==pack.variants||pack.variants<8||material.defines.CROWN_ATLAS!==undefined)return false;
+  if(entries.has(mesh)||!index||index!==pack.geometry.index||!(index.array instanceof Uint16Array||index.array instanceof Uint32Array)||!(variant instanceof THREE.BufferAttribute)||variant!==pack.geometry.getAttribute('aVar')||!(material instanceof THREE.ShaderMaterial)||!pack.ranges||pack.ranges.length!==pack.variants||!variantMultiPackEligible(pack,ground)||material.defines.CROWN_ATLAS!==undefined)return false;
   let end=0;for(let i=0;i<pack.ranges.length;i++){const r=pack.ranges[i];if(r.variant!==i||r.start!==end||!Number.isSafeInteger(r.count)||r.count<0||r.count%3)return false;end+=r.count;}if(end!==index.count)return false;
   if(mesh.onBeforeRender!==THREE.Object3D.prototype.onBeforeRender||material.onBeforeRender!==THREE.Material.prototype.onBeforeRender||material.onBeforeCompile!==THREE.Material.prototype.onBeforeCompile||geometry.hasAttribute('instanceMatrix')||geometry.hasAttribute('instanceColor')||mesh.instanceColor)return false;
   const raw=[...NAMES.map(n=>geometry.getAttribute(n)),mesh.instanceMatrix];
@@ -51,15 +56,15 @@ export function registerVariantMulti(mesh:THREE.InstancedMesh,pack:VariantPack):
   const data=new Float32Array(capacity*28),texture=new THREE.DataTexture(data,7,capacity,THREE.RGBAFormat,THREE.FloatType);
   texture.minFilter=texture.magFilter=THREE.NearestFilter;texture.generateMipmaps=false;texture.colorSpace=THREE.NoColorSpace;
   const candidate=material.clone();candidate.vertexShader=vertex;candidate.fragmentShader=material.fragmentShader;candidate.uniforms={...material.uniforms,tVariantRows:{value:texture}};candidate.extensions.multiDraw=true;
-  const e:Entry={mesh,pack:{...pack,ranges:pack.ranges.map(r=>({...r}))},index,indexArray:index.array,indexVersion:index.version,variant,variantArray:variant.array,variantVersion:variant.version,attrs,arrays:attrs.map(a=>a.array),versions:attrs.map(()=>-1),material,materialVersion:material.version,vertex:material.vertexShader,fragment:material.fragmentShader,candidate,data,texture,starts:new Int32Array(capacity),counts:new Int32Array(capacity),count:-1,indices:0,valid:false};entries.set(mesh,e);
+  const e:Entry={mesh,ground:pack.variants===3,pack:{...pack,ranges:pack.ranges.map(r=>({...r}))},index,indexArray:index.array,indexVersion:index.version,variant,variantArray:variant.array,variantVersion:variant.version,attrs,arrays:attrs.map(a=>a.array),versions:attrs.map(()=>-1),material,materialVersion:material.version,vertex:material.vertexShader,fragment:material.fragmentShader,candidate,data,texture,starts:new Int32Array(capacity),counts:new Int32Array(capacity),count:-1,indices:0,valid:false};entries.set(mesh,e);
   mesh.addEventListener('dispose',()=>{texture.dispose();candidate.dispose();entries.delete(mesh);});return true;
 }
 export function installVariantMulti(renderer:THREE.WebGLRenderer,isMain:(camera:THREE.Camera)=>boolean):VariantMultiController {
   const existing=controllers.get(renderer);if(existing)return existing;
   const original=renderer.renderBufferDirect,supported=renderer.extensions.has('WEBGL_multi_draw');
-  const controller:VariantMultiController={enabled:true,stats:{candidates:0,draws:0,removedIndices:0,uploadedBytes:0,fallbacks:0},dispose:()=>{if(renderer.renderBufferDirect===wrapped)renderer.renderBufferDirect=original;controller.enabled=false;controllers.delete(renderer);}};
+  const controller:VariantMultiController={enabled:true,groundEnabled:VARIANT_MULTI_GROUND_ENABLED,stats:{candidates:0,draws:0,removedIndices:0,uploadedBytes:0,fallbacks:0},dispose:()=>{if(renderer.renderBufferDirect===wrapped)renderer.renderBufferDirect=original;controller.enabled=false;controllers.delete(renderer);}};
   const wrapped:THREE.WebGLRenderer['renderBufferDirect']=function(camera,scene,geometry,material,object,group){
-    const mesh=object as THREE.InstancedMesh,e=entries.get(mesh);if(!supported||!controller.enabled||!e||!isMain(camera))return original.call(renderer,camera,scene,geometry,material,object,group);
+    const mesh=object as THREE.InstancedMesh,e=entries.get(mesh);if(!supported||!controller.enabled||!e||(e.ground&&!controller.groundEnabled)||!isMain(camera))return original.call(renderer,camera,scene,geometry,material,object,group);
     controller.stats.candidates++;const fallback=()=>{controller.stats.fallbacks++;return original.call(renderer,camera,scene,geometry,material,object,group);};
     if(e.material.version!==e.materialVersion||e.material.side!==e.candidate.side||e.material.depthTest!==e.candidate.depthTest||e.material.depthWrite!==e.candidate.depthWrite||e.material.depthFunc!==e.candidate.depthFunc||e.material.blending!==e.candidate.blending||e.material.alphaTest!==e.candidate.alphaTest||e.material.colorWrite!==e.candidate.colorWrite||e.material.polygonOffset!==e.candidate.polygonOffset||e.material.polygonOffsetFactor!==e.candidate.polygonOffsetFactor||e.material.polygonOffsetUnits!==e.candidate.polygonOffsetUnits)return fallback();
     if(group||geometry!==mesh.geometry||geometry.index!==e.index||e.index.array!==e.indexArray||e.index.version!==e.indexVersion||geometry.getAttribute('aVar')!==e.variant||e.variant.array!==e.variantArray||e.variant.version!==e.variantVersion||material!==e.material||e.material.vertexShader!==e.vertex||e.material.fragmentShader!==e.fragment||e.material.wireframe||e.material.transparent||e.material.defines.CROWN_ATLAS!==undefined||geometry.groups.length||geometry.drawRange.start!==0||geometry.drawRange.count<e.index.count||mesh.instanceMatrix!==e.attrs[4]||mesh.instanceColor||mesh.onBeforeRender!==THREE.Object3D.prototype.onBeforeRender||material.onBeforeRender!==THREE.Material.prototype.onBeforeRender)return fallback();
