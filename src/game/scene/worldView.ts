@@ -24,6 +24,7 @@ import { LOD_FAR, LOD_MID, LOD_NEAR, LOD_CLOSE, buildFloraScatter, type FloraLod
 import { plantRegistry, type PlantRegistry } from './plantRegistry';
 import { siteSlices } from './siteBuild';
 import { TerrainBatch, type TerrainSlot } from './terrainBatch';
+import { TerrainCoverage } from './terrainCoverage';
 import { buildGallery } from './galleryBuild';
 import type { Gallery } from '../../core/world/galleries';
 import { LakeBuild, RIVER_CHUNK, SEA_CHUNK, buildBridge, buildRiverChunk, buildStream, riverChunks, riverPoint, seaChunks, seaSlices, type WaterSheet } from './waterBuild';
@@ -72,6 +73,8 @@ interface Job {
 export class WorldView {
   private readonly strips = new Map<number, Piece & { lod: number }>();
   private readonly terrain = new Map<string, TerrainLeaf>();
+  private readonly terrainCoverageOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('terraincoverage') === '1';
+  private terrainCoverage: TerrainCoverage | null = null;
   private readonly tiles = new Map<string, Piece & { far: boolean; lod: FloraLod }>();
   private readonly grass = new Map<string, Piece & { near: boolean }>();
   private wantGrass = new Map<string, { gx: number; gz: number; dist: number; near: boolean }>();
@@ -330,6 +333,7 @@ export class WorldView {
       }
     }
     this.wantTerrain = wantT;
+    this.terrainCoverage = this.terrainCoverageOn ? new TerrainCoverage(wantT, this.terrain) : null;
 
     // ---- scatter tiles
     const wantK = new Map<string, { tx: number; tz: number; far: boolean; lod: FloraLod; dist: number }>();
@@ -526,8 +530,8 @@ export class WorldView {
   private pruneTerrain(): void {
     for (const [key, leaf] of this.terrain) {
       if (this.wantTerrain.has(key)) continue;
-      let covered = true;
-      for (const [wk, w] of this.wantTerrain) {
+      let covered = this.terrainCoverage?.covered(leaf) ?? true;
+      if (!this.terrainCoverage) for (const [wk, w] of this.wantTerrain) {
         let overlap: boolean;
         if (w.level >= leaf.level) {
           const sh = w.level - leaf.level;
@@ -593,6 +597,7 @@ export class WorldView {
     // (its points are copied into a slot of the batch drawn with its material; the geometry itself is never drawn)
     const slot = this.terrainBatch.add(b.geometry, mat, b.wx, b.wy, b.wz, mat === this.terrainMat);
     this.terrain.set(key, { objects: [], level, ix, iz, slot, own });
+    this.terrainCoverage?.ready(key);
   }
 
   /**
