@@ -34,6 +34,15 @@ export async function warmShaders(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+  // CarLook's merged meshes carry these optional attributes.  The old warm-up
+  // geometry only had the conventional attributes, so Three compiled the
+  // custom-attribute program variants again on the first live car draw.  Keep
+  // the values neutral and compile the same attribute interfaces up front;
+  // this dummy is never rendered and cannot affect gameplay pixels.
+  geo.setAttribute('aPaint', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+  geo.setAttribute('aWear', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4));
+  geo.setAttribute('aPartId', new THREE.Float32BufferAttribute([1, 1, 1], 1));
+  geo.setAttribute('aMaskUv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
   const look = new CarLook({});
   const add = (m: THREE.Material): void => {
     const mesh = new THREE.Mesh(geo, m);
