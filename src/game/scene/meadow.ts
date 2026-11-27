@@ -230,7 +230,7 @@ export class Meadow {
   private readonly tp = new TerrainPoint();
   private readonly eye = new THREE.Vector3();
   private readonly off: () => void;
-  private readonly barePrune = typeof location !== 'undefined' && new URLSearchParams(location.search).get('meadowbare') === '1';
+  private barePrune = typeof location !== 'undefined' && new URLSearchParams(location.search).get('meadowbare') === '1';
   private bareUploaded: Float32Array | null = null;
   private bareVersion = -1;
   private readonly bareRings = new Map<string, { tested: number; rejected: number; triangles: number }>();
@@ -382,6 +382,19 @@ export class Meadow {
 
   get bareStats(): { enabled: boolean; rings: Record<string, { tested: number; rejected: number; triangles: number }> } {
     return { enabled: this.barePrune, rings: Object.fromEntries(this.bareRings) };
+  }
+
+  /** Diagnostic same-state reference: rebuild the original tile list without advancing world simulation. */
+  setBarePruningEnabled(enabled: boolean): Meadow['bareStats'] {
+    this.barePrune = enabled;
+    if (enabled && !this.bareUploaded) {
+      this.bareUploaded = this.map.a.slice();
+      // No certified earlier upload exists when enabled on an original-only instance.
+      this.bareVersion = -1;
+    }
+    this.bareRings.clear();
+    this.frame();
+    return this.bareStats;
   }
 
   /** blades drawn this frame by ring (tiles in view × blades a tile): for the developer's figures */

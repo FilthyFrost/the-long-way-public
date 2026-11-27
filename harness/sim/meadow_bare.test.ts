@@ -115,6 +115,10 @@ it('uses current producer data only for acknowledged uploads and falls through o
     m.dirty = true; frame(); // Upcoming upload and current origin are used in this frame.
     expect(m.dirty).toBe(false); expect(meadow.bareStats.rings.near.rejected).toBe(baseline);
     frame(); expect(meadow.bareStats.rings.near.rejected).toBe(baseline);
+    const physical = m.a.slice(), version = m.texA.version;
+    expect(meadow.setBarePruningEnabled(false).enabled).toBe(false);
+    expect(meadow.setBarePruningEnabled(true).rings.near.rejected).toBe(baseline);
+    expect(m.texA.version).toBe(version); expect(m.a).toEqual(physical);
     m.texA.needsUpdate = true; frame(); // Unknown publisher/version: fall through.
     expect(meadow.bareStats.rings.near.tested).toBe(0);
     m.dirty = true; frame(); expect(meadow.bareStats.rings.near.rejected).toBe(baseline);
