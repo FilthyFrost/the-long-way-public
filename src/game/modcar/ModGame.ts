@@ -56,6 +56,7 @@ import type { Dock } from './held';
 import type { Action } from './hudItems';
 import { LiquidStream } from './stream';
 import { PartThumbs } from './thumbs';
+import { SaveShot } from './saveShot';
 import { DevPanel, type DevHost, type DevItem, type DevPoint } from './devPanel';
 import { Tune } from './devTune';
 import { DevWorld } from './devWorld';
@@ -653,7 +654,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   }))(this);
   /** the card of the place the game is kept in is to be written again, with a picture of the next frame drawn */
   private cardDue = false;
-  private cardShot: HTMLCanvasElement | null = null;
+  private cardShot: SaveShot | null = null;
+  private cardShotVersion = 0;
   /** what a good meal leaves behind for a while (core/v3/cooking/buffs.ts), and what it does to the body this step */
   readonly buffs = new Buffs();
   private readonly bodyMods = newBodyMods();
@@ -880,7 +882,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     });
     this.tabPages.unshift(this.carPage.page);
     this.devTabs.add(soundTab({ status: () => this.soundStatus(), test: (what) => this.soundTest(what), setArchive: (on) => this.setArchive(on) }));
-    this.ready = this.populate().then(() => this.kernel.start(this));
+    this.ready = this.populate().then(() => {
+      if (this.params.keep && !this.params.shot && !this.saveOff) {
+        this.cardShot ??= new SaveShot();
+        const src = this.core.renderer.domElement;
+        this.cardShot.prepare(this.core.renderer.getContext() as WebGL2RenderingContext, src.width, src.height);
+      }
+      return this.kernel.start(this);
+    });
     this.bindInput(canvas);
     window.addEventListener('resize', () => this.core.resize(window.innerWidth, window.innerHeight));
   }
@@ -890,6 +899,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    * game has no teardown of its own: it ends with its page.
    */
   dispose(): void {
+    this.cardShotVersion++;
+    this.cardShot?.dispose();
     this.kernel.dispose();
   }
 
@@ -2543,25 +2554,20 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (!this.params.keep || this.params.shot) return;
     const i = activeSlot();
     const was = slotMeta(i);
-    let pic = was?.shot;
-    if (shot) {
-      try {
-        const c = (this.cardShot ??= document.createElement('canvas'));
-        c.width = 256;
-        c.height = 144;
-        const src = this.core.renderer.domElement;
-        const g = c.getContext('2d');
-        if (g && src.width > 0) {
-          g.drawImage(src, 0, 0, c.width, c.height);
-          pic = c.toDataURL('image/jpeg', 0.62);
-        }
-      } catch {
-        // (the picture before stays)
-      }
-    }
+    const version = ++this.cardShotVersion;
     const v = this.seated ?? this.focus ?? this.vehicles.find((x) => !this.wrecks?.isWreck(x)) ?? null;
     const day = ((this.clock as unknown as { day?: number }).day ?? 0) + 1;
-    writeSlotMeta(i, { day, km: Math.round(((this.place === 'road' ? this.roadS : (this.restore?.road?.s ?? 0)) / 1000) * 10) / 10, car: v ? v.view.frame.name.zh : '', difficulty: DIFFICULTY[this.difficulty].name.zh, minutes: Math.round(this.playS / 60), at: Date.now(), shot: pic });
+    const meta = { day, km: Math.round(((this.place === 'road' ? this.roadS : (this.restore?.road?.s ?? 0)) / 1000) * 10) / 10, car: v ? v.view.frame.name.zh : '', difficulty: DIFFICULTY[this.difficulty].name.zh, minutes: Math.round(this.playS / 60), at: Date.now(), shot: was?.shot };
+    writeSlotMeta(i, meta);
+    if (shot) {
+      const src = this.core.renderer.domElement;
+      this.cardShot ??= new SaveShot();
+      void this.cardShot.capture(this.core.renderer.getContext() as WebGL2RenderingContext, src.width, src.height).then((url) => {
+        if (!url || this.saveOff || version !== this.cardShotVersion ||
+            !slotHasSave(i) || slotMeta(i)?.at !== meta.at) return;
+        writeSlotMeta(i, { ...meta, shot: url });
+      });
+    }
   }
 
   /** the three places for a game, as the menu's cards show them */
@@ -7644,7 +7650,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (this.env.shotMode) this.env.prepareShot();
     this.core.render(this.time);
     // (the game was just kept: its place's card again, with this frame for its picture)
-    if (this.cardDue && !this.menu.isOpen) {
+    if (this.cardDue && !this.menu.isOpen && !this.cardShot?.busy) {
       this.cardDue = false;
       this.keepCard(true);
     }
