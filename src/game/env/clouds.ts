@@ -432,6 +432,19 @@ export class Clouds {
     this.scene.add(this.mesh);
   }
 
+  /** Allocate the existing cube during loading; its first real draw keeps the original time/layout. */
+  prepareTarget(): number {
+    const started = performance.now(), r = this.renderer;
+    const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+    const viewport = r.getViewport(new THREE.Vector4()), scissor = r.getScissor(new THREE.Vector4()), scissorTest = r.getScissorTest();
+    try { r.initRenderTarget(this.target); }
+    finally {
+      r.setRenderTarget(target, face, mip);
+      r.setViewport(viewport); r.setScissor(scissor); r.setScissorTest(scissorTest);
+    }
+    return performance.now() - started;
+  }
+
   /** lay the clouds out around world (x, z) for a cover 0..1 (drift = how far the wind has carried them) */
   private relayout(x: number, z: number, cover: number, driftX: number, driftZ: number, base = 1150, towers = 0, time = 0): void {
     const defs = layout(this.seed, x - driftX, z - driftZ, cover, base, towers, time);

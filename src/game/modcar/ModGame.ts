@@ -34,6 +34,7 @@ import { InputManager } from '../input';
 import type { Params } from '../params';
 import { applyGhost, carEnvUniforms } from '../render/carMaterials';
 import { RenderCore } from '../render/core';
+import { prepareStartupResources, type StartupResourceReceipt } from '../render/startupResources';
 import { meadowUniforms, PRESSED } from '../render/meadowMaterial';
 import { pressUniforms } from '../render/press';
 import { globals } from '../render/shaderlib';
@@ -734,6 +735,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private hbWasDown = false;
   private hbIgnore = false;
   readonly ready: Promise<void>;
+  startupResources: StartupResourceReceipt | null = null;
 
   /** the developer's dials (devTune.ts) and the world tools that apply them */
   readonly tune: Tune;
@@ -887,6 +889,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.devTabs.add(soundTab({ status: () => this.soundStatus(), test: (what) => this.soundTest(what), setArchive: (on) => this.setArchive(on) }));
     const soundReferencesReady = this.prepareSoundReferences();
     this.ready = Promise.all([this.populate(), soundReferencesReady]).then(async () => {
+      const resourceFlags = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
+      if (resourceFlags.get('cloudprepare') === '1' || resourceFlags.get('floraprepare') === '1') {
+        this.startupResources = prepareStartupResources(this.env.clouds, { cloud: resourceFlags.get('cloudprepare') === '1', flora: resourceFlags.get('floraprepare') === '1' });
+      }
       if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('thumbprepare') === '1') {
         if (this.thumbPreparationCancelled) return;
         this.icons ??= new PartThumbs();
