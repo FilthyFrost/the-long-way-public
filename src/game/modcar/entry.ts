@@ -9,6 +9,7 @@ import { sectionOf, type SectionId } from '../../core/modcar/proving/layout';
 import * as THREE from 'three';
 import { ghostWarmMaterials } from '../render/carMaterials';
 import { materialsOf, warmShaders } from '../render/warmup';
+import { prepareStartupPrograms, type StartupProgramReceipt } from '../render/programReady';
 import { decodeBuild, encodeBuild, fitPart, fitSub, newInstance, removePart } from '../../core/modcar/build';
 import { partDef } from '../../core/modcar/parts';
 import { BIOMES } from '../../core/world/biomes';
@@ -192,7 +193,9 @@ function holdLeft(seconds: number) {
   return game.player.telemetry();
 }
 
+let programPreparation:StartupProgramReceipt|null=null;
 const rt = {
+  get programPreparation(){return programPreparation;},
   ready: false,
   /** the last error a frame threw (the loop goes on past it) */
   lastError: '' as string,
@@ -912,11 +915,17 @@ if (!params.shot) {
 }
 
 void game.ready.then(async () => {
-  game.ui.showLoading(null);
+  const programReady=q.get('programready')==='1'&&!params.shot;
+  if(!programReady)game.ui.showLoading(null);
   // the shaders of whatever may come into view compiled ahead, in the background (render/warmup.ts): a wreck by the
   // road, a place, a bridge would otherwise each stop the game for a moment the first time one is drawn. (Awaited in
   // the harness's stepped mode, so that what it measures is the game as it plays once warmed.)
-  const warm = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: q.get('warmisolate') === '1' }).catch(() => 0);
+  const compilation = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: programReady || q.get('warmisolate') === '1' });
+  const warm=compilation.catch(()=>0);
+  if(programReady){
+    programPreparation=await prepareStartupPrograms(game.core.renderer,game.core.scene,game.core.camera,game.core.frame.rtScene,compilation);
+    game.ui.showLoading(null);
+  }
   if (params.shot) await warm;
   // back from making the world again (the panel's terrain tab, a new world): the panel open where it was
   const dp = q.get('devpanel');
