@@ -17,6 +17,7 @@ import { bakeLater, bakeNow, type Baked } from './crownBake';
 import type { VariantPack } from './variantPack';
 import { VariantIndexPruner, VARIANT_PRUNE_ENABLED } from './variantPrune';
 import { installVariantRuns, registerVariantRuns, VARIANT_RUNS_ENABLED, type VariantRunController } from './variantRuns';
+import { installVariantMulti, registerVariantMulti, VARIANT_MULTI_ENABLED, type VariantMultiController } from './variantMultiDraw';
 import { GROUND_KIT, GROUND_VARIANTS, KIT_OF, SPECIES, VARIANTS, floraKitOn, groundFamily, type SpeciesDef } from './species';
 import { floraKind } from '../flora/catalog';
 import { growOne, measureOf, sizeOf, type OneTree } from './speciesGrow';
@@ -183,6 +184,7 @@ const fwd = new THREE.Vector3();
 
 export class CrownView implements CrownLookup {
   private readonly variantRuns:VariantRunController|null;
+  private readonly variantMulti:VariantMultiController|null;
   readonly group = new THREE.Group();
   readonly material: THREE.ShaderMaterial;
   private readonly species: Species[] = [];
@@ -219,7 +221,8 @@ export class CrownView implements CrownLookup {
   readonly uniqueStats = { grown: 0, inWorker: 0 };
 
   constructor(private readonly core: RenderCore) {
-    this.variantRuns=VARIANT_RUNS_ENABLED?installVariantRuns(core.renderer,camera=>camera===core.camera&&core.renderer.getRenderTarget()===core.frame.rtScene):null;
+    this.variantMulti=VARIANT_MULTI_ENABLED?installVariantMulti(core.renderer,camera=>camera===core.camera&&core.renderer.getRenderTarget()===core.frame.rtScene):null;
+    this.variantRuns=!VARIANT_MULTI_ENABLED&&VARIANT_RUNS_ENABLED?installVariantRuns(core.renderer,camera=>camera===core.camera&&core.renderer.getRenderTarget()===core.frame.rtScene):null;
     this.group.name = 'crowns';
     this.material = crownMaterial();
     // every species known, none grown: its measure only (the scatter sizes its trees by it)
@@ -490,7 +493,8 @@ export class CrownView implements CrownLookup {
   /** a draw of a species' variants, packed (crowns/variantPack.ts) */
   private makePack(pack: VariantPack, material: THREE.Material, shadow: boolean, order = 0): Draw {
     const d = this.makeDraw(pack.geometry, material, shadow, order);
-    if (VARIANT_RUNS_ENABLED && !shadow && pack.variants>=8) {d.runPack=pack;registerVariantRuns(d.mesh,pack);}
+    if (VARIANT_MULTI_ENABLED && !shadow && pack.variants>=8) {d.runPack=pack;registerVariantMulti(d.mesh,pack);}
+    else if (VARIANT_RUNS_ENABLED && !shadow && pack.variants>=8) {d.runPack=pack;registerVariantRuns(d.mesh,pack);}
     else if (VARIANT_PRUNE_ENABLED && !shadow) d.variantPruner = VariantIndexPruner.create(pack);
     d.packed = true;
     d.perTris = pack.trianglesEach;
@@ -551,7 +555,7 @@ export class CrownView implements CrownLookup {
     d.fade = fade;
     d.pick = pick;
     d.cap = cap;
-    if(d.runPack)registerVariantRuns(mesh,d.runPack);
+    if(d.runPack){if(VARIANT_MULTI_ENABLED)registerVariantMulti(mesh,d.runPack);else registerVariantRuns(mesh,d.runPack);}
   }
 
   /** Swap the tail into a vacated slot. Its tree retains the same Slot object. */
@@ -943,6 +947,7 @@ export class CrownView implements CrownLookup {
   }
 
   dispose(): void {
+    this.variantMulti?.dispose();
     this.variantRuns?.dispose();
     this.disposed = true;
     for (const sp of this.species) if (sp.state === 'ready') this.letGo(sp);
