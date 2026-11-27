@@ -14,6 +14,7 @@ import { FLORA_VERTEX, floraUniforms } from './floraMaterial';
 import { GLSL_LEAF_COVER } from './materials';
 import { globals } from './shaderlib';
 import { sharedTextures } from './textures';
+import { ShadowBounds, SHADOW_BOUNDS_ENABLED, shadowBoundsUniforms } from './shadowBounds';
 
 export const LAYER_SHADOW_FAR = 1;
 export const LAYER_SHADOW_NEAR = 2;
@@ -54,6 +55,7 @@ export class ShadowPass {
   private readonly depthMat: THREE.ShaderMaterial;
   private readonly floraDepthMat: THREE.ShaderMaterial;
   enabled = true;
+  readonly bounds = SHADOW_BOUNDS_ENABLED ? new ShadowBounds() : null;
 
   /** the depth buffer is reversed (render/core.ts): the cascades' cameras are made for it from the start */
   private readonly bias: THREE.Matrix4;
@@ -198,6 +200,7 @@ export class ShadowPass {
    * @param farFocus  centre of the wide map (a little ahead of the camera), render space
    */
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, nearFocus: THREE.Vector3, farFocus: THREE.Vector3): void {
+    shadowBoundsUniforms.uGarageBoundsEnabled.value = 0;
     const p = globals.uShadowParams.value;
     const dir = globals.uSunDir.value;
     // no shadows when the key light is negligible or the pass is off
@@ -229,6 +232,7 @@ export class ShadowPass {
       renderer.autoClear = auto;
     }
     scene.overrideMaterial = prev;
+    this.bounds?.render(renderer, this.near.target.depthTexture!, this.far.target.depthTexture!, this.near.size);
     renderer.setRenderTarget(null);
   }
 }
