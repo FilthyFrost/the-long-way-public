@@ -137,7 +137,11 @@ export class Frame {
     this.smaa = opts.smaa ?? false;
     this.samples = opts.samples;
     this.reversed = !!opts.reversed;
-    this.depthPrepass = DEPTH_PREPASS_ENABLED && this.reversed ? new ExactDepthPrepass() : null;
+    // Keep the reversible controller available whenever reversed depth is supported. Its `enabled`
+    // flag still defaults to the query value, so the ordinary path remains unchanged
+    // when depthprepass is absent while native parity can toggle only the pass itself.
+    this.depthPrepass = this.reversed ? new ExactDepthPrepass() : null;
+    if (this.depthPrepass) this.depthPrepass.enabled = DEPTH_PREPASS_ENABLED;
     this.noLayer.needsUpdate = true;
     // (made now: its two lookup images decode asynchronously, and the first shot must have them)
     if (this.smaa) this.makeSmaa();
