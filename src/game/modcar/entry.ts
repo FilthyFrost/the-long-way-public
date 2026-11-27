@@ -916,7 +916,7 @@ void game.ready.then(async () => {
   // the shaders of whatever may come into view compiled ahead, in the background (render/warmup.ts): a wreck by the
   // road, a place, a bridge would otherwise each stop the game for a moment the first time one is drawn. (Awaited in
   // the harness's stepped mode, so that what it measures is the game as it plays once warmed.)
-  const warm = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()]).catch(() => 0);
+  const warm = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: q.get('warmisolate') === '1' }).catch(() => 0);
   if (params.shot) await warm;
   // back from making the world again (the panel's terrain tab, a new world): the panel open where it was
   const dp = q.get('devpanel');
@@ -936,6 +936,7 @@ void game.ready.then(async () => {
   if (!own && !q.has('new') && !dp && !begun && !(goOn && save) && q.get('menu') !== '0' && (q.get('menu') === '1' || !automated())) game.openMenu('title');
   else game.play();
   let last = performance.now();
+  const nonnegativeClock = q.get('startupclock') === '1';
   let failed = '';
   // The first visit's trial of the machine (docs/V3/plan/finish.md §十四: 第一次打开自动测两秒定画质): two seconds of
   // frames drawn behind the title, the first half second left out; slower than 38 frames a second at the picture's
@@ -947,7 +948,8 @@ void game.ready.then(async () => {
     // (the next frame is asked for first: a frame that throws must not stop the game for good)
     requestAnimationFrame(loop);
     const gap = now - last;
-    const dt = Math.min(0.1, gap / 1000);
+    // A first rAF timestamp can precede setup's performance.now (the callback shares its frame's timestamp).
+    const dt = Math.min(0.1, (nonnegativeClock ? Math.max(0, gap) : gap) / 1000);
     last = now;
     if (trial && document.visibilityState === 'visible' && gap < 250) {
       trialT += gap;

@@ -26,7 +26,7 @@ const VARIANTS: readonly Variant[] = [
  * meshes were compiled once the programs are ready. `scene` is the scene they will be drawn in (its fog and its
  * environment are part of a program).
  */
-export async function warmShaders(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, extra: readonly THREE.Material[] = []): Promise<number> {
+export async function warmShaders(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, extra: readonly THREE.Material[] = [], options: { isolated?: boolean } = {}): Promise<number> {
   const group = new THREE.Group();
   group.name = 'warmup';
   const geo = new THREE.BufferGeometry();
@@ -50,7 +50,9 @@ export async function warmShaders(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   for (const m of extra) add(m);
   // (in front of the eye, out of the way: compiled as they would be drawn there, never drawn)
   group.position.copy(camera.position);
-  scene.add(group);
+  // compileAsync supports a detached object plus the original target scene for its lights/environment.
+  // Normal play need not draw these temporary meshes while asynchronous compilation is pending.
+  if (!options.isolated) scene.add(group);
   try {
     await renderer.compileAsync(group, camera, scene);
   } finally {
