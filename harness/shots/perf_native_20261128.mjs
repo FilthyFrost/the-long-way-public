@@ -7,6 +7,7 @@ import {createServer} from 'vite';
 import {chromium} from 'playwright-core';
 import {saveShotParity,saveReloadReceipt} from './perf_save_parity_20261128.mjs';
 import {outlineParity} from './perf_outline_parity_20261128.mjs';
+import {installGlDiagnostic} from './perf_gl_diag_20261128.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const mode=process.env.PERF_MODE??'garage',label=(process.env.PERF_LABEL??`baseline-${mode}`).replace(/[^a-zA-Z0-9_-]/g,'_');
 if(!['garage','drive'].includes(mode))throw Error('PERF_MODE must be garage or drive');
@@ -29,6 +30,8 @@ try{
   server=await createServer({root:ROOT,configLoader:'runner',cacheDir:path.join(ROOT,'node_modules','.vite-perf-native-20261128'),logLevel:'error',server:{host:'127.0.0.1',port:5219,strictPort:false,hmr:false}});await server.listen();
   browser=await chromium.launch({executablePath:process.env.CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:false,args:['--no-sandbox',`--use-angle=${angle}`,'--ignore-gpu-blocklist','--enable-webgl','--disable-gpu-vsync','--disable-frame-rate-limit','--hide-scrollbars','--autoplay-policy=no-user-gesture-required']});
   page=await browser.newPage({viewport:{width,height},deviceScaleFactor:1});page.setDefaultTimeout(180000);
+  await page.addInitScript(()=>performance.setResourceTimingBufferSize(10000));
+  if(process.env.PERF_GL_DIAGNOSTIC==='1'){report.glInstrumented=true;await installGlDiagnostic(page);}
   page.on('pageerror',e=>report.errors.push(String(e)));page.on('console',m=>{if(m.type()==='error')report.errors.push(m.text());});
   const fixture=mode==='drive'?'start=road&build=stock:sedan&s=3180&view=cockpit':'new=1&kit=j5';
   const extra=new URLSearchParams(process.env.PERF_QUERY??'');
@@ -53,18 +56,20 @@ try{
   await page.evaluate(()=>{const g=window.__rt.game;g.params.keep=true;g.saveT=0;});
   report.results.push({action:'audio-running',state:await page.evaluate(()=>window.__rt.game.audio.context.state)});
   await phase('warm-idle');await page.waitForTimeout(3000);
+  if(report.profile){profile=await page.context().newCDPSession(page);await profile.send('Profiler.enable');await profile.send('Profiler.setSamplingInterval',{interval:500});await profile.send('Profiler.start');profileActive=true;await phase('profiler-settle');await page.waitForTimeout(1000);}
   if(mode==='drive'){
     await phase('drive-setup');
     const initial=await page.evaluate(async()=>{const g=window.__rt.game,v=g.seated;if(!v)throw Error('Road fixture not seated');const{SpineSample}=await import('/src/core/world/spine.ts'),sample=new SpineSample(),projection={s:0,d:0},basis=new Float64Array(9),spine=g.world.spine;spine.project(v.sim.px,v.sim.pz,NaN,projection);const start=projection.s,lane=Math.max(1.2,Math.min(2.2,Math.abs(projection.d)))*(projection.d<0?-1:1);window.__perf.drive={start,end:start,maxSpeed:0,maxOffset:0};v.sim.setParkBrake(false);window.__perf.beforeFrame=()=>{spine.project(v.sim.px,v.sim.pz,projection.s,projection);spine.at(projection.s+14+Math.abs(v.sim.kmh)*.25,sample);const tx=sample.x-Math.sin(sample.phi)*lane,tz=sample.z+Math.cos(sample.phi)*lane;v.sim.basis(basis);let a=Math.atan2(tz-v.sim.pz,tx-v.sim.px)-Math.atan2(basis[2],basis[0]);while(a>Math.PI)a-=2*Math.PI;while(a< -Math.PI)a+=2*Math.PI;const speed=v.sim.kmh;g.scripted={steer:Math.max(-1,Math.min(1,a*2.2)),throttle:Math.max(0,Math.min(1,(80-speed)*.09+.15)),brake:speed>88?.35:0,handbrake:0};const d=window.__perf.drive;d.end=projection.s;d.maxSpeed=Math.max(d.maxSpeed,speed);d.maxOffset=Math.max(d.maxOffset,Math.abs(projection.d));};return{start,running:v.sys.running};});
     report.results.push({action:'scripted-native-loop-road-fixture',...initial});
     if(!initial.running){await page.keyboard.down('KeyK');try{await page.waitForFunction(()=>window.__rt.game.seated.sys.running,null,{timeout:10000});}finally{await page.keyboard.up('KeyK');}}
   }
-  if(report.profile){profile=await page.context().newCDPSession(page);await profile.send('Profiler.enable');await profile.send('Profiler.setSamplingInterval',{interval:500});await profile.send('Profiler.start');profileActive=true;await phase('profiler-settle');await page.waitForTimeout(1000);}
   const measured=mode==='drive'?'drive-live':'garage-live';await phase(measured);await page.waitForTimeout(duration);
   if(profileActive){const p=await profile.send('Profiler.stop');profileActive=false;fs.writeFileSync(path.join(out,'live.cpuprofile'),JSON.stringify(p.profile));}
   await phase('save');report.results.push(await page.evaluate(()=>{const g=window.__rt.game;delete window.__perf.beforeFrame;g.scripted=null;const at=performance.now();g.save();return{action:'real-save',ms:performance.now()-at,drive:window.__perf.drive??null,keep:g.params.keep};}));await page.waitForTimeout(1500);
   report.data=await page.evaluate(()=>{const s=window.__perf,g=window.__rt.game;s.active=false;return{samples:s.samples,longTasks:s.longTasks,saveEvents:s.saveEvents,lastError:window.__rt.lastError,storage:Object.keys(localStorage).map(key=>({key,bytes:localStorage.getItem(key)?.length??0,hasJpeg:localStorage.getItem(key)?.includes('data:image/jpeg')??false})),audio:g.audio.context?.state,audioResources:performance.getEntriesByType('resource').filter(x=>x.name.includes('/audio-archive/')||x.name.includes('/audio/modcar/engines/')).map(x=>({url:x.name,duration:x.duration,transferSize:x.transferSize,decodedBodySize:x.decodedBodySize})),quality:{...g.core.quality},flushSubmission:g.core.flushSubmission??null,outlineStats:g.core.frame.outlineBounds?.stats??null,outlineActive:!!g.core.frame.outline,target:g.player.telemetry().target};});
   report.summaries=[...new Set(report.data.samples.map(s=>s.phase))].map(phase=>{const rows=report.data.samples.filter(s=>s.phase===phase),gaps=rows.filter(s=>s.gapFromPhase===phase),elapsed=gaps.reduce((sum,s)=>sum+s.gap,0);return{phase,renderedFrames:rows.reduce((sum,s)=>sum+s.rendered,0),actualRenderedFps:elapsed?gaps.reduce((sum,s)=>sum+s.rendered,0)*1000/elapsed:null,elapsedMs:elapsed,simulationSeconds:rows.reduce((sum,s)=>sum+s.dt,0),cpu:stats(rows.map(s=>s.cpu)),gap:stats(gaps.map(s=>s.gap)),nonRenderedFrames:rows.filter(s=>s.rendered!==1).length};});
+  report.data.archive=await page.evaluate(async()=>{const{soundArchive}=await import('/src/game/modcar/soundArchive.ts');return soundArchive()?.debug()??null;});
+  if(report.glInstrumented)report.data.glDiagnostic=await page.evaluate(()=>({groups:[...window.__glDiag.groups.values()],events:window.__glDiag.events}));
   if(report.data.lastError||report.errors.length)throw Error('Game/console errors retained in report');
   if(process.env.PERF_OUTLINE_PARITY==='1'){const result=await outlineParity(page);report.results.push(result);if(!result.passed)throw Error('Outline original shader parity failed');}
   if(process.env.PERF_SAVE_PARITY==='1'){const result=await saveShotParity(page);report.results.push(result);if(!result.bytesExact||!result.pixelsExact)throw Error('Save thumbnail original parity failed');report.results.push(await saveReloadReceipt(page));}

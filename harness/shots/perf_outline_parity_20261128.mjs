@@ -19,12 +19,13 @@ export async function outlineParity(page){
       battery.obj.updateWorldMatrix(true,true);const box=new THREE.Box3().setFromObject(battery.obj),centre=box.getCenter(new THREE.Vector3()),radius=box.getSize(new THREE.Vector3()).length()/2;
       const meshes=[];battery.obj.traverse(o=>{if(o.isMesh)meshes.push(o);});
       let part=null;g.core.scene.traverse(o=>{if(!part&&o.isMesh&&o.geometry?.getAttribute('aPartId')?.count)part=o;});
-      const cases=[{name:'battery-centre',root:battery.obj},{name:'battery-left-edge',root:battery.obj,shift:.97},{name:'battery-right-edge',root:battery.obj,shift:-.97},{name:'battery-explicit-meshes',root:battery.obj,meshes},{name:'battery-near-plane',root:battery.obj,near:true}];
+      const actual={...g.loose.outlineTarget(battery)};
+      const cases=[{name:'battery-centre',...actual,focus:battery.obj},{name:'battery-left-edge',...actual,focus:battery.obj,shift:.97},{name:'battery-right-edge',...actual,focus:battery.obj,shift:-.97},{name:'battery-explicit-meshes',root:battery.obj,meshes},{name:'battery-near-plane',...actual,focus:battery.obj,near:true}];
       if(part)cases.push({name:'actual-merged-part',root:part,partId:part.geometry.getAttribute('aPartId').getX(0)});
       for(const test of cases){
-        const actualBox=new THREE.Box3().setFromObject(test.root),at=actualBox.getCenter(new THREE.Vector3()),rad=actualBox.getSize(new THREE.Vector3()).length()/2;
-        c.position.copy(at).add(new THREE.Vector3(.7,.5,1).normalize().multiplyScalar(test.near?.02:Math.max(.6,rad*3)));c.lookAt(at);c.updateMatrixWorld(true);c.projectionMatrix.copy(projection);c.projectionMatrix.elements[8]+=test.shift??0;c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
-        f.outline={root:test.root,...(test.meshes?{meshes:test.meshes}:{}),...(test.partId!==undefined?{partId:test.partId}:{})};switchShader(shader);
+        const actualBox=new THREE.Box3().setFromObject(test.focus??test.root),at=actualBox.getCenter(new THREE.Vector3()),rad=actualBox.getSize(new THREE.Vector3()).length()/2;
+        c.position.copy(at).add(new THREE.Vector3(.7,.5,1).normalize().multiplyScalar(test.near?rad*.9:Math.max(.6,rad*3)));c.lookAt(at);c.updateMatrixWorld(true);c.projectionMatrix.copy(projection);c.projectionMatrix.elements[8]+=test.shift??0;c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
+        f.outline={root:test.root,...(test.meshes?{meshes:test.meshes}:{}),...(test.partId!==undefined?{partId:test.partId}:{}),...(test.extra?{extra:test.extra}:{})};switchShader(shader);
         // Let the original bounded geometry census finish without charging parity setup to live capacity.
         for(let i=0;i<256;i++){g.render();if(f.outlineBounds.stats.area<1||test.near)break;}
         const candidate=capture(),rect=f.finalMat.uniforms.uOutlineRect.value.toArray(),area=f.outlineBounds.stats.area;
