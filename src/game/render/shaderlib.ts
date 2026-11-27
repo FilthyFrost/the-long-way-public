@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import { vec3s, vec4s } from './uniformArrays';
 import { BIOME_COUNT, paletteUniforms } from './style';
 import { sharedTextures } from './textures';
+import { headlightZeroShader, roomLampZeroShader, HEADLIGHT_ZERO_ENABLED, ROOM_LAMP_ZERO_ENABLED } from './lightZeroShader';
 
 const tex = sharedTextures();
 
@@ -123,7 +124,7 @@ export const NOISE_PERIOD = 4096;
 
 const B = BIOME_COUNT;
 
-export const GLSL_COMMON = /* glsl */ `
+export const GLSL_COMMON = roomLampZeroShader(headlightZeroShader(/* glsl */ `
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uSkyColor;
@@ -580,7 +581,7 @@ vec3 rtForestPaint(int b, float tone) {
 vec3 rtEncode(vec3 c) {
   return c;
 }
-`;
+`, HEADLIGHT_ZERO_ENABLED), ROOM_LAMP_ZERO_ENABLED);
 
 /** vertex chunk: instancing + world position + log depth. Expects 'transformed' and 'objNormal'. */
 export const GLSL_VERTEX_PARS = /* glsl */ `
