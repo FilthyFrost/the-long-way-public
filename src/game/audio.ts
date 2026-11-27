@@ -61,14 +61,15 @@ export class AudioEngine {
 
   /** Call from a user gesture. Safe to call repeatedly. */
   start(): boolean {
-    if (this.ctx) {
+    if (this.ctx && this.nodes) {
       if (!this.held) void this.ctx.resume();
       return true;
     }
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return false;
-    const ctx = new AC();
+    const ctx = this.ctx ?? new AC();
     this.ctx = ctx;
+    if (!this.held && ctx.state === 'suspended') void ctx.resume();
     // two seconds of white noise, looped, feeds every noise voice
     const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const data = buf.getChannelData(0);
@@ -185,6 +186,18 @@ export class AudioEngine {
     horn2.start();
     this.nodes = { master, outside, saw, saw2, sub, engFilter, engGain, subGain, windFilter, windGain, roadFilter, roadGain, skidGain, rainGain, roofGain, hailGain, thunderGain, analyser, starterGain, starterLfo, starterWhine, thumpGain, rattleGain, flatGain, flatLfo, hornGain, horn1, horn2, noise: buf };
     return true;
+  }
+
+  /** Reserve the actual device sample rate without creating or playing any voices. */
+  prepareContext(): AudioContext | null {
+    if (this.ctx) return this.ctx;
+    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return null;
+    try {
+      this.ctx = new AC();
+      void this.ctx.suspend().catch(() => {});
+      return this.ctx;
+    } catch { return null; }
   }
 
   get running(): boolean {

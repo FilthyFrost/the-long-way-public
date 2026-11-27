@@ -26,6 +26,7 @@
 import { Rng, biquad, burst, edges, mixInto, noise, normalize, ring, saturate, strike, type BiquadKind } from './synth';
 import { dbToGain, momentaryMax, rmsOf as rmsWhole } from '../../core/audio/loudness';
 import type { Recording, SoundArchive } from './soundArchive';
+import { preparedFoleyLoudness } from './foleyReferenceCache';
 
 export type FoleyShot =
   | 'door_open'
@@ -4997,6 +4998,11 @@ export function cueLevelDb(cue: string): number {
   return CUE_DB[cue] ?? CUE_DB[cue.split(':')[0]] ?? -30;
 }
 
+/** Shared without changing key spelling or seeds; worker references use the identical option key. */
+export function foleyKey(kind: string, o: FoleyOpts): string {
+  return `${kind}|${CONTAINER_KINDS.has(kind) ? containerOf(o.material) : (o.material ?? '')}|${o.mass !== undefined ? massClass(o.mass) : ''}|${o.liquid ?? ''}${o.grind ? `|${o.grind}` : ''}${o.surface && kind === 'scrape_start' ? `|${o.surface}` : ''}${kind === 'loot_reveal' ? `|t${tierOf(o.tier)}` : ''}`;
+}
+
 /** plays the mechanical sounds on an AudioContext (the game's, or an offline one) */
 export class Foley {
   readonly ctx: BaseAudioContext;
@@ -5024,7 +5030,7 @@ export class Foley {
     // likewise, and only for the blade's catch (the tier only for the find's sting, always: no tier is the middle one): each scrub loop is a kind of its own whatever it is given;
     // the gain and the rate are how it is played, never another rendering; a container's material always, resolved:
     // none is a wooden cupboard's)
-    return `${kind}|${CONTAINER_KINDS.has(kind) ? containerOf(o.material) : (o.material ?? '')}|${o.mass !== undefined ? massClass(o.mass) : ''}|${o.liquid ?? ''}${o.grind ? `|${o.grind}` : ''}${o.surface && kind === 'scrape_start' ? `|${o.surface}` : ''}${kind === 'loot_reveal' ? `|t${tierOf(o.tier)}` : ''}`;
+    return foleyKey(kind, o);
   }
 
   /** how many renderings of a one-shot to keep (a tune is the same every time: one is enough) */
@@ -5214,6 +5220,11 @@ export class Foley {
     const k = this.key(kind, o);
     let v = this.synthLoud.get(k);
     if (v === undefined) {
+      const prepared = preparedFoleyLoudness(this.ctx.sampleRate, k);
+      if (prepared !== undefined) {
+        this.synthLoud.set(k, prepared);
+        return prepared;
+      }
       const x = recipe(kind, o)(this.ctx.sampleRate, new Rng(7));
       v = loop ? rmsWhole(x) : momentaryMax(x, this.ctx.sampleRate);
       this.synthLoud.set(k, v);

@@ -57,6 +57,7 @@ import type { Action } from './hudItems';
 import { LiquidStream } from './stream';
 import { PartThumbs } from './thumbs';
 import { SaveShot } from './saveShot';
+import { prepareFoleyReferences, type FoleyReferenceReceipt } from './foleyReferenceBank';
 import { DevPanel, type DevHost, type DevItem, type DevPoint } from './devPanel';
 import { Tune } from './devTune';
 import { DevWorld } from './devWorld';
@@ -882,7 +883,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     });
     this.tabPages.unshift(this.carPage.page);
     this.devTabs.add(soundTab({ status: () => this.soundStatus(), test: (what) => this.soundTest(what), setArchive: (on) => this.setArchive(on) }));
-    this.ready = this.populate().then(() => {
+    const soundReferencesReady = this.prepareSoundReferences();
+    this.ready = Promise.all([this.populate(), soundReferencesReady]).then(() => {
       if (this.params.keep && !this.params.shot && !this.saveOff) {
         this.cardShot ??= new SaveShot();
         const src = this.core.renderer.domElement;
@@ -4682,6 +4684,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** the engine voice and the mechanical sounds (docs/MODCAR_AUDIO.md), on the game's context once a gesture started it */
   private voice: EngineVoice | null = null;
   private foley: Foley | null = null;
+  private foleyReferenceState: FoleyReferenceReceipt | null = null;
+
+  /** Opt-in native comparison: prepare exact loudness references while the loading screen is up. */
+  private async prepareSoundReferences(): Promise<void> {
+    if (new URLSearchParams(location.search).get('foleyloudbank') !== '1') return;
+    const ctx = this.audio.prepareContext();
+    if (ctx) this.foleyReferenceState = await prepareFoleyReferences(ctx.sampleRate);
+    else this.foleyReferenceState = { sampleRate: 0, status: 'fallback', count: 0, ms: 0, reason: 'Audio context unavailable' };
+  }
   /** loops asked for this frame (spray, sponge, pour, the wrench) and the ones playing */
   private readonly loopsNow = new Map<FoleyLoop, FoleyOpts>();
   private readonly loopsOn = new Set<FoleyLoop>();
