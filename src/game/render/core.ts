@@ -51,6 +51,7 @@ export class RenderCore {
   readonly origin = { x: 0, y: 0, z: 0 };
   readonly sky: THREE.Mesh;
   readonly frame: Frame;
+  get depthPrepass() { return this.frame.depthPrepass; }
   /** exposure of the hour, set by the environment */
   exposure = 1;
   /** shafts of light from a low sun (0…1), set by the environment */

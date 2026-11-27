@@ -11,6 +11,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { globals } from './shaderlib';
 import { STYLE } from './style';
 import { OUTLINE_BOUNDS_ENABLED, OutlineBounds } from './outlineBounds';
+import { ExactDepthPrepass, DEPTH_PREPASS_ENABLED } from './exactDepthPrepass';
 
 const fullscreenVertex = /* glsl */ `
 varying vec2 vUv;
@@ -69,6 +70,7 @@ export interface OutlineTarget {
 
 export class Frame {
   readonly rtScene: THREE.WebGLRenderTarget;
+  readonly depthPrepass: ExactDepthPrepass | null;
   bloom = STYLE.pipeline.bloom.strength;
   /** the finish (specs/art/style.json pipeline), read every frame: the developer's dials move it */
   readonly grade = {
@@ -135,6 +137,7 @@ export class Frame {
     this.smaa = opts.smaa ?? false;
     this.samples = opts.samples;
     this.reversed = !!opts.reversed;
+    this.depthPrepass = DEPTH_PREPASS_ENABLED && this.reversed ? new ExactDepthPrepass() : null;
     this.noLayer.needsUpdate = true;
     // (made now: its two lookup images decode asynchronously, and the first shot must have them)
     if (this.smaa) this.makeSmaa();
@@ -658,7 +661,8 @@ export class Frame {
     r.setClearColor(0x000000, 0);
     r.clear();
     try {
-      r.render(scene, camera);
+      if (this.depthPrepass) this.depthPrepass.renderMain(r, scene, camera, this.rtScene);
+      else r.render(scene, camera);
     } finally {
       if (lay) lay.root.visible = true;
     }
