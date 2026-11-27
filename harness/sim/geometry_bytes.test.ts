@@ -43,6 +43,15 @@ it('rejects a detached nonempty source buffer', () => {
   expect(stamp.matches()).toBe(false);
 });
 
+it('rejects a resized length-tracking source array', () => {
+  const ResizableBuffer = ArrayBuffer as unknown as { new (bytes: number, options: { maxByteLength: number }): ArrayBuffer & { resize(bytes: number): void } };
+  const buffer = new ResizableBuffer(12, { maxByteLength: 24 });
+  const a = new Float32Array(buffer), stamp = new GeometryBytes(a);
+  expect(stamp.matches()).toBe(true);
+  buffer.resize(24);
+  expect(stamp.matches()).toBe(false);
+});
+
 it('keeps deep merge snapshots sensitive to interleaved raw edits, replacement and schema changes', () => {
   for (const mutate of [
     (m: THREE.Mesh) => { (m.geometry.getAttribute('position') as THREE.InterleavedBufferAttribute).data.array[3]++; },

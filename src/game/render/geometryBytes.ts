@@ -1,5 +1,6 @@
 /** Exact raw byte lease for typed geometry buffers. No version-only assumption. */
 export class GeometryBytes {
+  private readonly array: ArrayBufferView;
   private readonly source: Uint8Array;
   private readonly copy: Uint8Array;
   private readonly sourceWords: Uint32Array | null;
@@ -7,6 +8,7 @@ export class GeometryBytes {
   private readonly wordBytes: number;
 
   constructor(array: ArrayBufferView) {
+    this.array = array;
     this.source = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
     this.copy = this.source.slice();
     this.wordBytes = array.byteOffset % 4 === 0 ? array.byteLength - array.byteLength % 4 : 0;
@@ -15,7 +17,7 @@ export class GeometryBytes {
   }
 
   matches(): boolean {
-    if (this.source.byteLength !== this.copy.byteLength) return false;
+    if (this.array.byteLength !== this.copy.byteLength || this.source.byteLength !== this.copy.byteLength) return false;
     const a = this.sourceWords, b = this.copyWords;
     if (a && b) {
       let i = 0;
