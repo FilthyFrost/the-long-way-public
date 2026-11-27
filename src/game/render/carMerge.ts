@@ -190,6 +190,7 @@ function collect(
   return buckets;
 }
 
+/** beforeMesh may lazily capture its exact byte dependency. No yield is allowed until that mesh is copied. */
 export interface MergeReadLease { beforeMesh(mesh: THREE.Mesh): boolean; beforePublish(): boolean }
 export class MergeLeaseInvalidated extends Error { constructor() { super('Merge source changed before publication'); } }
 

@@ -20,8 +20,9 @@ function world(jobs:boolean){
   return{things,base:make(0,.05,1),top:make(0,1.3,.25),other:make(3,.2,.4)};
 }
 const state=(l:Loose)=>({x:l.x,y:l.y,z:l.z,yaw:l.yaw,vy:l.vy,resting:l.resting,fly:l.fly?{...l.fly}:null,under:!!l.under,seat:l.seat,seatHow:l.seatHow});
-it.each([false,true])('preserves stack dropAbove, throw and picking with exact read leases %s',async(leases)=>{
+it.each([[false,false],[true,false],[true,true]])('preserves stack dropAbove, throw and picking with read leases %s / lazy capture %s',async(leases,capture)=>{
   const a=world(false),b=world(true);Object.defineProperty(b.things,'leasesOn',{value:leases});
+  Object.defineProperty(b.things,'captureOn',{value:capture});
   await Promise.all([a.things.settled(),b.things.settled()]);
   for(let frame=0;frame<1200;frame++){
     for(const f of [a,b]){

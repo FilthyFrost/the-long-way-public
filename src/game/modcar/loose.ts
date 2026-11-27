@@ -298,8 +298,9 @@ export class LooseThings {
   private mergedLook: CarLook | null = null;
   private mergeDirty = true;
   private readonly mergeJobs: PendingLooseMerge[] = [];
-  readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0, leaseReads: 0, leaseReadMs: 0, leaseReadMaxMs: 0, publishGuards: 0, publishGuardMs: 0, publishGuardMaxMs: 0 };
+  readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0, leaseReads: 0, leaseReadMs: 0, leaseReadMaxMs: 0, publishGuards: 0, publishGuardMs: 0, publishGuardMaxMs: 0, captureArrays: 0, captureBytes: 0 };
   private readonly leasesOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergeleases') === '1';
+  private readonly captureOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergecapture') === '1';
   private readonly jobsOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('loosemergejobs') === '1';
   private highlighted: Loose | null = null;
   private highlightedOwner = '';
@@ -723,14 +724,17 @@ export class LooseThings {
           e.readLook = () => l.part ? partLook(l.part) : l.item ? itemPaint(l.item) : toolLook(l.tool!);
         }
         const at = performance.now();
-        const snapshot = new MergeSnapshot(this.root, lot, moves);
+        const snapshot = new MergeSnapshot(this.root, lot, moves, this.leasesOn && this.captureOn);
         const elapsed = performance.now() - at;
         this.mergeStats.snapshotMs += elapsed;
         this.mergeStats.snapshotMaxMs = Math.max(this.mergeStats.snapshotMaxMs, elapsed);
         this.mergeStats.queued++;
         const lease = this.leasesOn ? {
           beforeMesh: (mesh: THREE.Mesh): boolean => {
+            const beforeArrays = snapshot.captureStats.arrays, beforeBytes = snapshot.captureStats.bytes;
             const start = performance.now(), valid = snapshot.validMesh(mesh), ms = performance.now() - start;
+            this.mergeStats.captureArrays += snapshot.captureStats.arrays - beforeArrays;
+            this.mergeStats.captureBytes += snapshot.captureStats.bytes - beforeBytes;
             this.mergeStats.leaseReads++; this.mergeStats.leaseReadMs += ms;
             this.mergeStats.leaseReadMaxMs = Math.max(this.mergeStats.leaseReadMaxMs, ms);
             return valid;
