@@ -60,6 +60,8 @@ it('uses active instance count and array identity; an empty draw creates no alte
   const f=fixture();f.pruner.apply(f.geometry,f.pick,0);expect(f.geometry.index).toBe(f.pack.geometry.index);
   f.pruner.apply(f.geometry,f.pick,1);expect(f.geometry.drawRange.count).toBe(36);
   f.pick.array=new Float32Array([1,1,1]);f.pruner.apply(f.geometry,f.pick,1);
+  expect(f.geometry.index).toBe(f.pack.geometry.index);expect(f.geometry.drawRange.count).toBe(Infinity);
+  f.pick.needsUpdate=true;f.pruner.apply(f.geometry,f.pick,1);
   expect(Array.from(f.geometry.index!.array).slice(0,36)).toEqual(Array.from(f.pack.geometry.index!.array).slice(36,72));
   f.pack.geometry.index!.needsUpdate=true;f.pruner.apply(f.geometry,f.pick,1);expect(setVariantPruningEnabled(f.geometry,true)).toBe(false);
 });

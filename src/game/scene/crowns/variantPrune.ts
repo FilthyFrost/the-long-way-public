@@ -47,7 +47,7 @@ export class VariantIndexPruner {
     if(count===0)return;
     let state=states.get(geometry);
     if(!state&&(geometry.drawRange.start!==0||geometry.drawRange.count<this.source.count))return;
-    const valid=this.source.array===this.sourceArray&&this.source.version===this.sourceVersion&&this.variant.array===this.variantArray&&this.variant.version===this.variantVersion&&geometry.getAttribute('aVar')===this.variant&&(geometry.index===this.source||geometry.index===state?.index)&&pick.itemSize===1&&!pick.normalized&&pick.array instanceof Float32Array;
+    const valid=this.source.array===this.sourceArray&&this.source.version===this.sourceVersion&&this.variant.array===this.variantArray&&this.variant.version===this.variantVersion&&geometry.getAttribute('aVar')===this.variant&&(geometry.index===this.source||geometry.index===state?.index)&&pick.itemSize===1&&!pick.normalized&&pick.array instanceof Float32Array&&!(this.lastPick===pick&&this.lastArray!==pick.array&&this.lastVersion===pick.version);
     if(!valid){if(state){if(geometry.index===state.index){geometry.setIndex(this.source);geometry.setDrawRange(state.savedRange.start,state.savedRange.count);}state.written=-1;state.valid=false;}return;}
     if(state)state.valid=true;
     if(this.lastPick!==pick||this.lastArray!==pick.array||this.lastVersion!==pick.version||this.lastCount!==count){

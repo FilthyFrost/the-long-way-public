@@ -16,6 +16,7 @@ import { put3, vec3s } from '../../render/uniformArrays';
 import { bakeLater, bakeNow, type Baked } from './crownBake';
 import type { VariantPack } from './variantPack';
 import { VariantIndexPruner, VARIANT_PRUNE_ENABLED } from './variantPrune';
+import { installVariantRuns, registerVariantRuns, VARIANT_RUNS_ENABLED, type VariantRunController } from './variantRuns';
 import { GROUND_KIT, GROUND_VARIANTS, KIT_OF, SPECIES, VARIANTS, floraKitOn, groundFamily, type SpeciesDef } from './species';
 import { floraKind } from '../flora/catalog';
 import { growOne, measureOf, sizeOf, type OneTree } from './speciesGrow';
@@ -56,6 +57,7 @@ function fadeWidth(edge: number): number {
 }
 
 interface Draw {
+  runPack?: VariantPack;
   variantPruner?: VariantIndexPruner | null;
   /** a species' far trees: the model of each variant its far picture is baked from (a layer each) */
   atlasModels?: THREE.BufferGeometry[];
@@ -180,6 +182,7 @@ const sphere = new THREE.Sphere();
 const fwd = new THREE.Vector3();
 
 export class CrownView implements CrownLookup {
+  private readonly variantRuns:VariantRunController|null;
   readonly group = new THREE.Group();
   readonly material: THREE.ShaderMaterial;
   private readonly species: Species[] = [];
@@ -216,6 +219,7 @@ export class CrownView implements CrownLookup {
   readonly uniqueStats = { grown: 0, inWorker: 0 };
 
   constructor(private readonly core: RenderCore) {
+    this.variantRuns=VARIANT_RUNS_ENABLED?installVariantRuns(core.renderer,camera=>camera===core.camera&&core.renderer.getRenderTarget()===core.frame.rtScene):null;
     this.group.name = 'crowns';
     this.material = crownMaterial();
     // every species known, none grown: its measure only (the scatter sizes its trees by it)
@@ -486,7 +490,8 @@ export class CrownView implements CrownLookup {
   /** a draw of a species' variants, packed (crowns/variantPack.ts) */
   private makePack(pack: VariantPack, material: THREE.Material, shadow: boolean, order = 0): Draw {
     const d = this.makeDraw(pack.geometry, material, shadow, order);
-    if (VARIANT_PRUNE_ENABLED && !shadow) d.variantPruner = VariantIndexPruner.create(pack);
+    if (VARIANT_RUNS_ENABLED && !shadow && pack.variants>=8) {d.runPack=pack;registerVariantRuns(d.mesh,pack);}
+    else if (VARIANT_PRUNE_ENABLED && !shadow) d.variantPruner = VariantIndexPruner.create(pack);
     d.packed = true;
     d.perTris = pack.trianglesEach;
     d.mesh.userData.trisEach = d.perTris;
@@ -546,6 +551,7 @@ export class CrownView implements CrownLookup {
     d.fade = fade;
     d.pick = pick;
     d.cap = cap;
+    if(d.runPack)registerVariantRuns(mesh,d.runPack);
   }
 
   /** Swap the tail into a vacated slot. Its tree retains the same Slot object. */
@@ -937,6 +943,7 @@ export class CrownView implements CrownLookup {
   }
 
   dispose(): void {
+    this.variantRuns?.dispose();
     this.disposed = true;
     for (const sp of this.species) if (sp.state === 'ready') this.letGo(sp);
     for (const k of [...this.uniques.keys()]) this.dropUnique(k);
