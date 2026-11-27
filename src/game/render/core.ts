@@ -12,6 +12,7 @@ import { skyDomeMaterial } from '../env/sky';
 import { ShadowPass } from './shadow';
 import { MirrorPass } from './mirror';
 import { installUniformArrayCache, type UniformArrayCache } from './uniformCache';
+import { installOpeningWeightTable, OPENING_WEIGHT_ENABLED, type OpeningWeightController } from './openingWeightTable';
 
 export type Quality = 'low' | 'med' | 'high';
 
@@ -38,6 +39,7 @@ export const QUALITY: Record<Quality, QualitySettings> = {
 export class RenderCore {
   readonly renderer: THREE.WebGLRenderer;
   readonly uniformArrayCache: UniformArrayCache | null;
+  readonly openingWeights: OpeningWeightController | null;
   readonly scene = new THREE.Scene();
   // (the far plane beyond the land's last leaves: scene/worldView.ts draws it out to HORIZON_LAND, 90 km)
   readonly camera = new THREE.PerspectiveCamera(STYLE.pipeline.fov, 16 / 9, 0.06, 130000);
@@ -86,6 +88,7 @@ export class RenderCore {
     this.renderer.info.autoReset = false;
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    this.openingWeights = OPENING_WEIGHT_ENABLED ? installOpeningWeightTable(this.renderer) : null;
     this.frame = new Frame(this.renderer, { samples: this.quality.msaa, paint: this.quality.paintRadius, smaa: this.quality.smaa, reversed: this.reversedDepth });
     this.shadows = this.quality.shadowSize > 0 ? new ShadowPass(this.quality.shadowSize, this.reversedDepth) : null;
     this.mirror = new MirrorPass(this.reversedDepth);
@@ -145,6 +148,7 @@ export class RenderCore {
   }
 
   render(time: number): void {
+    this.openingWeights?.prepare();
     const o = this.origin;
     const wrap = (v: number): number => ((v % NOISE_PERIOD) + NOISE_PERIOD) % NOISE_PERIOD;
     globals.uOriginOffset.value.set(wrap(o.x), wrap(o.y), wrap(o.z));

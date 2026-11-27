@@ -16,6 +16,7 @@ import { vec3s, vec4s } from './uniformArrays';
 import { BIOME_COUNT, paletteUniforms } from './style';
 import { sharedTextures } from './textures';
 import { headlightZeroShader, roomLampZeroShader, HEADLIGHT_ZERO_ENABLED, ROOM_LAMP_ZERO_ENABLED } from './lightZeroShader';
+import { openingWeightShader, openingWeightUniforms, OPENING_WEIGHT_ENABLED } from './openingWeightTable';
 
 const tex = sharedTextures();
 
@@ -26,6 +27,7 @@ export const ROOM_LAMPS = 10;
 export const LOCAL_LAMPS = 4;
 
 export const globals = {
+  ...(OPENING_WEIGHT_ENABLED ? openingWeightUniforms : {}),
   uSunDir: { value: new THREE.Vector3(0.4, 0.75, 0.3).normalize() },
   /** key light (sun or moon), linear, ~2.7 at noon */
   uSunColor: { value: new THREE.Color(2.7, 2.55, 2.2) },
@@ -124,7 +126,7 @@ export const NOISE_PERIOD = 4096;
 
 const B = BIOME_COUNT;
 
-export const GLSL_COMMON = roomLampZeroShader(headlightZeroShader(/* glsl */ `
+export const GLSL_COMMON = openingWeightShader(roomLampZeroShader(headlightZeroShader(/* glsl */ `
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uSkyColor;
@@ -581,7 +583,7 @@ vec3 rtForestPaint(int b, float tone) {
 vec3 rtEncode(vec3 c) {
   return c;
 }
-`, HEADLIGHT_ZERO_ENABLED), ROOM_LAMP_ZERO_ENABLED);
+`, HEADLIGHT_ZERO_ENABLED), ROOM_LAMP_ZERO_ENABLED));
 
 /** vertex chunk: instancing + world position + log depth. Expects 'transformed' and 'objNormal'. */
 export const GLSL_VERTEX_PARS = /* glsl */ `
