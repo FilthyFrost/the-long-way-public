@@ -928,7 +928,7 @@ void game.ready.then(async () => {
   // the shaders of whatever may come into view compiled ahead, in the background (render/warmup.ts): a wreck by the
   // road, a place, a bridge would otherwise each stop the game for a moment the first time one is drawn. (Awaited in
   // the harness's stepped mode, so that what it measures is the game as it plays once warmed.)
-  const compilation = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: programReady || q.get('warmisolate') === '1' });
+  const compilation = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: programReady || q.get('warmisolate') !== '0' });
   const warm=compilation.catch(()=>0);
   if(programReady){
     // Compile the existing bloom/paint/SMAA materials while the loading card is
@@ -960,7 +960,7 @@ void game.ready.then(async () => {
   if (!own && !q.has('new') && !dp && !begun && !(goOn && save) && q.get('menu') !== '0' && (q.get('menu') === '1' || !automated())) game.openMenu('title');
   else game.play();
   let last = performance.now();
-  const nonnegativeClock = q.get('startupclock') === '1';
+  const nonnegativeClock = q.get('startupclock') !== '0';
   let failed = '';
   // The first visit's trial of the machine (docs/V3/plan/finish.md §十四: 第一次打开自动测两秒定画质): two seconds of
   // frames drawn behind the title, the first half second left out; slower than 38 frames a second at the picture's

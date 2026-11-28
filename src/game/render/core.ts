@@ -45,8 +45,8 @@ export class RenderCore {
   // (the far plane beyond the land's last leaves: scene/worldView.ts draws it out to HORIZON_LAND, 90 km)
   readonly camera = new THREE.PerspectiveCamera(STYLE.pipeline.fov, 16 / 9, 0.06, 130000);
   readonly quality: QualitySettings;
-  /** Optional nonblocking submission; keeps every draw and all original quality. */
-  readonly flushSubmission = typeof location !== 'undefined' && new URLSearchParams(location.search).get('flushsubmit') === '1';
+  /** Nonblocking submission; explicit zero retains the original diagnostic path. */
+  readonly flushSubmission = typeof location !== 'undefined' && new URLSearchParams(location.search).get('flushsubmit') !== '0';
   /** world position of render-space (0,0,0) */
   readonly origin = { x: 0, y: 0, z: 0 };
   readonly sky: THREE.Mesh;
@@ -84,7 +84,7 @@ export class RenderCore {
     const want = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('depth') : null;
     this.reversedDepth = want !== 'log' && canReverseDepth();
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: !this.reversedDepth, reversedDepthBuffer: this.reversedDepth, powerPreference: 'high-performance', alpha: false });
-    this.uniformArrayCache = typeof location !== 'undefined' && new URLSearchParams(location.search).get('uniformcache') === '1'
+    this.uniformArrayCache = typeof location !== 'undefined' && new URLSearchParams(location.search).get('uniformcache') !== '0'
       ? installUniformArrayCache(this.renderer.getContext() as WebGL2RenderingContext) : null;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap));
     this.renderer.info.autoReset = false;
