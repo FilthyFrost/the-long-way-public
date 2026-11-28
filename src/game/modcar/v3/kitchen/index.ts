@@ -13,11 +13,13 @@ import type { SaveSlice } from '../../../../core/kernel/slices';
 import { hasItemCat, itemDef, registerItemCat, registerItems, retireItem, type ItemInstance } from '../../../../core/modcar/items';
 import { KITCHEN_CAT } from '../../../../core/v3/appliances/items';
 import { asksFor, cleanBook, knows, newBook, pinned, type BookData } from '../../../../core/v3/kitchen/book';
-import { dishesWith } from '../../../../core/v3/kitchen/cook';
-import { WAYS } from '../../../../core/v3/kitchen/dishes';
-import { BOARD, GAS, GAS_FULL, HOB, INGREDIENT_CAT, KITCHEN_ITEMS, MEAL_CAT, portionOf, STOVE, STOVE2, VESSEL, WAY_OF } from '../../../../core/v3/kitchen/items';
+import { defaultDishBuffs, dishesWith, STAR_DEFAULT_FOOD } from '../../../../core/v3/kitchen/cook';
+import { DISH, RETIRED_DISHES, WAYS } from '../../../../core/v3/kitchen/dishes';
+import { BOARD, dishItem, GAS, GAS_FULL, HOB, INGREDIENT_CAT, KITCHEN_ITEMS, MEAL_CAT, portionOf, RETIRED_COOKWARE, STOVE, STOVE2, VESSEL, WAY_OF } from '../../../../core/v3/kitchen/items';
 import { burnersOf, CHOPS, fireOf, gasOf, hasCanister, kitOf, phaseOf, potOf, TOSSES, vesselOf } from '../../../../core/v3/kitchen/kit';
-import { FOOD, FOODS, GARDEN_BED, LARDER_SHELF, LIKES } from '../../../../core/v3/kitchen/pantry';
+import { FOOD, FOODS, GARDEN_BED, LARDER_SHELF, LIKES, RETIRED_INGREDIENTS } from '../../../../core/v3/kitchen/pantry';
+import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
+import { BUFFS } from '../../../../core/v3/cooking/buffs';
 import { addLarder } from '../../../../core/modcar/loot';
 import { registerItemCardLines, type ItemCard } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
@@ -41,8 +43,17 @@ retireItem('nd_pan', plain('kit_pan'));
 retireItem('nd_cooking_pot', plain('kit_pot'));
 for (const id of ['nd_steak', 'nd_steak_mid', 'nd_steak_well', 'nd_steak_burnt']) retireItem(id, plain('ing_beef'));
 for (const id of ['nd_drumstick', 'nd_drumstick_mid', 'nd_drumstick_well', 'nd_drumstick_burnt']) retireItem(id, plain('ing_chicken'));
-for (const id of ['apple', 'tomato', 'potato', 'watermelon', 'banana', 'orange']) retireItem(`nd_${id}`, `ing_${id}`);
+for (const id of ['apple', 'tomato', 'potato', 'watermelon']) retireItem(`nd_${id}`, `ing_${id}`);
+retireItem('nd_banana', 'ing_apple');
+retireItem('nd_orange', 'ing_lemon');
 retireItem('nd_milk', 'ing_milk');
+// Retire 32 non-golden ingredients (whole + cut), 4 legacy cookware vessels, and retired dishes into golden equivalents
+for (const [oldId, nextId] of Object.entries(RETIRED_INGREDIENTS)) {
+  retireItem(`ing_${oldId}`, `ing_${nextId}`);
+  retireItem(`cut_${oldId}`, FOOD_LOOK[nextId]?.chop ? `cut_${nextId}` : `ing_${nextId}`);
+}
+for (const [oldKit, nextKit] of Object.entries(RETIRED_COOKWARE)) retireItem(oldKit, plain(nextKit));
+for (const [oldDish, nextDish] of Object.entries(RETIRED_DISHES)) retireItem(dishItem(oldDish), dishItem(nextDish));
 
 if (!hasItemCat(KITCHEN_CAT.id)) registerItemCat(KITCHEN_CAT);
 registerItemCat(INGREDIENT_CAT);
@@ -51,6 +62,8 @@ registerItems(KITCHEN_ITEMS);
 // (what of the pantry the places by the road keep, and on which shelf: a world of version 7's cupboards, refrigerators
 // and cool boxes hold it — docs/V3/plan/finish.md §二 4, §八 1)
 addLarder(FOODS.filter((f) => LARDER_SHELF[f.id]).map((f) => ({ item: `ing_${f.id}`, star: f.star, shelf: LARDER_SHELF[f.id], ...(LIKES[f.id] ? { likes: LIKES[f.id] } : {}) })));
+// Hunter gamebags also yield fresh prime beef in later chapters
+addLarder([{ item: 'ing_beef', star: FOOD.beef.star, shelf: 'game', likes: 'cold' }]);
 // (and what still comes up in a garden's bed behind a house: docs/V3/plan/finish.md §八 1)
 addLarder(GARDEN_BED.map((id) => ({ item: `ing_${id}`, star: FOOD[id].star, shelf: 'bed' as const, ...(LIKES[id] ? { likes: LIKES[id] } : {}) })));
 
@@ -128,9 +141,20 @@ registerItemCardLines({ item: BOARD }, (inst, card) => {
 });
 registerItemCardLines({ cat: MEAL_CAT.id }, (inst, card) => {
   const meal = inst.state?.meal;
-  if (!meal) return;
-  card.rows.push({ value: `+${meal.food}`, label: '饱腹', tone: 'good' });
-  if (meal.perfect) card.badges.push({ text: '完美', tone: 'note' });
+  const dishId = inst.item.startsWith('dish_') ? inst.item.slice(5) : '';
+  const def = DISH[dishId];
+  if (meal?.zh) card.name = meal.zh;
+  if (meal?.stars) card.stars = meal.stars;
+  const food = meal?.food ?? (def ? STAR_DEFAULT_FOOD[Math.max(1, Math.min(5, def.stars))] : itemDef(inst.item).eat?.food ?? 0);
+  const water = meal?.water ?? (def ? WAYS[def.way].water : 0);
+  const buffs = meal?.buffs ?? (def ? defaultDishBuffs(def) : []);
+  if (food > 0) card.rows.push({ value: `+${food}`, label: '饱腹', tone: 'good' });
+  if (water > 0) card.rows.push({ value: `+${water}`, label: '补水', tone: 'good' });
+  for (const b of buffs) {
+    const bd = BUFFS[b.id];
+    if (bd) card.rows.push({ value: `${b.sec}秒`, label: `超能力 · ${bd.name.zh}`, tone: 'good' });
+  }
+  if (meal?.perfect) card.badges.push({ text: '完美', tone: 'note' });
 });
 registerItemCardLines({ cat: INGREDIENT_CAT.id }, (inst, card) => {
   const p = portionOf(inst.item);

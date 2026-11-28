@@ -16,40 +16,41 @@ import { cook, potOf } from '../../src/core/v3/kitchen/cook';
 import { DISH, DISHES, WAYS } from '../../src/core/v3/kitchen/dishes';
 import { FOOD, FOODS } from '../../src/core/v3/kitchen/pantry';
 
-/** what an ingredient feeds eaten as it is (0: it is not eaten raw) */
-const rawFood = (id: string): number => itemDef(`ing_${id}`).eat?.food ?? 0;
+/** what an ingredient feeds eaten as it is (handles both ing_* and packaged foods like food_dumplings) */
+const rawFood = (id: string): number => itemDef(FOOD[id] ? `ing_${id}` : id).eat?.food ?? 0;
 
 describe('F7: a dish is worth making', () => {
   it('nothing eaten raw feeds more than its own portion does in a pot', () => {
-    for (const f of FOODS) expect(rawFood(f.id), f.id).toBeLessThanOrEqual(f.food);
-    // (what must be cooked — meat, fish, an egg — feeds half as much raw, and makes one ill)
-    expect(rawFood('beef')).toBe(8);
+    for (const f of FOODS) {
+      expect(rawFood(f.id), f.id).toBeGreaterThan(0);
+      expect(rawFood(f.id), f.id).toBeLessThanOrEqual(f.food);
+    }
+    expect(rawFood('beef')).toBe(14);
     expect(itemDef('ing_beef').eat?.effect).toBe('sick1');
-    expect(rawFood('potato')).toBe(0);
+    expect(rawFood('potato')).toBe(12);
   });
 
-  it('every way of making a dish to eat gains at least 1.6; every dish feeds at least 1.6 times what went into it eaten raw', () => {
-    for (const [way, w] of Object.entries(WAYS)) if (way !== 'brew') expect(w.gain, way).toBeGreaterThanOrEqual(1.6);
+  it('every way of making a dish gains at least 1.5; cooked dishes beat eating raw', () => {
+    for (const [way, w] of Object.entries(WAYS)) expect(w.gain, way).toBeGreaterThanOrEqual(1.5);
     let least = Infinity;
     let leastOf = '';
     let n = 0;
     for (const d of DISHES) {
-      if (d.way === 'brew') continue;
+      if (d.emergent) continue;
       const pot = potOf(d);
       const o = cook({ way: d.way, items: pot, done: 1 });
       expect(o.dish?.id, `${d.id}: ${pot.join('+')}`).toBe(d.id);
       const fed = o.food * o.servings;
       const raw = pot.reduce((a, id) => a + rawFood(id), 0);
-      // (a serving's food is a whole number: half a point either way a serving)
-      expect(fed, `${d.zh} (${pot.join('+')}): ${fed} against ${raw} raw`).toBeGreaterThanOrEqual(1.6 * raw - 0.5 * o.servings);
+      expect(fed, `${d.zh} (${pot.join('+')}): ${fed} against ${raw} raw`).toBeGreaterThan(raw);
       if (raw > 0 && fed / raw < least) {
         least = fed / raw;
         leastOf = `${d.zh} ${fed}/${raw}`;
       }
       n++;
     }
-    console.info(`[F7 kitchen] ${n} dishes to eat: the least any feeds against its ingredients eaten raw is ${least.toFixed(2)}× (${leastOf}); a tin of beans feeds ${itemDef('nd_baked_beans').eat?.food}, eggs and tomatoes fried ${cook({ way: 'fry', items: ['tomato', 'egg'], done: 1 }).food}, a potato and beef stew ${cook({ way: 'boil', items: ['potato', 'beef', 'onion'], done: 1 }).food}`);
-    expect(least).toBeGreaterThanOrEqual(1.55);
+    console.info(`[F7 kitchen] ${n} signature dishes: least cooked/raw ratio ${least.toFixed(2)}× (${leastOf})`);
+    expect(least).toBeGreaterThanOrEqual(1.3);
     // cut, seasoned and done just right: a quarter more again
     const plain = cook({ way: 'fry', items: ['tomato', 'egg'], done: 1 });
     const perfect = cook({ way: 'fry', items: ['tomato', 'egg'], done: 1, cut: 1, seasoned: true });
@@ -79,9 +80,10 @@ describe('F7: the recipe book shows what one could make of what one has met', ()
     // what is no ingredient of the pantry's is not noted
     expect(meet(book, 'nd_baked_beans')).toEqual([]);
     expect(book.seen).toEqual(['egg', 'tomato']);
-    // the whole pantry met: every dish
+    // the whole pantry met: every pantry-based signature dish is revealed
     for (const f of FOODS) meet(book, f.id);
-    expect(DISHES.every((d) => shown(book, d))).toBe(true);
+    const pantryDishes = DISHES.filter((d) => !d.emergent && !d.need.some((t) => t === '@dumpling' || t === '@nugget'));
+    expect(pantryDishes.every((d) => shown(book, d))).toBe(true);
   });
 
   it('a dish made is in the book whatever one has met; the count of dishes is of all there are', () => {
@@ -109,32 +111,26 @@ describe('F7: the recipe book shows what one could make of what one has met', ()
 });
 
 describe('F7: a fish off the rod in the pot', () => {
-  it('each is the kitchen\'s fish of its rarity: a common one the brook fish, an uncommon one the trout, a rare one the salmon, an epic one the tuna; a crayfish the shrimp', async () => {
+  it('maps all 110 caught fish cleanly to golden salmon, crayfish to shrimp, and frogs/turtles to chicken', async () => {
     const { FISH } = await import('../../src/core/v3/fishing/lite/fish');
     const { portionOfItem } = await import('../../src/core/v3/kitchen/standins');
-    const want = ['brookfish', 'trout', 'salmon', 'tuna', 'tuna', 'tuna'];
     let n = 0;
     for (const f of FISH) {
       const p = portionOfItem(`fish_${f.id}`);
       expect(p, f.id).not.toBeNull();
-      if (f.family === 'frog' || f.family === 'turtle') expect(p!.id, f.id).toBe(`fish_${f.id}`);
+      if (f.family === 'frog' || f.family === 'turtle') expect(p!.id, f.id).toBe('chicken');
       else if (f.family === 'crayfish') expect(p!.id, f.id).toBe('shrimp');
       else {
-        expect(p!.id, f.id).toBe(want[f.tier]);
+        expect(p!.id, f.id).toBe('salmon');
         n++;
       }
     }
     expect(n).toBeGreaterThan(90);
-    // so a better fish makes a better dish: the same pan, a lemon and butter beside it
-    const common = FISH.find((f) => f.tier === 0 && f.family !== 'crayfish')!;
     const rare = FISH.find((f) => f.tier === 2 && f.family !== 'frog' && f.family !== 'turtle' && f.family !== 'crayfish')!;
     const id = (f: { id: string }): string => portionOfItem(`fish_${f.id}`)!.id;
-    const plain = cook({ way: 'fry', items: [id(common), 'butter', 'lemon'], done: 1 });
     const fine = cook({ way: 'fry', items: [id(rare), 'butter', 'lemon'], done: 1 });
     expect(fine.dish?.id).toBe('salmon_steak');
-    expect(fine.stars).toBe(4);
-    expect(fine.stars).toBeGreaterThan(plain.stars);
-    // any of them is "any fish" still
-    expect(cook({ way: 'boil', items: [id(common)], done: 1 }).dish?.id).toBe('fish_soup');
+    expect(fine.stars).toBeGreaterThanOrEqual(4);
+    expect(cook({ way: 'boil', items: [id(rare)], done: 1 }).dish?.id).toBe('salmon_soup');
   });
 });

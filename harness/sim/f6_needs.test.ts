@@ -47,7 +47,7 @@ describe('F6: what one is short of', () => {
     expect(needOf(I('crate_parts'))).toBeNull();
     expect(needOf({ tool: newTool('jerrycan', { fuel: 'petrol', litres: 8 }) })).toBe('petrol');
     expect(needOf({ tool: newTool('jerrycan', { fuel: 'diesel', litres: 8 }) })).toBeNull();
-    expect(stockOf(I('nd_baked_beans', 2))).toEqual({ food: 40 });
+    expect(stockOf(I('nd_baked_beans', 2))).toEqual({ food: 64, water: 16 });
     expect(stockOf(I('drink_water'))).toEqual({ water: 200 });
     // (what is to cook: as it is worth cooked — its portion's food, 1.6 times)
     expect(stockOf(I('ing_rice', 2), () => 12).food).toBeCloseTo(12 * 1.6 * 2, 6);

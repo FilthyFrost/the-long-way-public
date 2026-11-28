@@ -31,6 +31,7 @@ import { CAN_NOZZLES, DEFAULT_NOZZLE, nozzleOf, SPRAY_TIERS, sprayLeft, sprayTie
 import { paintHex } from '../../core/modcar/palette';
 import { compare, perfWith, quickPerf } from '../../core/modcar/stats';
 import { canStack, countOf, itemDef, itemMass, mergeStacks, putInside, roomInside, setFreshRate, settleItem, splitStack, stackMax, stampFresh, itemVeil, type DrinkLiquid, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
+import { BUFF_WORTH } from '../../core/v3/cooking/buffs';
 import { cleanerOf, liquidOf, pour, pourTank, siphon, siphonTank, siphonUse, tankLitres, tankUse, TOOL_INFO, toolName, toolUse, wearCleaner, type Cleaner, type FuelTank, type LiquidKind, type Tool } from '../../core/modcar/tools';
 import type { MountDef, PartInstance, FuelType } from '../../core/modcar/types';
 import { FootWalker, ND_FOOT, type FootInput } from '../../core/onfoot/walker';
@@ -298,6 +299,8 @@ export interface PlayerHost {
   consume(item: ItemInstance): void;
   /** drunk: so much of a liquid */
   drank(liquid: DrinkLiquid, litres: number): void;
+  /** active sturdy buff strength (0 when none): removes heavy carry slowdown and allows sprint/jump */
+  sturdyStrength?(): number;
   /** the eye (the scrub's cursor is cast from it) */
   readonly camera: THREE.Camera;
   /** the point of something that can be cleaned a ray (render space) meets first, within far */
@@ -1239,10 +1242,18 @@ export class ModPlayer {
     // that says how one walks with it (Nomad Drive's furniture, carried about as fast as empty hands) says so.
     const kg = h ? partMass(h) : 0;
     const cw = h?.kind === 'item' ? itemDef(h.item.item).carryWalk : undefined;
+    const sturdy = this.host.sturdyStrength?.() ?? 0;
     w.load = 'none';
-    w.loadShare = cw?.share ?? walkShare(kg);
-    w.loadRun = cw?.run ?? kg < 10;
-    w.loadJump = !!cw || kg < 20;
+    if (sturdy > 0) {
+      const heavy = kg >= 8 || (h?.kind === 'item' && itemDef(h.item.item).carry === 'large');
+      w.loadShare = Math.max(1, cw?.share ?? 1) * (heavy ? 1 + BUFF_WORTH.sturdyCarry * sturdy : 1);
+      w.loadRun = true;
+      w.loadJump = true;
+    } else {
+      w.loadShare = cw?.share ?? walkShare(kg);
+      w.loadRun = cw?.run ?? kg < 10;
+      w.loadJump = !!cw || kg < 20;
+    }
     const pin = this.pin;
     if (pin) w.hold(pin.x, pin.y, pin.z, pin.eye, dt);
     else w.advance(dt, this.input);

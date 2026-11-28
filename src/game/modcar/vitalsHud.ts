@@ -10,6 +10,8 @@
  */
 import { EFFECT_ZH, feels, has, healthOf, sleepy, type HealthLoss, type Vitals } from '../../core/modcar/vitals';
 import { MATERIAL_IDS, MATERIALS, type Material } from '../../core/modcar/items';
+import { BUFFS, type ActiveBuff } from '../../core/v3/cooking/buffs';
+import type { BuffId } from '../../core/v3/cooking/types';
 import { materialIcon } from './craftUi';
 
 const CSS = `
@@ -36,14 +38,23 @@ const CSS = `
 .mc-vit .tile[data-k="energy"] .b i { background: #b48cf2; }
 .mc-vit .tile.low .b i { background: #ff6b5a !important; }
 .mc-vit .tile.low svg { stroke: #ff8f80; }
-.mc-vit .fx { display: flex; flex-wrap: wrap; gap: 5px; max-width: 190px; }
-.mc-vit .fx span { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 6px; border-radius: 9px; font-size: 12px; font-weight: 700; background: rgba(23,18,15,0.78); box-shadow: 0 0 0 1.5px rgba(239,230,211,0.55); white-space: nowrap; }
+.mc-vit .fx { display: flex; flex-wrap: wrap; gap: 5px; max-width: 290px; }
+.mc-vit .fx span { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 6px; border-radius: 9px; font-size: 12px; font-weight: 700; background: rgba(23,18,15,0.82); box-shadow: 0 0 0 1.5px rgba(239,230,211,0.55); white-space: nowrap; }
 .mc-vit .fx span svg { width: 14px; height: 14px; flex: none; }
+.mc-vit .fx span b { font-family: var(--key-font); font-size: 11px; opacity: 0.92; margin-left: 1px; }
 .mc-vit .fx span.sleep { color: #d4bfff; }
 .mc-vit .fx span.bad { color: #ffb0a6; }
 .mc-vit .fx span.good { color: #a9ef9a; }
 .mc-vit .fx span.cold { color: #a8dcff; }
 .mc-vit .fx span.hot { color: #ffc98a; }
+.mc-vit .fx span.buff-speed { color: #ffe066; background: rgba(48,38,10,0.86); box-shadow: 0 0 0 1.5px rgba(245,208,74,0.85); }
+.mc-vit .fx span.buff-sturdy { color: #ffab66; background: rgba(54,26,10,0.86); box-shadow: 0 0 0 1.5px rgba(255,150,74,0.85); }
+.mc-vit .fx span.buff-warm { color: #ff8c72; background: rgba(54,18,12,0.86); box-shadow: 0 0 0 1.5px rgba(255,106,74,0.85); }
+.mc-vit .fx span.buff-cool { color: #8be0ff; background: rgba(12,38,54,0.86); box-shadow: 0 0 0 1.5px rgba(111,212,255,0.85); }
+.mc-vit .fx span.buff-hearty { color: #a8f096; background: rgba(18,46,18,0.86); box-shadow: 0 0 0 1.5px rgba(141,232,122,0.85); }
+.mc-vit .fx span.buff-lucky { color: #7ef7c2; background: rgba(12,48,34,0.86); box-shadow: 0 0 0 1.5px rgba(110,240,180,0.85); }
+.mc-vit .fx span.exp { animation: mc-vit-exp 0.65s ease-in-out infinite alternate; }
+@keyframes mc-vit-exp { from { opacity: 1; } to { opacity: 0.45; } }
 .mc-fx { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
 .mc-fx .vig { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 52%, rgba(12,8,6,0.85) 100%); opacity: 0; transition: opacity 0.4s; }
 .mc-fx .hurt { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(160,10,0,0) 45%, rgba(170,20,10,0.65) 100%); opacity: 0; }
@@ -71,6 +82,14 @@ const FX_ICON: Record<string, string> = {
   meal: '<path d="M3 11h18a9 9 0 0 1-18 0z" /><path d="M8 7c0-2 1.6-2 1.6-4M12.5 7c0-2 1.6-2 1.6-4" />',
   drunk: '<path d="M7 3h10l-1 7a4 4 0 0 1-8 0zM12 14v6M8.5 20.5h7" />',
   sleepy: '<path d="M4 7h6l-6 7h6M13 12h6l-6 7h6" />',
+};
+const BUFF_ICON: Record<BuffId, string> = {
+  speed: '<path d="M13 2L4.5 13h6.5L10 22l9.5-11H13z" />',
+  sturdy: '<path d="M5 10h2v4H5zM17 10h2v4h-2zM7 12h10M3 11v2M21 11v2M8 7v10M16 7v10" />',
+  warm: '<path d="M12 2.5c2.5 3.2 5.5 5.6 5.5 9.8a5.5 5.5 0 0 1-11 0c0-2.5 1.2-4.6 2.8-6.4 0 2 1 3 1.7 3.3 0-2.8 0-4.7 1-6.7z" />',
+  cool: SNOW,
+  hearty: '<path d="M4 12h16a8 8 0 0 1-16 0z" /><path d="M9 8c0-1.6 1.2-1.8 1.2-3.5M14 8c0-1.6 1.2-1.8 1.2-3.5" />',
+  lucky: '<circle cx="9.2" cy="9.2" r="3" /><circle cx="14.8" cy="9.2" r="3" /><circle cx="9.2" cy="14.8" r="3" /><circle cx="14.8" cy="14.8" r="3" /><path d="M12 15v6" />',
 };
 const WHY_ICON: Record<HealthLoss, string> = { sick: SICK, cold: SNOW, heat: SUN, poison: SICK };
 const svg = (p: string, w = 2.2): string => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round">${p}</svg>`;
@@ -185,8 +204,8 @@ export class VitalsHud {
     this.sapT = 1.6;
   }
 
-  /** draw the body as it is; ambientC = the air round one; buffs: what a good meal left (their names) */
-  update(v: Vitals, ambientC: number, dt: number, buffs: readonly string[] = []): void {
+  /** draw the body as it is; ambientC = the air round one; buffs: active timed buffs with countdowns */
+  update(v: Vitals, ambientC: number, dt: number, buffs: readonly Readonly<ActiveBuff>[] = []): void {
     // life up the left from the bottom: lit as far as there is life, grey and dashed from where health ends
     const cap = Math.max(0, Math.min(100, healthOf(v)));
     const hp = Math.max(0, Math.min(cap, v.hp));
@@ -234,20 +253,29 @@ export class VitalsHud {
     };
     need('food', v.food, v.food < 20);
     need('water', v.water, v.water < 20);
-    // the states, each with its icon: ill, cold, hot, hurt, wet, a good meal (and drunk)
-    const fx: [string, string, string][] = [];
-    if (ill) fx.push(['sick', 'bad', has(v, 'sick2') ? EFFECT_ZH.sick2 : EFFECT_ZH.sick1]);
-    if (feel === 'chilly' || feel === 'frozen') fx.push(['cold', feel === 'frozen' ? 'bad' : 'cold', feel === 'frozen' ? EFFECT_ZH.hypo : '有点冷']);
-    if (feel === 'warm' || feel === 'heat') fx.push(['hot', feel === 'heat' ? 'bad' : 'hot', feel === 'heat' ? EFFECT_ZH.heat : '有点热']);
-    if (has(v, 'hurt')) fx.push(['hurt', 'bad', EFFECT_ZH.hurt]);
-    if (has(v, 'wet')) fx.push(['wet', 'cold', EFFECT_ZH.wet]);
-    const good = buffs.length ? '吃好了' : has(v, 'energy') ? EFFECT_ZH.energy : has(v, 'warm2') ? EFFECT_ZH.warm2 : has(v, 'warm1') ? EFFECT_ZH.warm1 : '';
-    if (good) fx.push(['meal', 'good', good]);
-    if (has(v, 'drunk')) fx.push(['drunk', 'bad', EFFECT_ZH.drunk]);
-    const key = fx.map((e) => e[2]).join(',');
+    // the states + colorful superpower buff chips, strictly 1 Hz diffed on integer countdown seconds (zero layout reads)
+    const fx: [string, string, string, string][] = [];
+    if (ill) fx.push([FX_ICON.sick, 'bad', has(v, 'sick2') ? EFFECT_ZH.sick2 : EFFECT_ZH.sick1, 'sick']);
+    if (feel === 'chilly' || feel === 'frozen') fx.push([FX_ICON.cold, feel === 'frozen' ? 'bad' : 'cold', feel === 'frozen' ? EFFECT_ZH.hypo : '有点冷', feel]);
+    if (feel === 'warm' || feel === 'heat') fx.push([FX_ICON.hot, feel === 'heat' ? 'bad' : 'hot', feel === 'heat' ? EFFECT_ZH.heat : '有点热', feel]);
+    if (has(v, 'hurt')) fx.push([FX_ICON.hurt, 'bad', EFFECT_ZH.hurt, 'hurt']);
+    if (has(v, 'wet')) fx.push([FX_ICON.wet, 'cold', EFFECT_ZH.wet, 'wet']);
+    for (let i = 0; i < buffs.length; i++) {
+      const bf = buffs[i];
+      const sec = Math.max(1, Math.ceil(bf.left));
+      const meta = BUFFS[bf.id];
+      if (!meta) continue;
+      const cls = sec <= 5 ? `buff-${bf.id} exp` : `buff-${bf.id}`;
+      fx.push([BUFF_ICON[bf.id], cls, `${meta.short.zh} <b>${sec}s</b>`, `b:${bf.id}:${sec}`]);
+    }
+    if (has(v, 'warm2') && !buffs.some((b) => b.id === 'warm')) fx.push([BUFF_ICON.warm, 'buff-warm', EFFECT_ZH.warm2, 'warm2']);
+    else if (has(v, 'warm1') && !buffs.some((b) => b.id === 'warm')) fx.push([BUFF_ICON.warm, 'buff-warm', EFFECT_ZH.warm1, 'warm1']);
+    if (has(v, 'drunk')) fx.push([FX_ICON.drunk, 'bad', EFFECT_ZH.drunk, 'drunk']);
+    let key = '';
+    for (let i = 0; i < fx.length; i++) key += (i ? ',' : '') + fx[i][3];
     if (key !== this.lastFx) {
       this.lastFx = key;
-      this.fxList.innerHTML = fx.map(([icon, tone, text]) => `<span class="${tone}">${svg(FX_ICON[icon])}${text}</span>`).join('');
+      this.fxList.innerHTML = fx.map(([icon, tone, html]) => `<span class="${tone}">${svg(icon)}${html}</span>`).join('');
     }
     // (sleep mechanic removed: doze overlay stays hidden)
     if (this.doze.style.opacity !== '0') this.doze.style.opacity = '0';

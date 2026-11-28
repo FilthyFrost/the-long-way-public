@@ -21,6 +21,7 @@ import { PALETTE, paintHex } from '../../core/modcar/palette';
 import { GUN_NOZZLE, nozzleOf, SPRAY_TIERS, sprayLeft, sprayTier } from '../../core/modcar/paint';
 import { kmLeft, TYRE_STAGES, tyreStage } from '../../core/modcar/tyres';
 import { COFFEE_QUENCH, MILK_FOOD, MILK_WATER } from '../../core/modcar/vitals';
+import { BUFFS } from '../../core/v3/cooking/buffs';
 import { partDef, PARTS } from '../../core/modcar/parts';
 import { crankProblems, driveProblems, runProblems, warnings } from '../../core/modcar/rules';
 import { quickPerf, type StatLine } from '../../core/modcar/stats';
@@ -496,11 +497,21 @@ export function toolCard(t: Tool): ItemCard {
 
 const ITEM_ICON: Record<ItemCat, CardIcon> = { food: 'food', drink: 'drink', med: 'med', wear: 'wear', pack: 'pack', lamp: 'electric', gear: 'tool', junk: 'box', crate: 'box' };
 const SLOT_ZH: Record<WearSlot, string> = { hat: '戴在头上', jacket: '穿在身上', pants: '穿在腿上', shoes: '穿在脚上', gloves: '戴在手上' };
-const DRINK_ZH = { water: '水', alcohol: '酒', energy: '能量饮料', coffee: '咖啡', milk: '牛奶' } as const;
+const DRINK_ZH: Record<DrinkLiquid, string> = {
+  water: '水',
+  soda: '橘子汽水',
+  cola: '可乐',
+  energy: '能量饮料',
+  coffee: '热咖啡',
+  milk: '牛奶',
+  beer: '啤酒',
+  spirit: '高粱烈酒',
+  alcohol: '酒',
+};
 
-/** the colour of a drink's bar: water blue, spirits the two-stroke's, coffee the oil's brown, the energy drink the charge's */
+/** the colour of a drink's bar */
 export function drinkTone(liquid: DrinkLiquid): Tone {
-  return liquid === 'water' || liquid === 'milk' ? 'water' : liquid === 'alcohol' ? 'mix2t' : liquid === 'coffee' ? 'oil' : 'charge';
+  return liquid === 'water' || liquid === 'milk' ? 'water' : liquid === 'beer' || liquid === 'spirit' || liquid === 'alcohol' ? 'mix2t' : liquid === 'coffee' || liquid === 'cola' ? 'oil' : liquid === 'soda' ? 'petrol' : 'charge';
 }
 
 /** what the recycler gives for it, in words ("10 废料 · 3 元件"), or '' for nothing */
@@ -683,13 +694,26 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
   const each = stacks ? '（每个）' : '';
   if (stacks) card.rows.push({ value: `${n} 个`, label: `一叠（最多 ${d.stack} 个）` });
   if (inst.q !== undefined) card.rows.push({ value: `${inst.q} 星`, label: '品质', stars: inst.q });
-  if (d.eat && (d.eat.food > 0 || d.eat.hp > 0)) {
+  if (d.eat && d.cat !== 'meal' && (d.eat.food > 0 || d.eat.hp > 0)) {
     if (d.eat.food > 0) card.rows.push({ value: `+${d.eat.food}`, label: `饱腹${each}`, tone: 'good' });
     if (d.eat.hp > 0) card.rows.push({ value: `+${d.eat.hp}`, label: `生命${each}`, tone: 'good' });
   }
   if (d.eat?.effect === 'warm1' || d.eat?.effect === 'warm2') card.notes.push({ text: `吃完身上暖和一阵（${d.eat.effect === 'warm2' ? '5' : '3'} 分钟）`, tone: 'ok' });
   if (d.eat?.effect === 'sick1' || d.eat?.effect === 'sick2') card.notes.push({ text: '吃了会闹肚子：一阵子掉水分', tone: 'warn' });
-  if (d.eat?.water) card.rows.push({ value: `+${d.eat.water}`, label: '解渴', tone: 'good' });
+  if (d.eat?.water && d.cat !== 'meal') {
+    if (d.eat.water > 0) card.rows.push({ value: `+${d.eat.water}`, label: `解渴${each}`, tone: 'good' });
+    else card.rows.push({ value: `${d.eat.water}`, label: `口渴${each}`, tone: 'bad' });
+  }
+  if (d.eat?.temp && d.cat !== 'meal') {
+    card.rows.push({ value: `${d.eat.temp > 0 ? '+' : ''}${d.eat.temp} °C`, label: '体温', tone: 'good' });
+  }
+  if (d.eat?.cure) card.notes.push({ text: '缓解闹肚子', tone: 'ok' });
+  if (d.eat?.buffs?.length && d.cat !== 'meal') {
+    for (const bf of d.eat.buffs) {
+      const def = BUFFS[bf.id];
+      if (def) card.notes.push({ text: `${def.name.zh} ${bf.sec} 秒`, tone: 'ok' });
+    }
+  }
   if (d.drink) {
     const l = inst.litres ?? 0;
     // (what is in it: its own where it can hold any — a bucket of rain, a mug of milk: core/v3/nd/water.ts)
@@ -697,14 +721,26 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
     const tone = drinkTone(q);
     card.bars.push({ label: '还剩', value: l, max: d.drink.litres, text: `${l.toFixed(2)} / ${d.drink.litres} L`, tone, parts: [{ tone, value: l, text: `${l.toFixed(2)} L ${DRINK_ZH[q]}` }] });
     if (q === 'water') card.rows.push({ value: '+10', label: '解渴（每 0.1 L）', tone: 'good' });
-    else if (q === 'milk') {
+    else if (q === 'soda') {
+      card.rows.push({ value: '+36', label: '解渴（整罐）', tone: 'good' });
+      card.notes.push({ text: '冰爽降温 25 秒：防中暑、口渴减半', tone: 'ok' });
+    } else if (q === 'cola') {
+      card.rows.push({ value: '+30', label: '解渴（整罐）', tone: 'good' });
+      card.notes.push({ text: '疾风加速 20 秒 + 清凉降温 15 秒', tone: 'ok' });
+    } else if (q === 'milk') {
       card.rows.push({ value: `+${MILK_FOOD}`, label: '饱腹（每升）', tone: 'good' });
       card.rows.push({ value: `+${MILK_WATER}`, label: '解渴（每升）', tone: 'good' });
-    } else if (q === 'alcohol') card.notes.push({ text: '喝了会醉：看东西晃，手脚慢半拍，但不怕冷', tone: 'warn' });
-    else if (q === 'coffee') {
-      card.rows.push({ value: `+${COFFEE_QUENCH}`, label: '解渴（每 0.1 L）', tone: 'good' });
-      card.notes.push({ text: '提神暖身：喝了身上暖和 3 分钟，半分钟里跑得快一半', tone: 'ok' });
-    } else card.notes.push({ text: '喝完半分钟里跑得快一半，但不解渴', tone: 'ok' });
+      card.notes.push({ text: '大力士 25 秒 + 直接治愈闹肚子', tone: 'ok' });
+    } else if (q === 'beer') {
+      card.notes.push({ text: '大力士 25 秒（搬重物飞快），轻微醉酒 15 秒', tone: 'ok' });
+    } else if (q === 'spirit' || q === 'alcohol') {
+      card.notes.push({ text: '烈火暖身抗寒 35 秒，但会重度醉酒 25 秒', tone: 'warn' });
+    } else if (q === 'coffee') {
+      card.rows.push({ value: `+${Math.round(COFFEE_QUENCH)}`, label: '解渴（每 0.1 L）', tone: 'good' });
+      card.notes.push({ text: '暖身抗寒 35 秒 + 疾风提神 30 秒（跑速 ×1.30）', tone: 'ok' });
+    } else {
+      card.notes.push({ text: '超级疾风 30 秒（跑速 ×1.50 + 体力飞速回复）', tone: 'ok' });
+    }
   }
   if (d.heal) {
     if (d.heal.hp > 0) card.rows.push({ value: `+${d.heal.hp}`, label: '生命（马上）', tone: 'good' });

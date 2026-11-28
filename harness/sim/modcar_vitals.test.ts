@@ -268,10 +268,12 @@ describe('ModCar vitals', () => {
     expect(v.temp).toBeGreaterThan(35.5);
   });
 
-  it('an energy drink makes one quick', () => {
+  it('an energy drink hydrates & feeds (its burst speed superpower lives in Buffs)', () => {
     const v = newVitals();
     drink(v, 'energy', 0.1);
-    expect(speedFactor(v)).toBeCloseTo(1.5, 5);
+    const g = v.gains[v.gains.length - 1];
+    expect(g.water).toBeGreaterThan(0);
+    expect(g.food).toBeGreaterThan(0);
   });
 
   it('dead with no life left, or no health left; a first-aid box carried brings one up again', () => {

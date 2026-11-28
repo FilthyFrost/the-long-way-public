@@ -1040,7 +1040,7 @@ export const ROAD_FOODS = {
   huck: {
     name: '常绿越橘',
     taxon: 'Vaccinium ovatum',
-    forageId: 'evergreen_huckleberry',
+    forageId: null,
     months: [8, 9, 10, 11],
     habitat: '加州海岸林缘湿灌丛',
     caution: '保留叶、果、灌木物种身份，不能把任意紫果当越橘',
@@ -1048,7 +1048,7 @@ export const ROAD_FOODS = {
   bilberry: {
     name: '欧洲越橘',
     taxon: 'Vaccinium myrtillus',
-    forageId: 'bilberry',
+    forageId: null,
     months: [7, 8, 9],
     habitat: '欧洲山地酸性林下',
     caution: '欧洲越橘与北方笃斯越橘分列',
@@ -1056,7 +1056,7 @@ export const ROAD_FOODS = {
   lowblue: {
     name: '阿拉斯加笃斯越橘',
     taxon: 'Vaccinium uliginosum',
-    forageId: 'blueberry',
+    forageId: null,
     months: [7, 8, 9],
     habitat: '北方湿酸灌丛',
     caution: '北美类叶升麻 Actaea rubra 果不可食，颜色不能判定',
@@ -1064,7 +1064,7 @@ export const ROAD_FOODS = {
   cloud: {
     name: '云莓',
     taxon: 'Rubus chamaemorus',
-    forageId: 'cloudberry',
+    forageId: null,
     months: [7, 8, 9],
     habitat: '寒凉泥炭洼地',
     caution: '低海拔热湿稻田排除',
@@ -1072,7 +1072,7 @@ export const ROAD_FOODS = {
   lingon: {
     name: '越橘红果',
     taxon: 'Vaccinium vitis-idaea',
-    forageId: 'lingonberry',
+    forageId: null,
     months: [8, 9, 10],
     habitat: '北方疏林与苔原土丘',
     caution: '不同于蔓越莓；不可把同色毒果并入',
@@ -1136,7 +1136,7 @@ export const ROAD_FOODS = {
   chest: {
     name: '欧洲甜栗',
     taxon: 'Castanea sativa',
-    forageId: 'chestnut',
+    forageId: null,
     months: [9, 10, 11],
     habitat: '栗林与旧果园',
     caution: '有毒七叶树果常被误捡，勿用简化外观判断',
@@ -1168,7 +1168,7 @@ export const ROAD_FOODS = {
   garlic: {
     name: '欧洲熊葱',
     taxon: 'Allium ursinum',
-    forageId: 'wild_garlic',
+    forageId: null,
     months: [3, 4, 5],
     habitat: '欧洲阴湿落叶林',
     caution: '秋水仙或铃兰可误采；气味不能单独保证安全',
@@ -1208,7 +1208,7 @@ export const ROAD_FOODS = {
   calafate: {
     name: '卡拉法特小檗果',
     taxon: 'Berberis microphylla',
-    forageId: 'calafate',
+    forageId: null,
     months: [1, 2, 3, 12],
     habitat: '巴塔哥尼亚林缘避风灌丛',
     caution: '只绑定已确认小檗；不以紫黑色替代物种鉴定',
@@ -1224,7 +1224,7 @@ export const ROAD_FOODS = {
   rubusAus: {
     name: '澳洲原生悬钩子',
     taxon: 'Rubus parvifolius',
-    forageId: 'native_raspberry',
+    forageId: null,
     months: [1, 2, 3, 12],
     habitat: '澳洲东南部湿林缘',
     caution: '不能给丹翠所有红色林果套用同一资产',
@@ -1232,7 +1232,7 @@ export const ROAD_FOODS = {
   service: {
     name: '桤叶唐棣果',
     taxon: 'Amelanchier alnifolia',
-    forageId: 'serviceberry',
+    forageId: null,
     months: [7, 8, 9],
     habitat: '北美山地林缘',
     caution: '林果需锁定物种，不能只按紫色外观',
@@ -1240,15 +1240,18 @@ export const ROAD_FOODS = {
   hazel: {
     name: '欧洲榛子',
     taxon: 'Corylus avellana',
-    forageId: 'hazelnut',
+    forageId: null,
     months: [8, 9, 10],
     habitat: '欧洲低山次生林与田篱',
     caution: '仅成熟坚果，榛灌与其他灌丛不等价',
   },
 } as const satisfies Readonly<Record<string, RoadFood>>;
 
-// Model gaps: the mesquite pod, marula fruiting tree and creeping sour fig each need a distinct silhouette.
-export const FORAGE_NEEDS_MODEL = ['mesquite', 'marula', 'sourfig'] as const satisfies readonly (keyof typeof ROAD_FOODS)[];
+// Model/catalogue gaps: unmodeled or trimmed regional foods whose forageId is intentionally null.
+export const FORAGE_NEEDS_MODEL = [
+  'bilberry', 'calafate', 'chest', 'cloud', 'garlic', 'hazel', 'huck', 'lingon',
+  'lowblue', 'marula', 'mesquite', 'rubusAus', 'service', 'sourfig',
+] as const satisfies readonly (keyof typeof ROAD_FOODS)[];
 
 export interface RoadLife {
   animals: readonly { kind: keyof typeof ROAD_ANIMALS; bands: readonly number[]; months?: readonly number[] }[];

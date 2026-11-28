@@ -29,7 +29,7 @@ registerItemCat(KITCHEN_CAT);
 registerItems(APPLIANCE_ITEMS);
 registerNdItems();
 for (const [kind, ids] of Object.entries(APPLIANCE_JUNK)) addJunk(kind, ids);
-addJunk('house', VINYLS.slice(0, 16).map((v) => v.id));
+addJunk('house', VINYLS.map((v) => v.id));
 
 // the drip coffee maker retired (docs/V3/plan/growth.md §一 4: one coffee machine): one in a save is the coffee machine,
 // its pot under the spout with the coffee that was in it; a bag of ground coffee is a bag of beans

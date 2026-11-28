@@ -16,6 +16,7 @@ import type { ItemCard } from '../../../src/game/modcar/itemInfo';
 import type { GameContext } from '../../../src/game/modcar/kernel/context';
 import { ModPlayer, type PlayerHost } from '../../../src/game/modcar/player';
 import forageModule, { forage } from '../../../src/game/modcar/v3/forage/index';
+import '../../../src/game/modcar/v3/kitchen/index';
 import type { Forage } from '../../../src/game/modcar/v3/forage/system';
 import progressModule from '../../../src/game/modcar/v3/progress/index';
 import { FakeGame, type FakeSave } from './fakeGame';

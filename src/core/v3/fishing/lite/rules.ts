@@ -4,6 +4,7 @@
  * teaches. Pure functions of their arguments; the dice are a stream whose state can be saved.
  */
 import { hash2, hash32 } from '../../../math/rng';
+import { BUFF_WORTH } from '../../cooking/buffs';
 import { FISH_INDEX, kgOf } from './fish';
 import { measurePower, variantBoost } from './gear';
 import { DAWN, DAY, DUSK, MEDAL_AT, NIGHT, TIERS, VARIANTS, type BaitKind, type CharmEffect, type Conditions, type FishDef, type Medal, type RodDef, type TackleLine, type Variant } from './types';
@@ -68,6 +69,8 @@ export interface Rig {
   readonly streak: number;
   /** catches since the last one with a colour (at 40 the next has one) */
   readonly pity: number;
+  /** active Lucky buff strength (0 when inactive): widens strike window and boosts variant odds */
+  readonly lucky?: number;
 }
 
 export const PITY_AT = 40;
@@ -191,6 +194,7 @@ export function strikeWindow(def: FishDef, rig: Rig): number {
   w *= 1 + 0.1 * rig.tackle.hook;
   if (hasCharm(rig, 'window')) w *= 1.4;
   if (rig.rod.perk === 'window') w *= WIDE_WINDOW;
+  if (rig.lucky && rig.lucky > 0) w *= 1 + BUFF_WORTH.luckyStrike * rig.lucky;
   return w;
 }
 
@@ -206,6 +210,7 @@ export function variantOdds(def: FishDef, rig: Rig): number[] {
   }
   let boost = variantBoost(rig.bait.tier);
   if (hasCharm(rig, 'clover')) boost *= 1.5;
+  if (rig.lucky && rig.lucky > 0) boost *= 1 + 0.5 * rig.lucky;
   boost *= 1 + Math.min(0.5, 0.1 * rig.streak);
   let sum = 0;
   for (let v = 1; v < VARIANTS.length; v++) {

@@ -156,8 +156,8 @@ export const SCHEDULE: readonly ScheduleEntry[] = [
   { id: 'detector', thing: I('nd_metal_detector'), novelty: true, firstKm: [12, 20], everyKm: [60, 90], themes: [...WORKSHOP, 'house'], after: [{ thing: I('nd_shovel'), km: [2, 6] }] },
   // ---- 15–25 km: a bigger backpack
   { id: 'pack', thing: I('pack_std'), novelty: true, firstKm: [15, 25], everyKm: [40, 60], themes: [...HOME, ...CAMP] },
-  // ---- 20–30 km: the kitchen's second batch (the steamer, the kettle)
-  { id: 'kitchen2', thing: I('kit_kettle'), novelty: true, firstKm: [20, 30], everyKm: [40, 60], themes: HOME, with: [{ thing: I('kit_steamer'), chance: 0.6 }] },
+  // ---- 20–30 km: RV kitchen counter cabinet
+  { id: 'kitchen2', thing: I('nd_kitchen_stand'), novelty: true, firstKm: [20, 30], everyKm: [40, 60], themes: HOME, with: [{ thing: I('kit_plate'), chance: 0.6 }] },
   // ---- 25–40 km: the grinder (a battery after it)
   { id: 'grinder', thing: I('nd_grinder'), novelty: true, firstKm: [25, 40], everyKm: [50, 70], themes: WORKSHOP, after: [{ thing: I('nd_battery'), km: [2, 6] }] },
   // ---- 30–45 km: the polisher, spray cans
@@ -225,7 +225,7 @@ export const SCHEDULE_V7: readonly ScheduleEntry[] = [
   { id: 'furniture', thing: I('nd_chair'), novelty: true, chapter: 6, firstKm: [105.5, 110], everyKm: [10, 16], themes: HOME, with: [{ thing: I('nd_table'), chance: 0.5 }] },
   { id: 'shelves', thing: I('nd_wall_shelf'), novelty: true, chapter: 6, firstKm: [113.5, 118], everyKm: [15, 25], themes: HOME },
   { id: 'fridge', thing: I('nd_fridge'), novelty: true, chapter: 6, firstKm: [121.5, 127], everyKm: [60, 90], themes: HOME },
-  { id: 'kitchen2', thing: I('kit_kettle'), novelty: true, chapter: 6, firstKm: [130.5, 136.5], everyKm: [40, 60], themes: HOME, with: [{ thing: I('kit_steamer'), chance: 0.6 }] },
+  { id: 'kitchen2', thing: I('nd_kitchen_stand'), novelty: true, chapter: 6, firstKm: [130.5, 136.5], everyKm: [40, 60], themes: HOME, with: [{ thing: I('kit_plate'), chance: 0.6 }] },
   // ---- what one collects (not counted by the pace: there is one or another in many a house)
   { id: 'bobble', thing: I('nd_bobble_1'), novelty: false, firstKm: [60, 80], everyKm: [20, 35], themes: [...HOME, 'shop', ...MOTEL] },
 
@@ -242,10 +242,8 @@ export const SCHEDULE_V7: readonly ScheduleEntry[] = [
   // ---- the blueprints' places
   ...BLUEPRINT_SLOTS,
 
-  // ---- chapter 7, to the 190th: the kitchen's last batch (docs/V3/plan/finish.md §八 6) — the camp oven, and a
-  // hotplate for a van's own power. (After the blueprints' places: an entry's draws are by its place in the list, and
-  // the ones before these keep theirs.)
-  { id: 'oven', thing: I('kit_oven'), novelty: true, chapter: 7, firstKm: [144, 150], everyKm: [40, 60], themes: HOME },
+  // ---- chapter 7, to the 190th: RV upper cabinet, hob & three-bed planter box
+  { id: 'oven', thing: I('nd_top_cabinet'), novelty: true, chapter: 7, firstKm: [144, 150], everyKm: [40, 60], themes: HOME },
   { id: 'hob', thing: I('kit_hob'), novelty: true, chapter: 7, firstKm: [158, 166], everyKm: [40, 60], themes: HOME },
   // the garden's second thing (docs/V3/plan/finish.md §八 2): a box of three plants for a van's window or its roof rack
   { id: 'planter', thing: I('nd_planter'), novelty: true, chapter: 7, firstKm: [172, 178], everyKm: [50, 70], themes: HOME },

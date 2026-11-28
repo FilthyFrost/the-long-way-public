@@ -132,7 +132,7 @@ export const LOOT_TABLES: Record<ContainerKind, Table> = {
  * 越远越多): found from the garden's chapter on in a kitchen's cupboard, a desk's drawer, on a house's mailbox — the
  * plainer ones first, the better further down the road (a pick of a list takes the ones up to its grade)
  */
-const SEEDS: readonly string[] = ['tomato', 'potato', 'carrot', 'onion', 'cabbage', 'cucumber', 'corn', 'lettuce', 'garlic', 'pepper', 'eggplant', 'pumpkin', 'broccoli', 'chili', 'strawberry', 'apple', 'watermelon'].map((id) => `nd_seeds_${id}`);
+const SEEDS: readonly string[] = ['tomato', 'potato', 'onion', 'cabbage', 'lettuce', 'garlic', 'chili', 'apple', 'watermelon', 'lemon', 'rice'].map((id) => `nd_seeds_${id}`);
 
 /** how far down the road the first rod is found in a tackle box (m): the fishing's chapter (crafting.ts CHAPTER_KM[5]) */
 const ROD_FROM_M = 75_000;

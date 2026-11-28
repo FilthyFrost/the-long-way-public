@@ -31,14 +31,14 @@ describe('F7: where the ingredients come from', () => {
     const rows = larder();
     for (const [id, shelf] of Object.entries(LARDER_SHELF)) expect(rows.some((r) => r.item === `ing_${id}` && r.shelf === shelf), id).toBe(true);
     for (const id of GARDEN_BED) expect(rows.some((r) => r.item === `ing_${id}` && r.shelf === 'bed'), id).toBe(true);
-    expect(GARDEN_BED).toEqual(expect.arrayContaining(['tomato', 'potato', 'carrot', 'onion', 'cabbage', 'cucumber', 'corn', 'lettuce', 'pepper', 'eggplant', 'pumpkin', 'broccoli', 'garlic', 'chili']));
+    expect(GARDEN_BED).toEqual(expect.arrayContaining(['tomato', 'potato', 'onion', 'cabbage', 'lettuce', 'garlic', 'chili']));
     for (const id of Object.keys(LIKES)) expect(FOOD[id], id).toBeDefined();
-    expect(LARDER_SHELF.venison).toBe('game');
-    for (const id of ['shrimp', 'clam', 'crab', 'lobster']) expect(LARDER_SHELF[id]).toBe('sea');
+    expect(rows.some((r) => r.item === 'ing_beef' && r.shelf === 'game')).toBe(true);
+    for (const id of ['salmon', 'shrimp', 'crab', 'lobster']) expect(LARDER_SHELF[id]).toBe('sea');
   });
 
-  it('venison: in a hunter\'s bag from the garden\'s chapter on, never before, never in a world made before', () => {
-    const at = (s: number, rules = LOOT_V7): number => count(1500, (seed) => rollContainer('gamebag', seed, s, 'hide', rules), (i) => i === 'ing_venison');
+  it('prime beef: in a hunter\'s bag from the garden\'s chapter on, never before, never in a world made before', () => {
+    const at = (s: number, rules = LOOT_V7): number => count(1500, (seed) => rollContainer('gamebag', seed, s, 'hide', rules), (i) => i === 'ing_beef');
     expect(at(40_000)).toBe(0);
     expect(at(80_000)).toBeGreaterThan(60);
     expect(at(80_000, LOOT_V6)).toBe(0);

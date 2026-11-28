@@ -13,8 +13,8 @@
 import { describe, expect, it } from 'vitest';
 import { cleanItem, freshNow, itemDef, newItem, putInside, settleItem, stampFresh } from '../../src/core/modcar/items';
 import { cleanBook, firstTip, newBook } from '../../src/core/v3/kitchen/book';
-import { COOLER, COOLER_DECAY, cutItem, dishItem, ingItem, keepHours, PLATE, SPOILED, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
-import { addPortion, asksStir, dishUp, phaseOf, potOf, putVessel, setFire, steamLack, stir, stoveStep, takeVessel, underOf, vesselOf, wayOf, type StoveTick } from '../../src/core/v3/kitchen/kit';
+import { COOLER, COOLER_DECAY, cutItem, dishItem, ingItem, keepHours, PLATE, BOWL, SPOILED, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
+import { addPortion, asksStir, dishUp, phaseOf, potOf, putVessel, setFire, stir, stoveStep, takeVessel, vesselOf, wayOf, type StoveTick } from '../../src/core/v3/kitchen/kit';
 import { portionOfItem } from '../../src/core/v3/kitchen/standins';
 import { kitchen } from '../../src/game/modcar/v3/kitchen/index';
 import { TIPS } from '../../src/game/modcar/v3/kitchen/system';
@@ -47,7 +47,7 @@ describe('freshness and the cooler', () => {
     expect(keepHours('lettuce')).toBe(48);
     expect(keepHours('tomato')).toBe(96);
     expect(keepHours('potato')).toBe(336);
-    for (const id of ['rice', 'flour', 'noodle', 'bean', 'walnut', 'honey']) expect(keepHours(id), id).toBeNull();
+    for (const id of ['rice', 'noodle', 'honey']) expect(keepHours(id), id).toBeNull();
     expect(itemDef(ingItem('salmon')).perish).toEqual({ hours: 24, into: SPOILED });
     expect(itemDef(cutItem('salmon')).perish).toEqual({ hours: 8, into: SPOILED });
     expect(itemDef(ingItem('rice')).perish).toBeUndefined();
@@ -59,7 +59,8 @@ describe('freshness and the cooler', () => {
     expect(freshNow(fish, 12 * H)).toBeCloseTo(0.5, 3);
     expect(settleItem(fish, 24.5 * H)).toBe(true);
     expect(fish.item).toBe(SPOILED);
-    expect(portionOfItem(SPOILED)).toBeNull();
+    // spoiled food can be tossed in a pot for comedic dubious dark cuisine ('mess'), and never perishes further
+    expect(portionOfItem(SPOILED)).toEqual({ id: SPOILED });
     expect(itemDef(SPOILED).perish).toBeUndefined();
   });
 
@@ -82,93 +83,29 @@ describe('freshness and the cooler', () => {
   });
 });
 
-describe('the steamer and the kettle', () => {
-  it('the steamer stands on an empty pot of water on the burner, and only there', () => {
+describe('the three core vessels on the stove', () => {
+  it('pan and pot cook on the stove while retired legacy vessels migrate cleanly', () => {
     const stove = bareStove();
-    expect(steamLack(stove)).toBe('nopot');
-    expect(putVessel(stove, newItem(VESSEL.steam))).toBe(false);
     expect(putVessel(stove, newItem(VESSEL.boil))).toBe(true);
-    expect(steamLack(stove)).toBeNull();
-    // (a pot with food in it is a pot, not water)
-    const full = bareStove();
-    putVessel(full, newItem(VESSEL.boil));
-    addPortion(full, { id: 'potato' });
-    expect(steamLack(full)).toBe('potfull');
-    expect(putVessel(full, newItem(VESSEL.steam))).toBe(false);
-    // on the pot: the stove's vessel is the steamer, the pot under it; what goes in goes into the steamer
-    expect(putVessel(stove, newItem(VESSEL.steam))).toBe(true);
-    expect(vesselOf(stove)).toBe(VESSEL.steam);
-    expect(underOf(stove)).toBe(VESSEL.boil);
-    expect(wayOf(stove)).toBe('steam');
-    expect(steamLack(stove)).toBe('taken');
+    expect(vesselOf(stove)).toBe(VESSEL.boil);
+    expect(wayOf(stove)).toBe('boil');
     expect(putVessel(stove, newItem(VESSEL.fry))).toBe(false);
-    addPortion(stove, { id: 'trout', cut: 1 });
-    addPortion(stove, { id: 'ginger', cut: 1 });
+    addPortion(stove, { id: 'salmon', cut: 1 });
+    addPortion(stove, { id: 'garlic', cut: 1 });
     cookRight(stove);
     expect(phaseOf(stove)).toBe('right');
-    // off again: the steamer with its fish, the pot stays on the burner (empty)
-    const steamer = takeVessel(stove)!;
-    expect(steamer.item).toBe(VESSEL.steam);
-    expect(potOf(steamer)?.items.map((p) => p.id)).toEqual(['trout', 'ginger']);
-    expect(vesselOf(stove)).toBe(VESSEL.boil);
-    expect(underOf(stove)).toBeNull();
-    expect(potOf(stove)).toBeUndefined();
-    // and back on, with its fish: dished up, a steamed dish
-    expect(putVessel(stove, steamer)).toBe(true);
-    const served = dishUp(stove, PLATE)!;
-    expect(served.way).toBe('steam');
+    const pot = takeVessel(stove)!;
+    expect(pot.item).toBe(VESSEL.boil);
+    expect(potOf(pot)?.items.map((p) => p.id)).toEqual(['salmon', 'garlic']);
+    expect(putVessel(stove, pot)).toBe(true);
+    const served = dishUp(stove, BOWL)!;
+    expect(served.way).toBe('boil');
     expect(served.outcome.fail).toBeNull();
-  });
-
-  it('in the game: the words and the ghost of a steamer, and the kettle whistling once it boils', async () => {
-    kitchen.book = newBook();
-    const rig = await kitchenRig();
-    rig.button('摆一套厨房');
-    rig.frames(2);
-    const stove = rig.unit(STOVE);
-    // the pan off: a steamer at the bare burner is refused, with why
-    rig.empty();
-    rig.aim(stove, 'top');
-    rig.holdL();
-    rig.empty();
-    rig.give(newItem(VESSEL.steam));
-    rig.aim(stove, 'top');
-    expect(rig.word()).toBe('先放汤锅');
-    expect(kitchen.ghosts.some((g) => g.unit === stove)).toBe(false);
-    // a pot on the burner: now it goes, its ghost on the pot
-    putVessel(stove.item, newItem(VESSEL.boil));
-    rig.frames(2);
-    rig.aim(stove, 'top');
-    expect(rig.word()).toBe('架上蒸笼');
-    expect(kitchen.ghosts.map((g) => `${g.slot}:${g.item}${g.focused ? '*' : ''}`)).toContain(`pot:${VESSEL.steam}*`);
-    rig.pressE();
-    expect(vesselOf(stove.item)).toBe(VESSEL.steam);
-    expect(underOf(stove.item)).toBe(VESSEL.boil);
-    // the left button held takes the steamer off, the pot stays
-    rig.empty();
-    rig.aim(stove, 'top');
-    rig.holdL();
-    expect(rig.held()?.item).toBe(VESSEL.steam);
-    expect(vesselOf(stove.item)).toBe(VESSEL.boil);
-    // the kettle: lemon and honey, lit, and once it boils it whistles
-    rig.empty();
-    takeVessel(stove.item);
-    putVessel(stove.item, newItem(VESSEL.brew));
-    for (const id of ['lemon', 'honey']) addPortion(stove.item, { id });
-    rig.aim(stove, 'knob');
-    rig.pressE();
-    for (let t = 0; t < 900 && phaseOf(stove.item) !== 'right'; t++) {
-      rig.frames(1, 1 / 30);
-      if (asksStir(stove.item)) stir(stove.item);
-    }
-    expect(phaseOf(stove.item)).toBe('right');
-    rig.frames(2);
-    expect(rig.game.loops.get('kettle_whistle')).toBeGreaterThan(0.5);
-    expect(rig.game.said.some((s) => s.startsWith('水开了，煮好了！'))).toBe(true);
-    // off the flame: quiet
-    rig.aim(stove, 'knob');
-    rig.pressE();
-    expect(rig.game.loops.has('kettle_whistle')).toBe(false);
+    // Legacy save items migrate into the 3 core vessels
+    expect(cleanItem({ uid: 'r1', item: 'kit_grill' }, { unknown: 0 })?.item).toBe(VESSEL.fry);
+    expect(cleanItem({ uid: 'r2', item: 'kit_steamer' }, { unknown: 0 })?.item).toBe(VESSEL.boil);
+    expect(cleanItem({ uid: 'r3', item: 'kit_oven' }, { unknown: 0 })?.item).toBe(VESSEL.boil);
+    expect(cleanItem({ uid: 'r4', item: 'kit_kettle' }, { unknown: 0 })?.item).toBe(VESSEL.boil);
   });
 });
 
@@ -281,13 +218,12 @@ describe('the guidance', () => {
   it('what a stove holds comes back through the save’s cleaning as it was', () => {
     const stove = bareStove();
     putVessel(stove, newItem(VESSEL.boil));
-    putVessel(stove, newItem(VESSEL.steam));
     addPortion(stove, { id: 'egg' });
     setFire(stove, 1);
     stoveStep(stove, 3, tick());
     const back = cleanItem(JSON.parse(JSON.stringify(stove)), { unknown: 0 })!;
     expect(back.state).toEqual(stove.state);
-    expect(underOf(back)).toBe(VESSEL.boil);
+    expect(vesselOf(back)).toBe(VESSEL.boil);
     expect(potOf(back)?.done).toBeGreaterThan(0);
     // a stocked cooler too: its things and their rate
     const box = newItem(COOLER);

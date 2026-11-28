@@ -114,28 +114,17 @@ export const FORAGE_ROWS: readonly Row[] = ROWS;
 /** Regional records supply the food identity; the corresponding rule supplies its host or microsite. */
 const FOOD_PLANTS: Readonly<Record<string, FloraRule>> = {
   acorn: { plant: 'oak', perHa: 5, ...N.woodEdge },
-  hazelnut: { plant: 'european_hazel', perHa: 7, ...N.woodEdge },
   saguaro_fruit: { plant: 'saguaro', perHa: 9, ...N.dryOpen },
   pine_nut: { plant: 'pinyon', perHa: 8, relief: b(10, 180), moisture: b(0, 0.4) },
   cactus_fruit: { plant: 'prickly_pear', perHa: 12, ...N.dryOpen },
   wild_berry: { plant: 'berry_bush', perHa: 9, ...N.woodEdge },
-  blueberry: { plant: 'blueberry_bush', perHa: 8, ...N.dampOpen },
-  cloudberry: { plant: 'cloudberry_plant', perHa: 4, ...N.wetMeadow },
   rose_hip: { plant: 'rose_bush', perHa: 5, ...N.woodEdge },
   walnut: { plant: 'walnut_tree', perHa: 3, ...N.woodEdge },
-  chestnut: { plant: 'chestnut_tree', perHa: 5, ...N.woodEdge },
   porcini: { plant: 'porcini_plant', perHa: 3, ...N.woodFloor },
   morel: { plant: 'morel_plant', perHa: 3, ...N.woodEdge },
-  wild_garlic: { plant: 'wild_garlic_plant', perHa: 4, ...N.woodFloor },
   bamboo_shoot: { plant: 'bamboo_shoot_plant', perHa: 6, canopy: b(0.55, 1), moisture: b(0.45, 1) },
   shepherds_purse: { plant: 'shepherds_purse_plant', perHa: 5, ...N.verge },
   kelp: { plant: 'kelp_plant', perHa: 4, ...N.seaRock },
-  evergreen_huckleberry: { plant: 'evergreen_huckleberry_bush', perHa: 6, ...N.woodEdge },
-  bilberry: { plant: 'bilberry_bush', perHa: 6, ...N.dampOpen },
-  lingonberry: { plant: 'lingonberry_bush', perHa: 6, ...N.dampOpen },
-  calafate: { plant: 'calafate_bush', perHa: 6, ...N.woodEdge },
-  native_raspberry: { plant: 'native_raspberry_bush', perHa: 6, ...N.woodEdge },
-  serviceberry: { plant: 'serviceberry_bush', perHa: 6, ...N.woodEdge },
 };
 
 // The legacy authored landscapes have additional documented native, naturalised or farm species.
@@ -168,7 +157,6 @@ export function withForage(region: string, table: FloraTable): FloraTable {
     if (rule) extra.push(rule);
   }
   if (profile) {
-    if (profile.crops.includes('cherryNo')) extra.push({ plant: 'cherry_tree', perHa: 6, ...N.field });
     if (profile.crops.includes('appleNo') || profile.crops.includes('appleAlp')) extra.push({ plant: 'apple_tree', perHa: 6, ...N.field });
     if (profile.crops.includes('potatoNo')) extra.push({ plant: 'potato_plant', perHa: 9, ...N.field });
     if (profile.crops.some(crop => crop === 'riceH' || crop === 'riceI' || crop === 'riceG')) {

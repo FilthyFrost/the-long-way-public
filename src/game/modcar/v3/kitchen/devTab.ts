@@ -22,24 +22,23 @@ import type { ModVehicle } from '../../vehicle';
 import type { Kitchen } from './system';
 
 const GROUPS: readonly [Group, string][] = [
-  ['veg', '蔬菜'],
-  ['aromatic', '葱姜蒜辣'],
-  ['mushroom', '菌菇'],
-  ['green', '野菜香草'],
-  ['fruit', '水果'],
-  ['grain', '谷物主食'],
-  ['egg', '蛋'],
-  ['dairy', '奶'],
-  ['meat', '肉'],
-  ['seafood', '鱼和水产'],
-  ['misc', '其他'],
+  ['veg', '蔬菜（5）'],
+  ['aromatic', '魔法香料（2）'],
+  ['mushroom', '山珍菌菇（2）'],
+  ['fruit', '鲜果（3）'],
+  ['grain', '主食（3）'],
+  ['egg', '蛋（1）'],
+  ['dairy', '奶制品（3）'],
+  ['meat', '肉类（4）'],
+  ['seafood', '海鲜水产（4）'],
+  ['misc', '魔法甜料（1）'],
 ];
 
-/** a cooler with what keeps worst in it: meat, fish, milk, eggs, greens (each at the cooler's rate) */
+/** a cooler stocked with golden perishables */
 export function stockedCooler(): ItemInstance {
   const c = newItem(COOLER);
   const now = itemNow();
-  for (const [id, n] of [['beef', 2], ['salmon', 2], ['milk', 1], ['egg', 4], ['lettuce', 2], ['strawberry', 3]] as const) putInside(c, newItem(ingItem(id), n > 1 ? { n } : {}), now);
+  for (const [id, n] of [['beef', 2], ['salmon', 2], ['milk', 1], ['egg', 4], ['lettuce', 2], ['watermelon', 2]] as const) putInside(c, newItem(ingItem(id), n > 1 ? { n } : {}), now);
   return c;
 }
 
@@ -82,13 +81,9 @@ export function layKitchen(ctx: GameContext): number {
   put(newItem(VESSEL.boil), 1.68, -0.5);
   put(newItem(VESSEL.mix), 1.68, -0.1);
   put(newItem(GAS), 1.62, 0.3);
-  put(newItem(VESSEL.grill), 2.15, -0.66);
-  put(newItem(VESSEL.steam), 2.15, -0.24);
-  put(newItem(VESSEL.bake), 2.15, 0.16);
-  put(newItem(VESSEL.brew), 2.15, 0.54);
-  put(stockedCooler(), 2.25, 1.15);
-  // a few ingredients to hand, nearest one
-  const pantry = ['tomato', 'egg', 'potato', 'beef', 'rice', 'lettuce', 'onion'];
+  put(stockedCooler(), 2.1, 0.9);
+  // golden ingredients to hand, nearest one
+  const pantry = ['beef', 'butter', 'tomato', 'egg', 'potato', 'chili', 'honey'];
   pantry.forEach((id, i) => put(newItem(ingItem(id), { n: 3 }), 0.62, -0.75 + i * 0.2));
   return n;
 }
@@ -192,7 +187,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
         return ctx;
       };
       pane.heading('一套厨房');
-      pane.note('在面前的地上摆好：卡式炉（装了满罐燃气，炉头上放着平底锅）、案板、汤锅、搅拌碗、盘子和碗各四个、调料盒、一罐备用燃气，后排是烤盘、蒸笼、铸铁焖烤锅、水壶和一个装着肉、鱼、奶、蛋、菜的保温箱（Tab 打开），脚边是几样常用食材。蒸笼要架在炉头上的空汤锅上。');
+      pane.note('在面前的地上摆好：卡式炉（满罐燃气 + 平底锅）、案板、汤锅、搅拌碗、盘子和碗各四个、调料盒、备用燃气、满载食材的保温箱，以及牛肉/黄油/番茄/鸡蛋/土豆/辣椒/蜂蜜。');
       pane.buttons(
         [
           {
@@ -377,7 +372,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
           const ctx = ctx0();
           if (!ctx) return;
           const id = dishItem(dish.value);
-          give(ctx, newItem(id, { state: { meal: { food: 30, ware: PLATE } } }));
+          give(ctx, newItem(id));
           say(`给了${itemDef(id).name.zh}。`);
         });
         row2.appendChild(btn);

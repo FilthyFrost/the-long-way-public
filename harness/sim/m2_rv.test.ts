@@ -155,17 +155,15 @@ describe('coffee, and the kinds that go with it', () => {
     expect(loss.unknown).toBe(0);
   });
 
-  it('quenches a little, warms and wakes one up (J6: energy back, kept awake a while)', () => {
+  it('quenches, warms, and feeds slightly (dead awake effect removed; burst warm+speed buffs live in Buffs)', () => {
     const v = newVitals();
     v.water = 50;
-    v.energy = 30;
     drink(v, 'coffee', 0.1);
-    expect(has(v, 'warm1')).toBe(true);
-    expect(has(v, 'awake')).toBe(true);
-    expect(v.energy).toBeCloseTo(46, 6);
+    expect(has(v, 'awake')).toBe(false);
     const g = v.gains[v.gains.length - 1];
-    expect(g.water).toBeCloseTo(6, 6);
+    expect(g.water).toBeCloseTo(7.15, 2);
     expect(g.temp).toBeGreaterThan(0);
+    expect(g.food).toBeGreaterThan(0);
   });
 
   it('says on its cards what an appliance is doing', () => {

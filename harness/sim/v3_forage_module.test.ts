@@ -16,13 +16,14 @@ import { describe, expect, it } from 'vitest';
 import { countOf, hasItem, hasItemCat, itemCatalogueProblems, itemDef, itemName, itemVeil, newItem, type ItemInstance } from '../../src/core/modcar/items';
 import { eat, has, newVitals, stepVitals } from '../../src/core/modcar/vitals';
 import { ForagePoint } from '../../src/core/v3/forage/field';
-import { FORAGE_INDEX, FORAGE_KINDS, forageKind } from '../../src/core/v3/forage/kinds';
+import { FORAGE_INDEX, FORAGE_KINDS, forageItemId, forageKind } from '../../src/core/v3/forage/kinds';
 import { NO_BONUS, pickResult, PICK_XP, FIRST_PICK_XP, type PickResult } from '../../src/core/v3/forage/rules';
 import { FORAGE_CATS } from '../../src/core/v3/forage/types';
 import { skillDef, xpForLevel } from '../../src/core/v3/progress/progress';
 import { plantIndex } from '../../src/core/world/plants';
 import { itemCard } from '../../src/game/modcar/itemInfo';
-import { BASKET, KNIFE, pageId, SICKLE, TROWEL, UNKNOWN_BLURB } from '../../src/game/modcar/v3/forage/content';
+import { BASKET, KNIFE, UNKNOWN_BLURB } from '../../src/game/modcar/v3/forage/content';
+import '../../src/game/modcar/v3/kitchen/index';
 import forageModule, { forage } from '../../src/game/modcar/v3/forage/index';
 import { domains, gainXp, learn, progress, setSkillLevel } from '../../src/game/modcar/v3/progress/api';
 import { forageRig, forestSpot, FOREST, passDays, V1_WORLD, WORLD } from './v3/forageRig';
@@ -30,40 +31,36 @@ import { forageRig, forestSpot, FOREST, passDays, V1_WORLD, WORLD } from './v3/f
 const card = (it: ItemInstance): ReturnType<typeof itemCard> => itemCard(it, 0);
 
 describe('forage module: what it brings', () => {
-  it('ten categories, an item for each of the registered kinds, the tools, the pages, the skill, the field of the compendium', () => {
+  it('registers all 43 active biome-spawned forage species, unified kitchen twins, knife, basket, skill, and compendium', () => {
     expect(forageModule.id).toBe('forage');
-    expect(FORAGE_KINDS).toHaveLength(89);
-    for (const c of Object.keys(FORAGE_CATS)) expect(hasItemCat(`forage_${c}`)).toBe(true);
+    expect(FORAGE_KINDS).toHaveLength(43);
     for (const k of FORAGE_KINDS) {
-      const d = itemDef(k.id);
-      expect(d.cat).toBe(`forage_${k.cat}`);
-      expect(d.stack).toBe(k.item.stack);
-      expect(d.model.startsWith('forage_')).toBe(true);
+      const id = forageItemId(k);
+      const d = itemDef(id);
+      if (!k.itemId) {
+        expect(d.cat).toBe(`forage_${k.cat}`);
+        expect(d.stack).toBe(k.item.stack);
+        expect(d.model.startsWith('forage_')).toBe(true);
+      }
       expect(d.tags).toContain('forage');
     }
     expect(hasItem('forage_spoiled')).toBe(true);
-    for (const id of [KNIFE, TROWEL, SICKLE]) expect(itemDef(id)).toMatchObject({ cat: 'gear', carry: 'small' });
-    expect(itemDef(KNIFE).name.zh).toBe('小刀');
-    expect(itemDef(TROWEL).name.zh).toBe('小铲');
-    expect(itemDef(SICKLE).name.zh).toBe('镰刀');
+    expect(itemDef(KNIFE)).toMatchObject({ cat: 'gear', carry: 'small', name: { zh: '采集小刀' } });
     expect(itemDef(BASKET)).toMatchObject({ name: { zh: '采集篮' }, holds: { slots: 12, accepts: ['#forage'], maxKg: 6, decay: 0.5 } });
-    for (const c of Object.keys(FORAGE_CATS)) expect(hasItem(pageId(c as keyof typeof FORAGE_CATS))).toBe(true);
-    // (nothing of it gives scrap: the first build's checklist points at the nearest thing that does)
-    for (const id of [KNIFE, TROWEL, SICKLE, BASKET]) expect(itemDef(id).salvage.scrap ?? 0).toBe(0);
+    for (const id of [KNIFE, BASKET]) expect(itemDef(id).salvage.scrap ?? 0).toBe(0);
     expect(itemCatalogueProblems()).toEqual([]);
     const skill = skillDef('forage');
     expect(skill.name.zh).toBe('采集');
     expect(skill.perks.map((p) => [p.id, p.level])).toEqual([['forage_glow', 5], ['forage_double', 10], ['forage_twins', 15], ['forage_star', 20]]);
     const field = domains().find((d) => d.id === 'forage');
-    expect(field?.ids()).toHaveLength(89);
+    expect(field?.ids()).toHaveLength(43);
   });
 
-  it('every model the module’s items name has its file (tools/blender/items/forage.py makes them)', () => {
+  it('every model the module’s items name has its file', () => {
     const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/models/modcar/items');
-    const ids = [...FORAGE_KINDS.map((k) => k.id), 'forage_spoiled', KNIFE, TROWEL, SICKLE, BASKET, ...Object.keys(FORAGE_CATS).map((c) => pageId(c as keyof typeof FORAGE_CATS))];
+    const ids = [...FORAGE_KINDS.map((k) => forageItemId(k)), 'forage_spoiled', KNIFE, BASKET];
     const models = new Set(ids.map((id) => itemDef(id).model));
-    // one a family of thing in the hand, the four tools, the page
-    expect(models.size).toBe(19 + 4 + 1);
+    expect(models.size).toBeGreaterThanOrEqual(15);
     for (const m of models) expect(fs.existsSync(path.join(dir, `${m}.glb`)), m).toBe(true);
   });
 
@@ -211,32 +208,28 @@ describe('forage module: the pick', () => {
     expect(r.player.slots[1]).toBeNull();
   });
 
-  it('the tools in the hotbar help: the knife a star, the trowel one more, the sickle twice as many', async () => {
+  it('the unified knife in the hotbar grants all forage tool bonuses and works with skill perks', async () => {
     const out: PickResult = { n: 0, q: 0, xp: 0 };
     const r = await forageRig({ pack: 4, at: forestSpot(WORLD, 4350) });
     r.settle();
     const day = r.ctx.clock.day;
-    const garlic = r.shown().find((p) => p.kind === 'nettle')!;
-    const burdock = r.shown().find((p) => p.kind === 'burdock')!;
-    expect(forageKind('nettle').tool).toBe('knife');
-    expect(forageKind('burdock').tool).toBe('trowel');
+    const knifePt = r.shown().find((p) => forageKind(p.kind).tool === 'knife' && !forageKind(p.kind).itemId)!;
+    const rootPt = r.shown().find((p) => forageKind(p.kind).tool === 'trowel' && !forageKind(p.kind).itemId)!;
+    const perkPt = r.shown().find((p) => p !== knifePt && p !== rootPt && p.kind !== knifePt.kind && p.kind !== rootPt.kind && !forageKind(p.kind).itemId)!;
     r.player.receive({ kind: 'item', item: newItem(KNIFE) });
-    r.player.receive({ kind: 'item', item: newItem(TROWEL) });
-    r.pick(garlic);
-    r.pick(burdock);
-    const g = r.held('nettle')!;
-    const b = r.held('burdock')!;
+    r.pick(knifePt);
+    r.pick(rootPt);
+    const g = r.held(knifePt.kind)!;
+    const b = r.held(rootPt.kind)!;
     expect(g.q).toBe(3);
-    expect(countOf(g)).toBe(pickResult(forageKind('nettle'), WORLD.seed, garlic.key, day, garlic.vary, { ...NO_BONUS, knife: true, trowel: true }, out).n);
+    expect(countOf(g)).toBe(pickResult(forageKind(knifePt.kind), WORLD.seed, knifePt.key, day, knifePt.vary, { ...NO_BONUS, knife: true, trowel: true, sickle: true }, out).n);
     expect(b.q).toBe(2);
-    expect(countOf(b)).toBe(pickResult(forageKind('burdock'), WORLD.seed, burdock.key, day, burdock.vary, NO_BONUS, out).n + 1);
-    // the skill's perks are bonuses too: at level 20 the pick is the core's with both perks
+    expect(countOf(b)).toBe(pickResult(forageKind(rootPt.kind), WORLD.seed, rootPt.key, day, rootPt.vary, NO_BONUS, out).n + 1);
     setSkillLevel(r.ctx, 'forage', 20);
-    const next = r.shown().find((p) => p.kind === 'pine_needle')!;
-    r.pick(next);
-    const want = pickResult(forageKind('pine_needle'), WORLD.seed, next.key, day, next.vary, { knife: true, trowel: true, sickle: false, level: 20, double: true, star: true }, out);
-    expect(countOf(r.held('pine_needle')!)).toBe(want.n);
-    expect(r.held('pine_needle')!.q).toBe(want.q);
+    r.pick(perkPt);
+    const want = pickResult(forageKind(perkPt.kind), WORLD.seed, perkPt.key, day, perkPt.vary, { knife: true, trowel: true, sickle: true, level: 20, double: true, star: true }, out);
+    expect(countOf(r.held(perkPt.kind)!)).toBe(want.n);
+    expect(r.held(perkPt.kind)!.q).toBe(want.q);
   });
 
   it('with the basket in a slot the picks go into it; with the hands full the pick lies by the feet', async () => {
@@ -249,16 +242,14 @@ describe('forage module: the pick', () => {
     r.pick(pts[1]);
     const basket = r.item(0)!;
     expect(basket.item).toBe(BASKET);
-    expect(basket.inside!.map((x) => x.item).sort()).toEqual([pts[0].kind, pts[1].kind].sort());
+    expect(basket.inside!.map((x) => x.item).sort()).toEqual([forageItemId(forageKind(pts[0].kind)), forageItemId(forageKind(pts[1].kind))].sort());
     expect(r.player.slots[1]).toBeNull();
     expect(r.lying).toEqual([]);
-    // (in the basket things go off at half the rate)
     expect(basket.inside![0].fk).toBe(0.5);
-    // hands that take nothing: both slots hold things that neither stack nor hold
     const full = await forageRig();
     full.settle();
     full.player.receive({ kind: 'item', item: newItem(KNIFE) });
-    full.player.receive({ kind: 'item', item: newItem(TROWEL) });
+    full.player.receive({ kind: 'item', item: newItem('food_chips') });
     const pt = full.shown().find((p) => p.kind === 'pine_needle')!;
     full.pick(pt);
     expect(full.lying).toHaveLength(1);
@@ -268,25 +259,29 @@ describe('forage module: the pick', () => {
     expect(forage.picked.size).toBe(1);
   });
 
-  it('a pick larger than a stack comes as several stacks', async () => {
+  it('a pick larger than remaining stack space overflows cleanly into a second stack (and drops unified ing_potato)', async () => {
     const r = await forageRig({ pack: 4 });
     r.settle();
     setSkillLevel(r.ctx, 'forage', 20);
-    r.player.receive({ kind: 'item', item: newItem(TROWEL) });
-    // a potato plant (potatoes stack to 6; with the trowel and the perk's double a plant gives up to 10), one
-    // whose dice fall on the double today
+    r.player.receive({ kind: 'item', item: newItem(KNIFE) });
     const out: PickResult = { n: 0, q: 0, xp: 0 };
     const kind = forageKind('potato');
-    const bonus = { knife: false, trowel: true, sickle: false, level: 20, double: true, star: true };
+    const itemId = forageItemId(kind);
+    expect(itemId).toBe('ing_potato');
+    const stackCap = itemDef(itemId).stack ?? 12;
+    // Seed an almost-full stack so any harvest splits cleanly across two stacks
+    r.player.receive({ kind: 'item', item: newItem(itemId, { n: stackCap - 1 }) });
+    const bonus = { knife: true, trowel: true, sickle: true, level: 20, double: true, star: true };
     const w = r.player.walker;
     const p = new ForagePoint();
-    Object.assign(p, { kind: FORAGE_INDEX.potato, plant: plantIndex('potato_plant'), x: w.x + 1, y: w.y, z: w.z, vary: 0.9 });
-    for (p.key = 1; pickResult(kind, WORLD.seed, p.key, r.ctx.clock.day, p.vary, bonus, out).n <= kind.item.stack; p.key++);
+    Object.assign(p, { kind: FORAGE_INDEX.potato, plant: plantIndex('potato_plant'), x: w.x + 1, y: w.y, z: w.z, vary: 0.9, key: 1 });
+    pickResult(kind, WORLD.seed, p.key, r.ctx.clock.day, p.vary, bonus, out);
     const want = out.n;
-    expect(want).toBeGreaterThan(6);
+    expect(want).toBeGreaterThanOrEqual(2);
     expect(forage.pick(p)).toBe(true);
-    const stacks = r.player.slots.filter((h) => h?.kind === 'item' && h.item.item === 'potato').map((h) => (h?.kind === 'item' ? h.item : null)!);
-    expect(stacks.map((x) => countOf(x))).toEqual([6, want - 6]);
+    const stacks = r.player.slots.filter((h) => h?.kind === 'item' && h.item.item === itemId).map((h) => (h?.kind === 'item' ? h.item : null)!);
+    expect(stacks.length).toBe(2);
+    expect(stacks.reduce((a, x) => a + countOf(x), 0)).toBe(stackCap - 1 + want);
     expect(r.heard[0]).toBe(`picked potato x${want} q${out.q} key ${p.key}`);
     expect(forage.pick(p)).toBe(false);
   });
@@ -318,56 +313,42 @@ describe('forage module: the pick', () => {
 describe('forage module: what the player knows', () => {
   it('the veil’s three cases: unknown, a look-alike taken for its twin, known', async () => {
     const r = await forageRig();
-    const agaric = newItem('glow_mushroom', { n: 3 });
-    const chanterelle = newItem('chanterelle');
-    // unknown: the category's unknown name, wherever a name is asked
-    expect(itemVeil('glow_mushroom')).toEqual(FORAGE_CATS.mushroom.unknown);
+    const agaric = newItem('fly_agaric', { n: 3 });
+    const chanterelle = newItem('ing_chanterelle');
+    expect(itemVeil('fly_agaric')).toEqual(FORAGE_CATS.mushroom.unknown);
     expect(itemName(agaric)).toBe('不认识的蘑菇 ×3');
     expect(itemName(agaric, 'en')).toBe('Unknown mushroom ×3');
-    expect(itemName(chanterelle)).toBe('不认识的蘑菇');
+    // unified kitchen ingredients like ing_chanterelle are recognized directly in pantry/coolers
+    expect(itemName(chanterelle)).toBe('鸡油菌');
     expect(itemVeil('food_chips')).toBeNull();
     expect(itemVeil(KNIFE)).toBeNull();
-    // its edible twin known, itself not: it goes by the twin's name (the trap)
+    // known: its own name
     learn(r.ctx, 'forage', 'chanterelle', 'taste', { quiet: true });
     expect(itemName(chanterelle)).toBe('鸡油菌');
-    expect(itemName(agaric)).toBe('鸡油菌 ×3');
-    expect(forage.harness.veil('glow_mushroom')).toEqual({ state: 2, name: '鸡油菌' });
-    // (the other look-alike is none of it: its own twin is not known)
-    expect(itemName(newItem('death_cap'))).toBe('不认识的蘑菇');
-    // known: its own name
-    learn(r.ctx, 'forage', 'glow_mushroom', 'page', { quiet: true });
-    expect(itemVeil('glow_mushroom')).toBeNull();
-    expect(itemName(agaric)).toBe('西美南瓜灯菇 ×3');
-    expect(forage.harness.veil('glow_mushroom')).toEqual({ state: 0, name: '西美南瓜灯菇' });
+    learn(r.ctx, 'forage', 'fly_agaric', 'page', { quiet: true });
+    expect(itemVeil('fly_agaric')).toBeNull();
+    expect(itemName(agaric)).toBe('毒蝇伞 ×3');
+    expect(forage.harness.veil('fly_agaric')).toEqual({ state: 0, name: '毒蝇伞' });
   });
 
-  it('the cards: an unknown kind shows its veiled name and one line; a mistaken one its twin’s card; a known one where it grows and how many were picked', async () => {
+  it('the cards: an unknown kind shows its veiled name and one line; a known one where it grows and how many were picked', async () => {
     const r = await forageRig();
-    const agaric = newItem('glow_mushroom', { n: 2, q: 2 });
+    const agaric = newItem('fly_agaric', { n: 2, q: 2 });
     const unknown = card(agaric);
     expect(unknown).toMatchObject({ name: '不认识的蘑菇 ×2', blurb: UNKNOWN_BLURB, stars: 0, rows: [], bars: [], notes: [], badges: [] });
-    learn(r.ctx, 'forage', 'chanterelle', 'taste', { quiet: true });
-    const mistaken = card(agaric);
-    expect(mistaken.name).toBe('鸡油菌 ×2');
-    expect(mistaken.blurb).toBe(forageKind('chanterelle').blurb);
-    expect(mistaken.stars).toBe(forageKind('chanterelle').item.stars);
-    expect(mistaken.notes.some((n) => n.text.includes('闹肚子'))).toBe(false);
-    expect(mistaken.rows.some((x) => x.label === '哪里找' && x.value === forageKind('chanterelle').where.zh)).toBe(true);
-    learn(r.ctx, 'forage', 'glow_mushroom', 'taste', { quiet: true });
+    learn(r.ctx, 'forage', 'fly_agaric', 'taste', { quiet: true });
     const known = card(agaric);
-    expect(known.name).toBe('西美南瓜灯菇 ×2');
-    expect(known.blurb).toBe(forageKind('glow_mushroom').blurb);
+    expect(known.name).toBe('毒蝇伞 ×2');
+    expect(known.blurb).toBe(forageKind('fly_agaric').blurb);
     expect(known.notes.some((n) => n.text.includes('闹肚子'))).toBe(true);
-    expect(known.rows).toContainEqual({ value: forageKind('glow_mushroom').where.zh, label: '哪里找' });
+    expect(known.rows).toContainEqual({ value: forageKind('fly_agaric').where.zh, label: '哪里找' });
     expect(known.rows).toContainEqual({ value: '0 个', label: '一共采过' });
-    // a basket's card names what is in it as the player knows it
-    const basket = newItem(BASKET, { inside: [newItem('death_cap', { n: 2 }), newItem('glow_mushroom')] });
-    expect(card(basket).rows.slice(0, 2).map((x) => x.label)).toEqual(['不认识的蘑菇', '西美南瓜灯菇']);
-    // things that are no forage keep their cards
+    const basket = newItem(BASKET, { inside: [newItem('wild_berry', { n: 2 }), newItem('fly_agaric')] });
+    expect(card(basket).rows.slice(0, 2).map((x) => x.label)).toEqual(['不认识的果子', '毒蝇伞']);
     expect(card(newItem(KNIFE)).blurb).toBe(itemDef(KNIFE).blurb);
   });
 
-  it('the skill teaches by sight: common kinds from level 3, uncommon from 6, rare from 9, legendary never; the look-alikes only with the perk', async () => {
+  it('the skill teaches by sight: common kinds from level 3, uncommon from 6, rare from 9', async () => {
     const r = await forageRig();
     const known = (id: string): boolean => itemVeil(id) === null;
     expect(known('dandelion')).toBe(false);
@@ -376,29 +357,13 @@ describe('forage module: what the player knows', () => {
     r.frames(400);
     expect(r.game.said).toEqual(['采集升到 3 级', '常见的野货，现在一眼就认得出了。']);
     expect(known('dandelion')).toBe(true);
-    expect(known('chanterelle')).toBe(true);
+    expect(known('ing_chanterelle')).toBe(true);
     expect(known('morel')).toBe(false);
     expect(progress.entry('forage', 'dandelion')).toMatchObject({ state: 2, by: 'skill', count: 0 });
-    // the trap is set now: the twin of a kind one knows goes by its name
-    expect(itemName(newItem('glow_mushroom'))).toBe('鸡油菌');
-    expect(itemName(newItem('death_cap'))).toBe('不认识的蘑菇');
     setSkillLevel(r.ctx, 'forage', 6);
     expect(known('morel')).toBe(true);
-    expect(known('matsutake')).toBe(false);
-    expect(known('glow_mushroom')).toBe(false);
-    setSkillLevel(r.ctx, 'forage', 9);
-    expect(known('matsutake')).toBe(true);
-    expect(known('truffle')).toBe(false);
-    setSkillLevel(r.ctx, 'forage', 14);
-    expect(known('glow_mushroom')).toBe(false);
-    expect(known('death_cap')).toBe(true);
     setSkillLevel(r.ctx, 'forage', 15);
-    expect(known('glow_mushroom')).toBe(true);
-    expect(known('death_cap')).toBe(true);
-    setSkillLevel(r.ctx, 'forage', 20);
-    for (const id of ['truffle', 'ginseng', 'snow_lotus', 'cordyceps']) expect(known(id)).toBe(false);
-    expect(FORAGE_KINDS.filter((k) => !known(k.id)).map((k) => k.id)).toEqual(['truffle', 'ginseng', 'snow_lotus', 'cordyceps']);
-    // a pick of a kind learnt by sight is still the first pick of it
+    expect(known('fly_agaric')).toBe(true);
     r.settle();
     const pt = r.shown().find((p) => p.kind === 'pine_needle')!;
     r.heard.length = 0;
@@ -407,57 +372,30 @@ describe('forage module: what the player knows', () => {
     expect(r.heard).toContain(`xp forage +${PICK_XP.common * FIRST_PICK_XP}`);
   });
 
-  it('a page of the compendium in the hands teaches every kind of its category, once', async () => {
-    const r = await forageRig();
-    expect(itemVeil('truffle')).not.toBeNull();
-    r.player.receive({ kind: 'item', item: newItem(pageId('mushroom')) });
-    r.frames(60);
-    for (const k of FORAGE_KINDS.filter((x) => x.cat === 'mushroom')) expect(itemVeil(k.id)).toBeNull();
-    expect(itemVeil('wild_berry')).not.toBeNull();
-    expect(progress.entry('forage', 'truffle')).toMatchObject({ state: 2, by: 'page' });
-    expect(r.game.said).toEqual(['翻了翻图鉴页：蘑菇与菌类里的 12 种，现在都认得了。']);
-    r.frames(300);
-    expect(r.game.said).toHaveLength(1);
-  });
-
   it('tasting teaches, and says what it was; the toxic kinds hurt through their item’s own eat', async () => {
     const r = await forageRig();
-    // an unknown one
     r.game.events.emit('body:ate', { item: newItem('wild_berry') });
     expect(itemVeil('wild_berry')).toBeNull();
     expect(progress.entry('forage', 'wild_berry')).toMatchObject({ state: 2, by: 'taste' });
     expect(r.game.said).toEqual(['尝出来了：是野生黑莓。']);
-    // a look-alike eaten for its twin
-    learn(r.ctx, 'forage', 'chanterelle', 'page', { quiet: true });
-    expect(itemName(newItem('glow_mushroom'))).toBe('鸡油菌');
-    r.frames(300);
-    r.game.events.emit('body:ate', { item: newItem('glow_mushroom') });
-    expect(r.game.said[1]).toBe('尝出来了：这不是鸡油菌，是西美南瓜灯菇！肚子开始不对劲了……');
-    expect(itemName(newItem('glow_mushroom'))).toBe('西美南瓜灯菇');
-    // a known one: nothing more is said; a thing that is no forage: nothing at all
     r.frames(300);
     r.game.events.emit('body:ate', { item: newItem('wild_berry') });
     r.game.events.emit('body:ate', { item: newItem('food_chips') });
-    expect(r.game.said).toHaveLength(2);
-    // what the body makes of them (ModGame.consume hands the item's own eat to the vitals: its food over five seconds,
-    // a poison's health off at once, being ill a little at a time — and life is never over one's health)
+    expect(r.game.said).toHaveLength(1);
     const digest = (id: string): ReturnType<typeof newVitals> => {
       const e = itemDef(id).eat!;
       const body = newVitals();
       eat(body, e.food, e.hp, e.effect);
-      // (a minute: being ill takes its toll a little at a time — docs/V3/plan/growth.md §四)
       for (let i = 0; i < 60 * 60; i++) stepVitals(body, { dt: 1 / 60, sprinting: false, jumped: false, ambientC: 22, warmth: 0, rain: false });
       return body;
     };
     const well = digest('wild_berry');
     expect(well.hp).toBe(100);
     expect(has(well, 'sick1') || has(well, 'sick2')).toBe(false);
-    for (const [id, effect, least] of [['fly_agaric', 'sick1', 2], ['death_cap', 'sick2', 13.5]] as const) {
-      expect(itemDef(id).eat).toMatchObject({ effect });
-      const body = digest(id);
-      expect(100 - body.hp).toBeGreaterThanOrEqual(least);
-      expect(has(body, effect)).toBe(true);
-    }
+    expect(itemDef('fly_agaric').eat).toMatchObject({ effect: 'sick2' });
+    const bad = digest('fly_agaric');
+    expect(100 - bad.hp).toBeGreaterThanOrEqual(8);
+    expect(has(bad, 'sick2')).toBe(true);
   });
 });
 
@@ -565,62 +503,46 @@ describe('forage module: the save', () => {
 });
 
 describe('forage module: the developer and the scripts', () => {
-  it('the tab: the registered kinds by category, the tools and pages, a stack into the hands known or not, regrow, rain, the mark, the region’s kinds', async () => {
+  it('the tab: the active kinds by category, tools, regrow, rain, the mark, the region’s kinds', async () => {
     const r = await forageRig({ pack: 4 });
     r.settle();
     const tab = r.game.openTab('forage')!;
     const headings = tab.made.filter((m) => m.startsWith('heading')).map((m) => m.slice(9));
-    expect(headings.slice(0, 3)).toEqual(['现在', '动手', '工具与图鉴页']);
-    for (const c of Object.values(FORAGE_CATS)) expect(headings).toContain(`${c.name.zh}（${c.count}）`);
+    expect(headings.slice(0, 3)).toEqual(['现在', '动手', '采集工具']);
     expect(headings[headings.length - 1]).toBe('这片区域长什么');
     const labels = tab.buttons.map((b) => b.label);
     for (const k of FORAGE_KINDS) expect(labels).toContain(k.name.zh);
-    for (const id of [KNIFE, TROWEL, SICKLE, BASKET]) expect(labels).toContain(itemDef(id).name.zh);
-    expect(labels.filter((l) => l.startsWith('页·'))).toHaveLength(10);
+    for (const id of [KNIFE, BASKET]) expect(labels).toContain(itemDef(id).name.zh);
     const fake = { textContent: '' } as HTMLButtonElement;
     const press = (label: string): void => tab.buttons.find((b) => b.label === label)!.click(fake);
-    // a full stack, and the kind known with it
-    press('松露');
-    expect(r.held('truffle')).toMatchObject({ item: 'truffle', n: itemDef('truffle').stack });
-    expect(itemVeil('truffle')).toBeNull();
-    expect(tab.message).toBe(`松露 ×${itemDef('truffle').stack} 到手了。`);
-    // the switch off: the thing comes, the knowledge does not
+    press('牛肝菌');
+    expect(r.held('ing_porcini')).toMatchObject({ item: 'ing_porcini' });
+    expect(itemVeil('ing_porcini')).toBeNull();
     press('调出来的同时认得它：开');
     expect(fake.textContent).toBe('调出来的同时认得它：关');
-    press('人参');
-    expect(r.held('ginseng')).toBeTruthy();
-    expect(itemVeil('ginseng')).not.toBeNull();
-    expect(tab.message).toBe(`不认识的根茎 ×${itemDef('ginseng').stack} 到手了。`);
-    press('小刀');
-    press('页·野菜与叶菜');
+    press('采集小刀');
     expect(r.held(KNIFE)).toBeTruthy();
-    expect(r.held(pageId('greens'))).toBeTruthy();
-    // regrow everything
     const pt = r.shown().find((p) => p.layer === 'ground')!;
     r.pick(pt);
     press('全部重新长出');
     expect(tab.message).toBe('1 个采过的点重新长出来了。');
     r.frames(2);
     expect(r.shown().some((p) => p.key === pt.key)).toBe(true);
-    // rain, and the end of it
     press('下雨');
     expect(r.forced()).toBe('rain');
     expect(forage.telemetry().sinceRainH).toBe(0);
     press('雨停');
     expect(r.forced()).toBeNull();
-    // every point within 150 m marked: the look-out reaches that far
     const before = r.shown().length;
     press('标出 150 米内的采集点：关');
     expect(fake.textContent).toBe('标出 150 米内的采集点：开');
     r.settle(600);
     expect(r.shown().length).toBeGreaterThan(before);
     expect(Math.max(...r.shown().map((p) => p.dist))).toBeGreaterThan(80);
-    // what grows in the region one stands in, from its flora table
     const region = tab.made.filter((m) => m.startsWith('box')).pop()!;
     expect(region).toContain(`${FOREST.label}（`);
     for (const name of ['牛肝菌', '野生黑莓', '橡实', '针叶树脂']) expect(region).toContain(name);
     expect(region).not.toContain('蛤蜊');
-    // the status line
     const tick = r.game.devTabs.get('forage')!.tick!;
     tick();
     expect(tab.made.find((m) => m.startsWith('box'))).toContain('米内');

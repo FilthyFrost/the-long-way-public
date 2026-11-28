@@ -9,7 +9,7 @@
  */
 import { BIOMES } from '../../../../core/world/biomes';
 import { itemDef, newItem, stackMax } from '../../../../core/modcar/items';
-import { FORAGE_KINDS } from '../../../../core/v3/forage/kinds';
+import { FORAGE_KINDS, forageItemId } from '../../../../core/v3/forage/kinds';
 import { tideAt } from '../../../../core/v3/forage/rules';
 import { FORAGE_CATS, LOW_TIDE, type ForageCat } from '../../../../core/v3/forage/types';
 import type { FloraTable } from '../../../../core/world/flora';
@@ -19,7 +19,7 @@ import { TerrainPoint, type World } from '../../../../core/world/terrain';
 import type { GameContext } from '../../kernel/context';
 import type { DevButton, DevTab } from '../../kernel/devTabs';
 import { learn, progress } from '../progress/api';
-import { BASKET, FORAGE_CAT_ORDER, FORAGE_DOMAIN, FORAGE_SKILL_ID, KNIFE, pageId, SICKLE, TROWEL } from './content';
+import { BASKET, FORAGE_CAT_ORDER, FORAGE_DOMAIN, FORAGE_SKILL_ID, KNIFE } from './content';
 import { KIND_INDEX, nameNow } from './knowledge';
 import { MARK_M, type Forage } from './system';
 
@@ -169,9 +169,9 @@ export function forageTab(forage: Forage, game: () => GameContext | null): DevTa
         ],
         2,
       );
-      pane.heading('工具与图鉴页');
+      pane.heading('采集工具');
       const one = (id: string): DevButton => ({
-        label: itemDef(id).name.zh.replace('图鉴页：', '页·'),
+        label: itemDef(id).name.zh,
         tip: `<b>${itemDef(id).name.zh}</b><br>${itemDef(id).blurb}`,
         click: () => {
           const ctx = need();
@@ -180,21 +180,22 @@ export function forageTab(forage: Forage, game: () => GameContext | null): DevTa
           say(left > 0 ? `${itemDef(id).name.zh}：手上拿不下，放在脚边了。` : `${itemDef(id).name.zh}到手了。`);
         },
       });
-      pane.buttons([KNIFE, TROWEL, SICKLE, BASKET].map(one));
-      pane.buttons(FORAGE_CAT_ORDER.map((c) => one(pageId(c))));
+      pane.buttons([KNIFE, BASKET].map(one));
       for (const cat of FORAGE_CAT_ORDER) {
         const kinds = FORAGE_KINDS.filter((k) => k.cat === cat);
+        if (!kinds.length) continue;
         pane.heading(`${FORAGE_CATS[cat].name.zh}（${kinds.length}）`);
         pane.buttons(
           kinds.map((k) => ({
             label: k.name.zh,
-            tip: `<b>${k.name.zh}</b> ${k.name.en} · ${RARITY_ZH[k.rarity]}${WHEN_ZH(k) ? ` · ${WHEN_ZH(k)}` : ''}<br>${k.blurb}<br>${k.where.zh}<br>一株 ${k.yield[0]}–${k.yield[1]} 份 · ${k.regrowDays} 天长回来${k.tool ? ` · 工具：${{ knife: '小刀', trowel: '小铲', sickle: '镰刀' }[k.tool]}` : ''}`,
+            tip: `<b>${k.name.zh}</b> ${k.name.en} · ${RARITY_ZH[k.rarity]}${WHEN_ZH(k) ? ` · ${WHEN_ZH(k)}` : ''}<br>${k.blurb}<br>${k.where.zh}<br>一株 ${k.yield[0]}–${k.yield[1]} 份 · ${k.regrowDays} 天长回来${k.tool ? ' · 采集小刀加成' : ''}`,
             click: () => {
               const ctx = need();
               if (!ctx) return;
               if (known) learn(ctx, FORAGE_DOMAIN, k.id, 'told', { quiet: true });
-              const n = stackMax(k.id);
-              const left = give(ctx, k.id, n);
+              const outId = forageItemId(k);
+              const n = stackMax(outId);
+              const left = give(ctx, outId, n);
               const name = nameNow(KIND_INDEX.get(k.id)!).zh;
               say(left > 0 ? `${name} ×${n}：手上只拿得下 ${n - left} 个，其余放在脚边了。` : `${name} ×${n} 到手了。`);
             },

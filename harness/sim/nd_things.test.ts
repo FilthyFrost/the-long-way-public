@@ -70,10 +70,11 @@ describe('ND things', () => {
     expect(coffeeOf(m).fill).toBe(ND_COFFEE.bag);
   });
 
-  it('the plant pot grows by day on its water — a quick crop through twenty-one minutes of daylight on two waterings — waits dry and in the dark, bears, and bears again', () => {
+  it('the plant pot grows by day on its water at road-trip pace (3–6 min), waits dry and in the dark, bears, and bears again', () => {
     const p = newItem(ND_POT);
     expect(cropOfSeeds(ND_SEEDS.apple)).toBe('apple');
-    expect(cropOfSeeds(ND_SEEDS.strawberry)).toBe('strawberry');
+    expect(cropOfSeeds(ND_SEEDS.lemon)).toBe('lemon');
+    expect(cropOfSeeds(ND_SEEDS.rice)).toBe('rice');
     expect(cropOfSeeds('nd_mug')).toBeNull();
     expect(stageOf(p)).toBe(-1);
     expect(sow(p, 'tomato')).toBe(true);
@@ -90,25 +91,19 @@ describe('ND things', () => {
     expect(potOf(p).grown).toBe(0);
     expect(waitsFor(p, 0)).toBe('sun');
     expect(waitsFor(p, 1)).toBeNull();
-    // by day: a quarter of an hour of growing on that litre, then it waits for more
-    for (let i = 0; i < 2000; i++) potStep(p, 1);
-    expect(potOf(p).grown).toBeCloseTo(POT.lastsS, 3);
-    expect(growSOf('tomato')).toBe(1260);
-    expect(stageOf(p)).toBe(2);
-    expect(waitsFor(p)).toBe('water');
-    // watered again: the rest, and it is ripe
-    water(p, 5);
+    // by day: quick crop (tomato) ripens in 180s on a single watering (5 min per L)
     let ripe = false;
     let t = 0;
-    while (!ripe && t < 5000) {
+    while (!ripe && t < 500) {
       ripe = potStep(p, 1);
       t += 1;
     }
-    expect(t).toBeCloseTo(growSOf('tomato') - POT.lastsS, 0);
+    expect(growSOf('tomato')).toBe(180);
+    expect(t).toBeCloseTo(180, 0);
     expect(stageOf(p)).toBe(4);
     expect(waitsFor(p)).toBeNull();
     expect(fruitsLeft(p)).toEqual([0, 1, 2, 3]);
-    // (the kitchen's own tomato: docs/V3/plan/growth.md §三)
+    // (the kitchen's own tomato)
     expect(pick(p, 2)).toBe('ing_tomato');
     expect(pick(p, 2)).toBeNull();
     for (const i of [0, 1, 3]) expect(pick(p, i)).toBe('ing_tomato');
@@ -119,13 +114,13 @@ describe('ND things', () => {
     expect(fruitsLeft(p)).toEqual([]);
     ripe = false;
     t = 0;
-    while (!ripe && t < 5000) {
+    while (!ripe && t < 1000) {
       water(p, 5);
       // (half the sun: half as fast)
       ripe = potStep(p, 1, 0.5);
       t += 1;
     }
-    expect(t).toBeCloseTo(growSOf('tomato') * (1 - POT.again) * 2, -1);
+    expect(t).toBeCloseTo(growSOf('tomato') * (1 - POT.again) * 2, 0);
     expect(fruitsLeft(p)).toEqual([0, 1, 2, 3]);
     // another crop sown over it takes its place; pulled up, the pot is empty and its soil keeps its water
     expect(sow(p, 'watermelon', true)).toBe(true);
@@ -137,35 +132,30 @@ describe('ND things', () => {
     expect(uproot(p)).toBe(false);
   });
 
-  it('the seventeen crops: the garden\'s sixteen and the apple — each its packet of seeds, what it bears one of the kitchen\'s ingredients, a day or two of the game to grow', () => {
-    expect(CROP_IDS.length).toBe(17);
-    for (const id of ['tomato', 'potato', 'carrot', 'onion', 'cabbage', 'cucumber', 'corn', 'lettuce', 'pepper', 'eggplant', 'pumpkin', 'broccoli', 'chili', 'garlic', 'strawberry', 'watermelon', 'apple']) expect(CROP_IDS).toContain(id);
+  it('the eleven golden crops align 100% with golden plant ingredients and grow cleanly', () => {
+    expect(CROP_IDS.length).toBe(11);
+    for (const id of ['tomato', 'potato', 'onion', 'cabbage', 'lettuce', 'garlic', 'chili', 'apple', 'watermelon', 'lemon', 'rice']) expect(CROP_IDS).toContain(id);
     for (const id of CROP_IDS) {
       const seeds = itemDef(ND_SEEDS[id]);
       expect(seeds.model, id).toBe('nd_seed_packet');
       expect(seeds.name.zh).toBe(`${CROP_INFO[id].zh}种子`);
       expect(seeds.stars).toBe(CROP_INFO[id].stars);
       expect(cropOfSeeds(ND_SEEDS[id])).toBe(id);
-      // (what it bears: the pantry's ingredient of the same name)
       expect(ND_FRUIT[id]).toBe(`ing_${id}`);
       expect(FOOD[id], id).toBeDefined();
       expect(CROPS[id].n).toBe(CROP_INFO[id].bears);
       expect(CROPS[id].n).toBeGreaterThanOrEqual(1);
       expect(CROPS[id].n).toBeLessThanOrEqual(4);
-      // (a day of the game is forty minutes, some half of it light: 21 to 40 minutes of daylight is one to two days)
-      expect(growSOf(id)).toBeGreaterThanOrEqual(1200);
-      expect(growSOf(id)).toBeLessThanOrEqual(2400);
-      // a pot of it, grown: as many fruits as it bears
+      expect(growSOf(id)).toBeGreaterThanOrEqual(180);
+      expect(growSOf(id)).toBeLessThanOrEqual(360);
       const p = newItem(ND_POT);
       sow(p, id);
-      for (let t = 0; t < 4000 && stageOf(p) < 4; t += 10) {
+      for (let t = 0; t < 600 && stageOf(p) < 4; t += 10) {
         water(p, 5);
         potStep(p, 10);
       }
       expect(fruitsLeft(p).length, id).toBe(CROP_INFO[id].bears);
     }
-    // (the seeds one is likelier to find far down the road are the harder to come by)
-    expect(CROP_IDS.filter((id) => CROP_INFO[id].stars === 1).length).toBeGreaterThanOrEqual(8);
     expect(CROP_INFO.watermelon.stars).toBe(3);
   });
 

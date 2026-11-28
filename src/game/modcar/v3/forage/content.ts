@@ -18,14 +18,13 @@ export const FORAGE_DOMAIN = 'forage';
 
 /** the tools: in the hotbar they help (never a gate): rules.ts PickBonus */
 export const KNIFE = 'forage_knife';
-export const TROWEL = 'forage_trowel';
-export const SICKLE = 'forage_sickle';
 export const BASKET = 'forage_basket';
 
+/** retired legacy tool ids (migrated into KNIFE on save load) */
+export const RETIRED_FORAGE_TOOLS = ['forage_trowel', 'forage_sickle'] as const;
+
 export const TOOL_ROWS: readonly ItemRow[] = [
-  { id: KNIFE, cat: 'gear', name: { zh: '小刀', en: 'Foraging knife' }, stars: 1, mass: 0.15, carry: 'small', tags: ['forage_tool'], model: 'forage_knife', paint: 0xb9bfc4, paint2: 0x7a4a2a, blurb: '采蘑菇、割野菜、取松脂用的小刀。带在快捷栏里就行：切口干净，采到的品质多一星。' },
-  { id: TROWEL, cat: 'gear', name: { zh: '小铲', en: 'Trowel' }, stars: 1, mass: 0.3, carry: 'small', tags: ['forage_tool'], model: 'forage_trowel', paint: 0x8a9096, paint2: 0x7a4a2a, blurb: '挖根茎、贝类、黏土用的小铲。带在快捷栏里就行：每次多挖出一个。' },
-  { id: SICKLE, cat: 'gear', name: { zh: '镰刀', en: 'Sickle' }, stars: 1, mass: 0.4, carry: 'small', tags: ['forage_tool'], model: 'forage_sickle', paint: 0x9aa0a6, paint2: 0x6a4a2c, blurb: '割芦苇、谷穗、纤维草用的镰刀。带在快捷栏里就行：一次割下双份。' },
+  { id: KNIFE, cat: 'gear', name: { zh: '采集小刀', en: 'Foraging knife' }, stars: 1, mass: 0.15, carry: 'small', tags: ['forage_tool'], model: 'forage_knife', paint: 0xb9bfc4, paint2: 0x7a4a2a, blurb: '采蘑菇、挖根茎、割芦苇全靠这把小刀。带在快捷栏里就行：切口干净多一星，挖根和割草还多得一份。' },
   {
     id: BASKET,
     cat: 'gear',
@@ -42,31 +41,11 @@ export const TOOL_ROWS: readonly ItemRow[] = [
   },
 ];
 
-const CAT_ORDER: readonly ForageCat[] = ['mushroom', 'fruit', 'greens', 'root', 'herb', 'nut', 'flower', 'medicinal', 'shore', 'resource'];
+const ALL_CAT_ORDER: readonly ForageCat[] = ['mushroom', 'fruit', 'greens', 'root', 'herb', 'nut', 'flower', 'medicinal', 'shore', 'resource'];
+const CAT_ORDER: readonly ForageCat[] = ['mushroom', 'fruit', 'greens', 'root', 'herb', 'nut', 'flower', 'shore', 'resource'];
 
-/** the id of the page of the compendium that teaches a category */
-export function pageId(cat: ForageCat): string {
-  return `forage_page_${cat}`;
-}
-
-/** the ten pages: taken into the hands, a page teaches every kind of its category (where pages are found is a later node's) */
-export const PAGE_ROWS: readonly ItemRow[] = CAT_ORDER.map((c) => ({
-  id: pageId(c),
-  cat: 'gear',
-  name: { zh: `图鉴页：${FORAGE_CATS[c].name.zh}`, en: `Field guide page: ${FORAGE_CATS[c].name.en}` },
-  stars: 2,
-  mass: 0.02,
-  carry: 'small',
-  tags: ['forage_page'],
-  salvage: {},
-  model: 'forage_page',
-  paint: 0xe8dcc0,
-  paint2: 0x7a9a6a,
-  blurb: `从一本野外图鉴上撕下来的一页，画着${FORAGE_CATS[c].name.zh}。拿到手里翻一翻，这一类的 ${FORAGE_CATS[c].count} 种就都认得了。`,
-}));
-
-/** the category a page teaches, by the page's id */
-export const PAGE_CAT: ReadonlyMap<string, ForageCat> = new Map(CAT_ORDER.map((c) => [pageId(c), c]));
+/** legacy compendium page ids (retired cleanly into junk_book on save load) */
+export const RETIRED_PAGE_IDS: readonly string[] = ALL_CAT_ORDER.map((c) => `forage_page_${c}`);
 
 export const FORAGE_CAT_ORDER = CAT_ORDER;
 

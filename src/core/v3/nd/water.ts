@@ -84,7 +84,7 @@ export const RAIN = {
 
 /** a bucket found with something other than water (Nomad Drive's 15 %: coolant, beer or an energy drink — coolant is water here) */
 const RARE = 0.15;
-const RARE_LIQUIDS: readonly DrinkLiquid[] = ['water', 'alcohol', 'energy'];
+const RARE_LIQUIDS: readonly DrinkLiquid[] = ['water', 'beer', 'energy'];
 
 /** a vessel as the rules see it: how much it holds and has, of what, how it pours, which ways */
 export interface Vessel {

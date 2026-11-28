@@ -17,6 +17,7 @@
  * loot tables draw from that alone, so what a seed's containers and wrecks hold never changes.
  */
 import type { Text } from './types';
+import type { BuffGrant } from '../v3/cooking/types';
 
 /**
  * What the recycler turns things into: shared counters, not things one carries. Two of them (docs/V3/plan/finish.md
@@ -48,8 +49,8 @@ export const ITEM_CATS: Record<ItemCat, Text> = {
   crate: { zh: '材料箱', en: 'Boxes of components' },
 };
 
-/** what one drinks: water quenches, alcohol makes one drunk, the energy drink makes one quick, coffee warms and wakes one up (and quenches a little), milk feeds (and quenches a little: docs/ND/PLAN.md) */
-export type DrinkLiquid = 'water' | 'alcohol' | 'energy' | 'coffee' | 'milk';
+/** what one drinks: eight distinct beverages ('alcohol' kept as legacy save alias for 'spirit') */
+export type DrinkLiquid = 'water' | 'soda' | 'cola' | 'energy' | 'coffee' | 'milk' | 'beer' | 'spirit' | 'alcohol';
 
 /** effects that last a while (the vitals: docs/MODCAR.md §13) */
 export type EffectId = 'warm1' | 'warm2' | 'sick1' | 'sick2';
@@ -95,8 +96,17 @@ export interface ItemDef {
   readonly paint2: number;
   /** its paint's gloss, as a share of a car's clear coat (absent: all of it — a tin, a bottle; a tomato some, a loaf of bread hardly any) */
   readonly matte?: number;
-  /** eaten whole (food, pills): food points, health points, over `sec`; an effect after */
-  readonly eat?: { food: number; hp: number; sec: number; effect?: EffectId; water?: number };
+  /** eaten whole (food, pills): food points, health points, over `sec`; optional effect, water delta, instant temp delta, stomach cure, and burst buffs */
+  readonly eat?: {
+    food: number;
+    hp: number;
+    sec: number;
+    effect?: EffectId;
+    water?: number;
+    temp?: number;
+    cure?: boolean;
+    buffs?: readonly BuffGrant[];
+  };
   /**
    * drunk from while the button is held: what it holds when full, at what rate (L/s); `empty`: it is made and
    * found empty, filled by the player (a coffee pot: docs/V3/nodes/M2-rv.md)
@@ -195,28 +205,28 @@ function strip(o: Opt): Partial<ItemDef> {
 const EAT = 3.9;
 const PILL = 2.2;
 
-// ------------------------------------------------------------------ food (eaten whole, over five seconds)
+// ------------------------------------------------------------------ food (rebalanced packaged snacks & tins, burst buffs 15-35s)
 
-I('food_chips', 'food', '虾片', 'Prawn crackers', 1, 0.15, {}, '一袋虾片，嘎嘣脆，垫垫肚子。', { paint: 0xe07b39, paint2: 0xf0c23c, eat: { food: 20, hp: 2, sec: EAT } });
-I('food_biscuits', 'food', '苏打饼干', 'Soda crackers', 1, 0.2, {}, '一包苏打饼干，干巴巴的，管饱。', { model: 'food_chips', paint: 0xe2cf98, paint2: 0x3e6ea8, eat: { food: 25, hp: 2, sec: EAT } });
-I('food_chips_ginger', 'food', '姜汁虾片', 'Ginger prawn crackers', 3, 0.15, {}, '加了老姜的虾片，吃完从胃里暖到手指头。', { model: 'food_chips', paint: 0xb85c3e, paint2: 0xf0c23c, eat: { food: 20, hp: 2, sec: EAT, effect: 'warm1' } });
-I('food_chips_ginger_xl', 'food', '姜汁虾片（大包）', 'Ginger prawn crackers, family bag', 4, 0.3, {}, '一大包姜汁虾片，够吃一路，暖得更久。', { paint: 0x9e3b2f, paint2: 0xf0c23c, eat: { food: 40, hp: 4, sec: EAT, effect: 'warm2' } });
-I('food_licorice', 'food', '甘草糖', 'Liquorice twists', 2, 0.2, {}, '黑乎乎的甘草糖，嚼起来没完没了，挺顶饿。', { paint: 0x2f3236, paint2: 0xc8323a, eat: { food: 40, hp: 4, sec: EAT } });
-I('food_nuggets', 'food', '冻鸡块', 'Frozen chicken nuggets', 2, 0.75, {}, '一盒冻鸡块，化开了也能吃，就是有点软。', { paint: 0xf0c23c, paint2: 0xc8323a, eat: { food: 40, hp: 4, sec: EAT } });
-I('food_dumplings', 'food', '冻饺子', 'Frozen dumplings', 2, 0.75, {}, '一袋冻饺子，生啃也行，煮了更好。', { paint: 0x7fb3d5, paint2: 0xf4efe2, eat: { food: 40, hp: 4, sec: EAT } });
-I('food_fish_can', 'food', '鲭鱼罐头', 'Tin of mackerel', 3, 0.5, {}, '一罐油浸鲭鱼，吃完能撑好久。', { paint: 0x3e8e87, paint2: 0xede3c8, eat: { food: 75, hp: 6, sec: EAT } });
-I('food_dog_old', 'food', '过期狗粮', 'Out-of-date dog food', 0, 0.4, {}, '早就过期的狗粮。实在饿了也能吃，代价是拉肚子。', { paint: 0xb9915f, paint2: 0x9e3b2f, eat: { food: 20, hp: 0, sec: EAT, effect: 'sick1' } });
-I('food_cat_old', 'food', '过期猫粮', 'Out-of-date cat food', 0, 0.5, {}, '一罐过期猫粮，闻着就不太对劲。', { model: 'food_dog_old', paint: 0xa99bc9, paint2: 0x6b4a73, eat: { food: 20, hp: 0, sec: EAT, effect: 'sick1' } });
-I('food_nuts_old', 'food', '受潮的坚果', 'Damp nuts', 1, 0.35, {}, '一包受潮的坚果，管饱，但肚子会闹一阵。', { paint: 0x557a46, paint2: 0xd8c29a, eat: { food: 40, hp: 0, sec: EAT, effect: 'sick2' } });
+I('food_chips', 'food', '虾片', 'Prawn crackers', 1, 0.15, {}, '一袋虾片，嘎嘣脆，垫垫肚子（有点咸）。', { paint: 0xe07b39, paint2: 0xf0c23c, eat: { food: 20, hp: 2, water: -3, sec: EAT } });
+I('food_biscuits', 'food', '苏打饼干', 'Soda crackers', 1, 0.2, {}, '一包苏打饼干，干巴巴的，管饱但费水。', { model: 'food_chips', paint: 0xe2cf98, paint2: 0x3e6ea8, eat: { food: 24, hp: 2, water: -6, sec: EAT } });
+I('food_chips_ginger', 'food', '姜汁虾片', 'Ginger prawn crackers', 3, 0.15, {}, '加了老姜的虾片，吃完立刻暖身抗寒 25 秒。', { model: 'food_chips', paint: 0xb85c3e, paint2: 0xf0c23c, eat: { food: 26, hp: 3, temp: 2, sec: EAT, buffs: [{ id: 'warm', sec: 25, strength: 1.0, slot: 'other' }] } });
+I('food_chips_ginger_xl', 'food', '姜汁虾片（大包）', 'Ginger prawn crackers, family bag', 4, 0.3, {}, '一大包老姜虾片，管饱还带 35 秒强效暖身！', { paint: 0x9e3b2f, paint2: 0xf0c23c, eat: { food: 40, hp: 5, temp: 3, sec: EAT, buffs: [{ id: 'warm', sec: 35, strength: 1.4, slot: 'other' }] } });
+I('food_licorice', 'food', '甘草糖', 'Liquorice twists', 2, 0.2, {}, '黑乎乎的甘草糖，嚼着带点好运气（幸运星 25 秒）。', { paint: 0x2f3236, paint2: 0xc8323a, eat: { food: 20, hp: 4, sec: EAT, buffs: [{ id: 'lucky', sec: 25, strength: 1.0, slot: 'other' }] } });
+I('food_nuggets', 'food', '冻鸡块', 'Frozen chicken nuggets', 2, 0.75, {}, '一盒冻鸡块，直接啃也能吃，丢平底锅煎成「香酥热鸡块」更香更补！', { paint: 0xf0c23c, paint2: 0xc8323a, eat: { food: 22, hp: 2, sec: EAT } });
+I('food_dumplings', 'food', '冻饺子', 'Frozen dumplings', 2, 0.75, {}, '一袋冻饺子，生啃顶饿；进平底锅煎锅贴、进汤锅煮热汤水饺直接升级！', { paint: 0x7fb3d5, paint2: 0xf4efe2, eat: { food: 22, hp: 2, sec: EAT } });
+I('food_fish_can', 'food', '鲭鱼罐头', 'Tin of mackerel', 3, 0.5, {}, '一罐厚实的油浸鲭鱼，吃完立刻大力士 25 秒！', { paint: 0x3e8e87, paint2: 0xede3c8, eat: { food: 44, hp: 6, sec: EAT, buffs: [{ id: 'sturdy', sec: 25, strength: 1.1, slot: 'other' }] } });
+I('food_dog_old', 'food', '过期狗粮', 'Out-of-date dog food', 0, 0.4, {}, '早就过期的狗粮。实在饿了也能吃，代价是拉肚子。', { paint: 0xb9915f, paint2: 0x9e3b2f, eat: { food: 22, hp: 0, sec: EAT, effect: 'sick1' } });
+I('food_cat_old', 'food', '过期猫粮', 'Out-of-date cat food', 0, 0.5, {}, '一罐过期猫粮，闻着就不太对劲。', { model: 'food_dog_old', paint: 0xa99bc9, paint2: 0x6b4a73, eat: { food: 22, hp: 0, sec: EAT, effect: 'sick1' } });
+I('food_nuts_old', 'food', '受潮的坚果', 'Damp nuts', 1, 0.35, {}, '一包受潮的坚果，管饱，但肚子会闹一阵。', { paint: 0x557a46, paint2: 0xd8c29a, eat: { food: 30, hp: 0, sec: EAT, effect: 'sick2' } });
 
 // ------------------------------------------------------------------ drinks (held to the mouth while the button is held)
 
-I('drink_soda', 'drink', '橘子汽水', 'Orange soda', 1, 0.05, {}, '一罐橘子汽水，气跑了一半，还是解渴。', { paint: 0xe07b39, paint2: 0xf4efe2, drink: { litres: 0.33, liquid: 'water', rate: 0.075 } });
-I('drink_cola', 'drink', '山谷可乐', 'Valley cola', 2, 0.05, {}, '谷里自己的可乐，冰的时候最好喝。', { model: 'drink_soda', paint: 0x9e3b2f, paint2: 0xede3c8, drink: { litres: 0.33, liquid: 'water', rate: 0.075 } });
-I('drink_water', 'drink', '大瓶矿泉水', 'Big bottle of water', 2, 0.2, {}, '两升矿泉水。喝完瓶子留着，还能接水。', { paint: 0x7fb3d5, paint2: 0xf7f7f2, drink: { litres: 2, liquid: 'water', rate: 0.3 } });
-I('drink_beer', 'drink', '啤酒', 'Bottle of beer', 1, 0.35, {}, '一瓶啤酒。喝了浑身发热，开车就别想了。', { paint: 0x557a46, paint2: 0xf0c23c, drink: { litres: 0.55, liquid: 'alcohol', rate: 0.1 } });
-I('drink_spirit', 'drink', '高粱烈酒', 'Sorghum spirit', 2, 0.5, {}, '一瓶高粱烈酒，一口下去冻都不怕了，路也看不清了。', { paint: 0xf4efe2, paint2: 0xc8323a, drink: { litres: 1, liquid: 'alcohol', rate: 0.1 } });
-I('drink_energy', 'drink', '能量饮料', 'Energy drink', 3, 0.05, {}, '喝完心跳加速，跑起来飞快，就是不解渴。', { paint: 0x2e4a6b, paint2: 0xa9d3b5, drink: { litres: 0.55, liquid: 'energy', rate: 0.1 } });
+I('drink_soda', 'drink', '橘子汽水', 'Orange soda', 1, 0.05, {}, '一罐冰凉橘子汽水，解渴降温，附带 25 秒冰爽防中暑！', { paint: 0xe07b39, paint2: 0xf4efe2, drink: { litres: 0.33, liquid: 'soda', rate: 0.075 } });
+I('drink_cola', 'drink', '山谷可乐', 'Valley cola', 2, 0.05, {}, '谷里自酿的可乐，冰凉提神，喝完小疾风加速 20 秒！', { model: 'drink_soda', paint: 0x9e3b2f, paint2: 0xede3c8, drink: { litres: 0.33, liquid: 'cola', rate: 0.075 } });
+I('drink_water', 'drink', '大瓶矿泉水', 'Big bottle of water', 2, 0.2, {}, '两升纯净矿泉水，最解渴。喝完瓶子留着还能接水。', { paint: 0x7fb3d5, paint2: 0xf7f7f2, drink: { litres: 2, liquid: 'water', rate: 0.3 } });
+I('drink_beer', 'drink', '啤酒', 'Bottle of beer', 1, 0.35, {}, '一瓶冰啤酒：微醺暖身，酒壮怂人胆获 25 秒大力士！', { paint: 0x557a46, paint2: 0xf0c23c, drink: { litres: 0.55, liquid: 'beer', rate: 0.1 } });
+I('drink_spirit', 'drink', '高粱烈酒', 'Sorghum spirit', 2, 0.5, {}, '一瓶高粱烈酒，一口下去烈火暖身抗寒 35 秒，但会重度醉酒。', { paint: 0xf4efe2, paint2: 0xc8323a, drink: { litres: 1, liquid: 'spirit', rate: 0.1 } });
+I('drink_energy', 'drink', '能量饮料', 'Energy drink', 3, 0.05, {}, '高能功能饮料，喝完 30 秒超级疾风狂奔 + 体力飞速回复！', { paint: 0x2e4a6b, paint2: 0xa9d3b5, drink: { litres: 0.55, liquid: 'energy', rate: 0.1 } });
 
 // ------------------------------------------------------------------ medicine
 

@@ -1,33 +1,36 @@
 /**
- * What a pot comes to (docs/V3/plan/cooking.md §3): the dish whose needs the pot fills and which allows everything else
- * in it — the most particular of those, a named dish before a dish by kinds — or, when there is none, a failed dish.
- * Three failures: a mess (no dish is made of this), burnt (left on too long), raw (meat, fish or egg not cooked through,
- * or tossed in a bowl uncooked). A dish's stars are its own; a pot cooked just right, cut and seasoned is perfect, and a
- * perfect dish feeds a quarter more.
+ * Two-Layer Emergent Cooking Engine + Zelda-Style Magic Catalysts:
+ *   Layer 1 (Signature dishes): matches iconic recipes (`pan(beef)` = 香煎牛排, `pan(beef+butter)` = 黄油蒜香牛排,
+ *     `pan(food_dumplings)` = 金黄脆底锅贴, etc.) while TOLERATING any extra normal ingredients!
+ *   Layer 2 (100% Emergent Fallback): ANY combination of 1–5 normal edible ingredients ALWAYS produces a real,
+ *     appetizing, dynamically named dish with real hunger, hydration (pot/bowl), and 1–2 short-burst buffs.
+ *   Only fails when: empty, burnt (`焦炭`), undercooked heated raw food (`夹生的一锅`), or containing toxic/spoiled
+ *     items (`fly_agaric`, `ing_spoiled` -> `可疑黑暗料理`).
  *
- * Pure: the same pot, the same dish.
+ * Pure: deterministic function of pot state.
  */
-import { DISHES, WAYS, type DishDef, type Way } from './dishes';
+import type { BuffGrant, BuffId } from '../cooking/types';
+import { FORAGE_INDEX, FORAGE_KINDS } from '../forage/kinds';
+import { DISH, DISHES, WAYS, type DishDef, type Way } from './dishes';
 import { FOOD, STAND_INS } from './pantry';
 
-/** the most portions a pot takes */
 export const POT_MAX = 5;
-/** how done a pot is when it comes off: under this it is not cooked through, over that burnt; between these just right */
 export const DONE_UNDER = 0.6;
 export const DONE_BURNT = 1.4;
 export const DONE_RIGHT: readonly [number, number] = [0.85, 1.15];
-/** what a failed dish feeds */
-const FAIL_FOOD = { mess: 4, burnt: 2, raw: 6, empty: 0 } as const;
-/** the most a serving feeds */
-export const FOOD_CAP = 95;
+const FAIL_FOOD = { mess: 10, burnt: 4, raw: 8, empty: 0 } as const;
+export const FOOD_CAP = 100;
+
+/** short-burst buff duration & strength by star tier (user locked: 45s -> 90s burst pacing!) */
+export const STAR_BUFF_SEC: readonly number[] = [0, 45, 55, 65, 75, 90];
+export const STAR_BUFF_STR: readonly number[] = [0, 1.0, 1.1, 1.25, 1.35, 1.5];
+/** default hunger value by star tier (also used for DevPanel-spawned dishes so hunger is NEVER 0!) */
+export const STAR_DEFAULT_FOOD: readonly number[] = [10, 35, 52, 72, 88, 100];
 
 export interface Pot {
   readonly way: Way;
-  /** one to five portions: an ingredient of the pantry by its id, or anything else edible by its own */
   readonly items: readonly string[];
-  /** how done it was taken off (0 raw … 1 right … 2 burnt); a bowl has no heat (absent: just right) */
   readonly done?: number;
-  /** how much of what went in was cut first, 0 … 1; whether a pinch of seasoning went over it */
   readonly cut?: number;
   readonly seasoned?: boolean;
 }
@@ -41,35 +44,73 @@ export interface Outcome {
   readonly en: string;
   readonly stars: number;
   readonly perfect: boolean;
-  /** per serving */
   readonly food: number;
+  readonly water: number;
+  readonly buffs: readonly BuffGrant[];
   readonly servings: number;
 }
 
-/** the class of something that is none of the sixty (cooking/types.ts IngClass), or null: what stands in for a tag */
 export type ClassOf = (item: string) => string | null;
 
 interface Portion {
   id: string;
+  zh: string;
+  en: string;
   tags: readonly string[];
   food: number;
+  star: number;
   raw: boolean;
+  toxic: boolean;
+  catalyst?: BuffId;
 }
 
 const UNCOOKED = new Set(['meat', 'seafood', 'egg', 'grain']);
+const TOXIC_ITEMS = new Set(['fly_agaric', 'ing_spoiled', 'forage_spoiled']);
+
+/** priority order for magic catalysts (highest priority first so honey/chili/cool/sturdy/lucky pop clearly) */
+const CATALYST_PRIORITY: readonly BuffId[] = ['speed', 'warm', 'cool', 'sturdy', 'lucky', 'hearty'];
 
 function portionOf(id: string, classOf?: ClassOf): Portion | null {
+  if (TOXIC_ITEMS.has(id)) {
+    return { id, zh: id === 'fly_agaric' ? '毒蝇伞' : '坏食材', en: id, tags: ['toxic'], food: 4, star: 0, raw: false, toxic: true };
+  }
+  if (id === 'food_dumplings') {
+    return { id, zh: '饺子', en: 'Dumplings', tags: ['dumpling', 'grain', 'meat'], food: 22, star: 3, raw: false, toxic: false, catalyst: 'warm' };
+  }
+  if (id === 'food_nuggets') {
+    return { id, zh: '鸡块', en: 'Chicken nuggets', tags: ['nugget', 'meat', 'poultry'], food: 22, star: 3, raw: false, toxic: false, catalyst: 'sturdy' };
+  }
   const f = FOOD[id];
-  if (f) return { id, tags: f.tags, food: f.food, raw: f.raw };
+  if (f) {
+    return { id, zh: f.zh, en: f.en, tags: f.tags, food: f.food, star: f.star, raw: f.raw, toxic: false, catalyst: f.catalyst };
+  }
   const cls = classOf?.(id);
   const tags = cls ? STAND_INS[cls] : undefined;
   if (!tags) return null;
-  return { id, tags, food: 6, raw: !tags.some((t) => UNCOOKED.has(t)) };
+  const fi = FORAGE_INDEX[id];
+  const fk = fi !== undefined ? FORAGE_KINDS[fi] : undefined;
+  const catalyst: BuffId | undefined =
+    id === 'sichuan_pepper' ? 'warm' :
+    id === 'mint' || id === 'cactus_fruit' || id === 'saguaro_fruit' ? 'cool' :
+    cls === 'mushroom' || cls === 'shellfish' || cls === 'fish' ? 'lucky' :
+    cls === 'fruit' ? 'cool' :
+    cls === 'nut' || cls === 'grain' || cls === 'root' ? 'hearty' :
+    undefined;
+  return {
+    id,
+    zh: fk?.name.zh ?? id,
+    en: fk?.name.en ?? id,
+    tags,
+    food: Math.max(8, fk?.item.eat?.food ?? 10),
+    star: fk?.item.stars ?? 2,
+    raw: !tags.some((t) => UNCOOKED.has(t)),
+    toxic: false,
+    catalyst,
+  };
 }
 
 const fits = (p: Portion, token: string): boolean => (token.startsWith('@') ? p.tags.includes(token.slice(1)) : p.id === token);
 
-/** the portions a dish's needs take (their indices), or null: tried every way round, a pot is five things at the most */
 function assign(need: readonly string[], pot: readonly Portion[], k = 0, used: boolean[] = pot.map(() => false)): boolean[] | null {
   if (k === need.length) return used.slice();
   for (let i = 0; i < pot.length; i++) {
@@ -82,42 +123,176 @@ function assign(need: readonly string[], pot: readonly Portion[], k = 0, used: b
   return null;
 }
 
-/** how many of the sixty are of a kind */
 const KIND_SIZE = new Map<string, number>();
 for (const f of Object.values(FOOD)) for (const t of f.tags) KIND_SIZE.set(t, (KIND_SIZE.get(t) ?? 0) + 1);
 
-/**
- * How particular a dish is: a name counts for more than a kind, a narrow kind (any berry) for more than a wide one (any
- * fruit), a longer list for more than a shorter; then a named dish before a dish by kinds, a feast before both.
- */
 function weight(d: DishDef): number {
   let w = 0;
-  for (const t of d.need) w += t.startsWith('@') ? 4 + 4 / (KIND_SIZE.get(t.slice(1)) ?? 1) : 10;
-  return w + 0.5 * d.stars + (d.layer === 'feast' ? 2 : d.layer === 'named' ? 1 : 0);
+  for (const t of d.need) w += t.startsWith('@') ? 4 + 4 / (KIND_SIZE.get(t.slice(1)) ?? 1) : 12;
+  return w + 0.6 * d.stars + (d.layer === 'feast' ? 3 : d.layer === 'named' ? 2 : 0);
 }
 
-/** does the pot make this dish: its needs filled, and whatever is left over allowed in it (more of what it names always is) */
+/** Layer 1 tolerant matcher: needs must be met, and ANY extra normal ingredients are welcome! */
 export function makes(d: DishDef, way: Way, pot: readonly Portion[]): boolean {
-  if (d.way !== way || pot.length < d.need.length) return false;
-  // (names first: a kind must not take the portion a name needs)
+  if (d.way !== way || d.emergent || pot.length < d.need.length) return false;
+  if (pot.some((p) => p.toxic)) return false;
   const need = [...d.need].sort((a, b) => Number(a.startsWith('@')) - Number(b.startsWith('@')));
-  const used = assign(need, pot);
-  if (!used) return false;
-  for (let i = 0; i < pot.length; i++) {
-    if (used[i]) continue;
-    const p = pot[i];
-    if (d.need.includes(p.id)) continue;
-    if (!d.extra.some((t) => fits(p, t))) return false;
-  }
-  return true;
+  return assign(need, pot) !== null;
 }
 
-/** the dish a pot of these things makes this way, whatever its heat (null: none) */
+/** Pick the Layer 2 emergent template best matching the pot's dominant ingredients */
+function emergentTemplate(way: Way, pot: readonly Portion[]): DishDef {
+  const has = (tag: string): boolean => pot.some((p) => p.tags.includes(tag) || p.id === tag);
+  if (way === 'fry') {
+    if (has('rice')) return DISH.em_fry_rice;
+    if (has('noodle')) return DISH.em_fry_noodle;
+    if (has('meat')) return DISH.em_fry_meat;
+    if (has('seafood')) return DISH.em_fry_seafood;
+    return DISH.em_fry_veg;
+  }
+  if (way === 'boil') {
+    if (has('noodle')) return DISH.em_boil_noodle;
+    if (has('rice')) return DISH.em_boil_rice;
+    if (has('seafood')) return DISH.em_boil_seafood;
+    if (has('meat')) return DISH.em_boil_meat;
+    return DISH.em_boil_soup;
+  }
+  // mix (bowl)
+  if (has('fruit') || has('milk') || has('honey')) {
+    if (!has('meat') && !has('veg') && !has('grain') && !has('seafood')) return DISH.em_mix_drink;
+  }
+  return DISH.em_mix_salad;
+}
+
+/** Synthesize an appetizing dynamic name for any Layer 2 emergent combination */
+function emergentName(way: Way, pot: readonly Portion[]): { zh: string; en: string } {
+  // Rank ingredients: seafood/meat > mushroom/cheese/egg > grain/fruit/veg > aromatic
+  const score = (p: Portion): number => {
+    if (p.id === 'lobster') return 100;
+    if (p.tags.includes('meat') || p.tags.includes('seafood')) return 80 + p.star;
+    if (p.tags.includes('mushroom') || p.id === 'cheese' || p.tags.includes('egg')) return 60 + p.star;
+    if (p.tags.includes('grain') || p.tags.includes('fruit')) return 45 + p.star;
+    if (p.tags.includes('veg') || p.tags.includes('dairy')) return 35 + p.star;
+    return 15 + p.star;
+  };
+  const unique: Portion[] = [];
+  const seen = new Set<string>();
+  for (const p of [...pot].sort((a, b) => score(b) - score(a))) {
+    if (seen.has(p.id)) continue;
+    seen.add(p.id);
+    unique.push(p);
+  }
+  const hasChili = seen.has('chili') || seen.has('sichuan_pepper');
+  const hasHoney = seen.has('honey');
+  const hasButter = seen.has('butter');
+  const hasCheese = seen.has('cheese');
+  const hasMilk = seen.has('milk');
+  const hasRice = seen.has('rice');
+  const hasNoodle = seen.has('noodle');
+  const hasBread = seen.has('bread');
+  const p1 = unique[0];
+  const p2 = unique.find((p) => p !== p1 && p.id !== 'butter' && p.id !== 'garlic' && p.id !== 'chili' && p.id !== 'honey');
+
+  const prefixZh = hasChili ? '香辣' : hasHoney ? '蜜汁' : hasButter ? '黄油' : hasCheese && p1.id !== 'cheese' ? '芝士' : '';
+  const prefixEn = hasChili ? 'Spicy ' : hasHoney ? 'Honey ' : hasButter ? 'Buttered ' : hasCheese && p1.id !== 'cheese' ? 'Cheesy ' : '';
+
+  if (way === 'fry') {
+    if (hasRice && p1.id !== 'rice') return { zh: `${prefixZh}${p1.zh}炒饭`, en: `${prefixEn}${p1.en} fried rice` };
+    if (hasNoodle && p1.id !== 'noodle') return { zh: `${prefixZh}${p1.zh}炒面`, en: `${prefixEn}${p1.en} stir-fried noodles` };
+    if (hasBread && p1.id !== 'bread') return { zh: `${prefixZh}${p1.zh}煎吐司`, en: `${prefixEn}${p1.en} pan toast` };
+    if (p2) return { zh: `${prefixZh}${p1.zh}炒${p2.zh}`, en: `${prefixEn}pan-fried ${p1.en.toLowerCase()} & ${p2.en.toLowerCase()}` };
+    return { zh: `${prefixZh}香煎${p1.zh}`, en: `${prefixEn}pan-seared ${p1.en.toLowerCase()}` };
+  }
+  if (way === 'boil') {
+    if (hasNoodle && p1.id !== 'noodle') return { zh: `${prefixZh}${p1.zh}汤面`, en: `${prefixEn}${p1.en} noodle soup` };
+    if (hasRice && p1.id !== 'rice') return { zh: `${prefixZh}${p1.zh}鲜粥`, en: `${prefixEn}${p1.en} porridge` };
+    if (hasMilk && p1.id !== 'milk') return { zh: `奶油${p1.zh}浓汤`, en: `Creamy ${p1.en.toLowerCase()} soup` };
+    if (p2) return { zh: `${prefixZh}${p1.zh}${p2.zh}鲜汤`, en: `${prefixEn}${p1.en} & ${p2.en.toLowerCase()} stew` };
+    return { zh: `${prefixZh}热炖${p1.zh}`, en: `${prefixEn}simmered ${p1.en.toLowerCase()}` };
+  }
+  // mix (bowl)
+  if (hasBread && p1.id !== 'bread') return { zh: `${prefixZh}${p1.zh}三明治`, en: `${prefixEn}${p1.en} sandwich` };
+  if (hasMilk && (p1.tags.includes('fruit') || p2?.tags.includes('fruit'))) {
+    const fr = p1.tags.includes('fruit') ? p1 : p2!;
+    return { zh: `冰爽${fr.zh}奶昔`, en: `Chilled ${fr.en.toLowerCase()} shake` };
+  }
+  if (!pot.some((p) => p.tags.includes('meat') || p.tags.includes('veg') || p.tags.includes('grain') || p.tags.includes('seafood'))) {
+    if (p2) return { zh: `冰镇${p1.zh}${p2.zh}饮`, en: `Iced ${p1.en.toLowerCase()} & ${p2.en.toLowerCase()} drink` };
+    return { zh: `冰镇${p1.zh}汁`, en: `Iced ${p1.en.toLowerCase()} juice` };
+  }
+  if (hasNoodle) return { zh: `${prefixZh}凉拌${p1.id === 'noodle' ? '面' : `${p1.zh}面`}`, en: `${prefixEn}cold tossed noodles` };
+  if (p2) return { zh: `${prefixZh}${p1.zh}${p2.zh}沙拉`, en: `${prefixEn}${p1.en} & ${p2.en.toLowerCase()} salad` };
+  return { zh: `冰爽凉拌${p1.zh}`, en: `Chilled ${p1.en.toLowerCase()} bowl` };
+}
+
+/** Calculate 1–2 short-burst buffs from cookware base + highest-priority Zelda magic catalyst */
+export function mealBuffsOf(way: Way, pot: readonly Portion[], stars: number, perfect: boolean): BuffGrant[] {
+  const s = Math.max(1, Math.min(5, Math.round(stars)));
+  const sec = Math.round(STAR_BUFF_SEC[s] * (perfect ? 1.2 : 1));
+  const baseStr = STAR_BUFF_STR[s];
+
+  const baseBuff: BuffId =
+    way === 'fry'
+      ? (pot.some((p) => p.tags.includes('meat') || p.id === 'cheese' || p.id === 'bacon') ? 'sturdy' : pot.some((p) => p.id === 'honey' || p.tags.includes('fruit')) ? 'speed' : 'sturdy')
+      : way === 'boil'
+        ? (pot.some((p) => p.tags.includes('grain') || p.id === 'potato') && !pot.some((p) => p.id === 'chili') ? 'hearty' : 'warm')
+        : 'cool';
+
+  // Pick strongest magic catalyst present in the pot
+  let catBuff: BuffId | null = null;
+  for (const cid of CATALYST_PRIORITY) {
+    if (pot.some((p) => p.catalyst === cid)) {
+      catBuff = cid;
+      break;
+    }
+  }
+  if (!catBuff || catBuff === baseBuff) {
+    const boosted = catBuff === baseBuff ? Math.min(1.8, Math.round((baseStr + 0.25) * 100) / 100) : baseStr;
+    return [{ id: baseBuff, sec, strength: boosted, slot: 'meal' }];
+  }
+  return [
+    { id: baseBuff, sec, strength: baseStr, slot: 'meal' },
+    { id: catBuff, sec, strength: baseStr, slot: 'meal' },
+  ];
+}
+
+/** Default buffs for a dish definition (used for DevPanel-spawned dishes and item cards) */
+export function defaultDishBuffs(d: DishDef): BuffGrant[] {
+  const pot: Portion[] = [];
+  for (const tok of d.need) {
+    if (!tok.startsWith('@') && FOOD[tok]) {
+      const p = portionOf(tok);
+      if (p) pot.push(p);
+    } else if (tok === '@meat') {
+      const p = portionOf('beef');
+      if (p) pot.push(p);
+    } else if (tok === '@seafood') {
+      const p = portionOf('salmon');
+      if (p) pot.push(p);
+    } else if (tok === '@mushroom') {
+      const p = portionOf('porcini');
+      if (p) pot.push(p);
+    } else if (tok === '@fruit') {
+      const p = portionOf('watermelon');
+      if (p) pot.push(p);
+    } else if (tok === '@dumpling') {
+      const p = portionOf('food_dumplings');
+      if (p) pot.push(p);
+    } else if (tok === '@nugget') {
+      const p = portionOf('food_nuggets');
+      if (p) pot.push(p);
+    }
+  }
+  return mealBuffsOf(d.way, pot, d.stars, false);
+}
+
+/** Match Layer 1 signature dish, or fall back to Layer 2 emergent template (never null for valid edible combos) */
 export function dishOf(way: Way, items: readonly string[], classOf?: ClassOf): DishDef | null {
+  if (items.length === 0) return null;
   const pot: Portion[] = [];
   for (const id of items) {
     const p = portionOf(id, classOf);
-    if (!p) return null;
+    if (!p || p.toxic) return null;
     pot.push(p);
   }
   let best: DishDef | null = null;
@@ -130,21 +305,38 @@ export function dishOf(way: Way, items: readonly string[], classOf?: ClassOf): D
       bw = w;
     }
   }
-  return best;
+  return best ?? emergentTemplate(way, pot);
 }
 
 const FAILED: Readonly<Record<Fail, { zh: string; en: string }>> = {
-  mess: { zh: '说不清的一团', en: 'Dubious mess' },
+  mess: { zh: '可疑黑暗料理', en: 'Dubious dark dish' },
   burnt: { zh: '焦炭', en: 'Charred lump' },
   raw: { zh: '夹生的一锅', en: 'Half-raw pot' },
   empty: { zh: '空锅', en: 'Empty pot' },
 };
 
 function failed(fail: Fail): Outcome {
-  return { dish: null, fail, zh: FAILED[fail].zh, en: FAILED[fail].en, stars: 0, perfect: false, food: FAIL_FOOD[fail], servings: 1 };
+  return { dish: null, fail, zh: FAILED[fail].zh, en: FAILED[fail].en, stars: 0, perfect: false, food: FAIL_FOOD[fail], water: 0, buffs: [], servings: 1 };
 }
 
-/** what comes out of the pot */
+/** Compute dynamic star tier (1–5) from base dish stars, ingredient rarity, count, and butter/garlic bonus */
+function computeStars(dish: DishDef, pot: readonly Portion[]): number {
+  let stars = dish.stars;
+  const maxIngStar = pot.reduce((m, p) => Math.max(m, p.star), 1);
+  if (pot.some((p) => p.id === 'lobster')) stars = 5;
+  else {
+    const uniqueCount = new Set(pot.map((p) => p.id)).size;
+    if (uniqueCount >= 5) stars = Math.max(stars, 5);
+    else if (uniqueCount >= 4) stars = Math.max(stars, 4);
+    else if (uniqueCount >= 3 || maxIngStar >= 3) stars = Math.max(stars, 3);
+    else if (uniqueCount >= 2) stars = Math.max(stars, 2);
+    if (pot.some((p) => p.id === 'butter') && pot.some((p) => p.tags.includes('meat') || p.tags.includes('seafood') || p.tags.includes('mushroom'))) {
+      stars = Math.min(5, stars + (stars < 4 ? 1 : 0));
+    }
+  }
+  return Math.max(1, Math.min(5, stars));
+}
+
 export function cook(pot: Pot, classOf?: ClassOf): Outcome {
   const items = pot.items.slice(0, POT_MAX);
   if (items.length === 0) return failed('empty');
@@ -152,29 +344,45 @@ export function cook(pot: Pot, classOf?: ClassOf): Outcome {
   const done = way.heats ? pot.done ?? 1 : 1;
   if (way.heats && done > DONE_BURNT) return failed('burnt');
   const portions = items.map((id) => portionOf(id, classOf));
-  if (portions.some((p) => p === null)) return failed('mess');
+  if (portions.some((p) => p === null || p.toxic)) return failed('mess');
   const ps = portions as Portion[];
-  const dish = dishOf(pot.way, items, classOf);
-  // not cooked through: what must be cooked, in a pot taken off too soon — or in a bowl, unless the dish is one of raw fish
+  // Undercooked check applies ONLY to heated vessels pulled off before DONE_UNDER
   const uncooked = ps.filter((p) => !p.raw);
-  if (way.heats ? done < DONE_UNDER && uncooked.length > 0 : uncooked.some((p) => !(dish?.raw && p.tags.includes('seafood')))) return failed('raw');
-  if (!dish) return failed('mess');
+  if (way.heats && done < DONE_UNDER && uncooked.length > 0) return failed('raw');
+
+  const dish = dishOf(pot.way, items, classOf)!;
+  const stars = computeStars(dish, ps);
   const right = !way.heats || (done >= DONE_RIGHT[0] && done <= DONE_RIGHT[1]);
   const perfect = right && (pot.cut ?? 0) >= 0.5 && !!pot.seasoned;
   const servings = items.length >= 4 ? 2 : 1;
-  let food = 0;
-  for (const p of ps) food += p.food;
-  food = (food * way.gain * (0.9 + 0.1 * dish.stars) * (perfect ? 1.25 : 1)) / servings;
-  return { dish, fail: null, zh: dish.zh, en: dish.en, stars: dish.stars, perfect, food: Math.min(FOOD_CAP, Math.round(food)), servings };
+
+  // Star-guaranteed food floor so cooked meals ALWAYS crush canned snacks!
+  let rawSum = 0;
+  for (const p of ps) rawSum += p.food;
+  const computed = (rawSum * way.gain * (0.95 + 0.1 * stars)) / servings;
+  const floor = STAR_DEFAULT_FOOD[stars];
+  const baseFood = Math.max(floor, computed);
+  const food = Math.min(FOOD_CAP, Math.round(baseFood * (perfect ? 1.25 : 1)));
+
+  // Pot soups & chilled bowls naturally hydrate!
+  let water = way.water;
+  if (pot.way === 'mix' && ps.some((p) => p.id === 'watermelon' || p.id === 'milk' || p.id === 'lemon' || p.id === 'apple')) water = 38;
+  else if (pot.way === 'boil' && ps.some((p) => p.id === 'tomato' || p.id === 'milk')) water = 32;
+
+  const buffs = mealBuffsOf(pot.way, ps, stars, perfect);
+  const title = dish.emergent ? emergentName(pot.way, ps) : { zh: dish.zh, en: dish.en };
+
+  return { dish, fail: null, zh: title.zh, en: title.en, stars, perfect, food, water, buffs, servings };
 }
 
-/**
- * A pot that makes a dish: each need by its name, or one of its kind — the commonest that leaves the pot this dish
- * and not a more particular one (any vegetable with an egg is eggs with vegetables, but a tomato makes it tomato and eggs).
- */
+/** Generate a valid sample pot for a dish (for recipe book / tests) */
 export function potOf(d: DishDef): string[] {
   const all = Object.values(FOOD);
-  const choices = d.need.map((t) => (t.startsWith('@') ? all.filter((f) => f.tags.includes(t.slice(1))).sort((a, b) => a.star - b.star).map((f) => f.id) : [t]));
+  const choices = d.need.map((t) => {
+    if (t === '@dumpling') return ['food_dumplings'];
+    if (t === '@nugget') return ['food_nuggets'];
+    return t.startsWith('@') ? all.filter((f) => f.tags.includes(t.slice(1))).sort((a, b) => a.star - b.star).map((f) => f.id) : [t];
+  });
   const out: string[] = [];
   const walk = (k: number): boolean => {
     if (k === choices.length) return dishOf(d.way, out) === d;
@@ -190,13 +398,13 @@ export function potOf(d: DishDef): string[] {
   return choices.map((c) => c[0]);
 }
 
-/** the dishes an ingredient may be part of: by its name, or by a kind it is */
 export function dishesWith(id: string): { named: DishDef[]; kind: DishDef[] } {
   const f = FOOD[id];
   const named: DishDef[] = [];
   const kind: DishDef[] = [];
   if (!f) return { named, kind };
   for (const d of DISHES) {
+    if (d.emergent) continue;
     if (d.need.includes(id) || d.extra.includes(id)) named.push(d);
     else if ([...d.need, ...d.extra].some((t) => t.startsWith('@') && f.tags.includes(t.slice(1)))) kind.push(d);
   }

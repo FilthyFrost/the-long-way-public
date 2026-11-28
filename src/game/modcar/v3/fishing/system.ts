@@ -726,7 +726,7 @@ export class Fishing implements System<GameContext> {
   private newSession(ctx: GameContext, st: Stand, pond: Pond): Session {
     const world = ctx.world!;
     // (no level handed over: the twitch is there from the first cast)
-    const s = new Session(pond, { rig: () => this.rig }, (pond.spot + 1) * 7919 + Math.floor(ctx.clock.worldSeconds));
+    const s = new Session(pond, { rig: () => this.liveRig() }, (pond.spot + 1) * 7919 + Math.floor(ctx.clock.worldSeconds));
     s.fan = false;
     s.depthAt = (x, z) => waterDepth(world, st.x + st.fx * z + st.rx * x, st.z + st.fz * z + st.rz * x);
     return s;
@@ -895,11 +895,16 @@ export class Fishing implements System<GameContext> {
     return null;
   }
 
+  private liveRig(): Rig {
+    const lucky = this.ctx?.buffs?.strength('lucky') ?? 0;
+    return lucky > 0 && this.rig.lucky !== lucky ? { ...this.rig, lucky } : this.rig;
+  }
+
   private setHook(rod: ItemInstance): void {
     const hook = this.hookOf(rod);
     const r = rodOfItem(rod.item);
     this.hook = hook;
-    this.rig = rigOf(r, hook, this.log);
+    this.rig = rigOf(r, hook, this.log, this.ctx?.buffs?.strength('lucky') ?? 0);
   }
 
   private rodButtons(it: ItemInstance, b: HeldButtons, dt: number): number {
@@ -1443,7 +1448,7 @@ export class Fishing implements System<GameContext> {
     // (the fight's words at the top are over: taken down, the catch's own news says itself at once)
     cutLine(ctx);
     const u = ((l.uid * 2654435761) >>> 0) / 4294967296;
-    const got = settle(this.log, l, this.rig, (u + this.log.stats.catches * 0.618) % 1);
+    const got = settle(this.log, l, this.liveRig(), (u + this.log.stats.catches * 0.618) % 1);
     const item = newItem(fishItem(l.fish), { state: { fish: got.state } });
     this.journal?.changed();
     // (the third water's lord, the first time it is landed: the sheet the Night Heron is made from comes up with it —

@@ -125,7 +125,7 @@ export const VITALS: VitalsRules = {
   hypoHp: 1,
   hypoEvery: 8,
   hypoLinger: 30,
-  gainOver: 5,
+  gainOver: 2.5,
   energyDrain: 80 / 3600,
   energySit: 0.03,
   sleepyBelow: 20,
@@ -234,11 +234,17 @@ export interface BodyMods {
   warmth: number;
   /** in warm air (above HOT_AIR), thirst comes this many times as fast */
   heatWaterK: number;
+  /** passive life regen per second (hearty buff) */
+  hpRegen: number;
+  /** extra degrees before ambient air counts as overheating (cool buff) */
+  heatLineBonus: number;
+  /** gentle temperature drift toward 37.5°C (°C/s: + warms cold body, - cools hot body) */
+  tempDrift: number;
 }
 
 /** a new BodyMods, neutral */
 export function newBodyMods(): BodyMods {
-  return { foodK: 1, waterK: 1, staminaK: 1, warmth: 0, heatWaterK: 1 };
+  return { foodK: 1, waterK: 1, staminaK: 1, warmth: 0, heatWaterK: 1, hpRegen: 0, heatLineBonus: 0, tempDrift: 0 };
 }
 
 /** bring a BodyMods back to neutral (allocates nothing) */
@@ -248,6 +254,9 @@ export function resetBodyMods(m: BodyMods): BodyMods {
   m.staminaK = 1;
   m.warmth = 0;
   m.heatWaterK = 1;
+  m.hpRegen = 0;
+  m.heatLineBonus = 0;
+  m.tempDrift = 0;
   return m;
 }
 
@@ -307,8 +316,9 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   // the air: too cold or too hot for what one wears (wet through, one is as good as bare; drunk, one does not feel the cold)
   if (inp.rain) add(v, 'wet');
   const lines = airLines(inp.warmth + (m ? m.warmth : 0), has(v, 'wet'), R);
+  const hotLine = lines.hot + (m ? m.heatLineBonus : 0);
   const cold = inp.ambientC < lines.cold && !has(v, 'drunk');
-  const hot = !cold && inp.ambientC > lines.hot;
+  const hot = !cold && inp.ambientC > hotLine;
   // food and water go down (water half again as fast in the heat)
   v.food = Math.max(0, v.food - R.foodDrain * (m ? m.foodK : 1) * dt);
   v.water = Math.max(0, v.water - R.waterDrain * (m ? m.waterK * (inp.ambientC > HOT_AIR ? m.heatWaterK : 1) : 1) * (hot ? R.heatThirst : 1) * dt);
@@ -317,13 +327,13 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   // what a meal or a drink is still giving (a warming only warms a cold body, a cooling only cools a hot one)
   for (const g of v.gains) {
     const k = Math.min(1, dt / Math.max(1e-6, g.left));
-    v.food = Math.min(100, v.food + g.food * k);
+    v.food = Math.max(0, Math.min(100, v.food + g.food * k));
     if (g.cap) {
       v.cap = Math.min(R.hpMax, healthOf(v, R) + g.cap * k);
       g.cap -= g.cap * k;
     }
     v.hp = Math.min(healthOf(v, R), v.hp + g.hp * k);
-    v.water = Math.min(100, v.water + g.water * k);
+    v.water = Math.max(0, Math.min(100, v.water + g.water * k));
     if (g.temp > 0 && v.temp < R.tempNormal) v.temp = Math.min(R.tempNormal, v.temp + g.temp * k);
     else if (g.temp < 0 && v.temp > R.tempNormal) v.temp = Math.max(R.tempNormal, v.temp + g.temp * k);
     g.food -= g.food * k;
@@ -335,8 +345,11 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   v.gains = v.gains.filter((g) => g.left > 1e-6);
   // body temperature: down in the cold, up in the heat, back to its own between them
   if (cold) v.temp = v.temp > R.tempNormal ? Math.max(R.tempNormal, v.temp - R.tempCool * dt) : Math.max(R.tempFloor, v.temp - (lines.cold - inp.ambientC) * R.tempLoss * dt);
-  else if (hot) v.temp = v.temp < R.tempNormal ? Math.min(R.tempNormal, v.temp + R.tempGain * dt) : Math.min(R.tempCeil, v.temp + (inp.ambientC - lines.hot) * R.heatGain * dt);
+  else if (hot) v.temp = v.temp < R.tempNormal ? Math.min(R.tempNormal, v.temp + R.tempGain * dt) : Math.min(R.tempCeil, v.temp + (inp.ambientC - hotLine) * R.heatGain * dt);
   else v.temp = v.temp < R.tempNormal ? Math.min(R.tempNormal, v.temp + R.tempGain * dt) : Math.max(R.tempNormal, v.temp - R.tempCool * dt);
+  // gentle buff-driven warming/cooling toward normal body temperature
+  if (m && m.tempDrift > 0 && v.temp < R.tempNormal) v.temp = Math.min(R.tempNormal, v.temp + m.tempDrift * dt);
+  else if (m && m.tempDrift < 0 && v.temp > R.tempNormal) v.temp = Math.max(R.tempNormal, v.temp + m.tempDrift * dt);
   // a warming meal: five degrees every minute while it lasts (to a cold body)
   if (has(v, 'warm1') || has(v, 'warm2')) {
     v.ticks.warm += dt;
@@ -419,6 +432,7 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   // what gives back: life by itself when neither hungry nor thirsty, health by itself when one is well
   const cap = healthOf(v, R);
   if (v.hp > cap) v.hp = cap;
+  if (m && m.hpRegen > 0 && v.hp < cap) v.hp = Math.min(cap, v.hp + m.hpRegen * dt);
   if (v.food > R.fedAbove && v.water > R.fedAbove && v.hp < cap) v.hp = Math.min(cap, v.hp + dt / R.regenEvery);
   if (cap < R.hpMax && v.food > R.wellAbove && v.water > R.wellAbove && !ill && !has(v, 'hypo') && !has(v, 'heat') && !cold && !hot) v.cap = Math.min(R.hpMax, cap + dt / R.wellEvery);
   // the effects run down
@@ -438,12 +452,23 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
 }
 
 /**
- * Something eaten (food, pills): its food and life over five seconds, its effect after. Life written below nothing
- * is poison (a deadly mushroom's ten): that much health off at once. What it did (the events, as stepVitals gives
- * them).
+ * Something eaten (food, pills): its food, life, optional water/temp deltas over gainOver seconds, its effect after.
+ * Life written below nothing is poison (a deadly mushroom's ten): that much health off at once.
  */
-export function eat(v: Vitals, food: number, hp: number, effect?: VitalEffect, R: VitalsRules = VITALS): VitalsEvents {
-  if (food > 0 || hp > 0) v.gains.push({ food, hp: Math.max(0, hp), water: 0, temp: 0, left: R.gainOver });
+export function eat(
+  v: Vitals,
+  food: number,
+  hp: number,
+  effect?: VitalEffect,
+  R: VitalsRules = VITALS,
+  extra?: { water?: number; temp?: number; cure?: boolean },
+): VitalsEvents {
+  const water = extra?.water ?? 0;
+  const temp = extra?.temp ?? 0;
+  if (food !== 0 || hp > 0 || water !== 0 || temp !== 0) {
+    v.gains.push({ food, hp: Math.max(0, hp), water, temp, left: R.gainOver });
+  }
+  if (extra?.cure) cure(v);
   if (effect) add(v, effect);
   return hp < 0 ? poison(v, -hp, R) : { hurt: 0, why: '', sapped: 0, died: false };
 }
@@ -477,26 +502,41 @@ export function medicate(v: Vitals, hp: number, warm: number, R: VitalsRules = V
 }
 
 /**
- * A drink: every tenth of a litre of water quenches 10 and cools a hot body; alcohol makes one drunk, an energy
- * drink quick; coffee (docs/V3/nodes/M2-rv.md) quenches 6 a tenth of a litre, warms a cold body (4 °C a litre,
- * over a few seconds), keeps one warm a while and wakes one up as the energy drink does.
+ * A drink: eight distinct liquids with distinct hydration, calories, instant temperature shifts, and secondary effects.
+ * Burst status buffs (cool, speed, warm, sturdy) are granted via Buffs in ModGame.drank().
  */
 export function drink(v: Vitals, liquid: DrinkLiquid, litres: number, R: VitalsRules = VITALS): void {
   if (litres <= 0) return;
-  if (liquid === 'water' || liquid === 'coffee') {
-    const coffee = liquid === 'coffee';
-    const pts = (litres / 0.1) * (coffee ? COFFEE_QUENCH : 10);
-    v.gains.push({ food: 0, hp: 0, water: pts, temp: coffee ? litres * COFFEE_WARM_C : -litres * R.drinkCool, left: R.gainOver });
-    if (coffee) {
-      add(v, 'warm1');
-      add(v, 'awake');
-      v.energy = Math.min(100, (v.energy ?? 100) + litres * COFFEE_ENERGY);
-    }
-  } else if (liquid === 'alcohol') add(v, 'drunk');
-  else if (liquid === 'milk') {
-    // (docs/ND/PLAN.md: Nomad Drive's milk, 30 food and 10 water a litre — its food at our four fifths)
-    v.gains.push({ food: litres * MILK_FOOD, hp: 0, water: litres * MILK_WATER, temp: 0, left: R.gainOver });
-  } else add(v, 'energy');
+  switch (liquid) {
+    case 'water':
+      v.gains.push({ food: 0, hp: 0, water: (litres / 0.1) * 10, temp: -litres * R.drinkCool, left: R.gainOver });
+      break;
+    case 'soda':
+      v.gains.push({ food: litres * 18, hp: 0, water: litres * 110, temp: -litres * 6, left: R.gainOver });
+      break;
+    case 'cola':
+      v.gains.push({ food: litres * 30, hp: 0, water: litres * 91, temp: -litres * 3, left: R.gainOver });
+      break;
+    case 'energy':
+      v.gains.push({ food: litres * 9, hp: 0, water: litres * 27, temp: 0, left: R.gainOver });
+      break;
+    case 'coffee':
+      v.gains.push({ food: litres * COFFEE_FOOD, hp: 0, water: (litres / 0.1) * COFFEE_QUENCH, temp: litres * COFFEE_WARM_C, left: R.gainOver });
+      break;
+    case 'milk':
+      v.gains.push({ food: litres * MILK_FOOD, hp: 0, water: litres * MILK_WATER, temp: 0, left: R.gainOver });
+      cure(v);
+      break;
+    case 'beer':
+      v.gains.push({ food: litres * 22, hp: 0, water: litres * 36, temp: litres * 1.8, left: R.gainOver });
+      add(v, 'drunk', 15);
+      break;
+    case 'spirit':
+    case 'alcohol':
+      v.gains.push({ food: litres * 5, hp: 0, water: -litres * 5, temp: litres * 4, left: R.gainOver });
+      add(v, 'drunk', 25);
+      break;
+  }
 }
 
 /** sleep mechanic removed (2026-11-27): never sleepy */
@@ -575,8 +615,8 @@ export function sleepHours(v: Vitals, bed = false): number {
 }
 
 /** what a litre of milk feeds and quenches */
-export const MILK_FOOD = 24;
-export const MILK_WATER = 10;
+export const MILK_FOOD = 25;
+export const MILK_WATER = 35;
 
 /** medicine that settles the stomach: what was bad eaten is over */
 export function cure(v: Vitals): void {
@@ -586,9 +626,10 @@ export function cure(v: Vitals): void {
   v.ticks.vomit = 0;
 }
 
-/** what coffee quenches a tenth of a litre (water: 10), and how much warmer a litre of it makes one (°C) */
-export const COFFEE_QUENCH = 6;
-export const COFFEE_WARM_C = 4;
+/** what coffee quenches a tenth of a litre (0.35L mug = +25 water), feeds per litre (+5/mug), and warms per litre (+2.5°C/mug) */
+export const COFFEE_QUENCH = 7.15;
+export const COFFEE_FOOD = 14.3;
+export const COFFEE_WARM_C = 7.2;
 
 /** a first-aid box carried when one falls: up again with this much life (and health for it), half fed and half watered at least, neither frozen nor heat-struck */
 export function revive(v: Vitals, hp: number, R: VitalsRules = VITALS): void {

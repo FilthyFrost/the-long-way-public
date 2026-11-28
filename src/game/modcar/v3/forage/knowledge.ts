@@ -155,9 +155,9 @@ const pointCards = new Map<number, ItemCard>();
 const pointWords = new Map<number, Text>();
 
 const TOOL_HINT: Readonly<Record<NonNullable<ForageKind['tool']>, string>> = {
-  knife: '带着小刀采：品质多一星',
-  trowel: '带着小铲挖：多挖出一个',
-  sickle: '带着镰刀割：一次双份',
+  knife: '带着采集小刀：品质多一星',
+  trowel: '带着采集小刀：多挖出一个',
+  sickle: '带着采集小刀：一次双份',
 };
 
 /**

@@ -56,17 +56,14 @@ describe('forage geography and item identity', () => {
   });
 
   it('keeps catalogue and host names unambiguous, including items already in a save', () => {
-    expect(forageKind('wild_rice').name).toEqual({ zh: '稻谷', en: 'Cultivated rice' });
+    expect(forageKind('wild_rice').name).toEqual({ zh: '大米', en: 'Rice' });
     expect(forageKind('watercress').name.zh).toBe('豆瓣菜');
     expect(plantDef('watercress_plant').name.zh).toBe('豆瓣菜');
-    expect(forageKind('water_chestnut').name.en).toBe('Water caltrop');
     expect(plantDef('prickly_pear').bears?.forage).toBe('cactus_fruit');
     expect(plantDef('saguaro').bears?.forage).toBe('saguaro_fruit');
     expect(plantDef('pinyon').bears?.forage).toBe('pine_nut');
     for (const host of ['fern', 'sage_bush', 'pine']) expect(plantDef(host).bears).toBeUndefined();
     expect(forageKind('fly_agaric').twin).toBeUndefined();
-    expect(forageKind('death_cap').twin).toBeUndefined();
-    expect(forageKind('glow_mushroom').twin).toBe('chanterelle');
   });
 
   it('only offers pine litter beside a pine, including trees across a tile boundary', () => {

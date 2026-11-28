@@ -13,7 +13,7 @@
  * (the slice "fishing": log.ts), and the developer's tab 钓鱼 (devTab.ts). The rules are in core/v3/fishing/lite.
  */
 import type { SaveSlice } from '../../../../core/kernel/slices';
-import { itemDef, registerItemCat, registerItemModelOf, registerItems, registerRetiredItems } from '../../../../core/modcar/items';
+import { itemDef, registerItemCat, registerItemModelOf, registerItems, registerRetiredItems, retireItem } from '../../../../core/modcar/items';
 import { registerIngredients } from '../../../../core/v3/cooking/ingredients';
 import { FOOD } from '../../../../core/v3/kitchen/pantry';
 import { addSameAs, sameAs } from '../../../../core/v3/kitchen/standins';
@@ -54,8 +54,8 @@ import { fmtCm, Fishing } from './system';
 // (a fish caught goes off into the kitchen's spoiled food: its kinds first)
 import '../kitchen';
 
-/** the kitchen's fish a fish off the rod is to the pot, by its rarity (0 common … 3 epic, 4 a water's lord, 5 a fish of the sky) */
-const KITCHEN_FISH: readonly string[] = ['brookfish', 'trout', 'salmon', 'tuna', 'tuna', 'tuna'];
+/** unified golden fish mapping for all caught fish (0 common … 5 sky fish -> salmon; crayfish -> shrimp; frog/turtle -> chicken) */
+const KITCHEN_FISH: readonly string[] = ['salmon', 'salmon', 'salmon', 'salmon', 'salmon', 'salmon'];
 
 // ------------------------------------------------------------------ content, as the module is loaded
 
@@ -69,11 +69,12 @@ registerItems(FISHING_ITEMS);
 // the rod nearest it in power, docs/V3/plan/fishing-feel.md §11)
 registerRetiredItems(baitItemNow);
 registerRetiredItems(rodItemNow);
+retireItem('bait_kernels', 'bait_bread');
 registerIngredients(FISH_INGREDIENTS);
 // (to the pot each is the kitchen's fish of its rarity — docs/V3/plan/finish.md §八 4: a common one the brook fish, an
 // uncommon one the trout, a rare one the salmon, an epic one, a lord or a fish of the sky the tuna; a crayfish the
 // shrimp. A frog and a turtle stay what they are: meat of a kind.)
-addSameAs(Object.fromEntries(FISH.filter((f) => f.family !== 'frog' && f.family !== 'turtle').map((f) => [`fish_${f.id}`, f.family === 'crayfish' ? 'shrimp' : KITCHEN_FISH[f.tier]])));
+addSameAs(Object.fromEntries(FISH.map((f) => [`fish_${f.id}`, f.family === 'crayfish' ? 'shrimp' : f.family === 'frog' || f.family === 'turtle' ? 'chicken' : KITCHEN_FISH[f.tier]])));
 registerDomain({
   id: FISH_DOMAIN,
   name: { zh: '鱼', en: 'Fish' },

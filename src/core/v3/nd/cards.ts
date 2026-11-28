@@ -215,7 +215,7 @@ const CABIN_FURNISH: readonly Furnish[] = [
   { spot: 'worktop_b', items: ['nd_mug', 'junk_mug'] },
   { spot: 'table_a', items: ['nd_camera', 'junk_lamp'] },
   { spot: 'table_b', items: ['nd_film_pack', 'drink_water'] },
-  { spot: 'table_c', items: ['ing_milk', 'ing_orange', 'ing_banana'], any: true },
+  { spot: 'table_c', items: ['ing_milk', 'ing_lemon', 'ing_apple'], any: true },
   { spot: 'worktop_c', items: ['nd_coffee_pack', 'coffee_pot'] },
   { spot: 'worktop_d', items: ['kit_stove'] },
   { spot: 'worktop_e', items: ['ing_beef'] },
@@ -276,7 +276,7 @@ const CAMP_FURNISH: readonly Furnish[] = [
   { spot: 'ground_d', items: ['nd_bucket', 'junk_bucket'], chance: 0.5 },
   { spot: 'ground_e', items: ['nd_chair_fold'], chance: 0.6 },
   { spot: 'ground_e2', items: ['nd_shovel', 'nd_water_can'], any: true, chance: 0.4 },
-  { spot: 'ground_f', items: ['drink_beer', 'ing_milk', 'ing_orange', 'ing_banana'], any: true, chance: 0.45 },
+  { spot: 'ground_f', items: ['drink_beer', 'ing_milk', 'ing_lemon', 'ing_apple'], any: true, chance: 0.45 },
   { spot: 'ground_g', items: ['junk_crate_plastic', 'junk_box_food'], any: true, chance: 0.4 },
   { spot: 'ground_h', items: ['nd_coffee_pack', 'nd_mug', 'coffee_pot'], any: true, chance: 0.35 },
 ];
@@ -293,7 +293,7 @@ const SHELF: Record<string, readonly string[]> = {
   sh0: ['drink_water', 'drink_soda', 'drink_cola', 'drink_energy', 'drink_beer', 'ing_milk'],
   sh1: ['food_chips', 'food_chips_ginger', 'food_licorice', 'food_nuts_old', 'nd_chocolate_1', 'nd_chocolate_1', 'nd_chocolate_1', 'nd_peanut_butter'],
   sh2: ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'food_fish_can', 'nd_cereal', 'nd_coffee_pack', 'food_dumplings'],
-  sh3: ['nd_first_aid', 'nd_pills', 'nd_flashlight', 'nd_battery', 'nd_film_pack', 'nd_compass', 'nd_mug', 'junk_candle', 'nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon'],
+  sh3: ['nd_first_aid', 'nd_pills', 'nd_flashlight', 'nd_battery', 'nd_film_pack', 'nd_compass', 'nd_mug', 'junk_candle', 'nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon', 'nd_seeds_lemon', 'nd_seeds_rice', 'nd_seeds_onion', 'nd_seeds_cabbage', 'nd_seeds_lettuce', 'nd_seeds_garlic', 'nd_seeds_chili'],
   sh4: ['fuel.oil', 'nd_tire_kit', 'junk_lamp', 'nd_battery', 'drink_water', 'food_chips', 'nd_plant_pot'],
 };
 const STATION_FURNISH: readonly Furnish[] = [
@@ -379,7 +379,7 @@ const MOTEL_FURNISH: readonly Furnish[] = [
  * fridge, the long table's food, the beds' seeds and pots and the tools by them, the shed's tools.
  */
 const JUNK_IN = ['crate_junk', 'junk_box_food', 'pack_old', 'junk_record', 'junk_pillow', 'nd_bucket'];
-const GARDEN = ['nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon', 'nd_plant_pot', 'nd_mushroom'];
+const GARDEN = ['nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon', 'nd_seeds_lemon', 'nd_seeds_rice', 'nd_seeds_onion', 'nd_seeds_cabbage', 'nd_seeds_lettuce', 'nd_seeds_garlic', 'nd_seeds_chili', 'nd_plant_pot', 'nd_mushroom'];
 const COMMUNE_FURNISH: readonly Furnish[] = [
   { spot: 'h1_table', items: ['nd_table', 'nd_dinner_table'], any: true, chance: 0.8 },
   { spot: 'h1_chair_a', items: ['nd_dinner_chair', 'nd_chair', 'nd_stool'], any: true, chance: 0.7 },
@@ -419,7 +419,7 @@ const COMMUNE_FURNISH: readonly Furnish[] = [
   { spot: 'h4_u_c', items: ['pack_old', 'junk_pillow', 'nd_tape_01'], any: true, chance: 0.4 },
   { spot: 'h4_bal_a', items: ['nd_chair_fold'], chance: 0.6 },
   { spot: 'h4_bal_b', items: ['nd_plant_pot'], chance: 0.5 },
-  ...['a', 'b', 'c', 'd', 'e'].map((k, i) => ({ spot: `tbl_${k}`, items: ['ing_milk', 'ing_banana', 'ing_orange', 'ing_apple', 'nd_mug', 'drink_water', 'ing_tomato', 'ing_potato'], any: true, chance: [0.7, 0.5, 0.5, 0.35, 0.35][i] })),
+  ...['a', 'b', 'c', 'd', 'e'].map((k, i) => ({ spot: `tbl_${k}`, items: ['ing_milk', 'ing_lemon', 'ing_apple', 'nd_mug', 'drink_water', 'ing_tomato', 'ing_potato'], any: true, chance: [0.7, 0.5, 0.5, 0.35, 0.35][i] })),
   ...[0, 1, 2, 3].flatMap((k) => [
     { spot: `bed${k}_a`, items: GARDEN, any: true, chance: 0.45 },
     { spot: `bed${k}_b`, items: ['nd_water_can', 'nd_bucket', 'nd_shovel'], any: true, chance: 0.4 },
@@ -644,7 +644,7 @@ const WINDFARM_FURNISH: readonly Furnish[] = [
  */
 const ROAD_SMALL = ['food_chips', 'food_licorice', 'nd_chocolate_1', 'nd_chocolate_1', 'nd_chocolate_1', 'nd_pills', 'drink_soda', 'drink_cola', 'drink_water', 'drink_energy', 'nd_charger', 'nd_battery', 'nd_compass', 'nd_film_pack', 'nd_tape_01', 'junk_mug', 'nd_mug'];
 const ROAD_ANY = [...ROAD_SMALL, 'nd_chair_fold', 'nd_plate', 'nd_shovel', 'nd_crowbar', 'nd_tire_kit', 'nd_seeds_apple', 'junk_bag', 'junk_bag_s', 'drink_beer', 'tyre.road', 'nd_first_aid', 'junk_chair_fold'];
-const FARM_SMALL = ['nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon', 'ing_apple', 'ing_orange', 'ing_potato', 'ing_tomato', 'ing_banana', 'nd_mushroom', 'ing_milk', 'nd_battery'];
+const FARM_SMALL = ['nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon', 'nd_seeds_lemon', 'nd_seeds_rice', 'nd_seeds_onion', 'nd_seeds_cabbage', 'nd_seeds_lettuce', 'nd_seeds_garlic', 'nd_seeds_chili', 'ing_apple', 'ing_lemon', 'ing_potato', 'ing_tomato', 'ing_watermelon', 'nd_mushroom', 'ing_milk', 'nd_battery'];
 const FARM_ANY = [...FARM_SMALL, 'nd_shovel', 'nd_bucket', 'nd_water_can', 'nd_plant_pot', 'tyre.road'];
 const CAMP_MARKET = ['pack_hike', 'pack_old', 'kit_pot', 'kit_pan', 'nd_chair_fold', 'nd_flashlight', 'nd_first_aid', 'nd_baked_beans', 'nd_tuna', 'nd_tomato_soup', 'nd_cereal', 'food_chips', 'nd_coffee_pack', 'nd_coffee_machine', 'drink_water', 'drink_beer', 'nd_engine_kit', 'nd_tire_kit'];
 const SACRED = ['nd_metal_detector', 'nd_shovel', 'nd_frame', 'nd_wooden_hand', 'junk_candle', 'crate_junk', 'nd_pills', 'nd_tire_kit', ...ROAD_SMALL];

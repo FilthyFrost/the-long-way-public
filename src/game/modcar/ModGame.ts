@@ -129,7 +129,7 @@ import { CargoList, type CargoRow } from './cargoList';
 import { boxInHand, boxOnMark, boxSource, guardedSource, HandsList, Listing, placeSource, selfSource, setListDesk, vehicleSource, type ListSource } from './listSources';
 import { canSprint, crashDamage, cure as cureVital, drink as drinkVital, eat as eatVital, fallDamage, has as hasEffect, injure, medicate, mend as mendVital, newVitals, revive as reviveVital, sleep as sleepVitals, sleepHours, speedFactor, stepVitals, treat as treatVital, VITALS, type Vitals, type VitalsEvents, type VitalsRules } from '../../core/modcar/vitals';
 import { DayClock } from '../../core/env/time';
-import { BUFFS, buffBodyMods, Buffs } from '../../core/v3/cooking/buffs';
+import { buffBodyMods, Buffs, speedBuffFactor } from '../../core/v3/cooking/buffs';
 import { airLines, newBodyMods, resetBodyMods, sleepy as sleepyNow } from '../../core/modcar/vitals';
 import { difficultyOf, vitalsRules, type Difficulty } from '../../core/modcar/difficulty';
 import { bareShell, KEPT_LAMP, KIT_GROUPS, kitStepsOf, mountsFilled, ROAD_MOUNTS, START_FRAME, START_JUNK, startParts, WATER_FULL, type KitGroup, type KitPart } from '../../core/modcar/startKit';
@@ -660,9 +660,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private cardDue = false;
   private cardShot: SaveShot | null = null;
   private cardShotVersion = 0;
-  /** what a good meal leaves behind for a while (core/v3/cooking/buffs.ts), and what it does to the body this step */
+  /** what a good meal or drink leaves behind for a while (core/v3/cooking/buffs.ts), and what it does to the body this step */
   readonly buffs = new Buffs();
   private readonly bodyMods = newBodyMods();
+  /** accumulated sip volume per liquid; every 0.06 L triggers/refreshes that drink's burst buff */
+  private readonly sipAcc = new Map<DrinkLiquid, number>();
   /** the main menu (menu.ts): the title as the page opens, the pause in play */
   readonly menu: MainMenu;
   /** the player's settings (settings.ts) */
@@ -1940,10 +1942,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         Object.assign(b, keep);
       }
     } else this.stepDeath(dt);
-    // on foot: slower frozen, heat-struck or hurt, quicker on an energy drink
-    w.speedScale = speedFactor(b);
+    // on foot: slower frozen, heat-struck or hurt; faster under speed buff (energy drink / cola / hot coffee / honey meals)
+    const spd = speedBuffFactor(this.buffs);
+    const baseSpd = spd > 1 && hasEffect(b, 'energy') ? speedFactor(b) / 1.5 : speedFactor(b);
+    w.speedScale = baseSpd * spd;
     this.sprintB += ((sprinting ? 1 : 0) - this.sprintB) * (1 - Math.exp(-dt * 6));
-    this.vitHud.update(b, this.bodyAirC(), dt, this.buffNames());
+    this.vitHud.update(b, this.bodyAirC(), dt, this.buffs.entries());
     // breathing hard, the heart
     this.bodySounds(dt, b);
     // the restore points: every five minutes of play
@@ -1985,14 +1989,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
   }
 
-  /** the buffs a meal left, by name, for the body's states (暖身, 有劲…) */
-  private buffNames(): string[] {
-    const out = this.buffNamesOut;
-    out.length = 0;
-    for (let i = 0; i < this.buffs.count; i++) out.push(BUFFS[this.buffs.at(i)].name.zh);
-    return out;
+  /** strength of the sturdy superpower buff (PlayerHost hook for zero-penalty heavy furniture/engine carrying) */
+  sturdyStrength(): number {
+    return this.buffs.strength('sturdy');
   }
-  private readonly buffNamesOut: string[] = [];
 
   /** how much a blow hurts at the difficulty (the hard one's half again) */
   private hurtK(): number {
@@ -2055,32 +2055,79 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     } else s.beatT = 0;
   }
 
-  /** eaten or taken: what it does (food and health over five seconds, a pill at once, its effect) */
+  /** eaten or taken: meals delegate full nutrition & buffs to kitchen.ate() via body:ate; all other foods apply directly */
   consume(item: ItemInstance): void {
     const d = itemDef(item.item);
-    if (d.eat && (d.eat.food > 0 || d.eat.hp !== 0 || d.eat.effect)) {
-      // (poison — a deadly mushroom's ten of health, off at once: the bar's grey end jumps)
-      const ev = eatVital(this.body, d.eat.food, d.eat.hp, d.eat.effect, this.vitalsR);
-      if (ev.sapped > 0) {
-        this.vitHud?.sap();
-        this.sound('hurt', 0.6);
+    if (d.cat !== 'meal') {
+      if (d.eat && (d.eat.food !== 0 || d.eat.hp !== 0 || d.eat.effect || d.eat.water || d.eat.temp || d.eat.cure)) {
+        // (poison — a deadly mushroom's ten of health, off at once: the bar's grey end jumps)
+        const ev = eatVital(this.body, d.eat.food, d.eat.hp, d.eat.effect, this.vitalsR, {
+          water: d.eat.water,
+          temp: d.eat.temp,
+          cure: d.eat.cure,
+        });
+        if (ev.sapped > 0) {
+          this.vitHud?.sap();
+          this.sound('hurt', 0.6);
+        }
+        if (ev.died) this.onDeath('sick');
       }
-      if (ev.died) this.onDeath('sick');
+      if (d.eat?.buffs?.length) {
+        for (const bf of d.eat.buffs) {
+          this.buffs.add(bf.id, bf.sec, bf.slot ?? 'other', bf.strength ?? 1);
+        }
+      }
     }
-    // (a juicy fruit quenches as well: its water as so much drunk, 100 a litre — docs/ND/PLAN.md)
-    if (d.eat?.water) drinkVital(this.body, 'water', d.eat.water / 100);
     if (d.heal) {
       medicate(this.body, d.heal.hp, d.heal.warm ?? 0, this.vitalsR);
       if (d.heal.cap) mendVital(this.body, d.heal.cap, this.vitalsR);
       if (d.heal.cure) cureVital(this.body);
       if (d.heal.treat) treatVital(this.body, 0, this.vitalsR);
     }
-    // (eaten: the body's bars say so)
+    // (eaten: kitchen.ate() settles cooked & DevPanel meals; other systems may also listen)
     this.events.emit('body:ate', { item });
   }
 
+  private grantDrinkBuff(liquid: DrinkLiquid): void {
+    switch (liquid) {
+      case 'soda':
+        this.buffs.add('cool', 25, 'drink', 1.0);
+        break;
+      case 'cola':
+        this.buffs.add('speed', 20, 'drink', 1.0);
+        this.buffs.add('cool', 15, 'drink', 0.6);
+        break;
+      case 'energy':
+        this.buffs.add('speed', 30, 'drink', 2.0);
+        break;
+      case 'coffee':
+        this.buffs.add('warm', 35, 'drink', 1.2);
+        this.buffs.add('speed', 30, 'drink', 1.2);
+        break;
+      case 'milk':
+        this.buffs.add('sturdy', 25, 'drink', 1.0);
+        break;
+      case 'beer':
+        this.buffs.add('sturdy', 25, 'drink', 1.0);
+        break;
+      case 'spirit':
+      case 'alcohol':
+        this.buffs.add('warm', 35, 'drink', 1.5);
+        break;
+      default:
+        break;
+    }
+  }
+
   drank(liquid: DrinkLiquid, litres: number): void {
-    drinkVital(this.body, liquid, litres);
+    drinkVital(this.body, liquid, litres, this.vitalsR);
+    const acc = (this.sipAcc.get(liquid) ?? 0) + litres;
+    if (acc >= 0.06) {
+      this.sipAcc.set(liquid, acc % 0.06);
+      this.grantDrinkBuff(liquid);
+    } else {
+      this.sipAcc.set(liquid, acc);
+    }
     // (said every frame the drink flows: only when someone listens, and with the one payload)
     if (this.events.has('body:drank')) {
       const e = this.drankEvent;

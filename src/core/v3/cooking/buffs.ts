@@ -1,72 +1,71 @@
 /**
- * Timed buffs (node C1, docs/V3/nodes/C1-cooking.md): what a good meal leaves behind for a while. A buff is
- * a name, a time left and a strength; what it does is read by whoever it concerns (the body's rules for
- * hunger, thirst, warmth and wind; foraging for the glint; later fishing and hunting for the steady hand and
- * the quiet step). One table for the whole game, so that any system can grant a buff or ask for one.
+ * Timed status buffs: six tangible, gameplay-wired, HUD-visible burst buffs.
+ *   speed  — sprint/walk speed boost + faster stamina recovery
+ *   sturdy — carry heavy furniture & engines with zero slowdown, sprint & jump enabled, +carry speed
+ *   warm   — cold comfort bonus + gentle body warming
+ *   cool   — heat comfort bonus + slower hot-air thirst + gentle body cooling
+ *   hearty — slower hunger drain + steady passive HP regen
+ *   lucky  — higher foraging double-yield chance + wider fishing strike window & catch luck
  *
- * The rule of the table: a meal's buff takes one of two meal places and a drink's the one drink place; a
- * third meal pushes out the meal buff with the least time left. The same buff again does not stack: it takes
- * the longer of the two times and the stronger of the two strengths.
- *
- * Pure: no three, no DOM, no clock of its own (the game steps it with the frame's seconds).
+ * Pure: no Three, no DOM, no clock of its own.
  */
 import type { BodyMods } from '../../modcar/vitals';
 import type { Text } from '../contracts/base';
-import type { BuffId } from './types';
+import { BUFF_IDS, type BuffId } from './types';
 
-/** where a buff sits: one of two meal places, the one drink place, or beside them (granted by something that is neither) */
 export type BuffSlot = 'meal' | 'drink' | 'other';
 
 export interface BuffDef {
   readonly id: BuffId;
   readonly name: Text;
-  /** what it does, in a line for its card */
+  /** short badge text on HUD */
+  readonly short: Text;
+  /** badge accent color */
+  readonly color: string;
   readonly blurb: Text;
 }
 
-/** the ten buffs of cooking, and what each is worth at strength 1 (the numbers its readers use) */
 export const BUFFS: Readonly<Record<BuffId, BuffDef>> = {
-  warm: { id: 'warm', name: { zh: '暖身', en: 'Warm' }, blurb: { zh: '身子暖，冷得慢。', en: 'Warm inside: the cold bites slower.' } },
-  cool: { id: 'cool', name: { zh: '清凉', en: 'Cool' }, blurb: { zh: '大热天里渴得慢。', en: 'Thirst comes slower in the heat.' } },
-  vigor: { id: 'vigor', name: { zh: '有劲', en: 'Vigour' }, blurb: { zh: '体力回得快。', en: 'Stamina comes back faster.' } },
-  hearty: { id: 'hearty', name: { zh: '耐饿', en: 'Well fed' }, blurb: { zh: '饿得慢。', en: 'Hunger comes slower.' } },
-  hydrated: { id: 'hydrated', name: { zh: '解渴', en: 'Quenched' }, blurb: { zh: '渴得慢。', en: 'Thirst comes slower.' } },
-  sturdy: { id: 'sturdy', name: { zh: '负重', en: 'Sturdy' }, blurb: { zh: '搬重东西走得快。', en: 'Heavy things carry easier.' } },
-  keen: { id: 'keen', name: { zh: '眼尖', en: 'Keen eyes' }, blurb: { zh: '更远就看得见能采的东西。', en: 'Things to pick show from further off.' } },
-  steady: { id: 'steady', name: { zh: '手稳', en: 'Steady hands' }, blurb: { zh: '瞄得稳，起竿的时机更宽。', en: 'A steadier aim and a longer moment to strike.' } },
-  quiet: { id: 'quiet', name: { zh: '脚步轻', en: 'Light step' }, blurb: { zh: '走路的动静小。', en: 'Footsteps carry less far.' } },
-  lucky: { id: 'lucky', name: { zh: '好运', en: 'Lucky' }, blurb: { zh: '多得一份的机会大一点。', en: 'A better chance of a little extra.' } },
+  speed: { id: 'speed', name: { zh: '疾风加速', en: 'Swift' }, short: { zh: '疾风', en: 'Swift' }, color: '#f5d04a', blurb: { zh: '脚步飞快，体力回复变快。', en: 'Faster movement and quicker stamina recovery.' } },
+  sturdy: { id: 'sturdy', name: { zh: '大力士', en: 'Mighty' }, short: { zh: '大力士', en: 'Mighty' }, color: '#ff964a', blurb: { zh: '搬冰箱家具和引擎健步如飞，还能跑跳！', en: 'Carry heavy furniture and engines at full speed with sprint and jump.' } },
+  warm: { id: 'warm', name: { zh: '暖身抗寒', en: 'Warm' }, short: { zh: '暖身', en: 'Warm' }, color: '#ff6a4a', blurb: { zh: '身子暖烘烘，雪地寒夜不怕冻。', en: 'Warm inside: strong cold resistance and warming.' } },
+  cool: { id: 'cool', name: { zh: '冰爽降温', en: 'Cool' }, short: { zh: '降温', en: 'Cool' }, color: '#6fd4ff', blurb: { zh: '清凉防中暑，炎热时口渴减半。', en: 'Cools the body, resists heatstroke and slows hot-air thirst.' } },
+  hearty: { id: 'hearty', name: { zh: '耐饿持久', en: 'Hearty' }, short: { zh: '耐饿', en: 'Hearty' }, color: '#8de87a', blurb: { zh: '不容易饿，还慢慢回复生命。', en: 'Hunger drains much slower with steady health regen.' } },
+  lucky: { id: 'lucky', name: { zh: '幸运星', en: 'Lucky' }, short: { zh: '幸运', en: 'Lucky' }, color: '#6ef0b4', blurb: { zh: '钓鱼起竿更容易，野外采集更易出双份！', en: 'Wider fishing strike window and higher chance of double forage yields.' } },
 };
 
-/** what each buff is worth at strength 1: its readers multiply or add these */
+/** strength-1 effect magnitudes read by vitals, player movement, forage, and fishing */
 export const BUFF_WORTH = {
-  /** hunger and thirst come this much slower (a factor on the drain) */
-  hearty: 0.75,
-  hydrated: 0.75,
-  /** stamina comes back this much faster */
-  vigor: 1.3,
-  /** a warming meal: the cold bites as if one wore this much more (degrees of comfortable air) */
-  warm: 6,
-  /** a cooling drink: in hot air thirst comes this many times as fast */
-  cool: 0.7,
-  /** a load slows the walker this much less (a factor on the slowing) */
-  sturdy: 0.6,
-  /** the forager's glint shows this many metres further */
-  keen: 8,
-  /** aim sways by this factor; the moment to strike a fish is this many seconds longer */
-  steadySway: 0.7,
-  steadyStrike: 0.15,
-  /** footsteps are heard over this share of the distance */
-  quiet: 0.6,
-  /** the chance of a double pick or find rises by this much */
-  lucky: 0.1,
+  /** movement speed bonus per strength: 1.0 -> 1.25x, 1.2 -> 1.30x, 2.0 -> 1.50x */
+  speed: 0.25,
+  /** stamina recovery bonus per strength under speed buff */
+  speedStamina: 0.5,
+  /** extra carry speed boost when holding a heavy object under sturdy buff */
+  sturdyCarry: 0.18,
+  /** cold comfort degrees per strength */
+  warm: 8,
+  /** gentle warming rate (°C/s) toward 37.5°C when cold */
+  warmRate: 0.08,
+  /** heat line bonus degrees per strength */
+  coolHeatLine: 6,
+  /** hot-air thirst drain multiplier reduction per strength */
+  coolThirstCut: 0.45,
+  /** gentle cooling rate (°C/s) toward 37.5°C when hot */
+  coolRate: 0.08,
+  /** hunger drain reduction per strength */
+  heartyFoodCut: 0.35,
+  /** passive HP regen per second per strength */
+  heartyRegen: 0.25,
+  /** extra double-yield chance in foraging per strength */
+  lucky: 0.25,
+  /** fishing strike window expansion per strength */
+  luckyStrike: 0.35,
 } as const;
 
-/** how many meal buffs and drink buffs there may be at once */
-export const MEAL_PLACES = 2;
-export const DRINK_PLACES = 1;
+export const MEAL_PLACES = 3;
+export const DRINK_PLACES = 2;
 
-interface Active {
+export interface ActiveBuff {
   id: BuffId;
   left: number;
   strength: number;
@@ -74,15 +73,26 @@ interface Active {
 }
 
 /** what the save keeps */
-export type BuffsSave = { id: BuffId; left: number; k: number; slot: BuffSlot }[];
+export type BuffsSave = { id: string; left: number; k: number; slot: BuffSlot }[];
+
+/** migrate retired legacy buff ids from older saves */
+const LEGACY_BUFF: Readonly<Record<string, BuffId>> = {
+  vigor: 'speed',
+  hydrated: 'cool',
+  steady: 'lucky',
+  keen: 'lucky',
+  quiet: 'lucky',
+};
+
+function normalizeBuffId(raw: string): BuffId | null {
+  if ((BUFF_IDS as readonly string[]).includes(raw)) return raw as BuffId;
+  return LEGACY_BUFF[raw] ?? null;
+}
 
 export class Buffs {
-  private readonly list: Active[] = [];
+  private readonly list: ActiveBuff[] = [];
 
-  /**
-   * Grant a buff for `seconds` (a dish's buffS) in a slot. Returns the buff this one pushed out (null: none).
-   * The same buff again takes the longer time and the greater strength and pushes nothing out.
-   */
+  /** Grant a buff for `seconds` in a slot. Same buff keeps the longer time and higher strength. */
   add(id: BuffId, seconds: number, slot: BuffSlot, strength = 1): BuffId | null {
     if (!(seconds > 0) || !BUFFS[id]) return null;
     for (const a of this.list) {
@@ -108,7 +118,7 @@ export class Buffs {
     return out;
   }
 
-  /** let dt seconds pass; returns how many buffs ran out in it (allocates nothing while none does) */
+  /** Step remaining timers; allocates nothing while none expire. */
   step(dt: number): number {
     if (!(dt > 0)) return 0;
     let ended = 0;
@@ -123,26 +133,27 @@ export class Buffs {
     return ended;
   }
 
-  /** the strength of a buff now (0: not active) */
   strength(id: BuffId): number {
     for (let i = 0; i < this.list.length; i++) if (this.list[i].id === id) return this.list[i].strength;
     return 0;
   }
 
-  /** seconds a buff has left (0: not active) */
   left(id: BuffId): number {
     for (let i = 0; i < this.list.length; i++) if (this.list[i].id === id) return this.list[i].left;
     return 0;
   }
 
-  /** how many are active */
   get count(): number {
     return this.list.length;
   }
 
-  /** the i-th active buff's id (for the HUD, in the order granted) */
   at(i: number): BuffId {
     return this.list[i].id;
+  }
+
+  /** readonly view of all active buffs (no allocation) */
+  entries(): readonly Readonly<ActiveBuff>[] {
+    return this.list;
   }
 
   clear(): void {
@@ -153,32 +164,48 @@ export class Buffs {
     return this.list.length ? this.list.map((a) => ({ id: a.id, left: Math.round(a.left * 10) / 10, k: a.strength, slot: a.slot })) : undefined;
   }
 
-  /** take a save back; what is not sound in it is passed over */
   restore(s: BuffsSave | null | undefined): void {
     this.list.length = 0;
     if (!Array.isArray(s)) return;
     for (const a of s) {
-      if (!a || !BUFFS[a.id] || !(a.left > 0) || !Number.isFinite(a.left)) continue;
+      if (!a || !(a.left > 0) || !Number.isFinite(a.left)) continue;
+      const id = normalizeBuffId(String(a.id));
+      if (!id) continue;
       const slot: BuffSlot = a.slot === 'meal' || a.slot === 'drink' ? a.slot : 'other';
-      this.list.push({ id: a.id, left: a.left, strength: a.k > 0 && Number.isFinite(a.k) ? a.k : 1, slot });
+      const k = a.k > 0 && Number.isFinite(a.k) ? a.k : 1;
+      this.add(id, a.left, slot, k);
     }
   }
 }
 
-/**
- * Write what the active buffs do to the body into `m` (multiplying and adding into what is there: the caller
- * brings it back to neutral first, and other things, later clothes, may write into it too). Allocates nothing.
- */
+/** movement speed multiplier contributed by active buffs (1.0 when none) */
+export function speedBuffFactor(b: Buffs): number {
+  const s = b.strength('speed');
+  if (s <= 0) return 1;
+  return Math.min(1.6, 1 + BUFF_WORTH.speed * s);
+}
+
+/** write active buff body modifiers into `m` without allocating */
 export function buffBodyMods(b: Buffs, m: BodyMods): BodyMods {
   const hearty = b.strength('hearty');
-  if (hearty > 0) m.foodK *= Math.max(0.2, 1 - (1 - BUFF_WORTH.hearty) * hearty);
-  const hydrated = b.strength('hydrated');
-  if (hydrated > 0) m.waterK *= Math.max(0.2, 1 - (1 - BUFF_WORTH.hydrated) * hydrated);
-  const vigor = b.strength('vigor');
-  if (vigor > 0) m.staminaK *= 1 + (BUFF_WORTH.vigor - 1) * vigor;
+  if (hearty > 0) {
+    m.foodK *= Math.max(0.4, 1 - BUFF_WORTH.heartyFoodCut * hearty);
+    m.hpRegen += BUFF_WORTH.heartyRegen * hearty;
+  }
+  const speed = b.strength('speed');
+  if (speed > 0) {
+    m.staminaK *= 1 + BUFF_WORTH.speedStamina * speed;
+  }
   const warm = b.strength('warm');
-  if (warm > 0) m.warmth += BUFF_WORTH.warm * warm;
+  if (warm > 0) {
+    m.warmth += BUFF_WORTH.warm * warm;
+    m.tempDrift += BUFF_WORTH.warmRate * warm;
+  }
   const cool = b.strength('cool');
-  if (cool > 0) m.heatWaterK *= Math.max(0.2, 1 - (1 - BUFF_WORTH.cool) * cool);
+  if (cool > 0) {
+    m.heatWaterK *= Math.max(0.35, 1 - BUFF_WORTH.coolThirstCut * cool);
+    m.heatLineBonus += BUFF_WORTH.coolHeatLine * cool;
+    m.tempDrift -= BUFF_WORTH.coolRate * cool;
+  }
   return m;
 }

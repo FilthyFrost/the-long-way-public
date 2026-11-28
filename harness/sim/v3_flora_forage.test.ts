@@ -36,13 +36,11 @@ describe('what grows where', () => {
     for (const r of FORAGE_ROWS) for (const region of r.regions) expect(REGION_IDS, `${r.plant} names ${region}`).toContain(region);
   });
 
-  it('every bearing plant names a registered item and the retirement of an item preserves its inventory id', () => {
+  it('every bearing plant names an active forage kind and every active forage kind grows in at least one region (zero zombies)', () => {
     const catalogue = new Set(FORAGE_KINDS.map(kind => kind.id));
     for (const plant of PLANTS) if (plant.bears) expect(catalogue.has(plant.bears.forage), plant.id).toBe(true);
-    for (const id of ['snow_lotus', 'cordyceps', 'fiddlehead', 'sage']) {
-      expect(catalogue.has(id)).toBe(true);
-      for (const region of TWELVE) expect(kindsOf(region).has(id), region).toBe(false);
-    }
+    const allRegionKinds = new Set(TWELVE.flatMap(region => [...kindsOf(region)]));
+    for (const kind of FORAGE_KINDS) expect(allRegionKinds.has(kind.id), `${kind.id} spawns in a region`).toBe(true);
   });
 
   it('the twelve landscapes retain a distinct local harvest', () => {

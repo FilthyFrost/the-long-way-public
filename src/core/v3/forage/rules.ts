@@ -41,7 +41,7 @@ export function regrown(kind: ForageKind, pickedDay: number, today: number): boo
   return today - pickedDay >= kind.regrowDays;
 }
 
-/** what the picker brings: the tools in the hotbar, the forage skill's level (1 … 20), and its perks */
+/** what the picker brings: the tools in the hotbar, the forage skill's level (1 … 20), its perks, and lucky buff chance */
 export interface PickBonus {
   readonly knife: boolean;
   readonly trowel: boolean;
@@ -50,9 +50,11 @@ export interface PickBonus {
   /** the perk "a chance of twice as much" and "now and then a star more" */
   readonly double: boolean;
   readonly star: boolean;
+  /** extra double-yield chance granted by the Lucky meal buff (0 … 0.6) */
+  readonly luckyChance?: number;
 }
 
-export const NO_BONUS: PickBonus = { knife: false, trowel: false, sickle: false, level: 1, double: false, star: false };
+export const NO_BONUS: PickBonus = { knife: false, trowel: false, sickle: false, level: 1, double: false, star: false, luckyChance: 0 };
 
 /** what a pick is worth in proficiency, by rarity */
 export const PICK_XP: Readonly<Record<Rarity, number>> = { common: 1, uncommon: 3, rare: 8, legendary: 20 };
@@ -86,9 +88,11 @@ export function pickResult(kind: ForageKind, seed: number, key: number, day: num
   const lo = kind.yield[0];
   const hi = kind.yield[1];
   let n = lo + Math.floor((hi - lo + 1) * Math.min(0.999, 0.55 * vary + 0.45 * u1));
-  if (kind.tool === 'trowel' && b.trowel) n += 1;
-  if (kind.tool === 'sickle' && b.sickle) n *= 2;
-  if (b.double && u2 < doubleChance(b.level)) n *= 2;
+  // Unified foraging knife covers all harvest tool bonuses (trowel/sickle retired into knife)
+  if (kind.tool === 'trowel' && (b.trowel || b.knife)) n += 1;
+  if (kind.tool === 'sickle' && (b.sickle || b.knife)) n *= 2;
+  const dblChance = (b.double ? doubleChance(b.level) : 0) + (b.luckyChance ?? 0);
+  if (dblChance > 0 && u2 < Math.min(0.85, dblChance)) n *= 2;
   // quality: the right knife cuts clean
   let q = 2;
   if (kind.tool === 'knife' && b.knife) q += 1;

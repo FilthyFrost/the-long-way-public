@@ -71,8 +71,8 @@ export const KITS: readonly KitDef[] = [
     main: I('nd_plant_pot'),
     steps: [{ things: [I('nd_seeds_tomato')] }, { things: [I('nd_bucket')], free: true }, { things: [I('nd_seeds_potato')] }],
     themes: [...HOME, 'camp'],
-    // (every other packet of seeds: docs/V3/plan/finish.md §八 2 — none before the pot is one's own)
-    held: ['apple', 'watermelon', 'carrot', 'onion', 'cabbage', 'cucumber', 'corn', 'lettuce', 'garlic', 'pepper', 'eggplant', 'pumpkin', 'broccoli', 'chili', 'strawberry'].map((id) => `nd_seeds_${id}`),
+    // (every other golden packet of seeds: none before the pot is one's own)
+    held: ['apple', 'watermelon', 'lemon', 'rice', 'onion', 'cabbage', 'lettuce', 'garlic', 'chili'].map((id) => `nd_seeds_${id}`),
   },
   {
     id: 'fishing',

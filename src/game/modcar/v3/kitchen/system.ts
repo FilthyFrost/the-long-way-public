@@ -14,22 +14,20 @@ import type { System } from '../../../../core/kernel/systems';
 import type { ThingBox } from '../../../../core/modcar/cargo';
 import { countOf, itemDef, newItem, splitStack, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
-import { dine } from '../../../../core/modcar/vitals';
+import { dine, drink as drinkVital, eat as eatVital } from '../../../../core/modcar/vitals';
 import { firstTip, knownFail, meet, newBook, note, pinned, asksFor, type BookData } from '../../../../core/v3/kitchen/book';
-import { POT_MAX } from '../../../../core/v3/kitchen/cook';
+import { defaultDishBuffs, POT_MAX, STAR_DEFAULT_FOOD } from '../../../../core/v3/kitchen/cook';
 import { DISHES, WAYS, type DishDef, type Way } from '../../../../core/v3/kitchen/dishes';
-import type { BuffId } from '../../../../core/v3/cooking/types';
 
-/** what a dish leaves behind by how it was cooked */
-const WAY_BUFF: Record<Way, BuffId> = { fry: 'vigor', boil: 'warm', mix: 'hydrated', grill: 'hearty', steam: 'hearty', bake: 'hearty', brew: 'hydrated' };
 /** the dishes by their item */
 const DISH_OF = new Map<string, DishDef>(DISHES.map((d) => [`dish_${d.id}`, d]));
 import { BOARD, dishItem, GAS, GAS_FULL, itemOfPortion, SPICE, STOVE2, WAY_OF, type Portion } from '../../../../core/v3/kitchen/items';
 import {
   addLack, addPortion, asksStir, boardLack, boardPut, boardTake, burnersOf, gasFeed, chop, CHOPS, dishUp, electric, fireOf, gasOf, hasCanister, isStove, kitKind, kitOf, loadCanister, nextSeasoning, phaseOf,
-  potOf, putVessel, ready, removePortion, seasonPot, servingsLeft, setFire, steamLack, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, underOf, vesselOf, wayOf,
+  potOf, putVessel, ready, removePortion, saveSeeds, seasonPot, servingsLeft, setFire, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, underOf, vesselOf, wayOf,
   type KitKind, type Missed, type Phase, type StoveTick,
 } from '../../../../core/v3/kitchen/kit';
+import { CROP_INFO, type CropId } from '../../../../core/v3/nd/items';
 import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
 import { FOOD } from '../../../../core/v3/kitchen/pantry';
 import { classOf, portionOfItem } from '../../../../core/v3/kitchen/standins';
@@ -100,10 +98,6 @@ const PHASE: Readonly<Record<Phase, Text>> = {
 const STIR: Readonly<Record<Way, Text>> = {
   fry: T('翻炒一下', 'Toss it'),
   boil: T('搅一搅', 'Stir it'),
-  grill: T('翻个面', 'Turn it'),
-  steam: T('', ''),
-  bake: T('', ''),
-  brew: T('', ''),
   mix: T('拌一拌', 'Toss it'),
 };
 
@@ -128,7 +122,7 @@ export const TIPS = {
 } as const;
 
 /** what is said as a pot comes to just right, each way */
-const READY: Readonly<Record<Way, string>> = { fry: '火候正好！', grill: '烤好了！', boil: '炖好了！', steam: '蒸好了！', bake: '出炉了！', brew: '水开了，煮好了！', mix: '拌好了！' };
+const READY: Readonly<Record<Way, string>> = { fry: '火候正好！', boil: '炖好了！', mix: '拌好了！' };
 
 /** what kept a dish from perfect, said on its card */
 const MISSED: Readonly<Record<Missed, string>> = { cut: '切一切', season: '撒点调料', under: '火候再足一点', over: '早一点出锅' };
@@ -137,7 +131,7 @@ const MISSED: Readonly<Record<Missed, string>> = { cut: '切一切', season: '�
 const hearAt = (d: number): number => (d <= 1.2 ? 1 : Math.pow(Math.max(0, 1 - (d - 1.2) / 6.8), 1.6));
 
 /** the sound of turning what is in a vessel: a spoon round a pot of water, the pan tossed */
-const stirSound = (way: Way | null): string => (way === 'boil' || way === 'steam' || way === 'brew' ? 'stir' : 'toss');
+const stirSound = (way: Way | null): string => (way === 'boil' ? 'stir' : 'toss');
 
 /** a distance in the plane, or in space (Math.hypot puts its arguments on the heap on every call: not every frame) */
 const dist2 = (dx: number, dz: number): number => Math.sqrt(dx * dx + dz * dz);
@@ -798,15 +792,13 @@ export class Kitchen implements System<GameContext>, InteractSource {
       const way = wayOf(u.item);
       if (!pot?.items.length || !way || pot.out) continue;
       const ph = phaseOf(u.item);
-      if (way === 'fry' || way === 'grill') sizzle = Math.max(sizzle, near * hot * (ph === 'raw' ? 0.75 : ph === 'over' ? 1.15 : ph === 'burnt' ? 0.5 : 1));
+      if (way === 'fry') sizzle = Math.max(sizzle, near * hot * (ph === 'raw' ? 0.75 : ph === 'over' ? 1.15 : ph === 'burnt' ? 0.5 : 1));
       else if (WAYS[way].heats) boil = Math.max(boil, near * hot * (0.35 + 0.65 * Math.min(1, (pot.done ?? 0) / 0.5)));
-      // (a kettle that has come to the boil whistles, the more shrilly the longer it is left)
-      if (way === 'brew' && (ph === 'right' || ph === 'over' || ph === 'burnt')) whistle = Math.max(whistle, near * hot * (ph === 'right' ? 0.75 : 1));
     }
     if (flame > 0.01) ctx.loop('flame_gas', flame);
     if (sizzle > 0.01) ctx.loop('sizzle', sizzle);
     if (boil > 0.01) ctx.loop('boil', boil);
-    if (whistle > 0.01) ctx.loop('kettle_whistle', whistle);
+    void whistle;
   }
 
   /**
@@ -877,6 +869,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
       const f = kitOf(it).food;
       if (!f) return T('放食材', 'Put food on it');
       if (f.cut) return T(`拿起 <b>${portionName(f)}</b>`, `Take the cut <b>${portionName(f, 'en')}</b>`);
+      if (!FOOD_LOOK[f.id]?.chop && f.id in CROP_INFO) return T(`留一包<b>${CROP_INFO[f.id as CropId].zh}种子</b>`, 'Save seeds');
       return T(`切 <b>${portionName(f)}</b>`, `Cut the <b>${portionName(f, 'en')}</b>`);
     }
     if (u.kind === 'spice') {
@@ -942,6 +935,12 @@ export class Kitchen implements System<GameContext>, InteractSource {
       if (!f) return null;
       return f === 2 ? { word: T('调成小火', 'Turn it down'), use: () => this.flame(u, 1) } : { word: T('调成大火', 'Turn it up'), use: () => this.flame(u, 2) };
     }
+    if (u.kind === 'board') {
+      const f = kitOf(it).food;
+      if (f && !f.cut && f.id in CROP_INFO) {
+        return { word: T(`留一包${CROP_INFO[f.id as CropId].zh}种子`, 'Save seeds'), use: () => this.saveBoardSeeds(u) };
+      }
+    }
     return null;
   }
 
@@ -1001,6 +1000,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
       const f = kitOf(it).food;
       if (!f) return;
       if (f.cut) return this.offBoard(u);
+      if (!FOOD_LOOK[f.id]?.chop && f.id in CROP_INFO) return this.saveBoardSeeds(u);
       const n = chop(it);
       u.chopped++;
       ctx.sound('chop', 1);
@@ -1078,17 +1078,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
       if (d.part !== 'top') return null;
       if (kind === 'vessel') {
         if (!WAYS[WAY_OF[id]].heats) return no('不用火', 'A bowl needs no flame');
-        // (the steamer stands on a pot of water, never on the flame)
-        if (WAY_OF[id] === 'steam') {
-          const lack = steamLack(it);
-          if (lack === 'nopot') return no('先放汤锅', 'A steamer stands on a pot of water: set an empty pot on the burner first');
-          if (lack === 'potfull') return no('汤锅里有东西：蒸笼要架在空汤锅上', 'The pot has food in it: the steamer goes on an empty one');
-          if (lack === 'taken') return no(`炉头上已经有${nameOf(vesselOf(it)!)}了`, 'Something is on the burner');
-          return { ok: true, word: T('架上蒸笼', 'Set the <b>steamer</b> on the pot') };
-        }
         const on = vesselOf(it);
-        // (one on it already: the one in the hands goes on, that one comes into them — not one with a steamer on it)
-        if (on && underOf(it)) return no('先端走蒸笼', 'Take the steamer off first');
         if (on) return { ok: true, word: T('换锅', `Swap the ${nameOf(on, 'en').toLowerCase()} for the <b>${nameOf(id, 'en').toLowerCase()}</b>`) };
         return { ok: true, word: T('放上炉头', `Set the <b>${nameOf(id, 'en').toLowerCase()}</b> on the burner`) };
       }
@@ -1171,8 +1161,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     }
     if (u.kind === 'ware') return this.serveOnto(u, held);
     if (u.kind === 'stove' && kind === 'vessel') {
-      // (a vessel on the burner already, and the one in the hands no steamer: they change places)
-      const old = WAY_OF[id] !== 'steam' && vesselOf(it) && !underOf(it) ? takeVessel(it) : null;
+      const old = vesselOf(it) && !underOf(it) ? takeVessel(it) : null;
       if (!putVessel(it, held.item)) {
         if (old) putVessel(it, old);
         return void this.hand(ctx, held.item);
@@ -1206,7 +1195,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
       // (into hot oil it flares; into a pot it plops; into a cold pan or the bowl it is just put down)
       const way = wayOf(it);
       const hot = u.kind === 'stove' && fireOf(it) > 0;
-      if (way === 'fry' || way === 'grill') ctx.sound(hot ? 'sizzle_in' : 'putdown', hot ? 1 : 0.3);
+      if (way === 'fry') ctx.sound(hot ? 'sizzle_in' : 'putdown', hot ? 1 : 0.3);
       else if (way && WAYS[way].heats) ctx.sound('plop', hot ? 1 : 0.7);
       else ctx.sound('putdown', 0.25);
       ctx.loose.touch(u.loose);
@@ -1273,6 +1262,22 @@ export class Kitchen implements System<GameContext>, InteractSource {
     ctx.sound('pickup', 0.3);
     ctx.loose.touch(u.loose);
     this.hand(ctx, item);
+  }
+
+  /** extract one seed packet from an uncut growable crop lying on the board */
+  saveBoardSeeds(u: Unit): void {
+    const ctx = this.game;
+    if (!ctx) return;
+    const f = kitOf(u.item).food;
+    if (!f || f.cut || !(f.id in CROP_INFO)) return;
+    const crop = f.id as CropId;
+    const seedId = saveSeeds(u.item);
+    if (!seedId) return;
+    const item = newItem(seedId);
+    ctx.sound('wrapper', 0.5);
+    ctx.loose.touch(u.loose);
+    this.hand(ctx, item);
+    ctx.player.flashWhy(`留了一包${CROP_INFO[crop].zh}种子`);
   }
 
   /** a pinch of the next seasoning over a unit's pot */
@@ -1420,7 +1425,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     for (let i = 0; i < this.list.length; i++) {
       const u = this.list[i];
       if (u.kind !== 'stove' || u.busy > 0 || u.loose.shut) continue;
-      if (way === 'steam' ? steamLack(u.item) : vesselOf(u.item)) continue;
+      if (vesselOf(u.item)) continue;
       const top = u.devices.find((d) => d.part === 'top');
       const d = top?.along(ray, far) ?? null;
       if (d === null) continue;
@@ -1439,11 +1444,10 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const s = this.slot;
     obj.getObjectByName(best.burner > 0 ? 'M_pot_B' : 'M_pot')!.getWorldPosition(s.pos);
     obj.getWorldQuaternion(s.q);
-    if (way === 'steam') s.pos.addScaledVector(this.ax.set(0, 1, 0).applyQuaternion(s.q), STEAMER_LIFT);
     this.ax.set(1, 0, 0).applyQuaternion(s.q);
     s.yaw = Math.atan2(this.ax.z, this.ax.x);
     s.dist = bd;
-    s.word = way === 'steam' ? '架上蒸笼' : '放上炉头';
+    s.word = '放上炉头';
     this.slotUnit = best;
     this.slotHeld = h;
     return s;
@@ -1503,21 +1507,28 @@ export class Kitchen implements System<GameContext>, InteractSource {
     if (at >= 0 && (select || !p.held)) p.sel = at;
   }
 
-  /** a meal eaten: it feeds what this serving says, and the plate or the bowl is back in the hands */
+  /** a meal eaten: applies full food, hydration, health mend, and burst buffs — works identically for cooked AND DevPanel-spawned dishes! */
   ate(ctx: GameContext, item: ItemInstance): void {
+    const d = itemDef(item.item);
+    if (d.cat !== 'meal') return;
     const meal = item.state?.meal;
-    if (!meal) return;
-    // (a good dish mends: health back, two a star — half again done just right — and life with it; and a buff by how
-    // it was cooked. A tin only feeds — docs/V3/plan/finish.md §三.)
     const dish = FAILED.has(item.item) ? undefined : DISH_OF.get(item.item);
-    const k = meal.perfect ? 1.5 : 1;
-    dine(ctx.body, meal.food, dish ? Math.round(dish.stars * 2 * k) : 0);
-    if (dish && ctx.buffs) ctx.buffs.add(WAY_BUFF[dish.way], dish.stars * 240 * k, dish.way === 'brew' ? 'drink' : 'meal');
-    if (FAILED.has(item.item)) {
-      ctx.sound('yuck', 1);
-      ctx.ui.say(item.item === dishItem('burnt') ? '焦味……' : item.item === dishItem('raw') ? '还是生的……' : '说不上什么味道……', 2);
+    const stars = meal?.stars ?? dish?.stars ?? 0;
+    const k = meal?.perfect ? 1.5 : 1;
+    const food = meal?.food ?? d.eat?.food ?? (dish ? STAR_DEFAULT_FOOD[Math.max(1, Math.min(5, stars))] : 0);
+    const water = meal?.water ?? d.eat?.water ?? (dish ? WAYS[dish.way].water : 0);
+    const buffs = meal?.buffs ?? d.eat?.buffs ?? (dish ? defaultDishBuffs(dish) : []);
+    dine(ctx.body, food, dish ? Math.round(stars * 2 * k) : 0);
+    if (water > 0) drinkVital(ctx.body, 'water', water / 100);
+    if (ctx.buffs) {
+      for (const b of buffs) ctx.buffs.add(b.id, b.sec, b.slot ?? 'meal', b.strength ?? 1);
     }
-    if (meal.ware) this.hand(ctx, newItem(meal.ware));
+    if (FAILED.has(item.item)) {
+      if (d.eat?.effect) eatVital(ctx.body, 0, 0, d.eat.effect);
+      ctx.sound('yuck', 1);
+      ctx.ui.say(item.item === dishItem('burnt') ? '焦味……' : item.item === dishItem('raw') ? '还是生的……' : '黑暗料理……肚子咕噜噜响！', 2.4);
+    }
+    if (meal?.ware) this.hand(ctx, newItem(meal.ware));
   }
 
   // ------------------------------------------------------------------ ghosts: where the thing in the hands can go
@@ -1554,7 +1565,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
         // (on a stove the burner is where things go: the mark on its knob or its bay is not on them — a canister goes in from anywhere)
         const focused = !!dv && (dv.part === 'all' || dv.part === 'top' || kind === 'gas');
         if (u.kind === 'stove' && kind === 'gas') this.ghost(u, 'can', id, focused, null);
-        else if (u.kind === 'stove' && kind === 'vessel' && WAYS[WAY_OF[id]].heats && (WAY_OF[id] === 'steam' ? !steamLack(it) : !vesselOf(it))) this.ghost(u, 'pot', id, focused, null);
+        else if (u.kind === 'stove' && kind === 'vessel' && WAYS[WAY_OF[id]].heats && !vesselOf(it)) this.ghost(u, 'pot', id, focused, null);
         else if (portion && u.kind === 'board' && !boardLack(it, portion)) this.ghost(u, 'food', id, focused, null);
         // (a vessel standing about empty is a thing put away: its ghost only when the mark is on it — a bowl is used where it stands)
         else if (portion && (u.kind === 'vessel' || u.kind === 'stove') && vesselOf(it) && !addLack(it) && !asksStir(it) && (focused || u.kind === 'stove' || !!potOf(it) || !WAYS[WAY_OF[vesselOf(it)!]].heats)) this.ghost(u, 'food', id, focused, null);

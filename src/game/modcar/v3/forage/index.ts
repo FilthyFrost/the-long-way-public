@@ -18,14 +18,15 @@
  * where it grows in src/core/world/floraForage.ts (or a region's flora table); nothing here changes. A ground
  * plant of a new family of model needs that family in view/families.ts.
  */
-import { registerItemCat, registerItems, setItemVeil } from '../../../../core/modcar/items';
+import { registerItemCat, registerItems, retireItem, setItemVeil } from '../../../../core/modcar/items';
 import { forageItemCat, forageItemCats, forageItemRows } from '../../../../core/v3/forage/items';
+import { RETIRED_FORAGE } from '../../../../core/v3/forage/kinds';
 import { registerSkill } from '../../../../core/v3/progress/progress';
 import { registerItemCardLines } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
 import type { GameModule } from '../../kernel/modules';
 import { registerDomain } from '../progress/api';
-import { FORAGE_CAT_ORDER, FORAGE_DOMAIN, FORAGE_SKILL, FORAGE_SKILL_ID, PAGE_ROWS, TOOL_ROWS } from './content';
+import { FORAGE_CAT_ORDER, FORAGE_DOMAIN, FORAGE_SKILL, FORAGE_SKILL_ID, KNIFE, RETIRED_FORAGE_TOOLS, RETIRED_PAGE_IDS, TOOL_ROWS } from './content';
 import { forageTab } from './devTab';
 import { forageCardLines, forageVeil, KIND_IDS, KIND_INDEX, nameNow } from './knowledge';
 import { Forage } from './system';
@@ -33,10 +34,13 @@ import { ForageView } from './view/view';
 
 // ------------------------------------------------------------------ content, as the module is loaded
 
+for (const [oldId, nextId] of Object.entries(RETIRED_FORAGE)) retireItem(oldId, nextId);
+for (const oldTool of RETIRED_FORAGE_TOOLS) retireItem(oldTool, KNIFE);
+for (const oldPage of RETIRED_PAGE_IDS) retireItem(oldPage, 'junk_book');
+
 for (const c of forageItemCats()) registerItemCat(c);
 registerItems(forageItemRows());
 registerItems(TOOL_ROWS);
-registerItems(PAGE_ROWS);
 registerSkill(FORAGE_SKILL);
 registerDomain({ id: FORAGE_DOMAIN, name: { zh: '采集物', en: 'Forage' }, ids: () => KIND_IDS, nameOf: (id) => nameNow(KIND_INDEX.get(id) ?? 0) });
 setItemVeil(forageVeil);

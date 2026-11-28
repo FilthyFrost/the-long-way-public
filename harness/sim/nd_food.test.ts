@@ -12,35 +12,32 @@ import { flowWhy, foundFill, itemVessel, ND_BUCKET } from '../../src/core/v3/nd/
 registerNdItems();
 
 describe('ND food', () => {
-  it('is in the catalogue at four fifths of Nomad Drive\'s food', () => {
+  it('is in the catalogue with rebalanced survival nutrition and short burst buffs', () => {
     expect(itemCatalogueProblems()).toEqual([]);
     const food = (id: string) => itemDef(id).eat?.food;
-    // (Nomad Drive: baked beans, tuna, cereal 25; soup, peanut butter, mushrooms 20; chocolate 15; banana 8; orange 5)
-    expect(food('nd_baked_beans')).toBe(20);
-    expect(food('nd_tuna')).toBe(20);
-    expect(food('nd_cereal')).toBe(20);
-    expect(food('nd_tomato_soup')).toBe(16);
-    expect(food('nd_peanut_butter')).toBe(16);
-    expect(food('nd_mushroom')).toBe(16);
-    // (the three chocolates were one: docs/V3/plan/growth.md §三)
-    expect(food('nd_chocolate_1')).toBe(12);
-    expect(food('ing_banana')).toBe(6);
-    expect(food('ing_orange')).toBe(4);
-    // (and their water as it is: an orange 5, a tomato 3, a watermelon 25)
-    expect(itemDef('ing_orange').eat?.water).toBe(5);
-    expect(itemDef('ing_tomato').eat?.water).toBe(3);
-    expect(itemDef('ing_watermelon').eat?.water).toBe(25);
+    expect(food('nd_baked_beans')).toBe(32);
+    expect(food('nd_tuna')).toBe(34);
+    expect(food('nd_cereal')).toBe(28);
+    expect(food('nd_tomato_soup')).toBe(24);
+    expect(food('nd_peanut_butter')).toBe(30);
+    expect(food('nd_mushroom')).toBe(18);
+    expect(food('nd_chocolate_1')).toBe(16);
+    expect(food('ing_apple')).toBe(12);
+    expect(food('ing_lemon')).toBe(8);
+    expect(itemDef('ing_lemon').eat?.water).toBe(15);
+    expect(itemDef('ing_tomato').eat?.water).toBe(10);
+    expect(itemDef('ing_watermelon').eat?.water).toBe(30);
     expect(itemDef('nd_mushroom').eat?.effect).toBe('sick2');
   });
 
-  it('milk feeds 24 and quenches 10 a litre (Nomad Drive\'s 30 and 10)', () => {
-    expect(MILK_FOOD).toBe(24);
-    expect(MILK_WATER).toBe(10);
+  it('milk feeds 25 and quenches 35 a litre and settles the stomach', () => {
+    expect(MILK_FOOD).toBe(25);
+    expect(MILK_WATER).toBe(35);
     const v = newVitals();
     drink(v, 'milk', 0.5);
     const g = v.gains[v.gains.length - 1];
-    expect(g.food).toBeCloseTo(12, 6);
-    expect(g.water).toBeCloseTo(5, 6);
+    expect(g.food).toBeCloseTo(12.5, 6);
+    expect(g.water).toBeCloseTo(17.5, 6);
   });
 
   it('a mushroom upsets the stomach; pills settle it', () => {

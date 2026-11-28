@@ -54,37 +54,42 @@ export const ND_PLANTER = 'nd_planter';
 export const ND_GRINDER = 'nd_grinder';
 
 /**
- * The crops (docs/V3/plan/finish.md §八 2: the garden's sixteen, and the apple there was from the first): each its packet
- * of seeds' colour, how hard the seeds are to come by (1–3), and how many it bears. Nomad Drive's four first, as they were.
+ * The 11 golden growable crops — 100% aligned with all 11 plant-based golden ingredients:
+ * tomato, potato, onion, cabbage, lettuce, garlic, chili, apple, watermelon, lemon, rice.
  */
 const CROP_ROWS = {
-  apple: ['苹果', 'Apple', 2, 4, 0xc8372f],
-  potato: ['土豆', 'Potato', 1, 4, 0xb8915c],
   tomato: ['番茄', 'Tomato', 1, 4, 0xd8452e],
-  watermelon: ['西瓜', 'Watermelon', 3, 1, 0x2f6b34],
-  carrot: ['胡萝卜', 'Carrot', 1, 4, 0xe8822a],
+  potato: ['土豆', 'Potato', 1, 4, 0xb8915c],
   onion: ['洋葱', 'Onion', 1, 3, 0xc88a45],
-  cabbage: ['卷心菜', 'Cabbage', 1, 1, 0xbfd98a],
-  cucumber: ['黄瓜', 'Cucumber', 1, 3, 0x7fb85a],
-  corn: ['玉米', 'Maize', 1, 2, 0xf2cf4a],
-  lettuce: ['生菜', 'Lettuce', 1, 2, 0x9fd06a],
-  garlic: ['大蒜', 'Garlic', 1, 3, 0xf0e8d8],
-  pepper: ['青椒', 'Green pepper', 2, 3, 0x5fa84a],
-  eggplant: ['茄子', 'Aubergine', 2, 2, 0x6a3f8a],
-  pumpkin: ['南瓜', 'Pumpkin', 2, 1, 0xe89a2e],
-  broccoli: ['西兰花', 'Broccoli', 2, 1, 0x4f8f3a],
+  cabbage: ['卷心菜', 'Cabbage', 1, 1, 0x7fb070],
+  lettuce: ['生菜', 'Lettuce', 1, 2, 0x8fc056],
+  garlic: ['大蒜', 'Garlic', 1, 3, 0xeae2cf],
   chili: ['辣椒', 'Chilli', 2, 4, 0xd6281e],
-  strawberry: ['草莓', 'Strawberry', 2, 4, 0xe0304a],
+  apple: ['苹果', 'Apple', 2, 4, 0xc8372f],
+  watermelon: ['西瓜', 'Watermelon', 3, 1, 0x2f6b34],
+  lemon: ['柠檬', 'Lemon', 2, 3, 0xf2d238],
+  rice: ['水稻', 'Rice', 1, 3, 0xe2bc4a],
 } as const satisfies Record<string, readonly [zh: string, en: string, stars: number, bears: number, paint: number]>;
 export type CropId = keyof typeof CROP_ROWS;
 export const CROP_IDS = Object.keys(CROP_ROWS) as CropId[];
+/** Retired legacy crops mapped cleanly to the nearest golden crop for old saves */
+export const RETIRED_CROPS: Readonly<Record<string, CropId>> = {
+  carrot: 'potato',
+  corn: 'potato',
+  pumpkin: 'potato',
+  cucumber: 'lettuce',
+  broccoli: 'lettuce',
+  pepper: 'tomato',
+  eggplant: 'tomato',
+  strawberry: 'apple',
+};
 /** each crop's name, how hard its seeds are to come by and how many it bears at a time */
 export const CROP_INFO: Readonly<Record<CropId, { zh: string; en: string; stars: number; bears: number; paint: number }>> = Object.fromEntries(
   CROP_IDS.map((id) => [id, { zh: CROP_ROWS[id][0], en: CROP_ROWS[id][1], stars: CROP_ROWS[id][2], bears: CROP_ROWS[id][3], paint: CROP_ROWS[id][4] }]),
 ) as Record<CropId, { zh: string; en: string; stars: number; bears: number; paint: number }>;
 /** the crops' seeds and what they bear */
 export const ND_SEEDS = Object.fromEntries(CROP_IDS.map((id) => [id, `nd_seeds_${id}`])) as { readonly [K in CropId]: `nd_seeds_${K}` };
-/** what each bears: the kitchen's own ingredients (docs/V3/plan/growth.md §三: one of each) */
+/** what each bears: the kitchen's own ingredients (100% aligned with golden plant ingredients) */
 export const ND_FRUIT = Object.fromEntries(CROP_IDS.map((id) => [id, `ing_${id}`])) as { readonly [K in CropId]: `ing_${K}` };
 
 // ------------------------------------------------------------------ categories
@@ -151,35 +156,38 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: ND_MUG, cat: kitchen, name: { zh: '搪瓷杯', en: 'Enamel mug' }, stars: 1, mass: 0.3, carry: 'small', salvage: { scrap: 1 }, blurb: '一个搪瓷马克杯。', paint: 0x3e7f96, paint2: 0xf1ece0, drink: { litres: 0.35, liquid: 'coffee', rate: 0.1, empty: true } },
     // (frying, Nomad Drive's stoves, pans and meat: the kitchen's — docs/V3/plan/growth.md §三)
     // ---------------------------------------------------------------- the garden
-    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已经备好。种下去，白天晒着太阳长，一两天能收；土里的一升水够它长一刻钟，干了就停着等你。收完还会再结。', paint: 0xc0673f, paint2: 0xe8d6b0 },
-    { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '长条的木箱，土已经备好，一箱能种三棵。放在房车窗边、车顶行李架上都行；浇一次水，三棵一起喝。', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
+    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下黄金果蔬种子浇上水，3～6 分钟即可抽芽开花挂果，摘完还会自动复结！', paint: 0xc0673f, paint2: 0xe8d6b0 },
+    { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '三格木质种植箱，可同时种三棵不同作物。放在房车窗边或露天浇一次水三棵一起喝！', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
     ...CROP_IDS.map(
-      (id): ItemRow => ({
-        id: ND_SEEDS[id],
-        cat: 'garden',
-        name: { zh: `${CROP_INFO[id].zh}种子`, en: `${CROP_INFO[id].en} seeds` },
-        stars: CROP_INFO[id].stars,
-        mass: 0.05,
-        carry: 'small',
-        salvage: {},
-        model: 'nd_seed_packet',
-        blurb: `一包${CROP_INFO[id].zh}种子，种在花盆里，一次结${['', '一', '两', '三', '四'][CROP_INFO[id].bears]}个${CROP_INFO[id].zh}，收完还会再结。`,
-        paint: CROP_INFO[id].paint,
-        paint2: 0xf1e6c8,
-      }),
+      (id): ItemRow => {
+        const unit = id === 'rice' ? '份大米' : id === 'cabbage' || id === 'lettuce' ? `颗${CROP_INFO[id].zh}` : id === 'garlic' ? '头大蒜' : `个${CROP_INFO[id].zh}`;
+        return {
+          id: ND_SEEDS[id],
+          cat: 'garden',
+          name: { zh: `${CROP_INFO[id].zh}种子`, en: `${CROP_INFO[id].en} seeds` },
+          stars: CROP_INFO[id].stars,
+          mass: 0.05,
+          carry: 'small',
+          salvage: {},
+          model: 'nd_seed_packet',
+          blurb: `一包${CROP_INFO[id].zh}种子，种在花盆里浇水晒太阳，一次收获${['', '一', '两', '三', '四'][CROP_INFO[id].bears]}${unit}，摘完还会再结！`,
+          paint: CROP_INFO[id].paint,
+          paint2: 0xf1e6c8,
+        };
+      },
     ),
     // ---------------------------------------------------------------- water (core/v3/nd/water.ts: they are found a quarter to wholly full)
     { id: ND_WATER_CAN, cat: 'gear', name: { zh: '储水罐', en: 'Water can' }, stars: 2, mass: 1.2, carry: 'medium', salvage: { scrap: 1 }, blurb: '十五升的蓝色储水罐；渴了直接对嘴喝。', paint: 0x3d78b0, paint2: 0xf1ece0, drink: { litres: 15, liquid: 'water', rate: 0.1, empty: true } },
     { id: ND_BUCKET, cat: 'gear', name: { zh: '水桶', en: 'Bucket' }, stars: 2, mass: 1.1, carry: 'medium', salvage: { scrap: 2 }, blurb: '十升的搪瓷水桶。放在露天、头顶没遮挡，下雨就慢慢接满（大雨四分钟）。拿着它能接水、倒水，也能直接喝。', paint: 0xe9e1cd, paint2: 0x3e6f8f, drink: { litres: 10, liquid: 'water', rate: 0.1, empty: true } },
     { id: ND_PUMP, cat: 'furniture', name: { zh: '手压水泵', en: 'Hand pump' }, stars: 0, mass: 60, carry: 'large', salvage: { scrap: 12 }, blurb: '老式铸铁手压泵，井里还剩些水，抽完就没了。', paint: 0x3f6b4f, paint2: 0xc89a46 },
-    // ---------------------------------------------------------------- food, drink, medicine (Nomad Drive's: its food at our four fifths, its water as it is — 100 a litre in both)
-    { id: 'nd_baked_beans', cat: 'food', name: { zh: '茄汁焗豆', en: 'Baked beans' }, stars: 2, mass: 0.45, carry: 'small', salvage: { scrap: 1 }, model: 'nd_tin_beans', blurb: '一罐茄汁焗豆，拉环一拉就能吃，顶饿。', paint: 0xd8673a, paint2: 0x3e7f96, eat: { food: 20, hp: 1, sec: EAT }, perish: { hours: PACKED_H } },
-    { id: 'nd_tomato_soup', cat: 'food', name: { zh: '番茄汤', en: 'Tomato soup' }, stars: 2, mass: 0.42, carry: 'small', salvage: { scrap: 1 }, model: 'nd_tin_soup', blurb: '一罐浓番茄汤，冷着喝也不错。', paint: 0xc8372f, paint2: 0xf1e6c8, eat: { food: 16, hp: 1, sec: EAT }, perish: { hours: PACKED_H } },
-    { id: 'nd_tuna', cat: 'food', name: { zh: '金枪鱼罐头', en: 'Tin of tuna' }, stars: 2, mass: 0.2, carry: 'small', salvage: { scrap: 1 }, model: 'nd_tin_tuna', blurb: '扁扁的一罐金枪鱼，油浸的，香。', paint: 0x3e6f8f, paint2: 0xf0c23c, eat: { food: 20, hp: 1, sec: EAT }, perish: { hours: PACKED_H } },
-    { id: 'nd_cereal', cat: 'food', name: { zh: '麦片', en: 'Cereal' }, stars: 2, mass: 0.4, carry: 'small', salvage: {}, blurb: '一盒早餐麦片，干嚼也香。', paint: 0xe8a23a, paint2: 0x3e7f96, eat: { food: 20, hp: 1, sec: EAT }, perish: { hours: PACKED_H } },
-    { id: 'nd_chocolate_1', cat: 'food', name: { zh: '巧克力', en: 'Chocolate' }, stars: 1, mass: 0.1, carry: 'small', salvage: {}, model: 'nd_chocolate', blurb: '一条牛奶巧克力，金纸包着，路上嘴馋就来一口。', paint: 0x7a3b2e, paint2: 0xe8c25a, eat: { food: 12, hp: 1, sec: EAT }, perish: { hours: PACKED_H } },
-    { id: 'nd_mushroom', cat: 'food', name: { zh: '野蘑菇', en: 'Wild mushrooms' }, stars: 0, mass: 0.15, carry: 'small', salvage: {}, blurb: '路边采来的一丛红伞蘑菇，看着挺肥。吃了顶饿，可肚子要遭罪——有药就好。', paint: 0xb8573a, paint2: 0xefe4cc, eat: { food: 16, hp: 0, sec: EAT, effect: 'sick2' }, perish: { hours: PACKED_H } },
-    { id: 'nd_peanut_butter', cat: 'food', name: { zh: '花生酱', en: 'Peanut butter' }, stars: 2, mass: 0.4, carry: 'small', salvage: {}, model: 'nd_peanut_jar', blurb: '一罐花生酱，没有面包，就用手指挖着吃。', paint: 0xb8783a, paint2: 0xc8372f, eat: { food: 16, hp: 1, sec: EAT }, perish: { hours: PACKED_H } },
+    // ---------------------------------------------------------------- food, drink, medicine (rebalanced packaged foods with short burst buffs)
+    { id: 'nd_baked_beans', cat: 'food', name: { zh: '茄汁焗豆', en: 'Baked beans' }, stars: 2, mass: 0.45, carry: 'small', salvage: { scrap: 1 }, model: 'nd_tin_beans', blurb: '一罐茄汁焗豆，拉环一拉就能吃，顶饿耐扛 30 秒！', paint: 0xd8673a, paint2: 0x3e7f96, eat: { food: 32, hp: 3, water: 8, sec: EAT, buffs: [{ id: 'hearty', sec: 30, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
+    { id: 'nd_tomato_soup', cat: 'food', name: { zh: '番茄汤', en: 'Tomato soup' }, stars: 2, mass: 0.42, carry: 'small', salvage: { scrap: 1 }, model: 'nd_tin_soup', blurb: '一罐浓番茄汤，解渴又暖胃（暖身 25 秒）。', paint: 0xc8372f, paint2: 0xf1e6c8, eat: { food: 24, hp: 3, water: 25, temp: 1.5, sec: EAT, buffs: [{ id: 'warm', sec: 25, strength: 0.9, slot: 'other' }] }, perish: { hours: PACKED_H } },
+    { id: 'nd_tuna', cat: 'food', name: { zh: '金枪鱼罐头', en: 'Tin of tuna' }, stars: 2, mass: 0.2, carry: 'small', salvage: { scrap: 1 }, model: 'nd_tin_tuna', blurb: '扁扁的一罐高蛋白油浸金枪鱼，吃完小大力士 20 秒！', paint: 0x3e6f8f, paint2: 0xf0c23c, eat: { food: 34, hp: 4, sec: EAT, buffs: [{ id: 'sturdy', sec: 20, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
+    { id: 'nd_cereal', cat: 'food', name: { zh: '麦片', en: 'Cereal' }, stars: 2, mass: 0.4, carry: 'small', salvage: {}, blurb: '一盒早餐麦片，干嚼顶饱还耐饿 30 秒。', paint: 0xe8a23a, paint2: 0x3e7f96, eat: { food: 28, hp: 2, water: -4, sec: EAT, buffs: [{ id: 'hearty', sec: 30, strength: 0.9, slot: 'other' }] }, perish: { hours: PACKED_H } },
+    { id: 'nd_chocolate_1', cat: 'food', name: { zh: '巧克力', en: 'Chocolate' }, stars: 1, mass: 0.1, carry: 'small', salvage: {}, model: 'nd_chocolate', blurb: '一条牛奶巧克力，高糖提神，吃完立刻短疾风加速 15 秒！', paint: 0x7a3b2e, paint2: 0xe8c25a, eat: { food: 16, hp: 2, sec: EAT, buffs: [{ id: 'speed', sec: 15, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
+    { id: 'nd_mushroom', cat: 'food', name: { zh: '野蘑菇', en: 'Wild mushrooms' }, stars: 0, mass: 0.15, carry: 'small', salvage: {}, blurb: '路边采来的一丛红伞蘑菇，生吃会闹肚子；丢平底锅或汤锅煮熟就能安全吃！', paint: 0xb8573a, paint2: 0xefe4cc, eat: { food: 18, hp: 0, sec: EAT, effect: 'sick2' }, perish: { hours: PACKED_H } },
+    { id: 'nd_peanut_butter', cat: 'food', name: { zh: '花生酱', en: 'Peanut butter' }, stars: 2, mass: 0.4, carry: 'small', salvage: {}, model: 'nd_peanut_jar', blurb: '一罐厚实的花生酱，搬重家具前挖一勺，获得 20 秒大力士！', paint: 0xb8783a, paint2: 0xc8372f, eat: { food: 30, hp: 2, water: -5, sec: EAT, buffs: [{ id: 'sturdy', sec: 20, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
     { id: 'nd_pills', cat: 'med', name: { zh: '肠胃药', en: 'Stomach pills' }, stars: 2, mass: 0.08, carry: 'small', salvage: {}, blurb: '一小瓶肠胃药：吃坏了肚子就吃两粒，一会儿就好。', paint: 0xd88a3a, paint2: 0xf3efe6, eat: { food: 0, hp: 0, sec: PILL_S }, heal: { hp: 0, cure: true } },
     { id: 'nd_first_aid', cat: 'med', name: { zh: '急救箱', en: 'First-aid box' }, stars: 3, mass: 1.2, carry: 'small', salvage: { scrap: 2 }, blurb: '红色的急救箱。打开用掉，养回 30 点健康；带在身上，倒下时会自己用上，救你一次。', paint: 0xc8372f, paint2: 0xf3efe6, eat: { food: 0, hp: 0, sec: KIT_S }, heal: { hp: 0, cap: 30 }, revive: { hp: 30 } },
     // ---------------------------------------------------------------- ND3: the tools (core/v3/nd/flashlight.ts, dig.ts, pry.ts …)
@@ -257,6 +265,8 @@ export function registerNdItems(): void {
   for (const id of ['repair_1', 'repair_2', 'repair_3']) retireItem(id, 'nd_engine_kit');
   // Retire legacy non-playable decorative junk_vinyl into the first playable physical vinyl record
   retireItem('junk_vinyl', 'nd_vinyl_01');
+  // Retire 8 removed legacy seed packets cleanly into their closest golden crop seeds
+  for (const [old, into] of Object.entries(RETIRED_CROPS)) retireItem(`nd_seeds_${old}`, `nd_seeds_${into}`);
   for (const c of ND_CATS) if (!hasItemCat(c.id)) registerItemCat(c);
   registerItems(ndItemRows(hasItemCat('kitchen') ? 'kitchen' : 'furniture'));
 }

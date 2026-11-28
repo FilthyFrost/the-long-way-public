@@ -27,10 +27,14 @@ export function looseVessel(l: Loose): Vessel | null {
 /** what each liquid is called, and its colour in a vessel (sRGB) */
 export const LIQUID: Record<DrinkLiquid, { zh: string; hex: number }> = {
   water: { zh: '水', hex: 0x5f9fbe },
-  alcohol: { zh: '啤酒', hex: 0xc9902f },
+  soda: { zh: '橘子汽水', hex: 0xe88930 },
+  cola: { zh: '可乐', hex: 0x3b1a14 },
   energy: { zh: '能量饮料', hex: 0x86c241 },
   coffee: { zh: '咖啡', hex: 0x261208 },
   milk: { zh: '牛奶', hex: 0xf3efe6 },
+  beer: { zh: '啤酒', hex: 0xc9902f },
+  spirit: { zh: '高粱烈酒', hex: 0xd9d2c2 },
+  alcohol: { zh: '烈酒', hex: 0xd9d2c2 },
 };
 
 /** a vessel's openings (its model's frame, the game's: x forward, y up): where it pours from, where things go in, its inside's bottom and radius there and at the top */

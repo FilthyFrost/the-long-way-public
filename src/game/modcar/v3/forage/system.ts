@@ -29,8 +29,9 @@ import type { SaveSlice } from '../../../../core/kernel/slices';
 import type { System } from '../../../../core/kernel/systems';
 import { newItem, stackMax } from '../../../../core/modcar/items';
 import { ForageField, ForagePoint } from '../../../../core/v3/forage/field';
-import { FORAGE_KINDS } from '../../../../core/v3/forage/kinds';
+import { FORAGE_BY_ITEM, FORAGE_KINDS, forageItemId } from '../../../../core/v3/forage/kinds';
 import { FIRST_PICK_XP, forageShows, nextLowTide, pickResult, tideAt, type PickBonus, type PickResult } from '../../../../core/v3/forage/rules';
+import { BUFF_WORTH } from '../../../../core/v3/cooking/buffs';
 import { ECO_TILE } from '../../../../core/world/ecotope';
 import type { FloraField, FloraLayer } from '../../../../core/world/flora';
 import { PLANTS } from '../../../../core/world/plants';
@@ -39,13 +40,12 @@ import type { GarageDevice } from '../../garageStub';
 import type { ItemCard } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
-import { announce, atWalkingPace, gainXp, learn, learnMany, meet, progress, progressRev } from '../progress/api';
-import { BASKET, FORAGE_DOMAIN, FORAGE_SKILL_ID, HINT_GLOW_M, HINT_M, KNIFE, KNOWN_FROM, PAGE_CAT, PERK_DOUBLE, PERK_GLOW, PERK_STAR, PERK_TWINS, SICKLE, TROWEL, WORDS } from './content';
-import { KIND_INDEX, KNOWN, kindsOfCat, kindsTaughtAt, MISTAKEN, nameNow, pointCard, pointWord, twinKinds, veilOf } from './knowledge';
+import { announce, atWalkingPace, gainXp, learn, learnMany, meet, progress } from '../progress/api';
+import { BASKET, FORAGE_DOMAIN, FORAGE_SKILL_ID, HINT_GLOW_M, HINT_M, KNIFE, KNOWN_FROM, PERK_DOUBLE, PERK_GLOW, PERK_STAR, PERK_TWINS, WORDS } from './content';
+import { KIND_INDEX, KNOWN, kindsTaughtAt, MISTAKEN, nameNow, pointCard, pointWord, twinKinds, veilOf } from './knowledge';
 import { PickedTable } from './picked';
 import { AIM_OVER_WATER } from './view/view';
 import type { Text } from '../../../../core/modcar/types';
-import { FORAGE_CATS } from '../../../../core/v3/forage/types';
 
 declare module '../../../../core/kernel/events' {
   interface GameEvents {
@@ -82,8 +82,6 @@ const RAINING = 0.12;
 const NEVER = 1e6;
 /** a tile of plants is asked for at most every so many steps while the tiles about are being worked out */
 const WARM_EVERY = 4;
-/** the hotbar is looked at for a page of the compendium this often (s) */
-const PAGE_S = 0.5;
 /** how near the robot stands to a point before it picks (m), and how fast it walks (m/s: the walker's own pace) */
 const ROBOT_REACH = 1.5;
 const ROBOT_SPEED = 1.9;
@@ -178,13 +176,10 @@ export class Forage implements System<GameContext>, InteractSource {
 
   // ---- the conditions points show under, the dice of a pick: one object each, written into
   private readonly cond = { hour: 12, sinceRainH: NEVER, tide: 0 };
-  private readonly bonus = { knife: false, trowel: false, sickle: false, level: 1, double: false, star: false };
+  private readonly bonus = { knife: false, trowel: false, sickle: false, level: 1, double: false, star: false, luckyChance: 0 };
   private readonly result: PickResult = { n: 0, q: 0, xp: 0 };
   /** where one stands (the walker, or the vehicle one sits in) */
   private readonly here = { x: 0, y: 0, z: 0 };
-  private pageT = 0;
-  /** the Progress's count of changes at which the pages in the hands were last read */
-  private pagesAt = -1;
   /** the developer's switch: every point within MARK_M is marked */
   mark = false;
 
@@ -222,8 +217,6 @@ export class Forage implements System<GameContext>, InteractSource {
     this.kit = false;
     this.kitDue = 0;
     this.mark = false;
-    this.pageT = 0;
-    this.pagesAt = -1;
     this.robot.on = false;
     this.robot.done = false;
     for (const d of this.devices) {
@@ -239,11 +232,6 @@ export class Forage implements System<GameContext>, InteractSource {
 
   step(dt: number, ctx: GameContext): void {
     if (this.kitDue !== 0 && !ctx.seated) this.giveKit(ctx);
-    this.pageT += dt;
-    if (this.pageT >= PAGE_S) {
-      this.pageT = 0;
-      this.readPages(ctx);
-    }
     const world = ctx.world;
     const flora = world ? world.flora : null;
     // (no flora: a world of version 1, or no world yet; driving: nothing is looked for, nothing shows)
@@ -526,7 +514,7 @@ export class Forage implements System<GameContext>, InteractSource {
 
   // ---------------------------------------------------------------- the pick
 
-  /** what the picker brings: the tools in the hotbar (looked for now, not every frame), the skill and its perks */
+  /** what the picker brings: the tools in the hotbar (looked for now, not every frame), the skill, its perks, and lucky buff */
   private bonusNow(ctx: GameContext): PickBonus {
     const b = this.bonus;
     b.knife = b.trowel = b.sickle = false;
@@ -534,14 +522,12 @@ export class Forage implements System<GameContext>, InteractSource {
     for (let i = 0; i < slots.length; i++) {
       const h = slots[i];
       if (h?.kind !== 'item') continue;
-      const id = h.item.item;
-      if (id === KNIFE) b.knife = true;
-      else if (id === TROWEL) b.trowel = true;
-      else if (id === SICKLE) b.sickle = true;
+      if (h.item.item === KNIFE) b.knife = true;
     }
     b.level = progress.level(FORAGE_SKILL_ID);
     b.double = progress.hasPerk(PERK_DOUBLE);
     b.star = progress.hasPerk(PERK_STAR);
+    b.luckyChance = (ctx.buffs?.strength('lucky') ?? 0) * BUFF_WORTH.lucky;
     return b;
   }
 
@@ -559,14 +545,15 @@ export class Forage implements System<GameContext>, InteractSource {
     const r = pickResult(kind, world.seed, p.key, day, p.vary, this.bonusNow(ctx), this.result);
     const n = r.n;
     const q = r.q;
+    const outId = forageItemId(kind);
     // into the hands, a stack at a time; what they do not take is put down by the feet
-    const most = stackMax(kind.id);
+    const most = stackMax(outId);
     let left = 0;
     let kg = 0;
     for (let todo = n; todo > 0; ) {
       const k = Math.min(todo, most);
       todo -= k;
-      const item = newItem(kind.id, { ...(k > 1 ? { n: k } : {}), q, t0: ctx.clock.worldSeconds });
+      const item = newItem(outId, { ...(k > 1 ? { n: k } : {}), q, t0: ctx.clock.worldSeconds });
       const rest = ctx.player.receive({ kind: 'item', item });
       kg += kind.item.mass * (k - rest);
       if (rest > 0) {
@@ -654,13 +641,13 @@ export class Forage implements System<GameContext>, InteractSource {
 
   /** something was eaten: a forage kind tasted is known from now on (the toxic ones hurt through their item's own `eat`) */
   onAte(ctx: GameContext, id: string): void {
-    const i = KIND_INDEX.get(id);
+    const i = KIND_INDEX.get(id) ?? FORAGE_BY_ITEM[id];
     if (i === undefined) return;
     const was = veilOf(i);
     const k = FORAGE_KINDS[i];
     // (the name it went by, before it is learnt)
     const before = nameNow(i);
-    learn(ctx, FORAGE_DOMAIN, id, 'taste', QUIET);
+    learn(ctx, FORAGE_DOMAIN, k.id, 'taste', QUIET);
     if (was === KNOWN) return;
     const en = ctx.ui.lang === 'en';
     const sick = k.item.eat?.effect === 'sick1' || k.item.eat?.effect === 'sick2';
@@ -697,22 +684,6 @@ export class Forage implements System<GameContext>, InteractSource {
     const zh: Record<string, string> = { common: '常见的野货，现在一眼就认得出了。', uncommon: '不那么常见的野货，现在也认得出了。', rare: '少见的野货，现在也认得出了。', twins: '长得像的毒蘑菇，现在分得清了。' };
     const one = steps === 1 ? zh[what] : undefined;
     announce(ctx, en ? `You now know ${news} more kinds by sight.` : (one ?? `又认得 ${news} 种野货了。`), 2.6);
-  }
-
-  /** a page of the compendium in the hands is read: every kind of its category is known */
-  private readPages(ctx: GameContext): void {
-    // (nothing learnt or forgotten since the pages in the hands were last read: they have nothing new to say)
-    if (progressRev() === this.pagesAt) return;
-    const slots = ctx.player.slots;
-    for (let i = 0; i < slots.length; i++) {
-      const h = slots[i];
-      if (h?.kind !== 'item') continue;
-      const cat = PAGE_CAT.get(h.item.item);
-      if (cat === undefined) continue;
-      const n = learnMany(ctx, FORAGE_DOMAIN, kindsOfCat(cat), 'page');
-      if (n > 0) announce(ctx, ctx.ui.lang === 'en' ? `Read the page: ${n} kinds of ${FORAGE_CATS[cat].name.en.toLowerCase()} are known now.` : `翻了翻图鉴页：${FORAGE_CATS[cat].name.zh}里的 ${n} 种，现在都认得了。`, 3);
-    }
-    this.pagesAt = progressRev();
   }
 
   // ---------------------------------------------------------------- the save slice

@@ -19,14 +19,14 @@ export const SPOILED_FORAGE = 'forage_spoiled';
 /** how long eating one portion takes (s): a mouthful, not a meal */
 const EAT_S = 2.4;
 
-const ORDER: readonly ForageCat[] = ['mushroom', 'fruit', 'greens', 'root', 'herb', 'nut', 'flower', 'medicinal', 'shore', 'resource'];
+const ORDER: readonly ForageCat[] = ['mushroom', 'fruit', 'greens', 'root', 'herb', 'nut', 'flower', 'shore', 'resource'];
 
-/** the ten categories, in the catalogue's order (their place among all item categories: after the game's own) */
+/** the active forage categories that have at least one standalone item */
 export function forageItemCats(): { id: string; name: { zh: string; en: string }; order: number }[] {
-  return ORDER.map((c, i) => ({ id: forageItemCat(c), name: FORAGE_CATS[c].name, order: 200 + i }));
+  return ORDER.filter((c) => FORAGE_KINDS.some((k) => k.cat === c && !k.itemId)).map((c, i) => ({ id: forageItemCat(c), name: FORAGE_CATS[c].name, order: 200 + i }));
 }
 
-/** one row per kind, and the one for what has gone off */
+/** one row per standalone forage kind (unified kitchen twins live in kitchen/items.ts), plus spoiled forage */
 export function forageItemRows(): ItemRow[] {
   const rows: ItemRow[] = [
     {
@@ -44,7 +44,8 @@ export function forageItemRows(): ItemRow[] {
     },
   ];
   for (const k of FORAGE_KINDS) {
-    const mineral = k.item.tags?.includes('stone') || k.item.tags?.includes('chemical') || k.id === 'salt' || k.id === 'clay';
+    if (k.itemId) continue;
+    const mineral = k.item.tags?.includes('stone') || k.item.tags?.includes('chemical') || k.id === 'clay';
     rows.push({
       id: k.id,
       cat: forageItemCat(k.cat),

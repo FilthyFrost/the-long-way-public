@@ -17,6 +17,7 @@ import { WAYS, type Way } from './dishes';
 import { BOARD, BOWL, dishItem, GAS, GAS_FULL, HOB, PLATE, SPICE, STOVE, STOVE2, VESSEL, WAY_OF, type KitState, type Portion, type PotState } from './items';
 import { FOOD_LOOK } from './looks';
 import { FOOD, SEASONINGS } from './pantry';
+import { CROP_INFO, ND_SEEDS, type CropId } from '../nd/items';
 
 // ------------------------------------------------------------------ numbers
 
@@ -25,9 +26,9 @@ export const CHOPS = 3;
 /** tosses that mix a bowl */
 export const TOSSES = 3;
 /** seconds on a high flame from raw to just right, for one thing put in whole (cut, cracked or poured: a quarter faster) */
-export const COOK_S: Readonly<Record<Way, number>> = { fry: 14, grill: 16, boil: 22, steam: 20, bake: 26, brew: 10, mix: 0 };
-/** the ways one stirs or turns half way (the rest are under a lid) */
-export const STIRRED: Readonly<Record<Way, boolean>> = { fry: true, grill: true, boil: true, steam: false, bake: false, brew: false, mix: false };
+export const COOK_S: Readonly<Record<Way, number>> = { fry: 14, boil: 20, mix: 0 };
+/** the ways one stirs or turns half way */
+export const STIRRED: Readonly<Record<Way, boolean>> = { fry: true, boil: true, mix: false };
 /** when a pot asks to be stirred: while its doneness is between these */
 export const STIR_AT: readonly [number, number] = [0.38, 0.72];
 /** stirred, or under a lid: how much of a step in doneness counts (the band of "just right" is that much wider) */
@@ -244,12 +245,8 @@ export function underOf(stove: ItemInstance): string | null {
 export function putVessel(stove: ItemInstance, vessel: ItemInstance, yaw?: number): boolean {
   const way = WAY_OF[vessel.item];
   if (!isStove(stove.item) || !way || !WAYS[way].heats) return false;
-  if (way === 'steam' ? steamLack(stove) : kitOf(stove).on) return false;
+  if (kitOf(stove).on) return false;
   const s = kitState(stove);
-  if (way === 'steam') {
-    s.under = s.on;
-    delete s.pot;
-  }
   s.on = vessel.item;
   if (yaw !== undefined && Number.isFinite(yaw)) s.onYaw = Math.round(Math.atan2(Math.sin(yaw), Math.cos(yaw)) * 1e4) / 1e4;
   else delete s.onYaw;
@@ -472,7 +469,16 @@ export function dishUp(inst: ItemInstance, ware: string, classOf?: ClassOf): Ser
     else if (ph === 'over') missed.push('over');
   }
   const id = outcome.dish ? dishItem(outcome.dish.id) : dishItem(outcome.fail as 'mess' | 'burnt' | 'raw');
-  const item = newItem(id, { state: { meal: { food: outcome.food, ...(outcome.perfect ? { perfect: 1 as const } : {}), ware } } });
+  const mealState = {
+    food: outcome.food,
+    ...(outcome.water > 0 ? { water: outcome.water } : {}),
+    stars: outcome.stars,
+    ...(outcome.perfect ? { perfect: 1 as const } : {}),
+    ware,
+    ...(outcome.dish?.emergent ? { zh: outcome.zh, en: outcome.en } : {}),
+    ...(outcome.buffs.length ? { buffs: outcome.buffs } : {}),
+  };
+  const item = newItem(id, { state: { meal: mealState } });
   const items = pot.items.map((p) => p.id);
   pot.out = (pot.out ?? 0) + 1;
   const last = pot.out >= outcome.servings;
@@ -540,12 +546,27 @@ export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick): Stov
 
 export type BoardLack = 'busy' | 'nocut' | 'cutalready';
 
-/** can this portion go on the board: what stops it, or null */
+/** can this portion go on the board: what stops it, or null (growable crops like rice also fit for seed-saving) */
 export function boardLack(board: ItemInstance, p: Portion): BoardLack | null {
   if (kitOf(board).food) return 'busy';
-  if (!FOOD[p.id] || !FOOD_LOOK[p.id]?.chop) return 'nocut';
+  const growable = p.id in CROP_INFO;
+  if (!FOOD[p.id] || (!FOOD_LOOK[p.id]?.chop && !growable)) return 'nocut';
   if (p.cut) return 'cutalready';
   return null;
+}
+
+/** extract one seed packet from an uncut growable crop lying on the board (null if none/not growable) */
+export function saveSeeds(board: ItemInstance): string | null {
+  const s = kitState(board);
+  const f = s.food;
+  if (!f || f.cut || !(f.id in CROP_INFO)) {
+    tidy(board);
+    return null;
+  }
+  const seedId = ND_SEEDS[f.id as CropId];
+  delete s.food;
+  tidy(board);
+  return seedId;
 }
 
 export function boardPut(board: ItemInstance, p: Portion): boolean {

@@ -213,9 +213,9 @@ describe('the kitchen’s sounds', () => {
     rig.button('摆一套厨房');
     rig.frames(2);
     const stove = rig.unit(STOVE);
-    for (const id of ['milk', 'salmon']) {
+    for (const id of ['ing_spoiled', 'ing_beef']) {
       rig.empty();
-      rig.give(newItem(ingItem(id)));
+      rig.give(newItem(id));
       rig.aim(stove, 'top');
       rig.pressE();
     }

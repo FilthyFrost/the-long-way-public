@@ -38,21 +38,11 @@ describe('a vessel set on a burner turned (core/v3/kitchen/kit.ts, nd-place slot
     expect(putVessel(hob, newItem(VESSEL.boil))).toBe(true);
     expect(kitOf(hob).onYaw).toBeUndefined();
     takeVessel(hob);
-    expect(putVessel(hob, newItem(VESSEL.brew), 3 * Math.PI)).toBe(true);
+    expect(putVessel(hob, newItem(VESSEL.fry), 3 * Math.PI)).toBe(true);
     expect(Math.abs(kitOf(hob).onYaw!)).toBeCloseTo(Math.PI, 4);
     // (one on it already: nothing goes on, the turn stays the first one's)
-    expect(putVessel(hob, newItem(VESSEL.fry), 0.3)).toBe(false);
+    expect(putVessel(hob, newItem(VESSEL.boil), 0.3)).toBe(false);
     expect(Math.abs(kitOf(hob).onYaw!)).toBeCloseTo(Math.PI, 4);
-  });
-
-  it("the steamer onto the pot of water there takes the turn; off again, the pot stands as it did", () => {
-    const stove = newItem(STOVE);
-    putVessel(stove, newItem(VESSEL.boil), 0.5);
-    expect(putVessel(stove, newItem(VESSEL.steam), -1)).toBe(true);
-    expect(kitOf(stove).onYaw).toBeCloseTo(-1, 4);
-    expect(takeVessel(stove)!.item).toBe(VESSEL.steam);
-    expect(vesselOf(stove)).toBe(VESSEL.boil);
-    expect(kitOf(stove).onYaw).toBeUndefined();
   });
 
   it('a heading turned onto a slot: the turn about its up (three’s way round), and back', () => {

@@ -7,12 +7,10 @@ import { FOODS } from '../../src/core/v3/kitchen/pantry';
 const ITEM_DIR = path.resolve(process.cwd(), 'public/models/modcar/items');
 
 describe('Playtest Round 2 Phase 3 regressions (#29 food, cut states, and dishes)', () => {
-  it('maps beef, lamb, and venison to dedicated prep_beef_slices with marbled fat contrast', () => {
+  it('maps beef to dedicated prep_beef_slices with marbled fat contrast', () => {
     expect(PREPS).toContain('beef_slices');
-    for (const id of ['beef', 'lamb', 'venison']) {
-      expect(FOOD_LOOK[id]?.prep, id).toBe('beef_slices');
-      expect(FOOD_LOOK[id]?.skin, `${id} fat contrast`).not.toBe(FOOD_LOOK[id]?.flesh);
-    }
+    expect(FOOD_LOOK.beef?.prep, 'beef').toBe('beef_slices');
+    expect(FOOD_LOOK.beef?.skin, 'beef fat contrast').not.toBe(FOOD_LOOK.beef?.flesh);
   });
 
   it('exports all 60 food_*.glb, 14 prep_*.glb (incl. prep_beef_slices), and 34 meal_*.glb models on disk', () => {

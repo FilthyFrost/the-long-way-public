@@ -94,7 +94,7 @@ export type Hook = { kind: 'bait'; bait: number } | { kind: 'live'; fish: number
  * The rig the rules read: the rod and what is on its hook; no charms, no tackle box (left out with the shop). A bait
  * draws its own tier's fish; a fish alive, the lords' bait, has no tier; nothing on the hook draws nothing.
  */
-export function rigOf(rod: number, hook: Hook, log: FishLog): Rig {
+export function rigOf(rod: number, hook: Hook, log: FishLog, lucky = 0): Rig {
   const r = RODS[Math.max(0, Math.min(RODS.length - 1, rod))];
   let bait: Rig['bait'];
   if (hook?.kind === 'live') bait = { kind: 'lure' as BaitKind, tier: -1, live: hook.fish };
@@ -102,7 +102,7 @@ export function rigOf(rod: number, hook: Hook, log: FishLog): Rig {
     const b = BAITS[hook.bait];
     bait = b.tier === STAR_TIER ? { kind: 'lure', tier: STAR_TIER, star: true } : { kind: b.kind, tier: b.tier };
   } else bait = { kind: 'meat', tier: -1 };
-  return { rod: r, bait, charms: [], tackle: { line: 0, reel: 0, hook: 0, net: 0, box: 0 }, streak: log.streak, pity: log.pity };
+  return { rod: r, bait, charms: [], tackle: { line: 0, reel: 0, hook: 0, net: 0, box: 0 }, streak: log.streak, pity: log.pity, ...(lucky > 0 ? { lucky } : {}) };
 }
 
 // ------------------------------------------------------------------ a catch

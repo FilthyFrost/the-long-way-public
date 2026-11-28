@@ -125,7 +125,7 @@ describe('F5: what the bench makes', () => {
       crowbar: [2, 40, 0], jerrycan: [2, 60, 0], tire_kit: [2, 35, 0], roof_rack: [2, 70, 0], flashlight: [2, 30, 2],
       engine_kit: [3, 60, 3], charger: [3, 40, 4], ladder: [3, 45, 0], moto_rack: [3, 80, 0], wheel_road: [3, 80, 0], bat_std: [3, 40, 0], rad_std: [3, 60, 0],
       cot: [4, 70, 0], battery: [4, 20, 2], rain_bucket: [4, 50, 2],
-      shovel: [5, 50, 0], creel: [5, 30, 0], spoon: [5, 15, 0], grill: [5, 25, 0], hitch_ball: [5, 40, 0],
+      shovel: [5, 50, 0], creel: [5, 30, 0], spoon: [5, 15, 0], hitch_ball: [5, 40, 0],
       rod_swift: [6, 120, 6], grinder: [6, 90, 8], polisher: [6, 90, 8], wall_shelf: [6, 40, 0],
       // (a home on wheels' own, docs/V3/plan/finish.md §十一 2: 工具挂板、储物柜 40–90, 车载工作台 150 and 10; the rod rack with them)
       pegboard: [6, 40, 0], rod_rack: [6, 30, 0], locker: [6, 90, 0], van_bench: [6, 150, 10],

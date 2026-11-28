@@ -263,24 +263,24 @@ def nd_plant_pot(P):
 
 
 def nd_seed_packet(P):
-    """A packet of seeds (Nomad Drive's apple seeds … watermelon seeds, 0.21 x 0.15 m): a paper packet (paint_b) lying
-    flat, a little fat where the seeds are, its picture window (paint: the plant's colour) under a band, its folded
-    top, two lines of print."""
+    """A packet of seeds (0.20 x 0.14 m): plump paper envelope (paint_b) with folded top seal and a dedicated
+    front label plate (P_label) left unmerged so runtime code paints a per-crop illustrated CanvasTexture onto it."""
     P.ao_distance = 0.02
     bm = bmesh.new()
     K.bm_cube(bm, (0.2, 0.14, 0.008))
     bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=4, use_grid_fill=True)
     for v in bm.verts:
         if v.co.z > 0:
-            v.co.z += 0.004 * max(0.0, 1 - (abs(v.co.x + 0.02) / 0.09) ** 2) * max(0.0, 1 - (abs(v.co.y) / 0.065) ** 2)
+            v.co.z += 0.0038 * max(0.0, 1 - (abs(v.co.x + 0.015) / 0.095) ** 2) * max(0.0, 1 - (abs(v.co.y) / 0.068) ** 2)
         v.co.z += 0.004
     P.mesh('packet', bm, 'paint_b', bev=0.002, segs=1, sharp=40.0)
-    P.box('fold', (0.02, 0.142, 0.01), (0.09, 0.0, 0.005), 'paint_b', bev=0.002, segs=1)
-    P.cyl('picture', 0.04, 0.0015, loc=(-0.01, 0.0, 0.0125), material='paint', segs=24, bev=None)
-    P.box('pic_ground', (0.03, 0.09, 0.0015), (-0.045, 0.0, 0.0124), 'paint', bev=None)
-    P.box('band', (0.022, 0.13, 0.0012), (0.05, 0.0, 0.0125), 'paint', bev=None)
-    for i in range(2):
-        P.box('print', (0.003, 0.09 - 0.03 * i, 0.001), (-0.068 - 0.008 * i, 0.0, 0.0122), 'trim', bev=None)
+    # Crimped folded top lip (+x) and narrow bottom hem (-x)
+    P.box('fold', (0.022, 0.142, 0.01), (0.091, 0.0, 0.0052), 'paint', bev=0.002, segs=1)
+    P.box('hem', (0.01, 0.141, 0.0086), (-0.096, 0.0, 0.0045), 'paint', bev=0.0015, segs=1)
+    # Dedicated front illustrated label panel (P_ prefix keeps it independent of carMerge for per-crop CanvasTexture)
+    since = H.mark_since(P)
+    P.box('label', (0.156, 0.122, 0.0012), (-0.006, 0.0, 0.0124), 'paint_b', bev=None)
+    P.mover('P_label', P.statics[since:], (-0.006, 0.0, 0.0124))
     P.views = [('a', 35, 45), ('b', 215, 40)]
 
 

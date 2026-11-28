@@ -13,16 +13,16 @@ import type { ForageId, HourSpan, Range, Rarity, Tag, Text } from '../contracts/
 export type ForageCat = 'mushroom' | 'fruit' | 'greens' | 'root' | 'herb' | 'nut' | 'flower' | 'medicinal' | 'shore' | 'resource';
 
 export const FORAGE_CATS: Readonly<Record<ForageCat, { name: Text; unknown: Text; count: number }>> = {
-  mushroom: { name: { zh: '蘑菇与菌类', en: 'Mushrooms' }, unknown: { zh: '不认识的蘑菇', en: 'Unknown mushroom' }, count: 12 },
-  fruit: { name: { zh: '浆果与水果', en: 'Berries and fruit' }, unknown: { zh: '不认识的果子', en: 'Unknown fruit' }, count: 19 },
-  greens: { name: { zh: '野菜与叶菜', en: 'Wild greens' }, unknown: { zh: '不认识的野菜', en: 'Unknown greens' }, count: 10 },
-  root: { name: { zh: '根茎与块茎', en: 'Roots and tubers' }, unknown: { zh: '不认识的根茎', en: 'Unknown root' }, count: 6 },
-  herb: { name: { zh: '香草与香料', en: 'Herbs and spices' }, unknown: { zh: '不认识的香草', en: 'Unknown herb' }, count: 9 },
-  nut: { name: { zh: '坚果、种子、谷物', en: 'Nuts, seeds and grain' }, unknown: { zh: '不认识的果实', en: 'Unknown nut' }, count: 8 },
-  flower: { name: { zh: '花与茶', en: 'Flowers and tea' }, unknown: { zh: '不认识的花', en: 'Unknown flower' }, count: 5 },
-  medicinal: { name: { zh: '药草', en: 'Medicinal plants' }, unknown: { zh: '不认识的草药', en: 'Unknown medicinal plant' }, count: 5 },
-  shore: { name: { zh: '水边与海滨', en: 'Waterside and shore' }, unknown: { zh: '不认识的水产', en: 'Unknown shore find' }, count: 5 },
-  resource: { name: { zh: '资源', en: 'Resources' }, unknown: { zh: '不认识的材料', en: 'Unknown material' }, count: 10 },
+  mushroom: { name: { zh: '蘑菇与菌类', en: 'Mushrooms' }, unknown: { zh: '不认识的蘑菇', en: 'Unknown mushroom' }, count: 4 },
+  fruit: { name: { zh: '浆果与水果', en: 'Berries and fruit' }, unknown: { zh: '不认识的果子', en: 'Unknown fruit' }, count: 6 },
+  greens: { name: { zh: '野菜与叶菜', en: 'Wild greens' }, unknown: { zh: '不认识的野菜', en: 'Unknown greens' }, count: 6 },
+  root: { name: { zh: '根茎与块茎', en: 'Roots and tubers' }, unknown: { zh: '不认识的根茎', en: 'Unknown root' }, count: 4 },
+  herb: { name: { zh: '香草与香料', en: 'Herbs and spices' }, unknown: { zh: '不认识的香草', en: 'Unknown herb' }, count: 6 },
+  nut: { name: { zh: '坚果、种子、谷物', en: 'Nuts, seeds and grain' }, unknown: { zh: '不认识的果实', en: 'Unknown nut' }, count: 4 },
+  flower: { name: { zh: '花与茶', en: 'Flowers and tea' }, unknown: { zh: '不认识的花', en: 'Unknown flower' }, count: 3 },
+  medicinal: { name: { zh: '药草', en: 'Medicinal plants' }, unknown: { zh: '不认识的草药', en: 'Unknown medicinal plant' }, count: 0 },
+  shore: { name: { zh: '水边与海滨', en: 'Waterside and shore' }, unknown: { zh: '不认识的水产', en: 'Unknown shore find' }, count: 4 },
+  resource: { name: { zh: '资源', en: 'Resources' }, unknown: { zh: '不认识的材料', en: 'Unknown material' }, count: 6 },
 };
 
 /** when its points show; a kind without any of these shows always */
@@ -51,8 +51,10 @@ export type ItemFamily =
  * (src/core/world/flora.ts, the regions' flora tables). So "what grows where" has one answer.
  */
 export interface ForageKind {
-  /** snake_case; also the id of its item */
+  /** snake_case; also the id of its item unless `itemId` maps it onto a unified kitchen ingredient */
   readonly id: ForageId;
+  /** when set, picking this plant yields this existing unified item id (e.g. 'ing_porcini') instead of a duplicate forage item */
+  readonly itemId?: string;
   readonly cat: ForageCat;
   readonly name: Text;
   readonly rarity: Rarity;

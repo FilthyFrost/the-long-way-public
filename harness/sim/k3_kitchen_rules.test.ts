@@ -20,8 +20,6 @@ const tick = (): StoveTick => ({ burning: false, ranOut: false, before: null, af
 function stoveWith(vessel: string, ...ids: string[]): ItemInstance {
   const stove = newItem(STOVE);
   loadCanister(stove, newItem(GAS));
-  // (the steamer stands on a pot of water: k5_kitchen_second.test.ts)
-  if (vessel === VESSEL.steam) putVessel(stove, newItem(VESSEL.boil));
   putVessel(stove, newItem(vessel));
   for (const id of ids) addPortion(stove, id.startsWith('*') ? { id: id.slice(1), cut: 1 } : { id });
   return stove;
@@ -137,17 +135,11 @@ describe('a vessel on the stove', () => {
     const stove = newItem(STOVE);
     expect(putVessel(stove, newItem(VESSEL.mix))).toBe(false);
     expect(putVessel(stove, newItem(PLATE))).toBe(false);
-    for (const way of ['fry', 'boil', 'grill', 'bake', 'brew'] as const) {
+    for (const way of ['fry', 'boil'] as const) {
       const s = newItem(STOVE);
       expect(putVessel(s, newItem(VESSEL[way])), way).toBe(true);
       expect(wayOf(s)).toBe(way);
     }
-    // (the steamer not on the flame itself: on a pot of water)
-    const s = newItem(STOVE);
-    expect(putVessel(s, newItem(VESSEL.steam))).toBe(false);
-    expect(putVessel(s, newItem(VESSEL.boil))).toBe(true);
-    expect(putVessel(s, newItem(VESSEL.steam))).toBe(true);
-    expect(wayOf(s)).toBe('steam');
   });
 
   it('takes five portions and no more, and gives the last back while it is raw', () => {
@@ -168,7 +160,7 @@ describe('a vessel on the stove', () => {
 
 describe('cooking over the flame', () => {
   it('comes to just right in the vessel\'s own time on a high flame, twice that on a low one', () => {
-    for (const way of ['fry', 'boil', 'grill', 'steam', 'bake', 'brew'] as const) {
+    for (const way of ['fry', 'boil'] as const) {
       const hi = stoveWith(VESSEL[way], 'potato');
       burn(hi, COOK_S[way]);
       expect(potOf(hi)!.done, way).toBeCloseTo(1, 1);
@@ -235,16 +227,12 @@ describe('cooking over the flame', () => {
     expect(phaseOf(b)).toBe('right');
   });
 
-  it('never asks a steamer, an oven or a kettle: under their lids they are as forgiving as a pan well stirred', () => {
+  it('a stirred pot widens its just-right band', () => {
     const stirred = stoveWith(VESSEL.fry, 'potato');
     burn(stirred, 7);
-    stir(stirred);
-    for (const way of ['steam', 'bake', 'brew'] as const) {
-      const s = stoveWith(VESSEL[way], 'potato');
-      const ticks = burn(s, COOK_S[way]);
-      expect(ticks.some((t) => t.asked), way).toBe(false);
-      expect(bandsOf(s), way).toEqual(bandsOf(stirred));
-    }
+    expect(stir(stirred)).toBe(true);
+    const unstirred = stoveWith(VESSEL.boil, 'potato');
+    expect(bandsOf(stirred)[2]).toBeGreaterThan(bandsOf(unstirred)[2]);
   });
 
   it('cools when something more goes in: the doneness is shared out', () => {
@@ -287,16 +275,21 @@ describe('what comes out of the pot', () => {
     expect(p.food).toBeGreaterThan(o.food);
   });
 
-  it('is a failure when it is taken off too soon, left too long, or made of what no dish is made of', () => {
+  it('is a failure when taken off too soon, left too long, or cooked with toxic ingredients — normal combos never fail', () => {
     const raw = stoveWith(VESSEL.fry, 'beef');
     burn(raw, 3);
     expect(outcomeOf(raw).fail).toBe('raw');
     const burnt = stoveWith(VESSEL.fry, 'beef');
     burn(burnt, 40);
     expect(outcomeOf(burnt).fail).toBe('burnt');
-    const mess = stoveWith(VESSEL.fry, 'watermelon', 'tuna', 'honey');
-    burn(mess, COOK_S.fry);
-    expect(outcomeOf(mess).fail).toBe('mess');
+    const dubious = stoveWith(VESSEL.fry, 'fly_agaric', 'beef');
+    burn(dubious, COOK_S.fry);
+    expect(outcomeOf(dubious).fail).toBe('mess');
+    // Creative normal combos succeed via Layer-2 emergent cooking!
+    const creative = stoveWith(VESSEL.fry, 'watermelon', 'salmon', 'honey');
+    burn(creative, COOK_S.fry);
+    expect(outcomeOf(creative).fail).toBeNull();
+    expect(outcomeOf(creative).food).toBeGreaterThanOrEqual(45);
   });
 
   it('is dished up onto a plate as a thing of its own, which says what it feeds and what it was served on', () => {
@@ -307,7 +300,7 @@ describe('what comes out of the pot', () => {
     expect(servingsLeft(stove)).toBe(1);
     const served = dishUp(stove, PLATE)!;
     expect(served.item.item).toBe(dishItem('tomato_egg'));
-    expect(served.item.state?.meal).toEqual({ food: served.outcome.food, perfect: 1, ware: PLATE });
+    expect(served.item.state?.meal).toMatchObject({ food: served.outcome.food, perfect: 1, ware: PLATE });
     expect(served.last).toBe(true);
     expect(served.way).toBe('fry');
     expect([...served.items].sort()).toEqual(['egg', 'tomato']);
@@ -319,7 +312,7 @@ describe('what comes out of the pot', () => {
   });
 
   it('gives two servings from a pot of four portions or more, and nothing goes in between them', () => {
-    const stove = stoveWith(VESSEL.boil, 'potato', 'beef', 'carrot', 'onion');
+    const stove = stoveWith(VESSEL.boil, 'potato', 'beef', 'tomato', 'onion');
     burn(stove, COOK_S.boil);
     expect(servingsLeft(stove)).toBe(2);
     const a = dishUp(stove, BOWL)!;
@@ -334,14 +327,14 @@ describe('what comes out of the pot', () => {
     expect(potOf(stove)).toBeUndefined();
   });
 
-  it('gives a failed dish too: one serving, and it feeds next to nothing', () => {
-    const stove = stoveWith(VESSEL.fry, 'watermelon', 'tuna', 'honey', 'rice');
+  it('gives a dubious failed dish when toxic ingredients are cooked', () => {
+    const stove = stoveWith(VESSEL.fry, 'fly_agaric', 'honey');
     burn(stove, COOK_S.fry);
     const s = dishUp(stove, PLATE)!;
     expect(s.item.item).toBe(dishItem('mess'));
     expect(s.outcome.fail).toBe('mess');
     expect(s.last).toBe(true);
-    expect(s.item.state?.meal?.food).toBeLessThan(10);
+    expect(s.item.state?.meal?.food).toBeLessThanOrEqual(12);
   });
 });
 
@@ -360,16 +353,17 @@ describe('a bowl', () => {
     expect(t).toBe(1);
     expect(ready(bowl)).toBe(true);
     const s = dishUp(bowl, BOWL)!;
-    expect(s.outcome.dish?.id).toBe('salad');
+    expect(s.outcome.dish?.id).toBe('em_mix_salad');
+    expect(s.outcome.fail).toBeNull();
     expect(bowl.state).toBeUndefined();
   });
 
   it('wants tossing again when something more goes in', () => {
     const bowl = newItem(VESSEL.mix);
     addPortion(bowl, { id: 'apple' });
-    addPortion(bowl, { id: 'banana' });
+    addPortion(bowl, { id: 'watermelon' });
     for (let i = 0; i < TOSSES; i++) toss(bowl);
-    addPortion(bowl, { id: 'orange' });
+    addPortion(bowl, { id: 'lemon' });
     expect(ready(bowl)).toBe(false);
     toss(bowl);
     expect(ready(bowl)).toBe(true);
@@ -377,15 +371,16 @@ describe('a bowl', () => {
 });
 
 describe('the board', () => {
-  it('takes one thing that can be cut, and cuts it in three strokes', () => {
+  it('takes one thing that can be cut (or growable crop for seed-saving), and cuts it in three strokes', () => {
     const board = newItem(BOARD);
     expect(chop(board)).toBe(0);
     expect(board.state).toBeUndefined();
-    expect(boardLack(board, { id: 'rice' })).toBe('nocut');
+    // rice is growable -> allowed on board for seed-saving; shrimp/milk are not cuttable or growable
+    expect(boardLack(board, { id: 'rice' })).toBeNull();
     expect(boardLack(board, { id: 'shrimp' })).toBe('nocut');
     expect(boardLack(board, { id: 'tomato', cut: 1 })).toBe('cutalready');
     expect(boardLack(board, { id: 'forage_whatever' })).toBe('nocut');
-    expect(boardPut(board, { id: 'rice' })).toBe(false);
+    expect(boardPut(board, { id: 'shrimp' })).toBe(false);
     expect(boardPut(board, { id: 'tomato' })).toBe(true);
     expect(boardLack(board, { id: 'onion' })).toBe('busy');
     expect(kitOf(board).food).toEqual({ id: 'tomato' });
@@ -402,9 +397,9 @@ describe('the board', () => {
 
   it('gives back whole what was not cut through', () => {
     const board = newItem(BOARD);
-    boardPut(board, { id: 'carrot' });
+    boardPut(board, { id: 'potato' });
     chop(board);
-    expect(boardTake(board)).toEqual({ id: 'carrot' });
+    expect(boardTake(board)).toEqual({ id: 'potato' });
   });
 });
 
@@ -458,15 +453,15 @@ describe('the recipe book', () => {
     expect(t.stars.reduce((s, x) => s + x.total, 0)).toBe(DISHES.length);
   });
 
-  it('remembers a combination that came to nothing, whatever order it went in', () => {
+  it('remembers a toxic failed combination, whatever order it went in', () => {
     const book = newBook();
-    const m = stove('watermelon', 'tuna', 'honey')!;
+    const m = stove('fly_agaric', 'honey')!;
     expect(m.outcome.fail).toBe('mess');
     expect(note(book, m.way, m.items, m.outcome).newFail).toBe(true);
     expect(note(book, m.way, m.items, m.outcome).newFail).toBe(false);
-    expect(knownFail(book, 'fry', ['honey', 'watermelon', 'tuna'])).toBe(true);
-    expect(knownFail(book, 'boil', ['honey', 'watermelon', 'tuna'])).toBe(false);
-    expect(knownFail(book, 'fry', ['honey', 'watermelon'])).toBe(false);
+    expect(knownFail(book, 'fry', ['honey', 'fly_agaric'])).toBe(true);
+    expect(knownFail(book, 'boil', ['honey', 'fly_agaric'])).toBe(false);
+    expect(knownFail(book, 'fry', ['honey'])).toBe(false);
     expect(knownFail(book, 'fry', [])).toBe(false);
     expect(comboKey('fry', ['b', 'a'])).toBe('fry:a+b');
     // (a burnt pan is the heat's doing: nothing to remember of what was in it)
@@ -480,8 +475,9 @@ describe('the recipe book', () => {
 
   it('hints at a dish not yet made by the kinds of what it needs, never the names', () => {
     expect(hintOf(DISH.tomato_egg)).toBe('某种蔬菜 + 某种蛋，煎炒');
-    expect(hintOf(DISH.fruit_salad)).toBe('某种水果 ×2，拌');
+    expect(hintOf(DISH.fruit_salad)).toBe('某种水果 ×2，凉拌');
     for (const d of DISHES) {
+      if (d.emergent) continue;
       const h = hintOf(d);
       for (const t of d.need) if (!t.startsWith('@')) expect(h.includes(DISH[d.id].zh), d.id).toBe(false);
       expect(hintOf(d, 'en').length, d.id).toBeGreaterThan(5);
@@ -493,7 +489,7 @@ describe('the recipe book', () => {
     expect(pinned(book)).toBeNull();
     expect(togglePin(book, 'tomato_egg')?.id).toBe('tomato_egg');
     expect(asksFor(pinned(book)!, 'tomato')).toBe(true);
-    expect(asksFor(pinned(book)!, 'wildegg')).toBe(true);
+    expect(asksFor(pinned(book)!, 'egg')).toBe(true);
     expect(asksFor(pinned(book)!, 'beef')).toBe(false);
     expect(asksFor(pinned(book)!, 'forage_x')).toBe(false);
     expect(togglePin(book, 'steak')?.id).toBe('steak');

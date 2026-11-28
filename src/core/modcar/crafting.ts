@@ -236,8 +236,6 @@ export const RECIPES: readonly Recipe[] = [
   R('shovel', '铁锹', 'Shovel', 5, item('nd_shovel'), { scrap: 50 }),
   R('creel', '鱼篓', 'Creel', 5, item('fishing_creel'), { scrap: 30 }),
   R('spoon', '亮片', 'Spoon lure', 5, item('bait_spoon'), { scrap: 15 }),
-  // (the ribbed plate that goes on the stove: for what is caught — §六 2 烤网)
-  R('grill', '烤盘', 'Grill plate', 5, item('kit_grill'), { scrap: 25 }),
   R('hitch_ball', '挂钩', 'Tow hitch', 5, part('hitch_ball'), { scrap: 40 }),
   // 6 — a home, 105–140 km
   R('rod_swift', '「飞燕」碳素竿', 'Swift carbon rod', 6, item('rod_swift'), { scrap: 120, components: 6 }),

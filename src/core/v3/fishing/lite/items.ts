@@ -109,11 +109,9 @@ const BAIT_OF = new Map<string, number>(BAITS.map((b, i) => [`bait_${b.id}`, i])
  */
 export const PANTRY_BAIT: Readonly<Record<string, { bait: string; n: number }>> = {
   ing_bread: { bait: 'bait_bread', n: 12 },
-  ing_corn: { bait: 'bait_kernels', n: 16 },
 };
 const PANTRY_ROWS = [
   ['bait_bread', '面包团', 'Bread paste', 0xd9b47a, 0xf1e6c8],
-  ['bait_kernels', '玉米粒', 'Sweetcorn', 0xf2cf4a, 0x6f9a3c],
 ] as const;
 for (const [id] of PANTRY_ROWS) BAIT_OF.set(id, Math.max(0, BAITS.findIndex((b) => b.id === 'worm')));
 
@@ -193,6 +191,7 @@ const FISH_ITEMS: readonly ItemRow[] = FISH.map((f): ItemRow => {
     paint2: f.look.c[0],
     matte: 0.35,
     tags: ['fish', ...(LIVE.has(f.id) ? [LIVE_TAG] : [])],
+    eat: { food: Math.min(18, 10 + TIER_STARS[f.tier] * 2), hp: 0, sec: 3.0, effect: 'sick1' },
     perish: { hours: 24, into: SPOILED },
   };
 });

@@ -47,12 +47,7 @@ describe('when a point shows', () => {
     expect(forageShows(k, true, cond(12, 3))).toBe(true);
     expect(forageShows(k, true, cond(12, 12.5))).toBe(false);
   });
-  it('at dawn only, by night only (through midnight), at low tide only', () => {
-    expect(forageShows(forageKind('bamboo_fungus'), false, cond(6))).toBe(true);
-    expect(forageShows(forageKind('bamboo_fungus'), false, cond(12))).toBe(false);
-    expect(forageShows(forageKind('glow_mushroom'), false, cond(23))).toBe(true);
-    expect(forageShows(forageKind('glow_mushroom'), false, cond(2))).toBe(true);
-    expect(forageShows(forageKind('glow_mushroom'), false, cond(12))).toBe(false);
+  it('at low tide only for shore clams', () => {
     expect(forageShows(forageKind('clam'), false, cond(12, 99, -0.8))).toBe(true);
     expect(forageShows(forageKind('clam'), false, cond(12, 99, 0.2))).toBe(false);
   });
@@ -106,7 +101,7 @@ describe('a pick', () => {
   });
 
   it('is worth more proficiency the rarer the kind, and a plant bears again after its days', () => {
-    expect(pickResult(forageKind('truffle'), 1, 1, 1, 0.5, NO_BONUS, out).xp).toBe(PICK_XP.legendary);
+    expect(pickResult(forageKind('honeycomb'), 1, 1, 1, 0.5, NO_BONUS, out).xp).toBe(PICK_XP.rare);
     expect(pickResult(forageKind('wild_berry'), 1, 1, 1, 0.5, NO_BONUS, out).xp).toBe(PICK_XP.common);
     const k = forageKind('wild_berry');
     expect(regrown(k, 5, 5 + k.regrowDays - 1)).toBe(false);

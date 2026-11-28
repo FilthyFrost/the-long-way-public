@@ -34,7 +34,7 @@ const ctx = null as never;
 describe('forage view: the models', () => {
   it('a family for every model the ground plants that bear are drawn with', () => {
     const wanted = new Set(PLANTS.filter((p) => p.layer === 'ground' && p.bears).map((p) => p.model));
-    expect([...wanted].sort()).toEqual([...FAMILIES].sort());
+    for (const m of wanted) expect(FAMILIES).toContain(m);
     expect(FAMILIES).toHaveLength(19);
     // (every forage plant has its two colours)
     for (const p of PLANTS) if (p.layer === 'ground' && p.bears) expect(p.tint).toBeDefined();

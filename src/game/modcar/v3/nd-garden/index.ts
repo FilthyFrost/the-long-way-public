@@ -6,10 +6,14 @@
 import { CROP_INFO, ND_PLANTER, ND_POT, registerNdItems } from '../../../../core/v3/nd/items';
 import { fruitsLeft, grownOf, potOf, POT, stageOf } from '../../../../core/v3/nd/plants';
 import { registerItemCardLines } from '../../itemInfo';
+import type { GameContext } from '../../kernel/context';
 import type { GameModule } from '../../kernel/modules';
+import { gardenTab } from './devTab';
+import { registerSeedVisuals } from './seedVisual';
 import { NdGarden } from './system';
 
 registerNdItems();
+registerSeedVisuals();
 
 // the pot's card (docs/V3/plan/finish.md §八 2): what grows in it and how far along, the water in its soil
 registerItemCardLines({ item: ND_POT }, (inst, card) => {
@@ -42,9 +46,14 @@ registerItemCardLines({ item: ND_PLANTER }, (inst, card) => {
 });
 
 export const ndGarden = new NdGarden();
+let game: GameContext | null = null;
 
 export default {
   id: 'nd-garden',
   systems: [ndGarden],
   interact: [ndGarden],
+  devTabs: [gardenTab(ndGarden, () => game)],
+  setup: (ctx) => {
+    game = ctx;
+  },
 } satisfies GameModule;

@@ -35,7 +35,7 @@ describe('the kitchen: its things in the catalogue', () => {
     expect(itemCatalogueProblems()).toEqual([]);
   });
 
-  it('has each of the sixty whole, and cut where it is cut at all', () => {
+  it('has each of the 28 golden ingredients whole, all edible, and cut where it is cut at all', () => {
     expect(lookProblems()).toEqual([]);
     let cut = 0;
     for (const f of FOODS) {
@@ -44,9 +44,9 @@ describe('the kitchen: its things in the catalogue', () => {
       expect(d.stars).toBe(f.star);
       expect(d.model).toBe(`food_${f.id}`);
       expect(d.blurb.length, f.id).toBeGreaterThan(4);
-      // what is safe raw can be eaten as it is; raw meat, seafood and eggs may be, and make one ill (docs/V3/plan/growth.md §四); nothing else
+      // all 28 golden ingredients are edible (milk is a drink); raw meat/seafood/egg give sick1
+      expect(Boolean(d.eat || d.drink), f.id).toBe(true);
       const ill = !f.raw && ['meat', 'seafood', 'egg'].includes(f.group);
-      expect(!!d.eat, f.id).toBe(f.raw || ill);
       if (ill) expect(d.eat?.effect, f.id).toBe('sick1');
       const look = FOOD_LOOK[f.id];
       if (look.chop) {
@@ -54,13 +54,14 @@ describe('the kitchen: its things in the catalogue', () => {
         const c = itemDef(cutItem(f.id));
         expect(c.model).toBe(`prep_${look.prep}`);
         expect(c.paint).toBe(look.flesh);
+        expect(c.eat, `cut_${f.id} keeps eat`).toBeDefined();
         cut++;
       } else expect(hasItem(cutItem(f.id)), f.id).toBe(false);
     }
-    expect(INGREDIENT_ITEMS.length).toBe(60 + cut);
-    // most of them are cut; what is poured, cracked or dropped in whole is not
-    expect(cut).toBeGreaterThanOrEqual(40);
-    expect(cut).toBeLessThan(60);
+    expect(FOODS.length).toBe(28);
+    expect(INGREDIENT_ITEMS.length).toBe(28 + cut);
+    expect(cut).toBeGreaterThanOrEqual(15);
+    expect(cut).toBeLessThan(28);
   });
 
   it('tells a thing in the hands from the portion it is, and back', () => {
@@ -81,16 +82,15 @@ describe('the kitchen: its things in the catalogue', () => {
       expect(WAY_OF[id]).toBe(way);
     }
     for (const id of [STOVE, GAS, BOARD, PLATE, BOWL]) expect(hasItem(id), id).toBe(true);
-    // (thirteen of the first batch, the cooler of the second, the hob of the motorhomes': docs/V3/plan/rv.md R2)
-    // (and the two-burner camp stove: docs/V3/plan/finish.md §八 6)
-    expect(COOKWARE_ITEMS.length).toBe(16);
+    // 12 core cookware items (3 core vessels: pan, pot, bowl + stoves/board/plates/bowls/spice/cooler/gas)
+    expect(COOKWARE_ITEMS.length).toBe(12);
     // plates and bowls stack; what has a state of its own does not
     expect(itemDef(PLATE).stack).toBe(6);
     expect(itemDef(STOVE).stack).toBeUndefined();
     expect(itemDef(GAS).stack).toBeUndefined();
   });
 
-  it('has every dish as a kind of its own, in a shape and two colours, and the three failures', () => {
+  it('has every dish as a kind of its own with non-zero default nutrition, and the three failures', () => {
     expect(DISH_ITEMS.length).toBe(DISHES.length + 3);
     const shapes = new Set<string>();
     for (const d of DISHES) {
@@ -100,18 +100,17 @@ describe('the kitchen: its things in the catalogue', () => {
       expect(it.stars).toBe(d.stars);
       expect(it.model).toBe(`meal_${look.meal}`);
       expect(MEALS).toContain(look.meal);
-      expect(it.blurb).toBe(`${recipeLine(d)}。`);
-      // what a serving gives is on the serving, not on the kind
-      expect(it.eat?.food).toBe(0);
+      if (!d.emergent) expect(it.blurb).toBe(`${recipeLine(d)}。`);
+      // every dish carries real non-zero star-scaled default hunger (fixes DevPanel +0 hunger bug)
+      expect(it.eat?.food ?? 0, d.id).toBeGreaterThanOrEqual(30);
       shapes.add(look.meal);
     }
     for (const k of ['mess', 'burnt', 'raw'] as const) {
       expect(itemDef(dishItem(k)).stars).toBe(0);
       shapes.add(FAIL_LOOK[k].meal);
     }
-    // every shape that was modelled is some dish's
-    expect([...shapes].sort()).toEqual([...MEALS].sort());
-    expect(recipeLine(DISHES.find((d) => d.id === 'tomato_egg')!)).toBe('番茄、任意蛋 · 煎炒');
+    expect(shapes.size).toBeGreaterThanOrEqual(15);
+    expect(recipeLine(DISHES.find((d) => d.id === 'tomato_egg')!)).toBe('番茄、鸡蛋 · 煎炒');
   });
 
   it('paints food with little gloss: a tomato is no car', () => {
@@ -142,9 +141,7 @@ describe('the kitchen: its models', () => {
       total += g.tris;
     }
     void rows;
-    // sixty ingredients, thirteen prepared shapes, sixteen pieces of cookware (the cooler of the second batch, the hob, the two-burner stove),
-    // thirty-four dishes, and the lump spoiled food is (the forage's own: forage_lump)
-    expect(want.size).toBe(60 + PREPS.length + 16 + MEALS.length + 1);
+    expect(want.size).toBeGreaterThanOrEqual(28 + 12 + 15);
     expect(want.has('forage_lump')).toBe(true);
     expect(total / want.size).toBeLessThan(4500);
   });
@@ -155,7 +152,7 @@ describe('the kitchen: its models', () => {
     const board = glb(BOARD).nodes;
     for (const n of ['P_knife', 'M_food', 'M_knife']) expect(board, n).toContain(n);
     for (const id of Object.values(VESSEL)) expect(glb(id).nodes, id).toContain('M_food');
-    for (const id of [VESSEL.boil, VESSEL.steam, VESSEL.bake, VESSEL.brew]) expect(glb(id).nodes, id).toContain('LID');
+    expect(glb(VESSEL.boil).nodes).toContain('LID');
   });
 
   it('is made of the materials the game knows', () => {

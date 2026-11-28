@@ -11,12 +11,12 @@
  * the pot (ItemState.pot). Pure: no three, no DOM.
  */
 import type { ItemInstance } from '../../modcar/items';
-import { CROP_INFO, ND_FRUIT, ND_PLANTER, ND_POT, ND_SEEDS, type CropId } from './items';
+import { CROP_INFO, ND_FRUIT, ND_PLANTER, ND_POT, ND_SEEDS, RETIRED_CROPS, type CropId } from './items';
 
 export const POT = {
-  /** what the soil holds (L), and how long a litre of it lasts a growing plant (s) */
+  /** what the soil holds (L), and how long a litre of it lasts a growing plant (s: 5 min road-trip pace) */
   holds: 1,
-  lastsS: 900,
+  lastsS: 300,
   /** picked bare, the plant is this far grown again (of its whole growing) */
   again: 0.5,
 } as const;
@@ -24,29 +24,23 @@ export const POT = {
 /** what a growing plant drinks (L/s) */
 export const DRINKS = POT.holds / POT.lastsS;
 
-/** seconds of daylight a crop grows through from sown to ripe: a quick one (a day of the game), a middling one, a slow one (two days) */
-const QUICK = 1260;
-const MIDDLING = 1800;
-const SLOW = 2400;
+/** seconds of daylight a crop grows through from sown to ripe: snappy road-trip pace (3 / 4.5 / 6 min) */
+const QUICK = 180;
+const MIDDLING = 270;
+const SLOW = 360;
 
 const SPEED: Readonly<Record<CropId, number>> = {
-  lettuce: QUICK,
-  carrot: QUICK,
-  onion: QUICK,
-  garlic: QUICK,
-  cucumber: QUICK,
   tomato: QUICK,
   potato: QUICK,
+  onion: QUICK,
+  lettuce: QUICK,
+  garlic: QUICK,
   cabbage: MIDDLING,
-  corn: MIDDLING,
-  pepper: MIDDLING,
-  eggplant: MIDDLING,
-  broccoli: MIDDLING,
   chili: MIDDLING,
-  strawberry: MIDDLING,
-  watermelon: SLOW,
-  pumpkin: SLOW,
+  rice: MIDDLING,
   apple: SLOW,
+  watermelon: SLOW,
+  lemon: SLOW,
 };
 
 /** what each crop bears when it is ripe, and how long it grows (s of daylight, watered) */
@@ -83,27 +77,45 @@ export function bedsOf(item: string): number {
   return item === ND_POT ? 1 : item === ND_PLANTER ? 3 : 0;
 }
 
-/** a bed's state (a pot has the one, 0; a planter box three) */
+/** a bed's state (a pot has the one, 0; a planter box three); migrates any retired legacy crop safely in place */
 export function potOf(p: ItemInstance, bed = 0): Readonly<PotState> {
-  return (bed ? p.state?.beds?.[bed - 1] : p.state?.pot) ?? NONE;
+  const s = (bed ? p.state?.beds?.[bed - 1] : p.state?.pot) ?? NONE;
+  if (s.crop && !(s.crop in CROPS)) {
+    const mapped = RETIRED_CROPS[s.crop] ?? 'potato';
+    (s as PotState).crop = mapped;
+    if (s.left !== undefined) {
+      const mask = (1 << CROPS[mapped].n) - 1;
+      (s as PotState).left = s.left & mask || mask;
+    }
+  }
+  return s;
 }
 
 function st(p: ItemInstance, bed = 0): PotState {
   p.state ??= {};
-  if (!bed) return (p.state.pot ??= {});
-  const b = (p.state.beds ??= []);
-  while (b.length < bed) b.push({});
-  return b[bed - 1];
+  const s = !bed ? (p.state.pot ??= {}) : (() => {
+    const b = (p.state.beds ??= []);
+    while (b.length < bed) b.push({});
+    return b[bed - 1];
+  })();
+  if (s.crop && !(s.crop in CROPS)) s.crop = RETIRED_CROPS[s.crop] ?? 'potato';
+  return s;
 }
 
 /** how long a crop grows from sown to ripe (s of daylight, watered) */
 export function growSOf(crop: CropId): number {
-  return CROPS[crop].growS;
+  return (CROPS[crop] ?? CROPS.potato).growS;
 }
 
 /** the crop a packet of seeds sows, null: it is no packet */
 export function cropOfSeeds(item: string): CropId | null {
   for (const [k, v] of Object.entries(ND_SEEDS)) if (v === item) return k as CropId;
+  return null;
+}
+
+/** the crop a harvested fruit/ingredient belongs to (for saving seeds on kit_board), null if not growable */
+export function cropOfFruit(item: string): CropId | null {
+  for (const [k, v] of Object.entries(ND_FRUIT)) if (v === item) return k as CropId;
   return null;
 }
 

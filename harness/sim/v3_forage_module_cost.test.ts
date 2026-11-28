@@ -23,7 +23,7 @@ describe('forage module: what a step costs', () => {
     const r = await forageRig({ at: forestSpot(WORLD, 41228, 220) });
     r.settle();
     const found = (forage.telemetry() as { found: number }).found;
-    expect(found).toBeGreaterThan(60);
+    expect(found).toBeGreaterThan(50);
     const frame = (): void => r.game.frame(1 / 60);
     const bytes = heapGrowth(frame) / HEAP_RUNS;
     expect(heapGrowth(frame)).toBeLessThan(ALLOCATES / 4);

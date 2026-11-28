@@ -39,18 +39,12 @@ const approach = (v: number, to: number, dt: number, k: number): number => to + 
 /** food's gloss (core/v3/kitchen/items.ts gives the ingredients the same) */
 const FOOD_GLOSS = 0.22;
 /** how a vessel stands on the burner: turned about its upright so that a handle or a spout points to the cook's left */
-const ON_STOVE_YAW: Readonly<Record<string, number>> = { kit_pan: -0.6, kit_kettle: 2.35 };
-/** where the kettle's spout ends, in its own frame (cookware.py kit_kettle): its steam comes out there */
-const SPOUT = new THREE.Vector3(-0.147, 0.108, 0);
+const ON_STOVE_YAW: Readonly<Record<string, number>> = { kit_pan: -0.6 };
 /** the room each vessel has for what is in it: generous pan/pot cell budgets so remodeled ingredients & beef slices never shrink to tiny dots (#29) */
 const ROOM: Readonly<Record<Way, { r: number; cell: number; lift: number; liquid: number; liquidR: number }>> = {
   fry: { r: 0.068, cell: 0.145, lift: 0.0, liquid: 0, liquidR: 0 },
   boil: { r: 0.056, cell: 0.12, lift: 0.052, liquid: 0.072, liquidR: 0.108 },
   mix: { r: 0.062, cell: 0.13, lift: 0.005, liquid: 0, liquidR: 0 },
-  grill: { r: 0.078, cell: 0.155, lift: 0.0, liquid: 0, liquidR: 0 },
-  steam: { r: 0.058, cell: 0.125, lift: 0.0, liquid: 0, liquidR: 0 },
-  bake: { r: 0.062, cell: 0.135, lift: 0.0, liquid: 0, liquidR: 0 },
-  brew: { r: 0, cell: 0, lift: 0, liquid: 0, liquidR: 0 },
 };
 /** the stove's knob against its model (4 cm across there), and its ring's colours: the flame off, low, high */
 const KNOB_SCALE = 1.6;
@@ -77,7 +71,7 @@ function mix(a: number, b: number, t: number): number {
  */
 function cooked(hex: number, id: string, way: Way, done: number, over: number, burnt: number): number {
   const f = FOOD[id];
-  const dry = way === 'fry' || way === 'grill' || way === 'bake';
+  const dry = way === 'fry';
   const t = clamp01(done);
   let c = hex;
   if (WAYS[way].heats) {
@@ -735,8 +729,7 @@ class UnitView {
       const baseY = u.kind === 'stove' ? (this.vessel?.node('M_food')?.position.y ?? 0.008) : this.mFood.y;
       g.position.y = baseY + 0.03 * jump + 0.012 * drop;
       // the lid lifted while one looks in, or puts something in
-      // (the camp oven keeps its lid on while it bakes: only putting something in or a touch lifts it)
-      const open = !!lid && !!way && ((way !== 'bake' && marked) || ghosted || this.touchT < 1.4);
+      const open = !!lid && !!way && (marked || ghosted || this.touchT < 1.4);
       this.lidUp = approach(this.lidUp, open ? 1 : 0, dt, 9);
       if (lid) {
         // (tipped up on the rim's far side, as a hand would hold it: its far edge stays where it was)
@@ -754,9 +747,9 @@ class UnitView {
       if (this.ring) {
         this.ring.mesh.visible = show;
         if (show && v) {
-          const R = v === 'kit_pan' ? 0.158 : v === 'kit_grill' ? 0.19 : v === 'kit_kettle' ? 0.12 : 0.152;
+          const R = v === 'kit_pan' ? 0.158 : 0.152;
           this.ring.mesh.scale.setScalar(R);
-          this.ring.mesh.position.y = v === 'kit_pan' ? 0.05 : v === 'kit_grill' ? 0.03 : 0.11;
+          this.ring.mesh.position.y = v === 'kit_pan' ? 0.05 : 0.11;
           this.ring.set(done, bands, asksStir(it), gain, t);
         }
       }
@@ -765,7 +758,7 @@ class UnitView {
       let want = 0;
       if (heats && pot && pot.items.length > 0 && !pot.out) {
         const ph = phaseOf(it);
-        if (way === 'fry' || way === 'grill') {
+        if (way === 'fry') {
           if (lit) {
             want = ph === 'raw' ? 0.12 : ph === 'cooking' ? 0.3 : ph === 'right' ? 0.42 : ph === 'over' ? 0.72 : 1;
             this.vapSteam = 0.3;
@@ -777,19 +770,15 @@ class UnitView {
           this.vapDark = 0;
         }
       }
-      // (the camp oven's steam comes out as its lid lifts)
-      if (way === 'bake') want *= 0.2 + 0.8 * this.lidUp;
-      // (the oil's haze is gone in a moment; hot water steams on a while)
-      const water = way !== 'fry' && way !== 'grill';
+      const water = way !== 'fry';
       this.vapAmt = !v ? 0 : want > this.vapAmt ? Math.min(want, this.vapAmt + dt * 1.2) : Math.max(want, this.vapAmt - dt * (water ? 0.06 : 0.5));
       if (this.vapAmt > 0.02 && !this.vapour) {
         this.vapour = new Vapour();
         this.holder.add(this.vapour.mesh);
       }
       if (this.vapour) {
-        // (out of the kettle's spout; off the rest where the food is)
-        const c = way === 'brew' ? SPOUT : this.contents.group.position;
-        this.vapour.mesh.position.set(c.x, c.y + (way === 'brew' ? 0.01 : 0.035), c.z);
+        const c = this.contents.group.position;
+        this.vapour.mesh.position.set(c.x, c.y + 0.035, c.z);
         this.vapour.set(this.vapAmt, this.vapDark, this.vapSteam, l.riding ? 0 : 1);
       }
       // a dish came out
@@ -952,8 +941,6 @@ class UnitView {
     } else if (slot === 'pot') {
       obj.position.copy(this.mPot);
       obj.rotation.y = ON_STOVE_YAW[item] ?? 0;
-      // (the steamer onto the pot standing there)
-      if (WAY_OF[item] === 'steam') obj.position.y += STEAMER_LIFT;
     } else if (u.kind === 'board') obj.position.copy(this.mFood);
     else {
       // into the vessel: over its middle, small enough to go in
