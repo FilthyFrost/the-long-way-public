@@ -10,6 +10,8 @@ import * as THREE from 'three';
 import { ghostWarmMaterials } from '../render/carMaterials';
 import { materialsOf, warmShaders } from '../render/warmup';
 import { prepareStartupPrograms, type StartupProgramReceipt } from '../render/programReady';
+import { prepareNonmainPrograms, type NonmainPreparationReceipt } from '../render/nonmainPrograms';
+import type { ShadowProxyReceipt } from '../render/shadowProgramProxies';
 import { decodeBuild, encodeBuild, fitPart, fitSub, newInstance, removePart } from '../../core/modcar/build';
 import { partDef } from '../../core/modcar/parts';
 import { BIOMES } from '../../core/world/biomes';
@@ -196,10 +198,14 @@ function holdLeft(seconds: number) {
 let programPreparation:StartupProgramReceipt|null=null;
 let framePreparation: unknown = null;
 let depthPreparation: unknown = null;
+let nonmainPreparation: NonmainPreparationReceipt|null=null;
+let nonmainProxyReceipt: ShadowProxyReceipt|null=null;
 const rt = {
   get programPreparation(){return programPreparation;},
   get framePreparation(){return framePreparation;},
   get depthPreparation(){return depthPreparation;},
+  get nonmainPreparation(){return nonmainPreparation;},
+  get nonmainProxyReceipt(){return nonmainProxyReceipt;},
   ready: false,
   /** the last error a frame threw (the loop goes on past it) */
   lastError: '' as string,
@@ -938,6 +944,16 @@ void game.ready.then(async () => {
     // The detached pass never advances the game or renders a frame; its target state is restored before awaiting.
     const depth = game.core.depthPrepass;
     if (depth) depthPreparation = await depth.prepare(game.core.renderer, game.core.scene, game.core.camera, game.core.frame.rtScene);
+    if(q.get('nonmainprepare')==='1'){
+      const shadows=game.core.shadows?.programDescriptors(game.core.scene);
+      nonmainProxyReceipt=shadows?.receipt??null;
+      try {
+        nonmainPreparation=await prepareNonmainPrograms(game.core.renderer,[
+          ...(game.env.clouds?.programDescriptors()??[]),...(shadows?.descriptors??[]),
+        ]);
+        if(nonmainPreparation.status==='ready'&&nonmainProxyReceipt?.unsupported.length)nonmainPreparation.status='partial';
+      }finally{shadows?.release();}
+    }
     programPreparation=await prepareStartupPrograms(game.core.renderer,game.core.scene,game.core.camera,game.core.frame.rtScene,compilation);
     game.ui.showLoading(null);
   }

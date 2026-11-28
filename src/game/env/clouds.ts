@@ -8,6 +8,7 @@
  * same sky) and drift with the wind; the cube is re-centred on the player every few hundred metres.
  */
 import * as THREE from 'three';
+import type { ProgramDescriptor } from '../render/nonmainPrograms';
 import { hash2 } from '../../core/math/rng';
 import { smoothstep } from '../../core/math/util';
 
@@ -430,6 +431,11 @@ export class Clouds {
     this.mesh = new THREE.Mesh(tri, material);
     this.mesh.frustumCulled = false;
     this.scene.add(this.mesh);
+  }
+
+  /** Original private program context only: no drawing, layout or uniform updates. */
+  programDescriptors(): ProgramDescriptor[] {
+    return [{owner:'clouds',object:this.scene,camera:this.camera,scene:this.scene,target:this.target,face:0}];
   }
 
   /** Allocate the existing cube during loading; its first real draw keeps the original time/layout. */

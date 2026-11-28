@@ -15,6 +15,7 @@ import { GLSL_LEAF_COVER } from './materials';
 import { globals } from './shaderlib';
 import { sharedTextures } from './textures';
 import { ShadowBounds, SHADOW_BOUNDS_ENABLED, shadowBoundsUniforms } from './shadowBounds';
+import { shadowProgramDescriptors, type ShadowProgramDescriptors } from './shadowProgramProxies';
 
 export const LAYER_SHADOW_FAR = 1;
 export const LAYER_SHADOW_NEAR = 2;
@@ -157,6 +158,25 @@ export class ShadowPass {
     });
     globals.uShadowMap0.value = this.near.target.depthTexture;
     globals.uShadowMap1.value = this.far.target.depthTexture;
+  }
+
+  /** Loading-only explicit override proxies. Never place cameras or render shadow maps. */
+  programDescriptors(scene: THREE.Scene): ShadowProgramDescriptors {
+    const passes = [
+      {owner:'shadow-near',layer:LAYER_SHADOW_NEAR,material:this.depthMat,camera:this.near.camera,target:this.near.target},
+      {owner:'shadow-far',layer:LAYER_SHADOW_FAR,material:this.depthMat,camera:this.far.camera,target:this.far.target},
+    ];
+    if (floraUniforms.tPlants.value) {
+      const camera=this.far.camera.clone();
+      Object.assign(camera,{_reversedDepth:this.far.camera.reversedDepth});
+      camera.projectionMatrix.copy(this.far.camera.projectionMatrix);
+      camera.projectionMatrixInverse.copy(this.far.camera.projectionMatrixInverse);
+      camera.matrix.copy(this.far.camera.matrix);camera.matrixWorld.copy(this.far.camera.matrixWorld);
+      camera.matrixWorldInverse.copy(this.far.camera.matrixWorldInverse);
+      camera.matrixAutoUpdate=false;camera.layers.set(LAYER_SHADOW_FLORA);
+      passes.push({owner:'shadow-flora',layer:LAYER_SHADOW_FLORA,material:this.floraDepthMat,camera,target:this.far.target});
+    }
+    return shadowProgramDescriptors(scene,passes);
   }
 
   private place(c: Cascade, focus: THREE.Vector3, dir: THREE.Vector3): void {
