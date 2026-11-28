@@ -8,11 +8,13 @@
 import * as THREE from 'three';
 import type { RenderCore } from '../../render/core';
 import { crownMaterial } from '../../render/crownMaterial';
+import { crownAtlasMaterial } from './crownAtlasMaterial';
+import { streamedCrownPrograms, type CrownProgramPreparation } from './streamedCrownPrograms';
 import { globals } from '../../render/shaderlib';
 import { LAYER_SHADOW_FAR } from '../../render/shadow';
 import { CROWN_STRIDE, type CrownLookup } from './crownData';
 import { atlasLayers, atlasRowsOf, putLayer } from './crownAtlas';
-import { put3, vec3s } from '../../render/uniformArrays';
+import { put3 } from '../../render/uniformArrays';
 import { bakeLater, bakeNow, type Baked } from './crownBake';
 import type { VariantPack } from './variantPack';
 import { VariantIndexPruner, VARIANT_PRUNE_ENABLED } from './variantPrune';
@@ -211,6 +213,7 @@ export class CrownView implements CrownLookup {
   static uniqueTrees = true;
   private inFlight = 0;
   private disposed = false;
+  private loadingPrograms: CrownProgramPreparation | null = null;
   private tokens = 0;
   private changed = true;
   private originMoved = true;
@@ -366,13 +369,7 @@ export class CrownView implements CrownLookup {
     }
     // the far level: a picture baked of each variant, the layers of one array, one draw
     const variants = grown.far.length;
-    const material = crownMaterial();
-    material.defines.CROWN_ATLAS = 1;
-    material.defines.ATLAS_LAYERS = variants;
-    material.uniforms.tNormalAtlas = { value: null };
-    material.uniforms.tPaintAtlas = { value: null };
-    material.uniforms.uCards = { value: vec3s(variants) };
-    material.uniforms.uAtlasRows = { value: 1 };
+    const material = crownAtlasMaterial(variants);
     const far = this.makeDraw(this.billboard, material, false, 3);
     far.packed = true;
     far.atlasModels = grown.far;
@@ -946,7 +943,15 @@ export class CrownView implements CrownLookup {
     return n;
   }
 
+  /** Loading-only contracts retained until this view is disposed; never inserted or drawn. */
+  programDescriptors(): CrownProgramPreparation {
+    if (this.disposed) throw Error('Crown view already disposed');
+    return this.loadingPrograms ??= streamedCrownPrograms(this.core.renderer, this.core.scene, this.core.camera, this.core.frame.rtScene, this.material);
+  }
+
   dispose(): void {
+    this.loadingPrograms?.dispose();
+    this.loadingPrograms = null;
     this.variantMulti?.dispose();
     this.variantRuns?.dispose();
     this.disposed = true;

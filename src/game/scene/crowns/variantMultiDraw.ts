@@ -28,6 +28,12 @@ export function variantMultiVertex(source:string):string|null {
   ].join(String.fromCharCode(10));
   return source.slice(0,at)+enter+renamed;
 }
+/** Shared actual producer; caller owns the returned material and borrows texture. */
+export function variantMultiMaterial(material:THREE.ShaderMaterial,texture:THREE.DataTexture,vertex=variantMultiVertex(material.vertexShader)):THREE.ShaderMaterial|null {
+  if(!vertex)return null;
+  const candidate=material.clone();candidate.vertexShader=vertex;candidate.fragmentShader=material.fragmentShader;candidate.uniforms={...material.uniforms,tVariantRows:{value:texture}};candidate.extensions.multiDraw=true;
+  return candidate;
+}
 /** Seven RGBA32F texels per instance, original Float32 values in original order. */
 export function copyVariantRows(target:Float32Array,attributes:readonly THREE.InstancedBufferAttribute[],count:number):boolean {
   if(attributes.length!==5||!Number.isSafeInteger(count)||count<0||target.length<count*28)return false;
@@ -57,7 +63,7 @@ export function registerVariantMulti(mesh:THREE.InstancedMesh,pack:VariantPack,g
   const vertex=variantMultiVertex(material.vertexShader);if(!vertex)return false;
   const data=new Float32Array(capacity*28),texture=new THREE.DataTexture(data,7,capacity,THREE.RGBAFormat,THREE.FloatType);
   texture.minFilter=texture.magFilter=THREE.NearestFilter;texture.generateMipmaps=false;texture.colorSpace=THREE.NoColorSpace;
-  const candidate=material.clone();candidate.vertexShader=vertex;candidate.fragmentShader=material.fragmentShader;candidate.uniforms={...material.uniforms,tVariantRows:{value:texture}};candidate.extensions.multiDraw=true;
+  const candidate=variantMultiMaterial(material,texture,vertex)!;
   const e:Entry={mesh,ground:pack.variants===3,pack:{...pack,ranges:pack.ranges.map(r=>({...r}))},index,indexArray:index.array,indexVersion:index.version,variant,variantArray:variant.array,variantVersion:variant.version,attrs,arrays:attrs.map(a=>a.array),versions:attrs.map(()=>-1),material,materialVersion:material.version,vertex:material.vertexShader,fragment:material.fragmentShader,candidate,data,texture,starts:new Int32Array(capacity),counts:new Int32Array(capacity),count:-1,indices:0,valid:false};entries.set(mesh,e);
   mesh.addEventListener('dispose',()=>{texture.dispose();candidate.dispose();entries.delete(mesh);});return true;
 }

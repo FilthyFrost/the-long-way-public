@@ -12,6 +12,7 @@ import { materialsOf, warmShaders } from '../render/warmup';
 import { prepareStartupPrograms, type StartupProgramReceipt } from '../render/programReady';
 import { prepareNonmainPrograms, type NonmainPreparationReceipt } from '../render/nonmainPrograms';
 import type { ShadowProxyReceipt } from '../render/shadowProgramProxies';
+import type { CrownProgramReceipt } from '../scene/crowns/streamedCrownPrograms';
 import { decodeBuild, encodeBuild, fitPart, fitSub, newInstance, removePart } from '../../core/modcar/build';
 import { partDef } from '../../core/modcar/parts';
 import { BIOMES } from '../../core/world/biomes';
@@ -200,12 +201,16 @@ let framePreparation: unknown = null;
 let depthPreparation: unknown = null;
 let nonmainPreparation: NonmainPreparationReceipt|null=null;
 let nonmainProxyReceipt: ShadowProxyReceipt|null=null;
+let crownPreparation: NonmainPreparationReceipt|null=null;
+let crownContracts: CrownProgramReceipt|null=null;
 const rt = {
   get programPreparation(){return programPreparation;},
   get framePreparation(){return framePreparation;},
   get depthPreparation(){return depthPreparation;},
   get nonmainPreparation(){return nonmainPreparation;},
   get nonmainProxyReceipt(){return nonmainProxyReceipt;},
+  get crownPreparation(){return crownPreparation;},
+  get crownContracts(){return crownContracts;},
   ready: false,
   /** the last error a frame threw (the loop goes on past it) */
   lastError: '' as string,
@@ -953,6 +958,14 @@ void game.ready.then(async () => {
         ]);
         if(nonmainPreparation.status==='ready'&&nonmainProxyReceipt?.unsupported.length)nonmainPreparation.status='partial';
       }finally{shadows?.release();}
+    }
+    if(q.get('crownprepare')==='1'){
+      const crowns=game.worldView?.crowns?.programDescriptors();
+      if(crowns){
+        crownContracts=crowns.receipt;
+        crownPreparation=await prepareNonmainPrograms(game.core.renderer,crowns.descriptors);
+        if(crownPreparation.status==='ready'&&crownContracts.unsupported.length)crownPreparation.status='partial';
+      }
     }
     programPreparation=await prepareStartupPrograms(game.core.renderer,game.core.scene,game.core.camera,game.core.frame.rtScene,compilation);
     game.ui.showLoading(null);
