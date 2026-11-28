@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { installUniformArrayCache } from '../../src/game/render/uniformCache';
 
-function fixture() {
+function fixture(unroll = false, arraySize = 2) {
   const calls: { method: string; location: object | null; data: unknown[] }[] = [];
   let current: object | null = null;
-  const info = [{name:'a[0]',size:2,type:0x8b51},{name:'b',size:1,type:0x8b52},{name:'c',size:1,type:0x8b51}];
+  const info = [{name:'a[0]',size:arraySize,type:0x8b51},{name:'b',size:1,type:0x8b52},{name:'c',size:1,type:0x8b51}];
   const context = {
     canvas: new EventTarget(), CURRENT_PROGRAM: 0x8b8d, FLOAT_VEC3: 0x8b51, FLOAT_VEC4: 0x8b52,
     getParameter: () => current,
@@ -19,7 +19,7 @@ function fixture() {
   };
   const gl = context as unknown as WebGL2RenderingContext;
   const native = gl.uniform3fv;
-  const cache = installUniformArrayCache(gl);
+  const cache = installUniformArrayCache(gl, unroll);
   const program = {} as WebGLProgram;
   const register = (p = program, name = 'a[0]'): WebGLUniformLocation => {
     for(let i=0;i<info.length;i++)gl.getActiveUniform(p,i);
@@ -164,3 +164,18 @@ describe('renderer-local uniform array cache', () => {
   });
 });
 
+it('wide bit comparisons retain scalar upload decisions across every mutation, offset, alias and disable',()=>{
+  const scalar=fixture(false,32),wide=fixture(true,32);
+  for(const f of [scalar,wide]){
+    const data=Float32Array.from({length:99},(_,i)=>i*.125);
+    f.gl.uniform3fv(f.location,data,3,96);f.gl.uniform3fv(f.location,data,3,96);
+    for(let i=3;i<99;i++){data[i]=-data[i];f.gl.uniform3fv(f.location,data,3,96);f.gl.uniform3fv(f.location,data,3,96);}
+    const alias=f.register(f.program,'a');f.gl.uniform3fv(alias,data,3,96);
+    const part=f.register(f.program,'a[4]');f.gl.uniform3fv(part,data,3,24);f.gl.uniform3fv(f.location,data,3,96);
+    f.cache.enabled=false;f.gl.uniform3fv(f.location,data,3,96);f.cache.enabled=true;f.gl.uniform3fv(f.location,data,3,96);
+    data[20]=-0;f.gl.uniform3fv(f.location,data,3,96);data[20]=0;f.gl.uniform3fv(f.location,data,3,96);
+    data[20]=NaN;f.gl.uniform3fv(f.location,data,3,96);f.gl.uniform3fv(f.location,data,3,96);
+  }
+  expect(wide.calls.map(c=>({method:c.method,data:c.data}))).toEqual(scalar.calls.map(c=>({method:c.method,data:c.data})));
+  expect(wide.cache.stats).toEqual(scalar.cache.stats);
+});

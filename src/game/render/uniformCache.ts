@@ -2,6 +2,8 @@
  * scalar vectors, but its PureArrayUniform path sends unchanged palettes and
  * room lighting on every draw. No renderer internals or global prototypes are
  * modified; mutations, aliases, other setters and relinks are tracked. */
+import { equalUniformBits } from './uniformBits';
+export const UNIFORM_BITS_EIGHT_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('uniformbits8') === '1';
 export interface UniformCacheStats { attempts: number; uploads: number; skipped: number; savedBytes: number }
 export interface UniformArrayCache { readonly stats: UniformCacheStats; enabled: boolean; reset(): void; dispose(): void }
 type Payload = { name: string; method: string; values: Float32Array; bits: Uint32Array; epoch: number };
@@ -12,7 +14,7 @@ type Address = { program: WebGLProgram; state: ProgramState; generation: number;
 const familyOf = (name: string): string => name.replace(/\[\d+\]/g, '[]').replace(/\[\]$/, '');
 const canonical = (name: string): string => name.replace(/\[0\]$/, '');
 
-export function installUniformArrayCache(gl: WebGL2RenderingContext): UniformArrayCache {
+export function installUniformArrayCache(gl: WebGL2RenderingContext, unroll = UNIFORM_BITS_EIGHT_ENABLED): UniformArrayCache {
   let programs = new WeakMap<WebGLProgram, ProgramState>();
   let addresses = new WeakMap<WebGLUniformLocation, Address>();
   let sourceViews = new WeakMap<Float32Array, Uint32Array>();
@@ -121,7 +123,8 @@ export function installUniformArrayCache(gl: WebGL2RenderingContext): UniformArr
       }
       if (cached && cached.epoch === epoch && cached.method === method && cached.name === address.name && cached.values.length === length) {
         let equal = true;
-        if (sourceBits) for (let i = 0; i < length; i++) {
+        if (sourceBits && unroll && length >= 24) equal = equalUniformBits(cached.bits, sourceBits, offset, length);
+        else if (sourceBits) for (let i = 0; i < length; i++) {
           if (cached.bits[i] !== sourceBits[offset + i]) { equal = false; break; }
         }
         else for (let i = 0; i < length; i++) {
