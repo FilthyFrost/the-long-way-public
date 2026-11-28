@@ -31,6 +31,9 @@ import { GLSL_PAINT } from './paint';
 import { GLSL_SKY_MIRROR, skyMirrorUniforms } from '../env/sky';
 import { waterUniforms } from './water';
 import { STYLE, coverUniforms } from './style';
+import { roadDryZeroShader } from './roadDryZeroShader';
+
+const ROAD_DRY_ZERO_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('roaddryzero') === '1';
 
 /** the road distance of a ground vertex is written no further than this (m) */
 export const GROUND_FAR = 2000;
@@ -701,7 +704,7 @@ export function roadStripMaterial(cover = false): THREE.ShaderMaterial {
         gl_Position.z /= 1.0 - (0.0012 + 0.02 * smoothstep(120.0, 1500.0, rtDist));
         #endif
       }`,
-    fragmentShader: /* glsl */ `
+    fragmentShader: roadDryZeroShader(/* glsl */ `
       ${GLSL_FRAGMENT_PARS}
       ${GLSL_COMMON}
       ${GROUND_VARYINGS}
@@ -1009,7 +1012,7 @@ export function roadStripMaterial(cover = false): THREE.ShaderMaterial {
         col = mix(ground, col, shoulder);
         col = rtFog(col, vPos, cameraPosition);
         gl_FragColor = vec4(col, 1.0);
-      }`,
+      }`, ROAD_DRY_ZERO_ENABLED),
   });
 }
 
