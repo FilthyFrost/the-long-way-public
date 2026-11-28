@@ -77,3 +77,6 @@ Round 20 enabled the already parity-validated ordered multi-draw paths for tree 
 Current validated source is `d0f84fa`. The independent copy's CPU gate is 242 test files, 3260 passed and 4 skipped; TypeScript is clean. The original `D:/tlw-v3` worktree remains untouched at `92b3f823`.
 
 Round 21 tested the opt-in terrain index cache order (complete 8×8 grid quad reordering only). It was slightly slower in matched native runs: garage 136.153 → 135.988 FPS (−0.12%), road 147.602 → 147.185 FPS (−0.28%); it remains disabled by default.
+Round22 native plain-source0df5c67: high1440p unchanged, garage131.951->149.324FPS, road136.171->160.867FPS after previously validated options became defaults. GPU measured main med4.175/4.366ms;16inputs plus cache7/PNG7/save/held parity pass but repeat mug placement61.6ms gap remains (game-frame CPU8.9ms max). No240/no-stutter acceptance. round22-benchmark.md contains evidence.
+
+Round23 active:4eec540 adds exact RGB/RGBA loading contracts (5focusedPASS,TS);7e49f9e skips layout reads only when both item cards are hidden, keeping reopening measurement and all appearance unchanged. Sky currentframe exact-depth mask remains opt-in pending strict parity/native gain. Original D:/tlw-v3 untouched.
