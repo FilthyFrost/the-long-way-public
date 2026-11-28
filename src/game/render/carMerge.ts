@@ -25,6 +25,7 @@ import { carMaterialBase, carMaterialName, meshCarMaterialName } from './carMate
 import { reduceLater } from './carFar';
 import { FAR_ERROR, FAR_HIDDEN, FAR_SHARE, MID_ERROR, MID_SHARE } from './farSimplify';
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from './shadow';
+import { cloneForPreparedMerge, MERGE_SELECTIVE_COPY_ENABLED } from './mergeSelectiveCopy';
 
 export interface MergePart {
   /** the part as placed on the car (a loaded GLB scene, or any object whose meshes carry conventional material names) */
@@ -66,6 +67,13 @@ export const MOVES = /^(P_|PG_|pivot_|N_|WIPER_|FUEL_CAP|M_)/;
 
 /** attributes every merged geometry carries (missing ones are filled with neutral values) */
 const KEEP = ['position', 'normal', 'uv', 'color', 'aPaint', 'aWear', 'aPartId'] as const;
+const MERGE_DIRECT_BUFFERS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergedirectbuffers') === '1';
+
+/** Only receives freshly allocated, full-buffer arrays owned by prepared().
+ * r187's constructor copies a typed array, but makes a view of its ArrayBuffer. */
+function ownedFloat32Attribute(array: Float32Array<ArrayBuffer>, itemSize: number): THREE.Float32BufferAttribute {
+  return new THREE.Float32BufferAttribute(MERGE_DIRECT_BUFFERS_ENABLED ? array.buffer : array, itemSize);
+}
 
 /** an index 0, 1, 2 … n − 1 (a typed array: an unindexed piece of a car can have tens of thousands of corners) */
 function ordinal(n: number): THREE.BufferAttribute {
@@ -75,7 +83,7 @@ function ordinal(n: number): THREE.BufferAttribute {
 }
 
 function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Color | null, wear: THREE.Vector4, id: number): THREE.BufferGeometry {
-  const g = src.clone();
+  const g = MERGE_SELECTIVE_COPY_ENABLED ? cloneForPreparedMerge(src, !!paint) : src.clone();
   g.applyMatrix4(m);
   // a mirrored part (the right-hand twin of a left part) comes out inside out: turn its faces back
   if (m.determinant() < 0) {
@@ -91,12 +99,12 @@ function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Colo
   const n = g.getAttribute('position').count;
   if (!g.index) g.setIndex(ordinal(n));
   if (!g.hasAttribute('normal')) g.computeVertexNormals();
-  if (!g.hasAttribute('uv')) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2));
+  if (!g.hasAttribute('uv')) g.setAttribute('uv', ownedFloat32Attribute(new Float32Array(n * 2), 2));
   // baked AO as plain floats (glTF brings normalized shorts, 3 or 4 wide); none = unoccluded
   const ao = new Float32Array(n * 4).fill(1);
   const c = g.getAttribute('color') as THREE.BufferAttribute | undefined;
   if (c) for (let i = 0; i < n; i++) ao[i * 4] = ao[i * 4 + 1] = ao[i * 4 + 2] = c.getX(i);
-  g.setAttribute('color', new THREE.Float32BufferAttribute(ao, 4));
+  g.setAttribute('color', ownedFloat32Attribute(ao, 4));
   // (only paint meshes carry a colour: chrome, glass, cloth … are what their name says)
   // (written straight in, corner by corner: a car is some hundred thousand of them, merged in a frame)
   if (paint) {
@@ -106,7 +114,7 @@ function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Colo
       pa[k + 1] = paint.g;
       pa[k + 2] = paint.b;
     }
-    g.setAttribute('aPaint', new THREE.Float32BufferAttribute(pa, 3));
+    g.setAttribute('aPaint', ownedFloat32Attribute(pa, 3));
   }
   const wa = new Float32Array(n * 4);
   for (let i = 0, k = 0; i < n; i++, k += 4) {
@@ -115,8 +123,8 @@ function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Colo
     wa[k + 2] = wear.z;
     wa[k + 3] = wear.w;
   }
-  g.setAttribute('aWear', new THREE.Float32BufferAttribute(wa, 4));
-  g.setAttribute('aPartId', new THREE.Float32BufferAttribute(new Float32Array(n).fill(id), 1));
+  g.setAttribute('aWear', ownedFloat32Attribute(wa, 4));
+  g.setAttribute('aPartId', ownedFloat32Attribute(new Float32Array(n).fill(id), 1));
   for (const name of Object.keys(g.attributes)) if (!(KEEP as readonly string[]).includes(name)) g.deleteAttribute(name);
   g.morphAttributes = {};
   g.clearGroups();
