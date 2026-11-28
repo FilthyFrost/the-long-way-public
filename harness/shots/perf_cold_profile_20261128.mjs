@@ -6,7 +6,7 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
   await cdp.send('Profiler.setSamplingInterval',{interval:samplingUs});
   const beforeMetrics=await cdp.send('Performance.getMetrics');
   await page.addInitScript(({afterFirstFrameMs,loadingDeadlineMs})=>{
-    const state=window.__coldDiag={active:true,completed:false,reason:null,firstFrame:null,events:[],frames:[],programs:[],initialGameplay:null,longTasks:[],totals:{},startPerf:performance.now(),timeOrigin:performance.timeOrigin,gpuQueries:false};
+    const state=window.__coldDiag={active:true,completed:false,reason:null,firstFrame:null,events:[],frames:[],programs:[],drawPrograms:[],initialGameplay:null,longTasks:[],totals:{},startPerf:performance.now(),timeOrigin:performance.timeOrigin,gpuQueries:false};
     const restores=[];let observer,warmRoot=null,firstFrameTimer=null,lastFrame=null,frameId=0;
     const event=(kind,extra={})=>{if(state.events.length<5000)state.events.push({kind,at:performance.now(),frameId,...extra});};
     const timed=(name,at,extra={})=>{const ms=performance.now()-at,t=state.totals[name]??={calls:0,totalMs:0,maxMs:0};t.calls++;t.totalMs+=ms;t.maxMs=Math.max(t.maxMs,ms);if(ms>=.25||name.startsWith('storage.')||name==='loading.hide')event(name,{start:at,ms,...extra});};
@@ -33,6 +33,21 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
       const g=rt?.game;if(!g||!state.active)return;event('rt.assigned',{ready:rt.ready});
       const renderer=g.core.renderer,seenPrograms=new Set();
       const collectPrograms=phase=>{for(const p of renderer.info.programs??[]){if(seenPrograms.has(p.id))continue;seenPrograms.add(p.id);state.programs.push({id:p.id,name:p.name,type:p.type,cacheKey:p.cacheKey,firstSeenPhase:phase,frameId,at:performance.now()});}};
+      // Cold diagnostic only: attribute first actual draws without synchronous shader reads.
+      const drawProgramSeen=new Set(),draw=renderer.renderBufferDirect;
+      const hash=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return(h>>>0).toString(16);};
+      function drawProgram(...args){
+        try{return draw.apply(this,args);}finally{
+          if(state.active&&frameId<=6&&state.drawPrograms.length<512){
+            const material=args[3],object=args[4],target=renderer.getRenderTarget(),program=renderer.properties.get(material).currentProgram;
+            const context=target===g.core.frame.rtScene?'main-hdr':target===null?'screen':target.texture?.name||'offscreen';
+            const key=program?.id+':'+context;if(program&&!drawProgramSeen.has(key)){drawProgramSeen.add(key);
+              state.drawPrograms.push({id:program.id,at:performance.now(),frameId,context,target:{width:target?.width??null,height:target?.height??null,samples:target?.samples??null},material:{id:material.id,name:material.name,type:material.type,vertexHash:hash(material.vertexShader??''),fragmentHash:hash(material.fragmentShader??''),vertexLength:material.vertexShader?.length??0,fragmentLength:material.fragmentShader?.length??0,defines:material.defines??null},object:{name:object?.name,type:object?.type},scene:args[1]?.name??null,colorItemSize:args[2]?.getAttribute('color')?.itemSize??null});
+            }
+          }
+        }
+      }
+      renderer.renderBufferDirect=drawProgram;restores.push(()=>{if(renderer.renderBufferDirect===drawProgram)renderer.renderBufferDirect=draw;});
       const compile=renderer.compileAsync;
       if(typeof compile==='function'){
         function wrappedCompile(...args){
