@@ -3,7 +3,7 @@ import * as THREE from 'three';
 export const SKY_DEPTH_MASK_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('skydepthmask') === '1';
 export interface SkyDepthMask {
   enabled: boolean;
-  readonly stats: { frames: number; draws: number; fallbacks: number };
+  readonly stats: { frames: number; draws: number; fallbacks: number; lastFallback: string; reasons: Record<string,number> };
   /** Only the successful current-frame exact prepass may invoke this method. */
   renderMain(scene: THREE.Scene, camera: THREE.Camera): void;
   dispose(): void;
@@ -35,7 +35,8 @@ export function installSkyDepthMask(renderer: THREE.WebGLRenderer, sky: THREE.Me
   const snapshot = SNAPSHOT.map(k => material[k]), defines = {...material.defines}, extensions = {...material.extensions};
   const depthIndependent = !/gl_FragCoord|gl_FragDepth|gl_DepthRange/.test(material.vertexShader + material.fragmentShader);
   let near = 0, far = 1, clear = 0, known = false, active = false, disposed = false, lost = false;
-  const stats = {frames:0,draws:0,fallbacks:0};
+  const stats = {frames:0,draws:0,fallbacks:0,lastFallback:'',reasons:{} as Record<string,number>};
+  const fallback = (reason: string): void => { stats.fallbacks++; stats.lastFallback=reason; stats.reasons[reason]=(stats.reasons[reason]??0)+1; };
   const refresh = (): void => {
     const range = gl.getParameter(gl.DEPTH_RANGE) as Float32Array | null;
     clear = gl.getParameter(gl.DEPTH_CLEAR_VALUE) as number;
@@ -76,9 +77,9 @@ export function installSkyDepthMask(renderer: THREE.WebGLRenderer, sky: THREE.Me
   const wrapped: THREE.WebGLRenderer['renderBufferDirect'] = function(c,s,g,m,o,group) {
     // Sky must actually be first, regardless of ancestor groupOrder/sort changes.
     // An earlier nearer writer could block the later certified color replacement.
-    if (active && c === camera && s === source && renderer.getRenderTarget() === target && o !== sky) { active = false; stats.fallbacks++; }
+    if (active && c === camera && s === source && renderer.getRenderTarget() === target && o !== sky) { active = false; fallback('sky-not-first'); }
     if (!active || o !== sky || c !== camera || s !== source || g !== geometry || m !== material) return originalDraw.call(renderer,c,s,g,m,o,group);
-    if (!validState() || !skyValid()) { stats.fallbacks++; return originalDraw.call(renderer,c,s,g,m,o,group); }
+    if (!validState() || !skyValid()) { fallback('draw-state-or-sky-mutated'); return originalDraw.call(renderer,c,s,g,m,o,group); }
     const previousNear = near, previousFar = far, previousTest = material.depthTest;
     try {
       trackedRange(0,0); material.depthTest = true;
@@ -91,8 +92,10 @@ export function installSkyDepthMask(renderer: THREE.WebGLRenderer, sky: THREE.Me
   };
   const control: SkyDepthMask = { enabled: SKY_DEPTH_MASK_ENABLED, stats,
     renderMain(scene,view) {
-      const permitted = !active && scene === source && view === camera && renderer.renderBufferDirect === wrapped && validState() && skyValid() && skyMaskSceneSafe(scene,view);
-      if (!permitted) { stats.fallbacks++; renderer.render(scene,view); return; }
+      const reason = active ? 'reentrant' : scene !== source || view !== camera ? 'source-or-camera'
+        : renderer.renderBufferDirect !== wrapped ? 'draw-wrapper-replaced' : !control.enabled ? 'disabled'
+        : !validState() ? 'gl-state-or-target' : !skyValid() ? 'sky-mutated' : !skyMaskSceneSafe(scene,view) ? 'scene-safety' : '';
+      if (reason) { fallback(reason); renderer.render(scene,view); return; }
       active = true; stats.frames++;
       try { renderer.render(scene,view); } finally { active = false; }
     },

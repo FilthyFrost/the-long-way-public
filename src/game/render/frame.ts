@@ -80,9 +80,13 @@ export class Frame {
   readonly rtScene: THREE.WebGLRenderTarget;
   readonly depthPrepass: ExactDepthPrepass | null;
   skyDepthMask: SkyDepthMask | null = null;
+  private skyDepthMaskSource: {sky: THREE.Mesh; scene: THREE.Scene; camera: THREE.Camera} | null = null;
   connectSkyDepthMask(sky: THREE.Mesh, scene: THREE.Scene, camera: THREE.Camera): void {
     this.skyDepthMask?.dispose();
-    this.skyDepthMask = installSkyDepthMask(this.renderer, sky, scene, camera, this.rtScene);
+    this.skyDepthMask = null;
+    // WorldView installs ordered multi-draw after RenderCore construction.
+    // Capture the completed wrapper chain only at the first complete frame.
+    this.skyDepthMaskSource = {sky, scene, camera};
   }
   bloom = STYLE.pipeline.bloom.strength;
   /** the finish (specs/art/style.json pipeline), read every frame: the developer's dials move it */
@@ -712,6 +716,11 @@ export class Frame {
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number): void {
     const r = this.renderer;
+    if (this.skyDepthMaskSource) {
+      const source = this.skyDepthMaskSource;
+      this.skyDepthMask = installSkyDepthMask(r, source.sky, source.scene, source.camera, this.rtScene);
+      this.skyDepthMaskSource = null;
+    }
     const size = r.getDrawingBufferSize(new THREE.Vector2());
     this.fit(size.x, size.y);
     // (the thing laid over the frame, if it is to be drawn at all: kept out of the scene's pass, drawn alone after it)
