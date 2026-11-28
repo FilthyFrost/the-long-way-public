@@ -8,6 +8,7 @@ import { boostedCurve, derive, type Derived } from './derive';
 import { partDef } from './parts';
 import { fitPart, fitSub, newInstance } from './build';
 import type { Build, PartInstance } from './types';
+import { createQuickPerfCache } from './quickPerfCache';
 
 const G = 9.81;
 const RHO = 1.2;
@@ -57,7 +58,7 @@ function torqueAt(curve: [number, number][], rpm: number): number {
   return 0;
 }
 
-export function quickPerf(d: Derived, canDrive = true): Perf {
+export function quickPerfUncached(d: Derived, canDrive = true): Perf {
   const s = d.spec;
   const M = s.mass;
   const frontDriven = s.front.driven;
@@ -133,6 +134,12 @@ export function quickPerf(d: Derived, canDrive = true): Perf {
   const lph = pKw * (s.fuel?.lPerKWh ?? 1.5) + (s.fuel?.idleLph ?? 0);
   const fuel = vf > 0 ? lph / (vf * 3.6) * 100 : 0;
   return { t100, vmax, fuel, mass: M, grip, handling, power, stop, clear, roll };
+}
+
+const QUICK_PERF_CACHE_ENABLED=typeof location!=='undefined'&&new URLSearchParams(location.search).get('quickperfcache')==='1';
+export const quickPerfCache=createQuickPerfCache(quickPerfUncached,32);
+export function quickPerf(d:Derived,canDrive=true):Perf {
+  return QUICK_PERF_CACHE_ENABLED?quickPerfCache.read(d,canDrive):quickPerfUncached(d,canDrive);
 }
 
 export interface StatLine {
