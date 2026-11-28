@@ -890,10 +890,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const soundReferencesReady = this.prepareSoundReferences();
     this.ready = Promise.all([this.populate(), soundReferencesReady]).then(async () => {
       const resourceFlags = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
-      if (resourceFlags.get('cloudprepare') === '1' || resourceFlags.get('floraprepare') === '1') {
-        this.startupResources = prepareStartupResources(this.env.clouds, { cloud: resourceFlags.get('cloudprepare') === '1', flora: resourceFlags.get('floraprepare') === '1' });
+      if (typeof location !== 'undefined' && (resourceFlags.get('cloudprepare') !== '0' || resourceFlags.get('floraprepare') !== '0')) {
+        this.startupResources = prepareStartupResources(this.env.clouds, { cloud: resourceFlags.get('cloudprepare') !== '0', flora: resourceFlags.get('floraprepare') !== '0' });
       }
-      if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('thumbprepare') === '1') {
+      if (typeof location !== 'undefined' && resourceFlags.get('thumbprepare') !== '0') {
         if (this.thumbPreparationCancelled) return;
         this.icons ??= new PartThumbs();
         await this.icons.prepare(await loadedThumbModels());
@@ -4707,12 +4707,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private enginePcmState: EnginePcmReceipt | null = null;
   private audioGraphState: { ready: boolean; ms: number } | null = null;
 
-  /** Prepare exact optional audio banks on the actual device context during loading. */
+  /** Prepare exact audio banks on the actual device context during loading; explicit zero flags retain the lazy path. */
   private async prepareSoundReferences(): Promise<void> {
+    if (typeof location === 'undefined') return;
     const query = new URLSearchParams(location.search);
-    const loud = query.get('foleyloudbank') === '1', pcm = query.get('foleypcmbank') === '1';
-    const enginePcm = query.get('enginepcmbank') === '1';
-    const graph = query.get('audiographprep') === '1';
+    const loud = query.get('foleyloudbank') !== '0', pcm = query.get('foleypcmbank') !== '0';
+    const enginePcm = query.get('enginepcmbank') !== '0';
+    const graph = query.get('audiographprep') !== '0';
     if (!loud && !pcm && !enginePcm && !graph) return;
     const ctx = this.audio.prepareContext();
     if (!ctx) {
