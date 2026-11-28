@@ -299,11 +299,11 @@ export class LooseThings {
   private mergeDirty = true;
   private readonly mergeJobs: PendingLooseMerge[] = [];
   readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0, leaseReads: 0, leaseReadMs: 0, leaseReadMaxMs: 0, publishGuards: 0, publishGuardMs: 0, publishGuardMaxMs: 0, captureArrays: 0, captureBytes: 0, quietStarts: 0, quietFrames: 0 };
-  private readonly leasesOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergeleases') === '1';
-  private readonly captureOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergecapture') === '1';
-  private readonly quietOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergequiet') === '1';
+  private readonly leasesOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergeleases') !== '0';
+  private readonly captureOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergecapture') !== '0';
+  private readonly quietOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergequiet') !== '0';
   private readonly placementAnimating = new WeakSet<Loose>();
-  private readonly jobsOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('loosemergejobs') === '1';
+  private readonly jobsOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('loosemergejobs') !== '0';
   private highlighted: Loose | null = null;
   private highlightedOwner = '';
   private readonly mergeIds = new Map<string, number>();

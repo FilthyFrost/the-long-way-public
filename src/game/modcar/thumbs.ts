@@ -44,7 +44,7 @@ interface Job {
 }
 
 export class PartThumbs {
-  private readonly asyncPng = typeof location !== 'undefined' && new URLSearchParams(location.search).get('thumbasync') === '1';
+  private readonly asyncPng = typeof location !== 'undefined' && new URLSearchParams(location.search).get('thumbasync') !== '0';
   private png: ThumbPng | null = null;
   private disposed = false;
   private renderer: THREE.WebGLRenderer | null = null;
