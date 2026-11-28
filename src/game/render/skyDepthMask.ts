@@ -35,7 +35,16 @@ export function skyMaskSceneSafe(scene: THREE.Scene, camera: THREE.Camera): bool
     if ((object.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender && !canonicalBatchCallback(object)) || object.onAfterRender !== THREE.Object3D.prototype.onAfterRender) { safe = false; return; }
     const material = (object as THREE.Mesh).material;
     if (!material) return;
-    const check = (m: THREE.Material): boolean => !m.visible || (m.onBeforeRender === THREE.Material.prototype.onBeforeRender && m.onBeforeCompile === THREE.Material.prototype.onBeforeCompile && (!m.depthWrite || (m.colorWrite && (m.transparent || m.blending === THREE.NormalBlending || m.blending === THREE.NoBlending))));
+    const emptyInstanced = object instanceof THREE.InstancedMesh && object.count === 0;
+    const check = (m: THREE.Material): boolean => {
+      if (!m.visible) return true;
+      // An empty InstancedMesh emits no fragments. Keep its material and
+      // callbacks audited, but do not reject the exact mask because its
+      // configured blend/depth flags would be hazardous only if it drew.
+      if (m.onBeforeRender !== THREE.Material.prototype.onBeforeRender || m.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return false;
+      if (emptyInstanced) return true;
+      return !m.depthWrite || (m.colorWrite && (m.transparent || m.blending === THREE.NormalBlending || m.blending === THREE.NoBlending));
+    };
     if (Array.isArray(material) ? !material.every(check) : !check(material)) safe = false;
   });
   return safe;
