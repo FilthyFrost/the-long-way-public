@@ -34,26 +34,31 @@ export async function warmShaders(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
-  // CarLook's merged meshes carry these optional attributes.  The old warm-up
-  // geometry only had the conventional attributes, so Three compiled the
-  // custom-attribute program variants again on the first live car draw.  Keep
-  // the values neutral and compile the same attribute interfaces up front;
-  // this dummy is never rendered and cannot affect gameplay pixels.
+  // Keep the custom merged attributes neutral; these proxies are never drawn.
   geo.setAttribute('aPaint', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
   geo.setAttribute('aWear', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4));
   geo.setAttribute('aPartId', new THREE.Float32BufferAttribute([1, 1, 1], 1));
   geo.setAttribute('aMaskUv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  // Merged AO has four components (carMerge), whereas unmerged glTF can use RGB.
+  // Three includes color.itemSize === 4 in the program key as vertexAlphas,
+  // independently of the custom merged attributes and material defines.
+  const rgbaGeo = geo.clone();
+  rgbaGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(12).fill(1), 4));
   const look = new CarLook({});
-  const add = (m: THREE.Material): void => {
-    const mesh = new THREE.Mesh(geo, m);
+  const add = (m: THREE.Material, geometry = geo): void => {
+    const mesh = new THREE.Mesh(geometry, m);
     mesh.frustumCulled = false;
     group.add(mesh);
   };
+  const addCar = (m: THREE.Material): void => {
+    add(m);
+    if (m.vertexColors) add(m, rgbaGeo);
+  };
   for (const name of CAR_MATERIAL_NAMES) {
     for (const v of VARIANTS) {
-      add(look.material(name, v));
+      addCar(look.material(name, v));
       // (a window's opaque twin, where the crust is thick)
-      if (name === 'glass' || name === 'glass_dark') add(look.material(name, { ...v, vpaint: false, crustCut: true }));
+      if (name === 'glass' || name === 'glass_dark') addCar(look.material(name, { ...v, vpaint: false, crustCut: true }));
     }
   }
   for (const m of extra) add(m);
@@ -67,6 +72,7 @@ export async function warmShaders(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   } finally {
     scene.remove(group);
     geo.dispose();
+    rgbaGeo.dispose();
   }
   return group.children.length;
 }
