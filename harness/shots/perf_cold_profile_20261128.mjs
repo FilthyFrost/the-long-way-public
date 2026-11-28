@@ -38,7 +38,7 @@ export async function beginColdProfile(page, { afterFirstFrameMs=4000, loadingDe
       const hash=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return(h>>>0).toString(16);};
       function drawProgram(...args){
         try{return draw.apply(this,args);}finally{
-          if(state.active&&frameId<=6&&state.drawPrograms.length<512){
+          if(state.active&&frameId<=30&&state.drawPrograms.length<512){
             const material=args[3],object=args[4],target=renderer.getRenderTarget(),program=renderer.properties.get(material).currentProgram;
             const context=target===g.core.frame.rtScene?'main-hdr':target===null?'screen':target.texture?.name||'offscreen';
             const key=program?.id+':'+context;if(program&&!drawProgramSeen.has(key)){drawProgramSeen.add(key);

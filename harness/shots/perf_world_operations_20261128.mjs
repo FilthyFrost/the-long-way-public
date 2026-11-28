@@ -104,7 +104,7 @@ export async function worldOperationsPerfLive(page, phase, { vehicleIndex=0, mou
       const g=window.__rt?.game,p=window.__perf;
       if(!g||!p?.active||g.params.shot||!g.input.locked||g.audio.context?.state!=='running'||g.seated||g.menu.isOpen)throw Error('Requires active normal garage loop, audio, pointer lock, on foot, no menu');
       if(window.__worldOperations)throw Error('World fixture already exists; use a fresh page');
-      const vehicle=g.vehicles[vehicleIndex],part=vehicle?.build.parts[mount];
+      let vehicle=g.vehicles[vehicleIndex];const suitable=v=>!!v?.build.parts[mount]&&v.view.hasPanel(mount)&&!!v.build.parts.radiator&&!v.sys.running&&v.sys.coolantC<=100&&Math.abs(v.sim.kmh)<=.1&&(v.build.parts.radiator.fluids.coolantL??0)>=.5;if(!suitable(vehicle))vehicle=g.vehicles.find(suitable);if(!vehicle)throw Error('No existing suitable door/radiator vehicle: '+JSON.stringify(g.vehicles.map((v,i)=>({i,frame:v.build.frame,door:!!v.build.parts[mount],panel:v.view.hasPanel(mount),radiator:!!v.build.parts.radiator,coolant:v.build.parts.radiator?.fluids.coolantL,running:v.sys.running}))));vehicleIndex=g.vehicles.indexOf(vehicle);const part=vehicle.build.parts[mount];
       if(!part||!vehicle.view.hasPanel(mount)||!vehicle.build.parts.radiator)throw Error('Requires mounted functional door and radiator');
       if(vehicle.sys.running||vehicle.sys.coolantC>100||Math.abs(vehicle.sim.kmh)>.1)throw Error('Requires parked engine-off vehicle with non-boiling coolant for conservation');
       if(vehicle.view.panelOpen(mount)>.05)throw Error('Begin with closed fixture door');
