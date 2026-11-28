@@ -12,6 +12,7 @@ import { globals } from './shaderlib';
 import { STYLE } from './style';
 import { OUTLINE_BOUNDS_ENABLED, OutlineBounds } from './outlineBounds';
 import { ExactDepthPrepass, DEPTH_PREPASS_ENABLED } from './exactDepthPrepass';
+import { installSkyDepthMask, type SkyDepthMask } from './skyDepthMask';
 
 const fullscreenVertex = /* glsl */ `
 varying vec2 vUv;
@@ -78,6 +79,11 @@ export interface OutlineTarget {
 export class Frame {
   readonly rtScene: THREE.WebGLRenderTarget;
   readonly depthPrepass: ExactDepthPrepass | null;
+  skyDepthMask: SkyDepthMask | null = null;
+  connectSkyDepthMask(sky: THREE.Mesh, scene: THREE.Scene, camera: THREE.Camera): void {
+    this.skyDepthMask?.dispose();
+    this.skyDepthMask = installSkyDepthMask(this.renderer, sky, scene, camera, this.rtScene);
+  }
   bloom = STYLE.pipeline.bloom.strength;
   /** the finish (specs/art/style.json pipeline), read every frame: the developer's dials move it */
   readonly grade = {
@@ -716,7 +722,7 @@ export class Frame {
     r.setClearColor(0x000000, 0);
     r.clear();
     try {
-      if (this.depthPrepass) this.depthPrepass.renderMain(r, scene, camera, this.rtScene);
+      if (this.depthPrepass) this.depthPrepass.renderMain(r, scene, camera, this.rtScene, this.skyDepthMask ?? undefined);
       else r.render(scene, camera);
     } finally {
       if (lay) lay.root.visible = true;

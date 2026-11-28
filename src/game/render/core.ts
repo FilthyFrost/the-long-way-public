@@ -14,6 +14,7 @@ import { MirrorPass } from './mirror';
 import { installUniformArrayCache, type UniformArrayCache } from './uniformCache';
 import { installOpeningWeightTable, OPENING_WEIGHT_ENABLED, type OpeningWeightController } from './openingWeightTable';
 import { installCarPatternLiteral, PATTERN_LITERAL_ENABLED } from './carPatternLiteral';
+import { SKY_DEPTH_MASK_ENABLED } from './skyDepthMask';
 
 export type Quality = 'low' | 'med' | 'high';
 
@@ -99,6 +100,7 @@ export class RenderCore {
     this.sky.frustumCulled = false;
     this.sky.renderOrder = -1000;
     this.scene.add(this.sky);
+    if (SKY_DEPTH_MASK_ENABLED) this.frame.connectSkyDepthMask(this.sky, this.scene, this.camera);
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
   }
 

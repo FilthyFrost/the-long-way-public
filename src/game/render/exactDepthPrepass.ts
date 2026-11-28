@@ -126,7 +126,7 @@ export class ExactDepthPrepass {
   }
 
   /** Called only after Frame clears rtScene; retains its MSAA depth for the unchanged main pass. */
-  renderMain(renderer:THREE.WebGLRenderer,source:THREE.Scene,camera:THREE.Camera,target:THREE.WebGLRenderTarget):void {
+  renderMain(renderer:THREE.WebGLRenderer,source:THREE.Scene,camera:THREE.Camera,target:THREE.WebGLRenderTarget,afterDepth?:{renderMain(scene:THREE.Scene,camera:THREE.Camera):void}):void {
     this.stats.calls=0;this.stats.triangles=0;this.stats.eligible=0;this.stats.carMeshes=0;this.stats.scopedOut=false;
     if(this.disposed||!this.enabled||!renderer.capabilities.reversedDepthBuffer||renderer.getRenderTarget()!==target||!target.depthBuffer||source.overrideMaterial||source.background||source.onBeforeRender!==THREE.Scene.prototype.onBeforeRender||renderer.xr.enabled||renderer.clippingPlanes.length){renderer.render(source,camera);return;}
     // Camera and room bounds share the current render origin. Unknown parents use the original pass.
@@ -147,7 +147,9 @@ export class ExactDepthPrepass {
     const auto=renderer.autoClear,calls=renderer.info.render.calls,triangles=renderer.info.render.triangles;renderer.autoClear=false;
     try{
       renderer.render(this.scene,camera);this.stats.frames++;this.stats.calls=renderer.info.render.calls-calls;this.stats.triangles=renderer.info.render.triangles-triangles;
-      renderer.render(source,camera);
+      // A successful nonempty prepass scopes the optional mask to this exact main draw.
+      if(afterDepth&&this.stats.calls>0)afterDepth.renderMain(source,camera);
+      else renderer.render(source,camera);
     }finally{renderer.autoClear=auto;}
   }
 
