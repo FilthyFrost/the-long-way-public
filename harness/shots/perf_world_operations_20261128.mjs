@@ -75,10 +75,10 @@ export async function worldOperationsPerfLive(page, phase, { vehicleIndex=0, mou
   });
   const action=async(name,cycle,perform,verify)=>{
     const label='world-'+name+'-'+cycle;const before=await snapshot();
-    await phase(label);const start=await page.evaluate(()=>performance.now());
+    await phase(label);const start=await page.evaluate(label=>{performance.mark(label+':start');return performance.now();},label);
     let failure=null;
     try{await perform();await frameWait(5);}catch(e){failure=String(e);}
-    const end=await page.evaluate(()=>performance.now());
+    const end=await page.evaluate(label=>{performance.mark(label+':end');return performance.now();},label);
     await phase('setup-world-receipt-'+name+'-'+cycle);
     // Allow pending observer deliveries outside the measured interval.
     await frameWait(2);
@@ -101,11 +101,11 @@ export async function worldOperationsPerfLive(page, phase, { vehicleIndex=0, mou
     need(Number.isInteger(cycles)&&cycles>=1&&cycles<=3,'Cycles must be 1..3');
     await phase('setup-world-preconditions');await page.bringToFront();await page.mouse.up();await page.keyboard.up('KeyE');
     await setup('complete-stock-vehicle',async()=>page.evaluate(async({mount})=>{const g=window.__rt.game;const suitable=v=>v.build.parts[mount]&&v.build.parts.radiator&&(v.build.parts.radiator.fluids.coolantL??0)>=.5;if(g.vehicles.some(suitable))return{created:false};const {stockBuild}=await import('/src/core/modcar/build.ts');const v=g.addVehicle(stockBuild('sedan',{fuel:.3}),15,0,0);await v.view.ready;return{created:true,canonicalFactory:'stockBuild + ModGame.addVehicle',vehicleUid:v.build.uid,frame:v.build.frame,setupOnly:true};},{mount}));
-    result.fixture=await page.evaluate(({vehicleIndex,mount})=>{
+    await setup('vehicle-physical-settle',async()=>{await page.waitForFunction(mount=>window.__rt.game.vehicles.some(v=>v.build.parts[mount]&&v.build.parts.radiator&&!v.sys.running&&Math.abs(v.sim.kmh)<=.1),mount,{timeout:12000,polling:'raf'});});    result.fixture=await page.evaluate(({vehicleIndex,mount})=>{
       const g=window.__rt?.game,p=window.__perf;
       if(!g||!p?.active||g.params.shot||!g.input.locked||g.audio.context?.state!=='running'||g.seated||g.menu.isOpen)throw Error('Requires active normal garage loop, audio, pointer lock, on foot, no menu');
       if(window.__worldOperations)throw Error('World fixture already exists; use a fresh page');
-      let vehicle=g.vehicles[vehicleIndex];const suitable=v=>!!v?.build.parts[mount]&&v.view.hasPanel(mount)&&!!v.build.parts.radiator&&!v.sys.running&&v.sys.coolantC<=100&&Math.abs(v.sim.kmh)<=.1&&(v.build.parts.radiator.fluids.coolantL??0)>=.5;if(!suitable(vehicle))vehicle=g.vehicles.find(suitable);if(!vehicle)throw Error('No existing suitable door/radiator vehicle: '+JSON.stringify(g.vehicles.map((v,i)=>({i,frame:v.build.frame,door:!!v.build.parts[mount],panel:v.view.hasPanel(mount),radiator:!!v.build.parts.radiator,coolant:v.build.parts.radiator?.fluids.coolantL,running:v.sys.running}))));vehicleIndex=g.vehicles.indexOf(vehicle);const part=vehicle.build.parts[mount];
+      let vehicle=g.vehicles[vehicleIndex];const suitable=v=>!!v?.build.parts[mount]&&v.view.hasPanel(mount)&&!!v.build.parts.radiator&&!v.sys.running&&v.sys.coolantC<=100&&Math.abs(v.sim.kmh)<=.1&&(v.build.parts.radiator.fluids.coolantL??0)>=.5;if(!suitable(vehicle))vehicle=g.vehicles.find(suitable);if(!vehicle)throw Error('No existing suitable door/radiator vehicle: '+JSON.stringify(g.vehicles.map((v,i)=>({i,frame:v.build.frame,door:!!v.build.parts[mount],panel:v.view.hasPanel(mount),radiator:!!v.build.parts.radiator,coolant:v.build.parts.radiator?.fluids.coolantL,running:v.sys.running,speedKmh:v.sim.kmh,coolantC:v.sys.coolantC}))));vehicleIndex=g.vehicles.indexOf(vehicle);const part=vehicle.build.parts[mount];
       if(!part||!vehicle.view.hasPanel(mount)||!vehicle.build.parts.radiator)throw Error('Requires mounted functional door and radiator');
       if(vehicle.sys.running||vehicle.sys.coolantC>100||Math.abs(vehicle.sim.kmh)>.1)throw Error('Requires parked engine-off vehicle with non-boiling coolant for conservation');
       if(vehicle.view.panelOpen(mount)>.05)throw Error('Begin with closed fixture door');
@@ -120,7 +120,7 @@ export async function worldOperationsPerfLive(page, phase, { vehicleIndex=0, mou
         coolantL:vehicle.build.parts.radiator?.fluids.coolantL??null,coolantC:vehicle.sys.coolantC,engineRunning:vehicle.sys.running,speedKmh:vehicle.sim.kmh,pourOut:g.player.pourOut,
         bottleUid:a.tool?.uid??null,bottleL:a.tool?.litres??null,flow:g.player.flow?{dir:g.player.flow.dir,liquid:g.player.flow.liquid,moved:g.player.flow.moved}:null,
         partConservation:{uid:a.partUid,count:g.vehicles.reduce((n,v)=>n+Object.values(v.build.parts).filter(x=>x?.uid===a.partUid).length,0)+g.loose.list.filter(l=>a.uid(l)===a.partUid).length+g.player.slots.filter(h=>a.uid(h)===a.partUid).length},
-        locked:g.input.locked,walker:{x:g.player.walker.x,y:g.player.walker.y,z:g.player.walker.z}};};
+        viewState:{mergedGroup:vehicle.view.merged?.group?.id??null,mergedGeometry:vehicle.view.merged?.group?.children?.map(o=>o.geometry?.id??null)??[],merging:!!vehicle.view.merging,mergeDirty:vehicle.view.mergeDirty,shapeDirty:vehicle.view.shapeDirty,settling:vehicle.view.settling?.length??null},locked:g.input.locked,walker:{x:g.player.walker.x,y:g.player.walker.y,z:g.player.walker.z}};};
       a.event=e=>a.events.push({type:e.type,button:e.button??null,code:e.code??null,deltaY:e.deltaY??null,trusted:e.isTrusted,at:performance.now(),phase:p.phase});
       for(const name of ['mousedown','mouseup','keydown','keyup','wheel'])window.addEventListener(name,a.event,true);
       g.player.slots.fill(null);
