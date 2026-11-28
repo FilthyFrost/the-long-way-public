@@ -100,6 +100,7 @@ export async function worldOperationsPerfLive(page, phase, { vehicleIndex=0, mou
   try{
     need(Number.isInteger(cycles)&&cycles>=1&&cycles<=3,'Cycles must be 1..3');
     await phase('setup-world-preconditions');await page.bringToFront();await page.mouse.up();await page.keyboard.up('KeyE');
+    await setup('complete-stock-vehicle',async()=>page.evaluate(async({mount})=>{const g=window.__rt.game;const suitable=v=>v.build.parts[mount]&&v.build.parts.radiator&&(v.build.parts.radiator.fluids.coolantL??0)>=.5;if(g.vehicles.some(suitable))return{created:false};const {stockBuild}=await import('/src/core/modcar/build.ts');const v=g.addVehicle(stockBuild('sedan',{fuel:.3}),15,0,0);await v.view.ready;return{created:true,canonicalFactory:'stockBuild + ModGame.addVehicle',vehicleUid:v.build.uid,frame:v.build.frame,setupOnly:true};},{mount}));
     result.fixture=await page.evaluate(({vehicleIndex,mount})=>{
       const g=window.__rt?.game,p=window.__perf;
       if(!g||!p?.active||g.params.shot||!g.input.locked||g.audio.context?.state!=='running'||g.seated||g.menu.isOpen)throw Error('Requires active normal garage loop, audio, pointer lock, on foot, no menu');
