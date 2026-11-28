@@ -26,15 +26,16 @@ export function layGarden(ctx: GameContext): number {
   const rz = fx;
   const yaw = w.heading + Math.PI;
   let n = 0;
-  const put = (item: ItemInstance, ahead: number, right: number): void => {
+  const put = (item: ItemInstance, ahead: number, right: number, itemYaw = yaw): void => {
     const x = w.x + fx * ahead + rx * right;
     const z = w.z + fz * ahead + rz * right;
     const y = ctx.loose.surfaceAt(x, z, w.y + 1.3);
-    ctx.loose.drop(ctx.loose.addItem(item, x, y + 0.02, z, yaw));
+    ctx.loose.drop(ctx.loose.addItem(item, x, y + 0.02, z, itemYaw));
     n++;
   };
 
-  put(newItem(ND_PLANTER), 1.45, -0.15);
+  // Orient 3-bed planter broadside (long X axis perpendicular to player's gaze)
+  put(newItem(ND_PLANTER), 1.45, -0.15, w.heading + Math.PI / 2);
   put(newItem(ND_POT), 1.45, 0.52);
   put(newItem(ND_POT), 1.45, -0.82);
   put(newItem(ND_BUCKET, { litres: 10 }), 1.15, 0.92);

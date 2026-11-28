@@ -47,8 +47,9 @@ describe('ModCar workshop', () => {
     expect(itemSalvage(newItem('crate_chem'))).toEqual({ components: 12 });
     expect(itemDef('crate_chem').name.zh).toBe('元件箱');
     expect(itemSalvage(newItem('crate_lye'))).toEqual({ components: 10 });
-    // a big bottle of water, full: one scrap (what is in it gives nothing)
-    expect(itemSalvage(newItem('drink_water'))).toEqual({ scrap: 1 });
+    // drinks & foods are NEVER recyclable; scrap junk bags give 1 scrap
+    expect(itemSalvage(newItem('drink_water'))).toEqual({});
+    expect(itemSalvage(newItem('junk_bag'))).toEqual({ scrap: 1 });
     // what has a board in it: a television 10 and 3, a fax 8 and 3, a transceiver 12 and 4, a fridge 18 and 6
     expect(itemSalvage(newItem('junk_tv'))).toEqual({ scrap: 10, components: 3 });
     expect(itemSalvage(newItem('junk_fax'))).toEqual({ scrap: 8, components: 3 });

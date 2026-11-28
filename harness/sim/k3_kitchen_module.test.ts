@@ -55,7 +55,7 @@ describe('the kitchen module in the game', () => {
     expect(rig.game.systems.get('kitchen')).toBe(kitchen);
     const tab = rig.game.openTab('kitchen')!;
     const labels = tab.buttons.map((b) => b.label);
-    for (const l of ['摆一套厨房', '摆进房车', '炉子的气快烧完', '给一个空罐', '打开食谱本', '全部菜谱解锁', '全部做到完美', '清空食谱本', itemDef(STOVE).name.zh]) expect(labels, l).toContain(l);
+    for (const l of ['摆一套厨房', '摆进房车', '炉子的气快烧完', '给一个空罐', '全部菜谱解锁', '全部做到完美', '清空食谱本', itemDef(STOVE).name.zh]) expect(labels, l).toContain(l);
     // (every golden ingredient has its button: 28 of them, each with its stars)
     expect(labels.filter((l) => /★+$/.test(l)).length).toBe(28);
   });

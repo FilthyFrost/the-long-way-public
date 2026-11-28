@@ -328,6 +328,7 @@ export class Fishing implements System<GameContext> {
     keys: (it, slot, out) => {
       const i = fishOfItem(it.item);
       if (i >= 0 && canGoLive(i) && this.targetRod(slot) >= 0) out.push({ keys: F, text: '当活饵' });
+      else if (itemDef(it.item).eat) out.push({ keys: F, text: '生吃' });
       if (i >= 0 && this.waterNear()) out.push({ keys: ['Q'], text: '放回水里' });
     },
   };
@@ -897,7 +898,8 @@ export class Fishing implements System<GameContext> {
 
   private liveRig(): Rig {
     const lucky = this.ctx?.buffs?.strength('lucky') ?? 0;
-    return lucky > 0 && this.rig.lucky !== lucky ? { ...this.rig, lucky } : this.rig;
+    if (this.rig.lucky !== lucky) (this.rig as { lucky: number }).lucky = lucky;
+    return this.rig;
   }
 
   private setHook(rod: ItemInstance): void {

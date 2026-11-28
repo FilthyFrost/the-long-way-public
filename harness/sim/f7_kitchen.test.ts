@@ -11,13 +11,19 @@ import { describe, expect, it } from 'vitest';
 import '../../src/core/v3/nd/cards';
 import.meta.glob('../../src/game/modcar/v3/*/index.ts', { eager: true });
 import { itemDef } from '../../src/core/modcar/items';
+import { MILK_FOOD } from '../../src/core/modcar/vitals';
 import { cleanBook, meet, newBook, note, shown, tally, type BookData } from '../../src/core/v3/kitchen/book';
 import { cook, potOf } from '../../src/core/v3/kitchen/cook';
 import { DISH, DISHES, WAYS } from '../../src/core/v3/kitchen/dishes';
 import { FOOD, FOODS } from '../../src/core/v3/kitchen/pantry';
 
-/** what an ingredient feeds eaten as it is (handles both ing_* and packaged foods like food_dumplings) */
-const rawFood = (id: string): number => itemDef(FOOD[id] ? `ing_${id}` : id).eat?.food ?? 0;
+/** what an ingredient feeds eaten or drunk as it is (handles both ing_* and packaged foods like food_dumplings) */
+const rawFood = (id: string): number => {
+  const d = itemDef(FOOD[id] ? `ing_${id}` : id);
+  if (d.eat?.food) return d.eat.food;
+  if (d.drink?.liquid === 'milk') return Math.round(MILK_FOOD * 0.5);
+  return 0;
+};
 
 describe('F7: a dish is worth making', () => {
   it('nothing eaten raw feeds more than its own portion does in a pot', () => {

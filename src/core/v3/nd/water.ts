@@ -140,26 +140,75 @@ export function itemVessel(inst: ItemInstance): Vessel | null {
   };
 }
 
-/** the vessel a tool is (the radiator's water bottle), null: none */
+/** the vessel a tool is (the radiator's water bottle, or an empty/water-filled jerrycan), null when holding fuel or coolant */
 export function toolVessel(t: Tool): Vessel | null {
-  if (t.kind !== 'bottle') return null;
-  const info = TOOL_INFO.bottle;
-  return {
-    holds: info.capacity,
-    flow: info.rate,
-    takes: 'water',
-    way: 'both',
-    get litres() {
-      return t.litres ?? 0;
-    },
-    set litres(l: number) {
-      t.litres = l <= EMPTY ? 0 : Math.round(l * 10000) / 10000;
-    },
-    get liquid() {
-      return (t.litres ?? 0) > EMPTY ? 'water' : null;
-    },
-    set liquid(_q: DrinkLiquid | null) {},
-  };
+  if (t.kind === 'bottle') {
+    // Coolant (antifreeze) is NOT pure water — cannot water plants or pour into drinking vessels until emptied!
+    if (t.coolant && (t.litres ?? 0) > EMPTY) return null;
+    const info = TOOL_INFO.bottle;
+    return {
+      holds: info.capacity,
+      flow: info.rate,
+      takes: 'water',
+      way: 'both',
+      get litres() {
+        return t.litres ?? 0;
+      },
+      set litres(l: number) {
+        t.litres = l <= EMPTY ? 0 : Math.round(l * 10000) / 10000;
+        if (t.litres === 0 && t.coolant) delete t.coolant;
+      },
+      get liquid() {
+        return (t.litres ?? 0) > EMPTY && !t.coolant ? 'water' : null;
+      },
+      set liquid(q: DrinkLiquid | null) {
+        if (q === 'water') delete t.coolant;
+      },
+    };
+  }
+  if (t.kind === 'jerrycan') {
+    // Emergent jerrycan water support: once emptied of fuel, a jerrycan can hold up to 20 L of water to water plants or pour into buckets!
+    if (!t.water && (t.litres ?? 0) > EMPTY) return null;
+    const info = TOOL_INFO.jerrycan;
+    return {
+      holds: info.capacity,
+      flow: 1.6,
+      takes: 'water',
+      way: 'both',
+      get litres() {
+        return t.litres ?? 0;
+      },
+      set litres(l: number) {
+        t.litres = l <= EMPTY ? 0 : Math.round(l * 10000) / 10000;
+        if (t.litres === 0 && t.water) delete t.water;
+      },
+      get liquid() {
+        return (t.litres ?? 0) > EMPTY && t.water ? 'water' : null;
+      },
+      set liquid(q: DrinkLiquid | null) {
+        if (q === 'water') {
+          t.water = true;
+          delete t.fuel;
+        } else if (q === null) {
+          delete t.water;
+        }
+      },
+    };
+  }
+  return null;
+}
+
+/** Helpful Chinese reason when a liquid tool cannot water plants because it holds fuel or coolant (null if usable or not a liquid tool) */
+export function nonWaterToolWhy(t: Tool): string | null {
+  const l = t.litres ?? 0;
+  if (l <= EMPTY) return null;
+  if (t.kind === 'jerrycan' && !t.water) {
+    const f = t.fuel === 'diesel' ? '柴油' : t.fuel === 'mix2t' ? '混合油' : '汽油';
+    return `油桶里装的是${f}，长按 F 倒空后再接水`;
+  }
+  if (t.kind === 'bottle' && t.coolant) return '里面装的是冷却液，不能浇花（长按 F 倒空）';
+  if (t.kind === 'oilcan') return '机油不能浇花';
+  return null;
 }
 
 /** a pump's reservoir as a vessel (its litres kept by whoever keeps the pump) */

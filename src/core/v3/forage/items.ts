@@ -57,7 +57,7 @@ export function forageItemRows(): ItemRow[] {
       tags: ['forage', k.cat, ...(k.item.tags ?? [])],
       ...(k.item.perishHours ? { perish: { hours: k.item.perishHours, into: SPOILED_FORAGE } } : {}),
       ...(k.item.eat ? { eat: { food: k.item.eat.food, hp: k.item.eat.hp, sec: EAT_S, ...(k.item.eat.effect ? { effect: k.item.eat.effect } : {}) } } : {}),
-      salvage: mineral ? {} : { scrap: 1 },
+      salvage: mineral ? { scrap: 1 } : {},
       model: `forage_${k.look.item}`,
       paint: k.look.colours[0],
       paint2: k.look.colours[1],

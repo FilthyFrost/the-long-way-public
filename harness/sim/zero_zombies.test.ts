@@ -108,7 +108,7 @@ describe('Zero-Zombie-Items invariant across the entire game', () => {
     }
 
     // 7. Kitchen: 28 golden ingredients (larder/garden/forage/fishing), cut variants (board), 12 cookware, all dishes, spoiled
-    for (const list of Object.values(LARDER_SHELF)) for (const id of list) obtainable.add(ingItem(id));
+    for (const id of Object.keys(LARDER_SHELF)) obtainable.add(ingItem(id));
     for (const id of GARDEN_BED) obtainable.add(ingItem(id));
     for (const f of FOODS) {
       if (obtainable.has(ingItem(f.id)) && FOOD_LOOK[f.id]?.chop) obtainable.add(cutItem(f.id));

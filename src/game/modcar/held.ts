@@ -468,6 +468,7 @@ export class HeldThing {
     const isCompass = this.itemId === 'nd_compass';
     const isFish = this.itemId.startsWith('fish_') || this.itemId === 'ing_fish';
     const isMug = this.itemId === 'nd_mug';
+    const isSeed = this.itemId.startsWith('nd_seeds_');
     if (isShovel) {
       this.off.set(0.34 + sway * 0.6, -0.32 + bob * 0.7, -0.72);
     } else if (isCompass) {
@@ -477,6 +478,8 @@ export class HeldThing {
       this.off.set(0.2 + sway, -0.17 + bob, -0.45);
     } else if (isFish) {
       this.off.set(0.01 + sway * 0.8, -0.22 - bg * 0.04 + bob * 0.8, -0.58 - bg * 0.44);
+    } else if (isSeed) {
+      this.off.set(0.18 + sway * 0.7, -0.14 + bob * 0.7, -0.36);
     } else if (isMug) {
       this.off.set(0.2 + sway, -0.17 + bob, -0.44);
     } else if (this.large || bg > 0.7) {
@@ -498,6 +501,9 @@ export class HeldThing {
       this.e.set(-0.14, 1.88, 0.16);
     } else if (isFish) {
       this.e.set(0.22, -0.38, 0.16);
+    } else if (isSeed) {
+      // Hold illustrated seed packet upright with +Y front label facing the player (+Z) and +X top pointing up (+Y)
+      this.e.set(-0.14, Math.PI / 2 - 0.24, Math.PI / 2);
     } else if (isMug) {
       this.e.set(0.52, this.handTurn ?? -0.65, 0.08);
     } else if (this.large) {

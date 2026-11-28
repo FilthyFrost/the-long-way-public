@@ -61,6 +61,8 @@ export interface GarageDevice {
   grab?(): boolean;
   /** its second use (a radio's next station, a flame up or down): the wheel while it is looked at; null: none now */
   readonly alt?: { readonly word: Text; use(): void } | null;
+  /** optional secondary hold on primary button (tap = use(), hold holdS = holdAlt.use(): e.g., cutting board tap to chop, hold to save seeds) */
+  readonly holdAlt?: { readonly holdS: number; readonly word: Text; use(): void } | null;
   /** where along the line of sight (render space) it is met, null: missed (a box of its own: a cupboard, a pump); absent: the point and radius */
   hit?(ray: THREE.Ray, reach: number): number | null;
   /** a look of its own the mark lights up (a thing drawn in an open container: v3/nd-store), when it is no thing lying about */

@@ -209,8 +209,7 @@ function ingRow(f: Food): ItemRow {
     matte: FOOD_GLOSS,
     tags: ['ingredient', ...(FORAGE_UNIFIED.has(f.id) ? ['forage'] : []), ...f.tags],
     stack: f.id === 'milk' ? 1 : 10,
-    eat,
-    ...(f.id === 'milk' ? { drink: { litres: 1, liquid: 'milk' as const, rate: 0.1 } } : {}),
+    ...(f.id === 'milk' ? { drink: { litres: 1, liquid: 'milk' as const, rate: 0.1 } } : { eat }),
     ...(keep ? { perish: { hours: keep, into: SPOILED } } : {}),
   };
 }
@@ -301,6 +300,21 @@ export function recipeLine(d: DishDef, lang: 'zh' | 'en' = 'zh'): string {
   return `${parts.join(lang === 'zh' ? '、' : ', ')} · ${WAYS[d.way][lang]}`;
 }
 
+const EMERGENT_BLURB: Readonly<Record<string, string>> = {
+  em_fry_meat: '旺火香煎的家常硬菜，焦香扑鼻、吃完整个人充满力量。',
+  em_fry_seafood: '热油快煎的鲜美海味，保留大海的鲜甜与香气。',
+  em_fry_rice: '粒粒分明的家常炒饭，管饱又香喷喷。',
+  em_fry_noodle: '锅气十足的热炒面条，一盘下肚浑身带劲。',
+  em_fry_veg: '现炒家常时蔬，脆嫩爽口、营养均衡。',
+  em_boil_meat: '小火慢炖的暖身肉锅，连汤带肉暖到心窝。',
+  em_boil_seafood: '奶白鲜香的海鲜热汤，补水暖胃又提运。',
+  em_boil_noodle: '热气腾腾的一碗汤面，寒风里最治愈的味道。',
+  em_boil_rice: '熬得软糯鲜香的热烩粥，养胃又耐饿。',
+  em_boil_soup: '清甜润喉的家常热汤，既解渴又暖身。',
+  em_mix_salad: '清爽解腻的冰凉拌菜，夏日降温补水首选。',
+  em_mix_drink: '现调冰镇鲜果特饮，一口下去透心凉。',
+};
+
 function dishRow(d: DishDef): ItemRow {
   const look = DISH_LOOK[d.id];
   const food = STAR_DEFAULT_FOOD[Math.max(1, Math.min(5, d.stars))];
@@ -314,7 +328,7 @@ function dishRow(d: DishDef): ItemRow {
     mass: 0.4,
     carry: 'small',
     salvage: {},
-    blurb: `${recipeLine(d)}。`,
+    blurb: d.emergent ? (EMERGENT_BLURB[d.id] ?? '现做现吃的家常美味。') : `${recipeLine(d)}。`,
     model: `meal_${look.meal}`,
     paint: look.paint,
     paint2: look.paint2,

@@ -266,7 +266,7 @@ const PANTRY_BAIT_ITEMS: readonly ItemRow[] = PANTRY_ROWS.map(
     cat: BAIT_CAT.id,
     name: { zh, en },
     stars: TIER_STARS[0],
-    blurb: '素饵。和蚯蚓一样，哪一种普通的鱼都会来咬，来的是哪种看运气。竿上没饵的时候，带着的面包、玉米会自己掰一些挂上。',
+    blurb: '素饵。和蚯蚓一样，哪一种普通的鱼都会来咬，来的是哪种看运气。竿上没饵的时候，带着的面包会自己掰一些挂上。',
     mass: 0.01,
     carry: 'small',
     salvage: {},

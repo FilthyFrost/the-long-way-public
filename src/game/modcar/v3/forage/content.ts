@@ -61,7 +61,7 @@ export const FORAGE_SKILL: SkillDef = {
   perks: [
     { id: PERK_GLOW, level: 5, name: { zh: '眼尖', en: 'Sharp eyes' }, blurb: { zh: '可采的东西从更远就看得到微光。', en: 'The glint of things to pick shows from further off.' } },
     { id: PERK_DOUBLE, level: 10, name: { zh: '手熟', en: 'Practised hands' }, blurb: { zh: '有机会一次采到双份。', en: 'A chance of twice as much from a pick.' } },
-    { id: PERK_TWINS, level: 15, name: { zh: '火眼金睛', en: 'An eye for twins' }, blurb: { zh: '分得清长得像的可食种和有毒种。', en: 'Tells toxic look-alikes from the edible kinds.' } },
+    { id: PERK_TWINS, level: 15, name: { zh: '火眼金睛', en: 'Keen eye' }, blurb: { zh: '连稀有和传说级野货也能一眼认出。', en: 'Recognises even rare and legendary wild finds on sight.' } },
     { id: PERK_STAR, level: 20, name: { zh: '老行家', en: 'Old hand' }, blurb: { zh: '偶尔采到的品质多一星。', en: 'Now and then a pick is a star better.' } },
   ],
 };

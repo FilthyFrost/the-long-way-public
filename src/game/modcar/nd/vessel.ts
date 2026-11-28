@@ -60,6 +60,7 @@ const OPEN: Record<string, Openings> = {
   drink_water: { spout: new THREE.Vector3(0, 0.34, 0), mouth: new THREE.Vector3(0, 0.34, 0), bottom: 0.01, rBottom: 0, rTop: 0, catchOff: 0, open: false },
   ing_milk: { spout: new THREE.Vector3(0.026, 0.214, 0), mouth: new THREE.Vector3(0.026, 0.214, 0), bottom: 0.01, rBottom: 0, rTop: 0, catchOff: 0, open: false },
   'tool:bottle': { spout: new THREE.Vector3(0, 0.37, 0), mouth: new THREE.Vector3(0, 0.37, 0), bottom: 0.01, rBottom: 0, rTop: 0, catchOff: 0, open: false },
+  'tool:jerrycan': { spout: new THREE.Vector3(0.095, 0.39, 0), mouth: new THREE.Vector3(0.095, 0.39, 0), bottom: 0.02, rBottom: 0, rTop: 0, catchOff: 0, open: false },
 };
 const NONE: Openings = { spout: new THREE.Vector3(0, 0.2, 0), mouth: new THREE.Vector3(0, 0.2, 0), bottom: 0, rBottom: 0, rTop: 0, catchOff: 0, open: false };
 

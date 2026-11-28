@@ -178,7 +178,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
     title: '厨房',
     order: 45,
     sub: '做饭（烹饪系统）',
-    hint: '拿着东西看哪里能放，哪里就有它的投影：点左键放下 / 下锅 / 装盘，对着锅和案板点左键操作，按住左键把锅端起来、把厨具拿起来。J 打开食谱本。',
+    hint: '拿着东西看哪里能放，哪里就有它的投影：点左键放下 / 下锅 / 装盘，对着锅和案板点左键操作，案板长按左键留种，按住 E 端起锅或拿回食材。',
     build(pane) {
       const say = pane.message();
       const ctx0 = (): GameContext | null => {
@@ -235,13 +235,8 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
               if (ctx) give(ctx, canister(0));
             },
           },
-          {
-            label: '打开食谱本',
-            tip: '和 Tab 里翻到菜谱一样',
-            click: () => void sys.showBook(true),
-          },
         ],
-        3,
+        2,
       );
       pane.heading('厨具，拿到手上');
       const ware: DevButton[] = COOKWARE_ITEMS.map((r) => ({
@@ -273,7 +268,13 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
           click: () => {
             const ctx = ctx0();
             if (!ctx) return;
-            give(ctx, newItem(ingItem(f.id), many > 1 ? { n: many } : {}));
+            const id = ingItem(f.id);
+            const maxStack = itemDef(id).stack ?? 1;
+            if (maxStack <= 1) {
+              for (let i = 0; i < many; i++) give(ctx, newItem(id));
+            } else {
+              give(ctx, newItem(id, many > 1 ? { n: many } : {}));
+            }
             say(`给了${f.zh} ×${many}。`);
           },
         }));

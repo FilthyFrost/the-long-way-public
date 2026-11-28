@@ -46,19 +46,16 @@ describe('F5: two materials', () => {
     expect(stockOf({ scrap: -3, components: Number.NaN })).toEqual({ scrap: 0, components: 0 });
   });
 
-  it('anything gives the recycler a little: one scrap at the least, a stack one for each; what is in a thing gives nothing more', () => {
-    for (const d of ITEMS) {
-      const s = itemSalvage(newItem(d.id));
-      expect((s.scrap ?? 0) + (s.components ?? 0), d.id).toBeGreaterThanOrEqual(1);
-    }
-    expect(itemSalvage(newItem('food_chips'))).toEqual({ scrap: 1 });
-    const water = newItem('drink_water');
-    const full = itemSalvage(water);
-    water.litres = 0;
-    expect(itemSalvage(water)).toEqual(full);
-    // (but what is made of nothing solid says so of itself: the start's board does not send one to the recycler with one's biscuits)
+  it('hardware, crates, furniture and junk recycle cleanly while food, drinks and meds NEVER recycle into scrap', () => {
+    expect(itemSalvage(newItem('food_chips'))).toEqual({});
+    expect(itemSalvage(newItem('drink_water'))).toEqual({});
+    expect(itemSalvage(newItem('med_bandage'))).toEqual({});
     expect(itemDef('food_chips').salvage).toEqual({});
     expect(itemDef('crate_parts').salvage).toEqual({ scrap: 20 });
+    expect(itemSalvage(newItem('crate_parts'))).toEqual({ scrap: 20 });
+    expect(itemSalvage(newItem('crate_supps'))).toEqual({ scrap: 5 });
+    expect(itemSalvage(newItem('junk_chair'))).toEqual({ scrap: 5 });
+    expect(itemSalvage(newItem('junk_bag'))).toEqual({ scrap: 1 });
   });
 });
 

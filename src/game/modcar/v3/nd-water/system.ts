@@ -47,8 +47,8 @@ import {
 import { Solid, solidWithin, type SolidSource } from '../../../../core/world/solids';
 import { surfaceMaterial } from '../../../render/materials';
 import type { GarageDevice } from '../../garageStub';
-import type { Action } from '../../hudItems';
-import { itemCardKept, type ItemCard } from '../../itemInfo';
+import type { Action, TransferView } from '../../hudItems';
+import { itemCardKept, type ItemCard, type Tone } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import type { GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
@@ -69,12 +69,13 @@ const BOX: Record<string, PartBox> = {
   nd_mug: blenderBox(0.0, 0.0, 0.05, 0.1, 0.12, 0.1),
   coffee_pot: blenderBox(0.015, 0.0, 0.075, 0.17, 0.14, 0.15),
   drink_water: blenderBox(0.0, 0.0, 0.17, 0.12, 0.12, 0.34),
-  nd_milk: blenderBox(0.0, 0.0, 0.12, 0.09, 0.09, 0.24),
+  ing_milk: blenderBox(0.0, 0.0, 0.12, 0.09, 0.09, 0.24),
   'tool:bottle': blenderBox(0.0, 0.0, 0.185, 0.22, 0.2, 0.37),
+  'tool:jerrycan': blenderBox(0.0, 0.0, 0.22, 0.34, 0.18, 0.44),
 };
 const BOX_PUMP = blenderBox(0.04, 0.0, 0.32, 0.34, 0.2, 0.62);
 /** how far a vessel in the hands is tipped to pour (rad) */
-const TIP: Record<string, number> = { nd_bucket: 1.0, nd_water_can: 1.15, nd_mug: 1.25, coffee_pot: 1.05, drink_water: 1.7, nd_milk: 1.6, 'tool:bottle': 1.5 };
+const TIP: Record<string, number> = { nd_bucket: 1.0, nd_water_can: 1.15, nd_mug: 1.25, coffee_pot: 1.05, drink_water: 1.7, ing_milk: 1.6, 'tool:bottle': 1.5, 'tool:jerrycan': 1.15 };
 /** a pour shown this long after its last step */
 const SHOW_S = 0.12;
 /** a sponge in a bucket of water: so much of it comes good a second, on so much water a second (L) */
@@ -91,10 +92,12 @@ const WHY: Record<Exclude<FlowWhy, 'ok'>, string> = {
 
 function nameOf(l: Loose): string {
   if (l.item) return itemDef(l.item.item).name.zh;
+  if (l.tool?.kind === 'jerrycan') return '油桶';
   return l.tool?.kind === 'bottle' ? '水壶' : '容器';
 }
 function heldNameOf(h: NonNullable<Held>): string {
   if (h.kind === 'item') return itemDef(h.item.item).name.zh;
+  if (h.kind === 'tool' && h.tool.kind === 'jerrycan') return h.tool.water ? '油桶 · 水' : '油桶';
   return h.kind === 'tool' && h.tool.kind === 'bottle' ? '水壶' : '它';
 }
 function keyOf(l: Loose): string {
@@ -276,9 +279,9 @@ interface Pump {
   solid: Solid;
 }
 
-/** the liquid running now (shown while its steps go on): between the hands and a device of this, or out of the hands into a mouth another system has (a pot's soil) */
+/** the liquid running now (shown while its steps go on): between the hands and a device of this, out of the hands into a mouth another system has (a pot's soil), or dumped to ground */
 interface Running {
-  from: WaterThing | { mouth: THREE.Vector3 };
+  from: WaterThing | { mouth: THREE.Vector3; colour?: number };
   /** into the hands */
   into: boolean;
   at: number;
@@ -336,15 +339,20 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     clear: () => this.left.clear(),
   };
 
-  /** wheel flips pour/siphon direction when both directions are possible; E held also transfers (RMB stays free for eye zoom) */
+  /** wheel flips pour/siphon direction when both directions are possible; E held also transfers; F in open air dumps liquid to empty container */
   private flip = false;
   private flipDev: WaterThing | null = null;
   /** locks transfer direction for a single button hold so emptying/filling never ping-pongs liquid back and forth */
   private activeLock: { dev: WaterThing; into: boolean; done: boolean } | null = null;
   private eHoldWas = false;
+  private dumpActive = false;
+  private dumpMoved = 0;
+  private dumpAt = -1;
+  private readonly dumpMouth = new THREE.Vector3();
+  private readonly xferView: TransferView = { from: { name: '', amount: '', fill: 0 }, to: { name: '', amount: '', fill: 0 }, tone: 'water' };
   readonly hands: HandsUse = {
     id: 'nd-water',
-    claims: (h) => this.aimedWater(h) !== null,
+    claims: (h) => this.aimedWater(h) !== null || this.dumpInfo(h) !== null,
     takesF: (h) => this.aimedWater(h) !== null,
     wheel: (h) => {
       if (!this.canFlip(h)) return false;
@@ -353,13 +361,16 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       this.ctx?.sound('switch', 0.35);
       return true;
     },
-    step: (h, dt, e) => this.handStep(h, dt, e),
+    step: (h, dt, e, _rmb, empty) => this.handStep(h, dt, e, !!empty),
     words: (h) => this.handWords(h),
+    transfer: (h) => this.activeTransfer(h),
     gone: () => {
       this.flip = false;
       this.flipDev = null;
       this.activeLock = null;
       this.eHoldWas = false;
+      this.dumpActive = false;
+      this.dumpMoved = 0;
       this.unpin();
     },
   };
@@ -635,39 +646,214 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     return flowWhy(hv, ov, false) === 'ok' && flowWhy(ov, hv, false) === 'ok';
   }
 
-  private handStep(h: NonNullable<Held>, dt: number, e: boolean): void {
-    if (!e) {
-      if (this.eHoldWas) {
-        this.eHoldWas = false;
+  /** Info for universal Hold-F dump-to-empty on any non-empty liquid container when not aimed at a vessel/pot/filler */
+  private dumpInfo(h: NonNullable<Held>): {
+    name: string;
+    liquidLabel: string;
+    litres: number;
+    holds: number;
+    rate: number;
+    colour: number;
+    tone: Tone;
+    drain: (l: number) => boolean;
+  } | null {
+    const t = this.ctx?.player.target;
+    if (t && (t.kind === 'filler' || t.kind === 'tank' || (t.kind === 'device' && (t.device instanceof WaterThing || t.device.id.startsWith('nd-garden:'))))) {
+      return null;
+    }
+    if (h.kind === 'tool') {
+      const tl = h.tool;
+      const l = tl.litres ?? 0;
+      if (l <= 0.005) return null;
+      if (tl.kind === 'jerrycan') {
+        const isW = !!tl.water;
+        const f = tl.fuel ?? 'petrol';
+        const fuelLabel = f === 'diesel' ? '柴油' : f === 'mix2t' ? '混合油' : '汽油';
+        const colour = isW ? LIQUID.water.hex : f === 'diesel' ? 0xd9c23c : f === 'mix2t' ? 0xc77ddb : 0xff9a2a;
+        const tone: Tone = isW ? 'water' : f;
+        return {
+          name: isW ? '油桶 · 水' : `油桶 · ${fuelLabel}`,
+          liquidLabel: isW ? '水' : fuelLabel,
+          litres: l,
+          holds: 20,
+          rate: 4.5,
+          colour,
+          tone,
+          drain: (amt) => {
+            const next = Math.max(0, (tl.litres ?? 0) - amt);
+            if (next <= 0.01) {
+              tl.litres = 0;
+              delete tl.water;
+              delete tl.fuel;
+              return true;
+            }
+            tl.litres = Math.round(next * 1000) / 1000;
+            return false;
+          },
+        };
+      }
+      if (tl.kind === 'bottle') {
+        const isCool = !!tl.coolant;
+        return {
+          name: isCool ? '冷却液壶' : '水壶',
+          liquidLabel: isCool ? '冷却液' : '水',
+          litres: l,
+          holds: 5,
+          rate: 2.0,
+          colour: isCool ? 0x36d6a8 : LIQUID.water.hex,
+          tone: isCool ? 'charge' : 'water',
+          drain: (amt) => {
+            const next = Math.max(0, (tl.litres ?? 0) - amt);
+            if (next <= 0.01) {
+              tl.litres = 0;
+              delete tl.coolant;
+              return true;
+            }
+            tl.litres = Math.round(next * 1000) / 1000;
+            return false;
+          },
+        };
+      }
+      return null;
+    }
+    if (h.kind === 'item') {
+      const v = this.heldV();
+      if (!v || v.litres <= 0.005) return null;
+      const q = v.liquid ?? 'water';
+      const label = LIQUID[q]?.zh ?? '液体';
+      return {
+        name: `${itemDef(h.item.item).name.zh} · ${label}`,
+        liquidLabel: label,
+        litres: v.litres,
+        holds: v.holds,
+        rate: Math.max(0.6, v.flow * 1.8),
+        colour: LIQUID[q]?.hex ?? LIQUID.water.hex,
+        tone: q === 'water' ? 'water' : q === 'coffee' ? 'oil' : q === 'milk' ? 'good' : 'mid',
+        drain: (amt) => {
+          const next = Math.max(0, v.litres - amt);
+          if (next <= 0.005) {
+            v.litres = 0;
+            v.liquid = null;
+            return true;
+          }
+          v.litres = next;
+          return false;
+        },
+      };
+    }
+    return null;
+  }
+
+  private handStep(h: NonNullable<Held>, dt: number, e: boolean, empty = false): void {
+    const dev = this.aimedWater(h);
+    if (dev) {
+      if (!e) {
+        if (this.eHoldWas) {
+          this.eHoldWas = false;
+          this.activeLock = null;
+        }
+        return;
+      }
+      if (!this.eHoldWas || this.activeLock?.dev !== dev) {
+        this.eHoldWas = true;
         this.activeLock = null;
+      }
+      const w = this.wayAt(dev);
+      if (!w) return;
+      if (!this.activeLock) this.activeLock = { dev, into: w.into, done: false };
+      if (this.activeLock.done) return;
+      if (flowWhy(w.src, w.dst) !== 'ok') {
+        this.activeLock.done = true;
+        this.running = null;
+        return;
+      }
+      this.run(dev, w.into, w.src, w.dst, dt);
+      if (flowWhy(w.src, w.dst) !== 'ok') {
+        this.activeLock.done = true;
+        this.running = null;
       }
       return;
     }
-    const dev = this.aimedWater(h);
-    if (!dev) return;
-    if (!this.eHoldWas || this.activeLock?.dev !== dev) {
-      this.eHoldWas = true;
-      this.activeLock = null;
-    }
-    const w = this.wayAt(dev);
-    if (!w) return;
-    if (!this.activeLock) this.activeLock = { dev, into: w.into, done: false };
-    if (this.activeLock.done) return;
-    if (flowWhy(w.src, w.dst) !== 'ok') {
-      this.activeLock.done = true;
-      this.running = null;
+    // Universal Hold-F dump-to-empty in open air (e.g. empty petrol jerrycan to refill with water for crops!)
+    const dump = empty ? this.dumpInfo(h) : null;
+    if (dump && dt > 0) {
+      const moved = Math.min(dump.litres, dump.rate * dt);
+      const emptied = dump.drain(moved);
+      this.dumpActive = true;
+      this.dumpMoved += moved;
+      this.dumpAt = this.time;
+      const ctx = this.ctx!;
+      const o = ctx.core.origin;
+      const eye = ctx.player.eye;
+      const dir = ctx.player.dir;
+      const hy = Math.hypot(dir.x, dir.z) || 1;
+      const fx = dir.x / hy;
+      const fz = dir.z / hy;
+      const groundY = ctx.player.walker.y;
+      this.dumpMouth.set(eye.x + fx * 0.72 - o.x, groundY + 0.04 - o.y, eye.z + fz * 0.72 - o.z);
+      this.running = { from: { mouth: this.dumpMouth, colour: dump.colour }, into: false, at: this.time, liquid: null };
+      if (emptied) {
+        this.dumpActive = false;
+        const msg = h.kind === 'tool' && h.tool.kind === 'jerrycan' ? '油桶已倒空 · 现在可以去接水了' : '已倒空';
+        ctx.ui.items.showDone(msg);
+        this.dumpMoved = 0;
+      }
       return;
     }
-    this.run(dev, w.into, w.src, w.dst, dt);
-    if (flowWhy(w.src, w.dst) !== 'ok') {
-      this.activeLock.done = true;
-      this.running = null;
+    if (this.dumpActive) {
+      this.dumpActive = false;
+      if (this.dumpMoved >= 0.05) this.ctx?.ui.items.showDone(`倒掉 <b>${this.dumpMoved.toFixed(1)} L</b>`);
+      this.dumpMoved = 0;
     }
   }
 
   private handWords(h: NonNullable<Held>): Action[] {
-    if (!this.canFlip(h)) return [];
-    return [{ keys: ['Wheel'], text: '切换倒/抽方向' }];
+    if (this.aimedWater(h)) {
+      return this.canFlip(h) ? [{ keys: ['Wheel'], text: '切换倒/抽方向' }] : [];
+    }
+    const dump = this.dumpInfo(h);
+    if (dump) {
+      return [{ keys: ['F'], hold: true, text: `倒空${dump.liquidLabel}` }];
+    }
+    return [];
+  }
+
+  /** Live TransferView ("转移液体") while pumping, transferring between vessels, or dumping to empty (zero allocations) */
+  private activeTransfer(h: NonNullable<Held>): TransferView | null {
+    if (this.dumpActive && this.time - this.dumpAt < 0.16) {
+      const dump = this.dumpInfo(h);
+      if (dump) {
+        const xv = this.xferView;
+        xv.from.name = dump.name;
+        xv.from.amount = `${dump.litres.toFixed(dump.holds >= 5 ? 1 : 2)} / ${dump.holds} L`;
+        xv.from.fill = dump.litres / Math.max(1e-6, dump.holds);
+        xv.to.name = `倒空${dump.liquidLabel}`;
+        const emptiedPct = Math.round((1 - xv.from.fill) * 100);
+        xv.to.amount = `${emptiedPct}%`;
+        xv.to.fill = 1 - xv.from.fill;
+        xv.tone = dump.tone;
+        return xv;
+      }
+    }
+    const r = this.running;
+    if (!r || this.time - r.at >= SHOW_S || !(r.from instanceof WaterThing)) return null;
+    const hv = this.heldV();
+    if (!hv) return null;
+    const ov = r.from.vessel();
+    const src = r.into ? ov : hv;
+    const dst = r.into ? hv : ov;
+    const fmt = (v: Vessel): string => `${v.litres.toFixed(v.holds >= 5 ? 1 : 2)} / ${v.holds} L`;
+    const devName = r.from instanceof VesselThing ? nameOf(r.from.ly.l) : '手压水泵';
+    const mineName = heldNameOf(h);
+    const xv = this.xferView;
+    xv.from.name = r.into ? devName : mineName;
+    xv.from.amount = fmt(src);
+    xv.from.fill = src.litres / Math.max(1e-6, src.holds);
+    xv.to.name = r.into ? mineName : devName;
+    xv.to.amount = fmt(dst);
+    xv.to.fill = dst.litres / Math.max(1e-6, dst.holds);
+    xv.tone = r.liquid === 'water' || !r.liquid ? 'water' : r.liquid === 'coffee' ? 'oil' : 'mid';
+    return xv;
   }
 
   // ------------------------------------------------------------------ the frame
@@ -675,11 +861,10 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   lateUpdate(dt: number, ctx: GameContext): void {
     this.time += dt;
     this.refresh(ctx);
-    // Keep pour direction lock alive for the entire continuous hold (LMB OR E) so full-cup never auto-reverses (#2)
+    // Keep pour direction lock alive for the entire continuous hold (LMB OR E) for both item & tool vessels (#2)
     const heldDown = this.eHoldWas || ctx.player.primary;
     if (this.activeLock) {
-      const ch = ctx.player.held;
-      if (!heldDown || !ch || ch.kind !== 'item') this.activeLock = null;
+      if (!heldDown || !this.heldV()) this.activeLock = null;
     }
     // the one in the hands, first seen: as it was found (by its own id)
     const h = ctx.player.held;
@@ -803,7 +988,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     const ho = openingsOf(held);
     const eye = ctx.player.eye;
     const o = ctx.core.origin;
-    const colour = r.liquid ? LIQUID[r.liquid].hex : LIQUID.water.hex;
+    const colour = !(r.from instanceof WaterThing) && r.from.colour !== undefined ? r.from.colour : r.liquid ? LIQUID[r.liquid].hex : LIQUID.water.hex;
     let from: THREE.Vector3 | null = null;
     const to = this.b;
     if (r.from instanceof PumpThing) {

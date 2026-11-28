@@ -291,9 +291,9 @@ export class ItemHud {
       fit(this.aim, H / 2 - 24, top, bottom, 0.5);
       return;
     }
-    // what the mark is on comes first; the held card keeps at least its name
+    // what the mark is on comes first; the held card keeps at least its title + liquid/freshness bar
     const heldH = this.held.el.scrollHeight;
-    const aimRoom = aim ? Math.min(this.aim.el.scrollHeight, bottom - top - Math.min(heldH, 92) - 12) : 0;
+    const aimRoom = aim ? Math.min(this.aim.el.scrollHeight, bottom - top - Math.min(heldH, 140) - 12) : 0;
     const hh = Math.min(heldH, bottom - top - (aim ? aimRoom + 12 : 0));
     fit(this.held, bottom, bottom - hh, bottom, 1, 0);
     fit(this.aim, H / 2 - 24, top, bottom - hh - 12, 0.5, 60);

@@ -14,7 +14,7 @@
 import * as THREE from 'three';
 import { fitSub, newInstance } from '../../core/modcar/build';
 import { canAfford, costTotal, hits, itemSalvage, partSalvage, recipeDef, RECIPES, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../core/modcar/crafting';
-import { itemDef, itemPaint, MATERIAL_IDS, MATERIALS, newItem } from '../../core/modcar/items';
+import { isFoodOrConsumableDef, itemDef, itemPaint, MATERIAL_IDS, MATERIALS, newItem } from '../../core/modcar/items';
 import { partDef } from '../../core/modcar/parts';
 import { newTool, SCRAPERS, tankLitres, toolName } from '../../core/modcar/tools';
 import type { Text } from '../../core/modcar/types';
@@ -318,11 +318,10 @@ export function salvageOfHeld(h: NonNullable<Held>): Cost {
   return h.kind === 'part' ? partSalvage(h.inst) : h.kind === 'tool' ? toolSalvage(h.tool) : itemSalvage(h.item);
 }
 
-/** what grinding it sounds like */
+/** what grinding it sounds like (food & consumables are rejected before grinding) */
 function grindOf(h: NonNullable<Held>): InGoing['grind'] {
   if (h.kind === 'item') {
     const d = itemDef(h.item.item);
-    if (d.cat === 'food' || d.cat === 'drink' || d.cat === 'med') return 'organic';
     if (d.cat === 'wear' || d.cat === 'pack') return 'cloth';
     if (d.model.includes('chair') || d.model.includes('stool')) return 'wood';
     return d.salvage.scrap ? 'metal' : 'plastic';
@@ -599,15 +598,21 @@ export class Workshop {
         return self.recyclerCard();
       },
       take: (h) => {
+        if (h.kind === 'item') {
+          const d = itemDef(h.item.item);
+          if (isFoodOrConsumableDef(d)) {
+            return { ok: false, word: text('食物和食材不能回收', 'Food and consumables cannot be recycled') };
+          }
+          if (h.item.inside && h.item.inside.length > 0) {
+            return { ok: false, word: text('先把里面的东西拿出来', 'Empty it before recycling') };
+          }
+        }
         const y = salvageOfHeld(h);
         const s = salvageText(y);
         if (!s) return { ok: false, word: text('回收不了', 'That cannot be recycled') };
         const keep = this.host.keep?.(h);
         if (keep) return { ok: false, word: keep };
         if (!this.power) return { ok: false, word: text('没电', 'No power') };
-        // (a thing with things in it goes in with them: what they give is counted in, and said)
-        const inside = h.kind === 'item' ? (h.item.inside?.length ?? 0) : 0;
-        void inside;
         return { ok: true, word: text(`回收 <b>${heldName(h)}</b>`, `Recycle the ${heldName(h)}`) };
       },
       useWith: (h) => this.recycle(h),
@@ -886,6 +891,7 @@ export class Workshop {
       const gr = this.worldOf(this.rm.mark('M_grind', this.v2, [0, 0.85, 0]));
       for (const l of [...this.host.loose.list]) {
         if (l.riding || Math.abs(l.x - m.x) > 0.3 || Math.abs(l.z - m.z) > 0.36 || l.y < gr.y - 0.25 || l.y > m.y + 0.3) continue;
+        if (l.item && (isFoodOrConsumableDef(itemDef(l.item.item)) || (l.item.inside?.length ?? 0) > 0)) continue;
         const h: NonNullable<Held> = l.part ? { kind: 'part', inst: l.part } : l.tool ? { kind: 'tool', tool: l.tool } : { kind: 'item', item: l.item! };
         if (!salvageText(salvageOfHeld(h))) continue;
         const from = new THREE.Vector3(l.x - this.host.origin.x, l.y - this.host.origin.y + 0.1, l.z - this.host.origin.z);

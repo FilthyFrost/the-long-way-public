@@ -65,7 +65,7 @@ try {
     g.simulate(0.5);
     return list;
   });
-  ok(crops.length === 17, `seventeen pots laid out, one for each crop (${crops.map((c) => c.zh).join(' ')})`);
+  ok(crops.length === 11, `eleven golden pots laid out, one for each crop (${crops.map((c) => c.zh).join(' ')})`);
   await page.waitForTimeout(600);
   await rt('simulate', 0.5);
   const pots = () => H('nd-garden', 'pots');

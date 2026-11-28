@@ -36,7 +36,7 @@ import { ForageView } from './view/view';
 
 for (const [oldId, nextId] of Object.entries(RETIRED_FORAGE)) retireItem(oldId, nextId);
 for (const oldTool of RETIRED_FORAGE_TOOLS) retireItem(oldTool, KNIFE);
-for (const oldPage of RETIRED_PAGE_IDS) retireItem(oldPage, 'junk_book');
+for (const oldPage of RETIRED_PAGE_IDS) retireItem(oldPage, 'junk_box_food');
 
 for (const c of forageItemCats()) registerItemCat(c);
 registerItems(forageItemRows());

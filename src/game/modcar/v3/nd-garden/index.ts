@@ -28,21 +28,33 @@ registerItemCardLines({ item: ND_POT }, (inst, card) => {
   if (s.crop && stageOf(inst) < 4) card.notes.push({ text: w > 0.005 ? '白天晒着太阳才长' : '浇了水才接着长', tone: w > 0.005 ? 'info' : 'warn' });
 });
 
-// the planter box's: each of its three plants, and the water of the whole box
+// the planter box's: each of its three plants, per-bed dry warning, and the water of the whole box
 registerItemCardLines({ item: ND_PLANTER }, (inst, card) => {
   let w = 0;
   let waits = false;
+  const dryBeds: string[] = [];
   for (let b = 0; b < 3; b++) {
     const s = potOf(inst, b);
-    w += s.water ?? 0;
+    const bw = s.water ?? 0;
+    w += bw;
     if (!s.crop) continue;
     const ripe = stageOf(inst, b) >= 4;
     const n = fruitsLeft(inst, b).length;
-    if (!ripe) waits = true;
-    card.bars.push({ label: CROP_INFO[s.crop].zh, value: grownOf(inst, b), max: 1, text: ripe ? `熟了 · 还有 ${n} 个` : `长到 ${Math.round(grownOf(inst, b) * 100)}%`, tone: ripe ? 'good' : 'mid' });
+    if (!ripe) {
+      waits = true;
+      if (bw <= 0.005) dryBeds.push(CROP_INFO[s.crop].zh);
+    }
+    card.bars.push({
+      label: CROP_INFO[s.crop].zh,
+      value: grownOf(inst, b),
+      max: 1,
+      text: ripe ? `熟了 · 还有 ${n} 个` : bw <= 0.005 ? `缺水暂停 · ${Math.round(grownOf(inst, b) * 100)}%` : `长到 ${Math.round(grownOf(inst, b) * 100)}%`,
+      tone: ripe ? 'good' : bw <= 0.005 ? 'bad' : 'mid',
+    });
   }
-  card.bars.push({ label: '土里的水', value: w, max: POT.holds * 3, text: w > 0.005 ? `${w.toFixed(2)} L` : '干了', tone: w > 0.005 ? 'water' : 'bad' });
-  if (waits) card.notes.push({ text: w > 0.005 ? '白天晒着太阳才长' : '浇了水才接着长', tone: w > 0.005 ? 'info' : 'warn' });
+  card.bars.push({ label: '土里的水', value: w, max: POT.holds * 3, text: w > 0.005 ? `${w.toFixed(2)} / ${(POT.holds * 3).toFixed(0)} L` : '干了', tone: dryBeds.length ? 'bad' : w > 0.005 ? 'water' : 'bad' });
+  if (dryBeds.length) card.notes.push({ text: `缺水：${dryBeds.join('、')} · 浇了水才接着长`, tone: 'warn' });
+  else if (waits) card.notes.push({ text: '白天晒着太阳才长', tone: 'info' });
 });
 
 export const ndGarden = new NdGarden();

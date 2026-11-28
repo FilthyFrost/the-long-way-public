@@ -111,6 +111,8 @@ export interface ItemCard {
    * view does not look into it again. Whoever is handed such a card must not write into it.
    */
   kept?: true;
+  /** true for foods, drinks, ingredients, cooked meals, fish & edible forage so holding them in hand still shows concrete stats/buffs/freshness */
+  showStatsHeld?: true;
 }
 
 const GROUP: Partial<Record<Category, [string, CardIcon]>> = {
@@ -450,11 +452,25 @@ function tyreLines(card: ItemCard, row: (value: string, label: string) => void, 
 export function toolCard(t: Tool): ItemCard {
   const info = TOOL_INFO[t.kind];
   const blurb = t.kind === 'scraper' ? SCRAPER_BLURB[t.tier ?? 1] : t.kind === 'spray' ? SPRAY_BLURB[sprayTier(t)] : TOOL_BLURB[t.kind];
+  const l = t.litres ?? 0;
   const card: ItemCard = {
-    key: `tool:${t.uid}:${t.kind}:${t.fuel ?? ''}:${t.colour ?? ''}:${t.tier ?? ''}`,
+    key: `tool:${t.uid}:${t.kind}:${t.fuel ?? ''}:${t.water ? 'w' : ''}:${t.coolant ? 'c' : ''}:${t.colour ?? ''}:${t.tier ?? ''}`,
     icon: 'tool',
     cat: '工具',
-    name: t.kind === 'jerrycan' ? `油桶（${FUEL_ZH[t.fuel ?? 'petrol']}）` : t.kind === 'scraper' ? SCRAPERS[t.tier ?? 1].name.zh : t.kind === 'spray' ? toolName(t) : info.name.zh,
+    name:
+      t.kind === 'jerrycan'
+        ? l <= 0.01
+          ? '油桶（空）'
+          : t.water
+            ? '油桶（清水）'
+            : `油桶（${FUEL_ZH[t.fuel ?? 'petrol']}）`
+        : t.kind === 'bottle' && t.coolant && l > 0.01
+          ? '冷却液壶'
+          : t.kind === 'scraper'
+            ? SCRAPERS[t.tier ?? 1].name.zh
+            : t.kind === 'spray'
+              ? toolName(t)
+              : info.name.zh,
     stars: blurb.stars,
     badges: [],
     blurb: blurb.zh,
@@ -463,12 +479,26 @@ export function toolCard(t: Tool): ItemCard {
     notes: [],
     foot: { mass: toolMass(t) },
   };
-  const l = t.litres ?? 0;
   if (t.kind === 'jerrycan') {
-    card.bars.push(fuelBar('液体含量', { [t.fuel ?? 'petrol']: l }, info.capacity));
+    if (l <= 0.01) {
+      card.bars.push({ label: '液体含量', value: 0, max: info.capacity, text: `空的（0 / ${L(info.capacity)} L）`, tone: 'mid' });
+      card.notes.push({ text: '空桶可加油，也能去水泵/水桶接水浇花', tone: 'info' });
+    } else if (t.water) {
+      card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · 水`, tone: 'water', parts: [{ tone: 'water', value: l, text: `${L(l)} L 水` }] });
+      card.notes.push({ text: '装的是清水：可浇花、倒水或给散热器加水', tone: 'ok' });
+    } else {
+      card.bars.push(fuelBar('液体含量', { [t.fuel ?? 'petrol']: l }, info.capacity));
+    }
     card.rows.push({ value: `${info.rate} L/秒`, label: '倒得多快' });
   } else if (t.kind === 'bottle') {
-    card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L`, tone: 'water', parts: [{ tone: 'water', value: l, text: `${L(l)} L 水` }] });
+    if (l <= 0.01) {
+      card.bars.push({ label: '液体含量', value: 0, max: info.capacity, text: `空的（0 / ${L(info.capacity)} L）`, tone: 'mid' });
+    } else if (t.coolant) {
+      card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · 冷却液`, tone: 'charge', parts: [{ tone: 'charge', value: l, text: `${L(l)} L 冷却液` }] });
+      card.notes.push({ text: '防冻冷却液：只加散热器，不能浇花', tone: 'warn' });
+    } else {
+      card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · 水`, tone: 'water', parts: [{ tone: 'water', value: l, text: `${L(l)} L 水` }] });
+    }
     card.rows.push({ value: `${info.rate} L/秒`, label: '倒得多快' });
   } else if (t.kind === 'oilcan') {
     card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L`, tone: 'oil', parts: [{ tone: 'oil', value: l, text: `${L(l)} L 机油` }] });
@@ -676,6 +706,14 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
   const d = itemDef(inst.item);
   const n = countOf(inst);
   const stacks = (d.stack ?? 1) > 1;
+  const isConsumable =
+    d.cat === 'food' ||
+    d.cat === 'drink' ||
+    d.cat === 'ingredient' ||
+    d.cat === 'meal' ||
+    d.cat === 'fish' ||
+    (d.cat.startsWith('forage_') && !!d.eat) ||
+    !!d.drink;
   const card: ItemCard = {
     key: `item:${inst.uid}:${inst.item}`,
     icon: (ITEM_ICON as Partial<Record<string, CardIcon>>)[d.cat] ?? 'box',
@@ -689,6 +727,7 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
     bars: [],
     notes: [],
     foot: { mass: itemMass(inst) },
+    ...(isConsumable ? { showStatsHeld: true as const } : {}),
   };
   // a kind that stacks: how many there are of how many a stack holds; what one of them does is said as one's
   const each = stacks ? '（每个）' : '';
@@ -699,7 +738,7 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
     if (d.eat.hp > 0) card.rows.push({ value: `+${d.eat.hp}`, label: `生命${each}`, tone: 'good' });
   }
   if (d.eat?.effect === 'warm1' || d.eat?.effect === 'warm2') card.notes.push({ text: `吃完身上暖和一阵（${d.eat.effect === 'warm2' ? '5' : '3'} 分钟）`, tone: 'ok' });
-  if (d.eat?.effect === 'sick1' || d.eat?.effect === 'sick2') card.notes.push({ text: '吃了会闹肚子：一阵子掉水分', tone: 'warn' });
+  if (d.eat?.effect === 'sick1' || d.eat?.effect === 'sick2') card.notes.push({ text: '生吃会闹肚子：煮熟后安全', tone: 'warn' });
   if (d.eat?.water && d.cat !== 'meal') {
     if (d.eat.water > 0) card.rows.push({ value: `+${d.eat.water}`, label: `解渴${each}`, tone: 'good' });
     else card.rows.push({ value: `${d.eat.water}`, label: `口渴${each}`, tone: 'bad' });
@@ -711,35 +750,58 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
   if (d.eat?.buffs?.length && d.cat !== 'meal') {
     for (const bf of d.eat.buffs) {
       const def = BUFFS[bf.id];
-      if (def) card.notes.push({ text: `${def.name.zh} ${bf.sec} 秒`, tone: 'ok' });
+      if (def) card.rows.push({ value: `${bf.sec}秒`, label: `超能力 · ${def.name.zh}`, tone: 'good' });
     }
   }
   if (d.drink) {
     const l = inst.litres ?? 0;
     // (what is in it: its own where it can hold any — a bucket of rain, a mug of milk: core/v3/nd/water.ts)
     const q = inst.state?.liquid ?? d.drink.liquid;
-    const tone = drinkTone(q);
-    card.bars.push({ label: '还剩', value: l, max: d.drink.litres, text: `${l.toFixed(2)} / ${d.drink.litres} L`, tone, parts: [{ tone, value: l, text: `${l.toFixed(2)} L ${DRINK_ZH[q]}` }] });
-    if (q === 'water') card.rows.push({ value: '+10', label: '解渴（每 0.1 L）', tone: 'good' });
-    else if (q === 'soda') {
-      card.rows.push({ value: '+36', label: '解渴（整罐）', tone: 'good' });
-      card.notes.push({ text: '冰爽降温 25 秒：防中暑、口渴减半', tone: 'ok' });
-    } else if (q === 'cola') {
-      card.rows.push({ value: '+30', label: '解渴（整罐）', tone: 'good' });
-      card.notes.push({ text: '疾风加速 20 秒 + 清凉降温 15 秒', tone: 'ok' });
-    } else if (q === 'milk') {
-      card.rows.push({ value: `+${MILK_FOOD}`, label: '饱腹（每升）', tone: 'good' });
-      card.rows.push({ value: `+${MILK_WATER}`, label: '解渴（每升）', tone: 'good' });
-      card.notes.push({ text: '大力士 25 秒 + 直接治愈闹肚子', tone: 'ok' });
-    } else if (q === 'beer') {
-      card.notes.push({ text: '大力士 25 秒（搬重物飞快），轻微醉酒 15 秒', tone: 'ok' });
-    } else if (q === 'spirit' || q === 'alcohol') {
-      card.notes.push({ text: '烈火暖身抗寒 35 秒，但会重度醉酒 25 秒', tone: 'warn' });
-    } else if (q === 'coffee') {
-      card.rows.push({ value: `+${Math.round(COFFEE_QUENCH)}`, label: '解渴（每 0.1 L）', tone: 'good' });
-      card.notes.push({ text: '暖身抗寒 35 秒 + 疾风提神 30 秒（跑速 ×1.30）', tone: 'ok' });
-    } else {
-      card.notes.push({ text: '超级疾风 30 秒（跑速 ×1.50 + 体力飞速回复）', tone: 'ok' });
+    const hasLiquid = l > 0.005;
+    const tone: Tone = hasLiquid ? drinkTone(q) : 'mid';
+    const liquidLabel = hasLiquid ? DRINK_ZH[q] : '空的';
+    card.bars.push({
+      label: '液体',
+      value: l,
+      max: d.drink.litres,
+      text: hasLiquid ? `${l.toFixed(2)} / ${d.drink.litres} L · ${liquidLabel}` : `空的（0 / ${d.drink.litres} L）`,
+      tone,
+      ...(hasLiquid ? { parts: [{ tone, value: l, text: `${l.toFixed(2)} L ${liquidLabel}` }] } : {}),
+    });
+    if (hasLiquid) {
+      const perUnit = d.cat === 'drink' ? '（整瓶/罐）' : '（每 0.35 L）';
+      if (q === 'water') {
+        card.rows.push({ value: '+10', label: '解渴（每 0.1 L）', tone: 'good' });
+      } else if (q === 'soda') {
+        card.rows.push({ value: '+36', label: `解渴${perUnit}`, tone: 'good' });
+        card.rows.push({ value: '25秒', label: '超能力 · 冰爽降温', tone: 'good' });
+      } else if (q === 'cola') {
+        card.rows.push({ value: '+30', label: `解渴${perUnit}`, tone: 'good' });
+        card.rows.push({ value: '20秒', label: '超能力 · 疾风加速', tone: 'good' });
+        card.rows.push({ value: '15秒', label: '超能力 · 冰爽降温', tone: 'good' });
+      } else if (q === 'milk') {
+        card.rows.push({ value: `+${MILK_FOOD}`, label: '饱腹（每升）', tone: 'good' });
+        card.rows.push({ value: `+${MILK_WATER}`, label: '解渴（每升）', tone: 'good' });
+        card.rows.push({ value: '25秒', label: '超能力 · 大力士', tone: 'good' });
+        card.notes.push({ text: '直接治愈闹肚子', tone: 'ok' });
+      } else if (q === 'beer') {
+        card.rows.push({ value: '+11', label: `饱腹${perUnit}`, tone: 'good' });
+        card.rows.push({ value: '+18', label: `解渴${perUnit}`, tone: 'good' });
+        card.rows.push({ value: '25秒', label: '超能力 · 大力士', tone: 'good' });
+        card.notes.push({ text: '轻微醉酒 15 秒', tone: 'warn' });
+      } else if (q === 'spirit' || q === 'alcohol') {
+        card.rows.push({ value: '-5', label: '口渴（每升）', tone: 'bad' });
+        card.rows.push({ value: '+4 °C', label: '升温（每升）', tone: 'good' });
+        card.rows.push({ value: '35秒', label: '超能力 · 暖身抗寒', tone: 'good' });
+        card.notes.push({ text: '重度醉酒 25 秒', tone: 'warn' });
+      } else if (q === 'coffee') {
+        card.rows.push({ value: `+${Math.round(COFFEE_QUENCH)}`, label: '解渴（每 0.1 L）', tone: 'good' });
+        card.rows.push({ value: '35秒', label: '超能力 · 暖身抗寒', tone: 'good' });
+        card.rows.push({ value: '30秒', label: '超能力 · 疾风提神', tone: 'good' });
+      } else {
+        card.rows.push({ value: '+9', label: `解渴${perUnit}`, tone: 'good' });
+        card.rows.push({ value: '30秒', label: '超能力 · 超级疾风', tone: 'good' });
+      }
     }
   }
   if (d.heal) {

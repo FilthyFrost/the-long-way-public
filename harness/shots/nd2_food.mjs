@@ -10,7 +10,7 @@ const out = path.join(ROOT, 'loop/shots/nd2');
 fs.mkdirSync(out, { recursive: true });
 const seed = process.argv[2] || '7';
 const hour = process.argv[3] || '15.6';
-const IDS = ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'nd_cereal', 'nd_peanut_butter', 'nd_chocolate_1', 'ing_banana', 'ing_orange', 'nd_mushroom', 'ing_milk', 'nd_pills', 'nd_first_aid'];
+const IDS = ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'nd_cereal', 'nd_peanut_butter', 'nd_chocolate_1', 'ing_apple', 'ing_lemon', 'nd_mushroom', 'ing_milk', 'nd_pills', 'nd_first_aid'];
 const { server, url } = await startServer();
 const browser = await launchBrowser();
 try {

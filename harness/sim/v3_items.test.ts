@@ -116,7 +116,7 @@ registerItems([
   // three boxes: by tag with a weight and a slower rate; by category and tag, any weight; anything at all, where nothing goes off
   { id: 'tx_basket', cat: 'tx', name: name('basket'), stars: 1, mass: 0.5, holds: { slots: 3, accepts: ['#forage'], maxKg: 1, decay: 0.5 } },
   { id: 'tx_sack', cat: 'tx', name: name('sack'), stars: 1, mass: 0.3, holds: { slots: 2, accepts: ['food', '#meat'] } },
-  { id: 'tx_cool', cat: 'tx', name: name('cool box'), stars: 2, mass: 2, holds: { slots: 4, accepts: ['*'], maxKg: 5, decay: 0 } },
+  { id: 'tx_cool', cat: 'tx', name: name('cool box'), stars: 2, mass: 2, holds: { slots: 4, accepts: ['*'], maxKg: 5, decay: 0 }, salvage: { scrap: 1 } },
 ]);
 // kinds registered INTO the nine old categories, of every grade and small enough for any roll: thirty foods,
 // and five of each of the others
@@ -363,8 +363,8 @@ describe('items: stacks', () => {
     expect(putInside(box, newItem('drink_water', { litres: 1.2 }), 0)).toBe(0);
     expect(itemMass(box)).toBeCloseTo(2 + 0.5 + 0.2 + 1.2, 12);
     expect(insideMass(box)).toBeCloseTo(0.5 + 0.2 + 1.2, 12);
-    // (the box itself one — anything gives a little —, the five jerky two each, the bottle one: the water in it gives nothing)
-    expect(salvageOf(box)).toEqual({ scrap: 1 + 10 + 1 });
+    // (the box itself one, the five jerky two each; drink_water is a beverage and yields 0 scrap)
+    expect(salvageOf(box)).toEqual({ scrap: 1 + 10 });
     expect(itemSig(box)).toBe('tx_cool[tx_jerky*5,drink_water|l1.20]');
     const seen: string[] = [];
     forEachItem(box, (x, holder) => seen.push(`${x.item}${holder ? ` in ${holder.item}` : ''}`));

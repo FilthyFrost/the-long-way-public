@@ -18,14 +18,13 @@ export const SAME_AS: Readonly<Record<string, string>> = {
   wild_rice: 'rice',
   crab: 'crab',
   honeycomb: 'honey',
-  // ND roadside wild mushrooms become safe & tasty porcini when cooked hot!
-  nd_mushroom: 'porcini',
 };
 
-/** special cookable packaged foods and toxic dark-dish ingredients accepted into pots */
+/** special cookable packaged foods, wild mushrooms needing heat, and toxic dark-dish ingredients accepted into pots */
 export const SPECIAL_POT_ITEMS: ReadonlySet<string> = new Set([
   'food_dumplings',
   'food_nuggets',
+  'nd_mushroom',
   'fly_agaric',
   SPOILED,
   SPOILED_FORAGE,

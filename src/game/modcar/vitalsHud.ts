@@ -47,20 +47,51 @@ const CSS = `
 .mc-vit .fx span.good { color: #a9ef9a; }
 .mc-vit .fx span.cold { color: #a8dcff; }
 .mc-vit .fx span.hot { color: #ffc98a; }
-.mc-vit .fx span.buff-speed { color: #ffe066; background: rgba(48,38,10,0.86); box-shadow: 0 0 0 1.5px rgba(245,208,74,0.85); }
-.mc-vit .fx span.buff-sturdy { color: #ffab66; background: rgba(54,26,10,0.86); box-shadow: 0 0 0 1.5px rgba(255,150,74,0.85); }
-.mc-vit .fx span.buff-warm { color: #ff8c72; background: rgba(54,18,12,0.86); box-shadow: 0 0 0 1.5px rgba(255,106,74,0.85); }
-.mc-vit .fx span.buff-cool { color: #8be0ff; background: rgba(12,38,54,0.86); box-shadow: 0 0 0 1.5px rgba(111,212,255,0.85); }
-.mc-vit .fx span.buff-hearty { color: #a8f096; background: rgba(18,46,18,0.86); box-shadow: 0 0 0 1.5px rgba(141,232,122,0.85); }
-.mc-vit .fx span.buff-lucky { color: #7ef7c2; background: rgba(12,48,34,0.86); box-shadow: 0 0 0 1.5px rgba(110,240,180,0.85); }
-.mc-vit .fx span.exp { animation: mc-vit-exp 0.65s ease-in-out infinite alternate; }
-@keyframes mc-vit-exp { from { opacity: 1; } to { opacity: 0.45; } }
-.mc-fx { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.mc-vit .buffs { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; max-width: 290px; }
+.mc-vit .mc-bf { position: relative; width: 42px; height: 42px; border-radius: 50%; background: radial-gradient(circle at 32% 28%, rgba(44,40,36,0.92), rgba(16,13,11,0.92)); box-shadow: 0 3px 10px rgba(0,0,0,0.58), 0 0 0 1.8px rgba(23,18,15,0.95), 0 0 12px var(--bglow, rgba(255,255,255,0.18)); display: flex; align-items: center; justify-content: center; color: var(--bc, #fff); animation: mc-bf-in 0.34s cubic-bezier(0.2, 1.38, 0.4, 1); }
+.mc-vit .mc-bf svg.cd { position: absolute; inset: -1px; width: 44px; height: 44px; transform: rotate(-90deg); overflow: visible; }
+.mc-vit .mc-bf svg.cd .cd-bg { fill: none; stroke: rgba(255,255,255,0.14); stroke-width: 3.4; }
+.mc-vit .mc-bf svg.cd .cd-arc { fill: none; stroke: var(--bc, #fff); stroke-width: 3.5; stroke-linecap: round; filter: drop-shadow(0 0 3px var(--bc, #fff)); transition: stroke-dashoffset 0.14s linear; }
+.mc-vit .mc-bf svg.ic { position: relative; width: 21px; height: 21px; z-index: 1; filter: drop-shadow(0 1px 3px rgba(0,0,0,0.85)) drop-shadow(0 0 4px var(--bglow, transparent)); }
+.mc-vit .mc-bf.exp { animation: mc-vit-exp 0.55s ease-in-out infinite alternate; }
+@keyframes mc-bf-in { from { transform: scale(0.55); opacity: 0.2; } to { transform: scale(1); opacity: 1; } }
+@keyframes mc-vit-exp { from { opacity: 1; transform: scale(1); } to { opacity: 0.46; transform: scale(0.93); } }
+.mc-fx { position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: hidden; }
 .mc-fx .vig { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 52%, rgba(12,8,6,0.85) 100%); opacity: 0; transition: opacity 0.4s; }
 .mc-fx .hurt { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(160,10,0,0) 45%, rgba(170,20,10,0.65) 100%); opacity: 0; }
 .mc-fx .frost { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(220,240,255,0) 50%, rgba(214,236,255,0.75) 100%); opacity: 0; transition: opacity 1s; }
 .mc-fx .glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(255,190,90,0) 48%, rgba(255,150,60,0.5) 100%); opacity: 0; transition: opacity 1s; }
 .mc-fx .doze { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(10,8,14,0.35) 20%, rgba(6,4,10,0.96) 100%); opacity: 0; }
+/* GPU-composited peripheral superpower VFX: 0 layout cost, center 65% crystal clear, decays smoothly to 0 via --bv */
+.mc-buff-vfx { position: absolute; inset: 0; pointer-events: none; --bv: 0; }
+.mc-buff-vfx .bv-layer { position: absolute; inset: 0; opacity: 0; will-change: opacity, transform; transition: opacity 0.28s ease; }
+.mc-buff-vfx .bv-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.mc-buff-vfx[data-buff="speed"] .bv-speed { opacity: var(--bv); }
+.mc-buff-vfx[data-buff="sturdy"] .bv-sturdy { opacity: var(--bv); }
+.mc-buff-vfx[data-buff="warm"] .bv-warm { opacity: var(--bv); }
+.mc-buff-vfx[data-buff="cool"] .bv-cool { opacity: var(--bv); }
+.mc-buff-vfx[data-buff="hearty"] .bv-hearty { opacity: var(--bv); }
+.mc-buff-vfx[data-buff="lucky"] .bv-lucky { opacity: var(--bv); }
+.mc-buff-vfx .bv-speed { background: radial-gradient(ellipse at 50% 50%, rgba(255,224,80,0) 56%, rgba(255,222,90,0.22) 86%, rgba(255,244,170,0.42) 100%); }
+.mc-buff-vfx .bv-speed svg.s1 { animation: bv-speed-a 0.16s steps(2, jump-none) infinite; }
+.mc-buff-vfx .bv-speed svg.s2 { animation: bv-speed-b 0.21s steps(2, jump-none) infinite; }
+@keyframes bv-speed-a { from { transform: scale(1.0); opacity: 0.92; } to { transform: scale(1.028); opacity: 0.52; } }
+@keyframes bv-speed-b { from { transform: scale(1.032); opacity: 0.45; } to { transform: scale(0.995); opacity: 0.88; } }
+.mc-buff-vfx .bv-sturdy { background: radial-gradient(ellipse at 50% 50%, rgba(255,150,60,0) 50%, rgba(255,148,54,0.32) 82%, rgba(255,112,26,0.64) 100%); }
+.mc-buff-vfx .bv-sturdy svg { animation: bv-sturdy-pulse 1.1s ease-in-out infinite alternate; }
+@keyframes bv-sturdy-pulse { from { transform: scale(1.0); opacity: 0.85; } to { transform: scale(1.016); opacity: 1; } }
+.mc-buff-vfx .bv-warm { background: radial-gradient(ellipse at 50% 50%, rgba(255,120,40,0) 50%, rgba(255,110,48,0.3) 82%, rgba(255,82,36,0.58) 100%); }
+.mc-buff-vfx .bv-warm svg { animation: bv-warm-rise 1.9s ease-in-out infinite alternate; }
+@keyframes bv-warm-rise { from { transform: translateY(6px); opacity: 0.78; } to { transform: translateY(-6px); opacity: 1; } }
+.mc-buff-vfx .bv-cool { background: radial-gradient(ellipse at 50% 50%, rgba(110,224,255,0) 48%, rgba(110,222,255,0.32) 82%, rgba(168,244,255,0.62) 100%); }
+.mc-buff-vfx .bv-cool svg { animation: bv-cool-breathe 2.2s ease-in-out infinite alternate; }
+@keyframes bv-cool-breathe { from { transform: scale(1.0); opacity: 0.76; } to { transform: scale(1.015); opacity: 1; } }
+.mc-buff-vfx .bv-hearty { background: radial-gradient(ellipse at 50% 50%, rgba(120,235,120,0) 54%, rgba(115,232,115,0.2) 84%, rgba(92,216,110,0.44) 100%); }
+.mc-buff-vfx .bv-hearty svg { animation: bv-hearty-pulse 2.0s ease-in-out infinite alternate; }
+@keyframes bv-hearty-pulse { from { transform: scale(1.0); opacity: 0.68; } to { transform: scale(1.014); opacity: 0.96; } }
+.mc-buff-vfx .bv-lucky { background: radial-gradient(ellipse at 50% 50%, rgba(110,245,190,0) 56%, rgba(110,242,188,0.2) 86%, rgba(245,222,110,0.38) 100%); }
+.mc-buff-vfx .bv-lucky svg { animation: bv-lucky-twinkle 1.6s ease-in-out infinite alternate; }
+@keyframes bv-lucky-twinkle { from { transform: scale(0.995); opacity: 0.65; } to { transform: scale(1.018); opacity: 1; } }
 `;
 
 const ICON = {
@@ -84,13 +115,91 @@ const FX_ICON: Record<string, string> = {
   sleepy: '<path d="M4 7h6l-6 7h6M13 12h6l-6 7h6" />',
 };
 const BUFF_ICON: Record<BuffId, string> = {
-  speed: '<path d="M13 2L4.5 13h6.5L10 22l9.5-11H13z" />',
-  sturdy: '<path d="M5 10h2v4H5zM17 10h2v4h-2zM7 12h10M3 11v2M21 11v2M8 7v10M16 7v10" />',
-  warm: '<path d="M12 2.5c2.5 3.2 5.5 5.6 5.5 9.8a5.5 5.5 0 0 1-11 0c0-2.5 1.2-4.6 2.8-6.4 0 2 1 3 1.7 3.3 0-2.8 0-4.7 1-6.7z" />',
-  cool: SNOW,
-  hearty: '<path d="M4 12h16a8 8 0 0 1-16 0z" /><path d="M9 8c0-1.6 1.2-1.8 1.2-3.5M14 8c0-1.6 1.2-1.8 1.2-3.5" />',
-  lucky: '<circle cx="9.2" cy="9.2" r="3" /><circle cx="14.8" cy="9.2" r="3" /><circle cx="9.2" cy="14.8" r="3" /><circle cx="14.8" cy="14.8" r="3" /><path d="M12 15v6" />',
+  speed: '<path d="M13.5 2L5 13h6.2L9.8 22 19 10.5h-6.2z" fill="currentColor" fill-opacity="0.24" /><path d="M2.5 8.5h4M1.8 12h3.2" />',
+  sturdy: '<path d="M4.5 9.5h2.2v5H4.5zM17.3 9.5h2.2v5h-2.2zM7 12h10M2.6 10.7v2.6M21.4 10.7v2.6M7.2 6.8v10.4M16.8 6.8v10.4" /><path d="M10 6l2-2.4L14 6" />',
+  warm: '<path d="M12 2.2c2.8 3.4 5.8 5.9 5.8 10.2a5.8 5.8 0 0 1-11.6 0c0-2.6 1.2-4.8 2.9-6.6 0 2 1 3.1 1.8 3.4 0-2.9.1-4.8 1.1-7z" fill="currentColor" fill-opacity="0.22" /><path d="M12 18.2a2.4 2.4 0 0 1-2.4-2.4c0-1.4 1.1-2.5 2.4-3.6 1.3 1.1 2.4 2.2 2.4 3.6a2.4 2.4 0 0 1-2.4 2.4z" />',
+  cool: '<path d="M12 2.5v19M3.8 7.2l16.4 9.6M3.8 16.8l16.4-9.6" /><path d="M9.8 4.4L12 6.6l2.2-2.2M9.8 19.6L12 17.4l2.2 2.2M4.8 10.2L7.4 9.4l-.8-2.6M19.2 13.8l-2.6.8.8 2.6" />',
+  hearty: '<path d="M3.5 12.2h17a8.5 8.5 0 0 1-17 0z" fill="currentColor" fill-opacity="0.2" /><path d="M8.5 8.2c0-1.7 1.3-2 1.3-3.8M12 7.5c0-1.7 1.3-2 1.3-3.8M15.5 8.2c0-1.7 1.3-2 1.3-3.8" />',
+  lucky: '<path d="M12 11.4c-1.4-2.8-5.4-2.8-5.4.6 0 2.6 3.2 2.6 5.4 0 2.2 2.6 5.4 2.6 5.4 0 0-3.4-4-3.4-5.4-.6z" fill="currentColor" fill-opacity="0.22" /><path d="M12 11.4c-2.8-1.4-2.8-5.4.6-5.4 2.6 0 2.6 3.2 0 5.4 2.6 2.2 2.6 5.4 0 5.4-3.4 0-3.4-4-.6-5.4z" fill="currentColor" fill-opacity="0.22" /><path d="M12 16.5c0 2.2-.8 4-2.2 5" />',
 };
+const BUFF_RING_R = 19;
+const BUFF_RING_C = 2 * Math.PI * BUFF_RING_R;
+
+/** Generate crisp radial comic/anime speed-line wedges strictly outside central 65% viewport */
+function buildSpeedLinesSvg(offsetDeg: number, count: number): string {
+  const cx = 960;
+  const cy = 540;
+  const outer = 1280;
+  const paths: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const deg = offsetDeg + (i * 360) / count + ((i * 37) % 7) - 3;
+    const rad = (deg * Math.PI) / 180;
+    const inner = 590 + ((i * 53) % 175);
+    const halfW = 0.0045 + ((i * 19) % 5) * 0.0014;
+    const x0 = cx + Math.cos(rad) * inner;
+    const y0 = cy + Math.sin(rad) * inner * 0.62;
+    const x1 = cx + Math.cos(rad - halfW) * outer;
+    const y1 = cy + Math.sin(rad - halfW) * outer * 0.68;
+    const x2 = cx + Math.cos(rad + halfW) * outer;
+    const y2 = cy + Math.sin(rad + halfW) * outer * 0.68;
+    const gold = i % 3 === 0 ? 'rgba(255,226,92,0.58)' : 'rgba(255,252,232,0.52)';
+    paths.push(`<polygon points="${x0.toFixed(0)},${y0.toFixed(0)} ${x1.toFixed(0)},${y1.toFixed(0)} ${x2.toFixed(0)},${y2.toFixed(0)}" fill="${gold}"/>`);
+  }
+  return `<svg class="${offsetDeg === 0 ? 's1' : 's2'}" viewBox="0 0 1920 1080" preserveAspectRatio="none">${paths.join('')}</svg>`;
+}
+
+/** Build all 6 GPU-composited peripheral superpower VFX layers once at HUD init */
+function buildBuffVfxHtml(): string {
+  const speedHtml = `${buildSpeedLinesSvg(0, 28)}${buildSpeedLinesSvg(6.4, 24)}`;
+  const sturdyHtml = `<svg viewBox="0 0 1920 1080" preserveAspectRatio="none">
+    <g stroke="#ffb042" stroke-linecap="round" fill="none">
+      <path d="M22 230V24H250M1898 230V24H1670M22 850V1056H250M1898 850V1056H1670" stroke-width="11" stroke-opacity="0.78"/>
+      <path d="M56 180V56H190M1864 180V56H1730M56 900V1024H190M1864 900V1024H1730" stroke-width="4" stroke-opacity="0.62"/>
+      <path d="M46 730L46 400M84 820L84 530M126 890L126 650M1874 730L1874 400M1836 820L1836 530M1794 890L1794 650" stroke-width="6.5" stroke-opacity="0.58" stroke-dasharray="90 50"/>
+      <path d="M88 360l30-38 30 38M1772 360l30-38 30 38" stroke-width="6.5" stroke-opacity="0.68"/>
+    </g>
+  </svg>`;
+  const warmHtml = `<svg viewBox="0 0 1920 1080" preserveAspectRatio="none">
+    <g fill="#ffaa55">
+      <circle cx="95" cy="910" r="6" opacity="0.72"/><circle cx="190" cy="985" r="4" opacity="0.6"/>
+      <circle cx="320" cy="1025" r="5" opacity="0.55"/><circle cx="1640" cy="1010" r="5" opacity="0.58"/>
+      <circle cx="1760" cy="940" r="6" opacity="0.7"/><circle cx="1845" cy="835" r="4.5" opacity="0.62"/>
+      <circle cx="72" cy="640" r="4.5" opacity="0.52"/><circle cx="1855" cy="590" r="4.5" opacity="0.52"/>
+      <circle cx="145" cy="160" r="4" opacity="0.42"/><circle cx="1790" cy="145" r="4" opacity="0.42"/>
+    </g>
+    <g stroke="#ff8248" stroke-width="3" stroke-opacity="0.34" fill="none" stroke-linecap="round">
+      <path d="M58 960q16-42 0-84M140 1015q-14-36 0-72M1862 950q-16-42 0-84M1785 1020q14-36 0-72"/>
+    </g>
+  </svg>`;
+  const coolHtml = `<svg viewBox="0 0 1920 1080" preserveAspectRatio="none">
+    <g stroke="#d8f8ff" stroke-linecap="round" fill="none" stroke-opacity="0.78">
+      <path d="M18 18l148 148M76 18l-22 60M18 76l60-22M122 66l-18 50M66 122l50-18" stroke-width="5"/>
+      <path d="M1902 18l-148 148M1844 18l22 60M1902 76l-60-22M1798 66l18 50M1854 122l-50-18" stroke-width="5"/>
+      <path d="M18 1062l148-148M76 1062l-22-60M18 1004l60 22M122 1014l-18-50M66 958l50 18" stroke-width="5"/>
+      <path d="M1902 1062l-148-148M1844 1062l22-60M1902 1004l-60 22M1798 1014l18-50M1854 958l-50 18" stroke-width="5"/>
+    </g>
+  </svg>`;
+  const heartyHtml = `<svg viewBox="0 0 1920 1080" preserveAspectRatio="none">
+    <g stroke="#8ff594" stroke-width="3.5" stroke-opacity="0.36" fill="none" stroke-linecap="round">
+      <path d="M36 320c0-180 68-284 260-284M1884 320c0-180-68-284-260-284M36 760c0 180 68 284 260 284M1884 760c0 180-68 284-260 284"/>
+    </g>
+  </svg>`;
+  const star4 = (x: number, y: number, r: number, col: string): string =>
+    `<path d="M${x} ${y - r} Q${x} ${y} ${x + r} ${y} Q${x} ${y} ${x} ${y + r} Q${x} ${y} ${x - r} ${y} Q${x} ${y} ${x} ${y - r}Z" fill="${col}"/>`;
+  const luckyHtml = `<svg viewBox="0 0 1920 1080" preserveAspectRatio="none">${[
+    star4(110, 140, 22, 'rgba(255,232,120,0.72)'),
+    star4(235, 86, 13, 'rgba(110,245,190,0.68)'),
+    star4(1810, 150, 22, 'rgba(255,232,120,0.72)'),
+    star4(1690, 92, 14, 'rgba(110,245,190,0.68)'),
+    star4(95, 520, 16, 'rgba(110,245,190,0.62)'),
+    star4(1825, 550, 16, 'rgba(110,245,190,0.62)'),
+    star4(130, 930, 20, 'rgba(255,232,120,0.68)'),
+    star4(270, 990, 13, 'rgba(110,245,190,0.62)'),
+    star4(1790, 925, 20, 'rgba(255,232,120,0.68)'),
+    star4(1655, 990, 13, 'rgba(110,245,190,0.62)'),
+  ].join('')}</svg>`;
+  return `<div class="mc-buff-vfx" data-buff=""><div class="bv-layer bv-speed">${speedHtml}</div><div class="bv-layer bv-sturdy">${sturdyHtml}</div><div class="bv-layer bv-warm">${warmHtml}</div><div class="bv-layer bv-cool">${coolHtml}</div><div class="bv-layer bv-hearty">${heartyHtml}</div><div class="bv-layer bv-lucky">${luckyHtml}</div></div>`;
+}
 const WHY_ICON: Record<HealthLoss, string> = { sick: SICK, cold: SNOW, heat: SUN, poison: SICK };
 const svg = (p: string, w = 2.2): string => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round">${p}</svg>`;
 
@@ -123,6 +232,13 @@ export class VitalsHud {
   private readonly unit: HTMLElement;
   private readonly tiles: Record<Need, HTMLElement>;
   private readonly fxList: HTMLDivElement;
+  private readonly buffRow: HTMLDivElement;
+  private readonly buffNodes = new Map<BuffId, { el: HTMLDivElement; arc: SVGCircleElement; lastOff: number; exp: boolean }>();
+  private readonly buffVfx: HTMLDivElement;
+  private lastVfxBuff = '';
+  private lastVfxVal = '';
+  private lastTopSeq = -1;
+  private vfxBurstT = 0;
   private readonly vig: HTMLDivElement;
   private readonly hurtEl: HTMLDivElement;
   private readonly frost: HTMLDivElement;
@@ -146,8 +262,9 @@ export class VitalsHud {
     }
     this.fx = document.createElement('div');
     this.fx.className = 'mc-fx';
-    this.fx.innerHTML = '<div class="vig"></div><div class="hurt"></div><div class="frost"></div><div class="glow"></div><div class="doze"></div>';
+    this.fx.innerHTML = `${buildBuffVfxHtml()}<div class="vig"></div><div class="hurt"></div><div class="frost"></div><div class="glow"></div><div class="doze"></div>`;
     root.appendChild(this.fx);
+    this.buffVfx = this.fx.querySelector('.mc-buff-vfx')!;
     this.vig = this.fx.querySelector('.vig')!;
     this.hurtEl = this.fx.querySelector('.hurt')!;
     this.frost = this.fx.querySelector('.frost')!;
@@ -173,6 +290,7 @@ export class VitalsHud {
       </div>
       <div class="side">
         <div class="tiles">${tile('food', '饱食')}${tile('water', '口渴')}</div>
+        <div class="buffs"></div>
         <div class="fx"></div>
       </div>`;
     root.appendChild(this.el);
@@ -186,6 +304,7 @@ export class VitalsHud {
     this.unit = this.el.querySelector('.t i')!;
     const q = (k: string): HTMLElement => this.el.querySelector(`[data-k="${k}"]`)!;
     this.tiles = { food: q('food'), water: q('water') };
+    this.buffRow = this.el.querySelector('.buffs')!;
     this.fxList = this.el.querySelector('.fx')!;
   }
 
@@ -253,23 +372,80 @@ export class VitalsHud {
     };
     need('food', v.food, v.food < 20);
     need('water', v.water, v.water < 20);
-    // the states + colorful superpower buff chips, strictly 1 Hz diffed on integer countdown seconds (zero layout reads)
+    // Superpower circular icon medallions with radial cooldown rings (zero text, zero per-frame DOM rebuilds!)
+    let topBuff: Readonly<ActiveBuff> | null = null;
+    for (let i = 0; i < buffs.length; i++) {
+      const bf = buffs[i];
+      if (!topBuff || bf.seq > topBuff.seq) topBuff = bf;
+      const meta = BUFFS[bf.id];
+      if (!meta) continue;
+      let node = this.buffNodes.get(bf.id);
+      if (!node) {
+        const el = document.createElement('div');
+        el.className = `mc-bf buff-${bf.id}`;
+        el.dataset.buff = bf.id;
+        el.title = `${meta.name.zh}：${meta.blurb.zh}`;
+        el.style.setProperty('--bc', meta.color);
+        el.style.setProperty('--bglow', `${meta.color}55`);
+        el.innerHTML = `<svg class="cd" viewBox="0 0 44 44"><circle class="cd-bg" cx="22" cy="22" r="${BUFF_RING_R}"/><circle class="cd-arc" cx="22" cy="22" r="${BUFF_RING_R}" stroke-dasharray="${BUFF_RING_C.toFixed(2)}" stroke-dashoffset="0"/></svg><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">${BUFF_ICON[bf.id]}</svg>`;
+        this.buffRow.appendChild(el);
+        node = { el, arc: el.querySelector('.cd-arc')!, lastOff: -1, exp: false };
+        this.buffNodes.set(bf.id, node);
+      }
+      const total = Math.max(0.5, bf.total || bf.left);
+      const pct = Math.max(0, Math.min(1, bf.left / total));
+      const off = Math.round(BUFF_RING_C * (1 - pct) * 4) / 4;
+      if (off !== node.lastOff) {
+        node.lastOff = off;
+        node.arc.setAttribute('stroke-dashoffset', off.toFixed(2));
+        node.el.dataset.pct = Math.round(pct * 100).toString();
+      }
+      const exp = bf.left <= 5;
+      if (exp !== node.exp) {
+        node.exp = exp;
+        node.el.classList.toggle('exp', exp);
+      }
+    }
+    for (const [id, node] of this.buffNodes) {
+      if (!buffs.some((b) => b.id === id)) {
+        node.el.remove();
+        this.buffNodes.delete(id);
+      }
+    }
+    // Peripheral screen-edge superpower VFX: always shows the most recently triggered/refreshed buff, decaying smoothly to 0
+    if (topBuff) {
+      if (topBuff.seq !== this.lastTopSeq) {
+        this.lastTopSeq = topBuff.seq;
+        this.vfxBurstT = 0.35;
+      }
+      if (this.vfxBurstT > 0) this.vfxBurstT = Math.max(0, this.vfxBurstT - dt);
+      const total = Math.max(0.5, topBuff.total || topBuff.left);
+      const frac = Math.max(0, Math.min(1, topBuff.left / total));
+      const decay = Math.pow(frac, 0.72);
+      const burst = this.vfxBurstT > 0 ? 0.14 * (this.vfxBurstT / 0.35) : 0;
+      const val = Math.min(1, decay + burst).toFixed(2);
+      if (topBuff.id !== this.lastVfxBuff) {
+        this.lastVfxBuff = topBuff.id;
+        this.buffVfx.dataset.buff = topBuff.id;
+      }
+      if (val !== this.lastVfxVal) {
+        this.lastVfxVal = val;
+        this.buffVfx.style.setProperty('--bv', val);
+      }
+    } else if (this.lastVfxBuff !== '') {
+      this.lastVfxBuff = '';
+      this.lastVfxVal = '0';
+      this.lastTopSeq = -1;
+      this.buffVfx.dataset.buff = '';
+      this.buffVfx.style.setProperty('--bv', '0');
+    }
+    // Body status chips (negative / thermal states only; buffs use the circular icon cooldown rings above)
     const fx: [string, string, string, string][] = [];
     if (ill) fx.push([FX_ICON.sick, 'bad', has(v, 'sick2') ? EFFECT_ZH.sick2 : EFFECT_ZH.sick1, 'sick']);
     if (feel === 'chilly' || feel === 'frozen') fx.push([FX_ICON.cold, feel === 'frozen' ? 'bad' : 'cold', feel === 'frozen' ? EFFECT_ZH.hypo : '有点冷', feel]);
     if (feel === 'warm' || feel === 'heat') fx.push([FX_ICON.hot, feel === 'heat' ? 'bad' : 'hot', feel === 'heat' ? EFFECT_ZH.heat : '有点热', feel]);
     if (has(v, 'hurt')) fx.push([FX_ICON.hurt, 'bad', EFFECT_ZH.hurt, 'hurt']);
     if (has(v, 'wet')) fx.push([FX_ICON.wet, 'cold', EFFECT_ZH.wet, 'wet']);
-    for (let i = 0; i < buffs.length; i++) {
-      const bf = buffs[i];
-      const sec = Math.max(1, Math.ceil(bf.left));
-      const meta = BUFFS[bf.id];
-      if (!meta) continue;
-      const cls = sec <= 5 ? `buff-${bf.id} exp` : `buff-${bf.id}`;
-      fx.push([BUFF_ICON[bf.id], cls, `${meta.short.zh} <b>${sec}s</b>`, `b:${bf.id}:${sec}`]);
-    }
-    if (has(v, 'warm2') && !buffs.some((b) => b.id === 'warm')) fx.push([BUFF_ICON.warm, 'buff-warm', EFFECT_ZH.warm2, 'warm2']);
-    else if (has(v, 'warm1') && !buffs.some((b) => b.id === 'warm')) fx.push([BUFF_ICON.warm, 'buff-warm', EFFECT_ZH.warm1, 'warm1']);
     if (has(v, 'drunk')) fx.push([FX_ICON.drunk, 'bad', EFFECT_ZH.drunk, 'drunk']);
     let key = '';
     for (let i = 0; i < fx.length; i++) key += (i ? ',' : '') + fx[i][3];

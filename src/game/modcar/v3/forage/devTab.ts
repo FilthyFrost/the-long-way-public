@@ -113,7 +113,7 @@ export function forageTab(forage: Forage, game: () => GameContext | null): DevTa
     id: 'forage',
     title: '采集',
     order: 10,
-    sub: '八十种野货：长在哪、怎么采',
+    sub: `${FORAGE_KINDS.length} 种野货：长在哪、怎么采`,
     build: (pane) => {
       const say = pane.message();
       const need = (): GameContext | null => {

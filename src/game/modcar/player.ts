@@ -78,8 +78,8 @@ export interface HandsUse {
   takesRmb?(held: NonNullable<Held>): boolean;
   /** with this in the hands the mark reaches a vehicle's fitted parts (a mending kit: what it mends is one) */
   aimsParts?(held: NonNullable<Held>): boolean;
-  /** every frame on foot with it in the hands: E (secondary) and optional RMB held or not */
-  step?(held: NonNullable<Held>, dt: number, e: boolean, rmb?: boolean): void;
+  /** every frame on foot with it in the hands: E (secondary), optional RMB, and F (empty/dump liquid) held or not */
+  step?(held: NonNullable<Held>, dt: number, e: boolean, rmb?: boolean, empty?: boolean): void;
   /** its lines down the right (absent: the thing's own) */
   words?(held: NonNullable<Held>): Action[];
   /**
@@ -90,6 +90,8 @@ export interface HandsUse {
   aims?(held: NonNullable<Held>): Action[] | null;
   /** how far its own hold has come (0 … 1: a kit's mending), drawn as the ring round the mark; below 0 or absent: none */
   ring?(held: NonNullable<Held>): number;
+  /** live liquid-transfer strip ("转移液体") while pouring/watering/pumping/dumping; null when idle */
+  transfer?(held: NonNullable<Held>): TransferView | null;
   /** the thing left the hands (put down, put away, swapped): whatever it was doing stops */
   gone?(held: NonNullable<Held>): void;
 }
@@ -297,8 +299,8 @@ export interface PlayerHost {
   cargoChanged(v: ModVehicle): void;
   /** eaten or taken (food, pills): what it does to one */
   consume(item: ItemInstance): void;
-  /** drunk: so much of a liquid */
-  drank(liquid: DrinkLiquid, litres: number): void;
+  /** drunk: so much of a liquid (finished = true when the vessel just reached empty) */
+  drank(liquid: DrinkLiquid, litres: number, finished?: boolean): void;
   /** active sturdy buff strength (0 when none): removes heavy carry slowdown and allows sprint/jump */
   sturdyStrength?(): number;
   /** the eye (the scrub's cursor is cast from it) */
@@ -1270,7 +1272,7 @@ export class ModPlayer {
     // Target beats held item on E: if the aimed target has a secondary E action (detach panel/seat/sub, grab appliance),
     // withhold E from held-item systems and held uses this frame.
     const targetE = this.targetClaimsE(this.target, this.held);
-    this.stepHands(dt, targetE ? false : keys.take, !!keys.rmb);
+    this.stepHands(dt, targetE ? false : keys.take, !!keys.rmb, !!(keys as { empty?: boolean }).empty);
     // (the hands put aside — placing: no tool works, and none says it would)
     if (this.aside) {
       this.scrubAim = null;
@@ -2062,9 +2064,10 @@ export class ModPlayer {
 
   /**
    * Under Nomad Drive's secondary-promotion rule, functional targets put secondary on Hold E (not LMB),
-   * so LMB taps never need to wait for release.
+   * except devices that expose an explicit tap-vs-hold primary action (`holdAlt`, e.g. cutting board tap=chop, hold=save seeds).
    */
-  private waitsForTap(_t: Target): boolean {
+  private waitsForTap(t: Target): boolean {
+    if (t.kind === 'device' && t.device.holdAlt && !(this.held && t.device.take?.(this.held))) return true;
     return false;
   }
 
@@ -2262,7 +2265,23 @@ export class ModPlayer {
   /** E held on a device that wants it held: its progress told, the device used when the hold is full; false: no hold on this device now */
   private holdDevice(dv: GarageDevice, held: Held, dt: number): boolean {
     if (!this.primary) this.deviceHoldId = '';
-    if (!(dv.holdS && this.primary && !(held && dv.take?.(held)))) {
+    const hasTake = !!(held && dv.take?.(held));
+    if (dv.holdAlt && this.primary && !hasTake) {
+      if (this.spent) return true;
+      // Wait past TAP_S before starting the hold ring so quick taps cleanly fire tapNow()
+      if (this.pendingTap && this.pendingTap.t < TAP_S) return true;
+      this.deviceHoldId = dv.id;
+      this.progress += dt / dv.holdAlt.holdS;
+      if (this.progress >= 1) {
+        this.progress = 0;
+        this.spent = true;
+        this.pendingTap = null;
+        this.deviceHoldId = '';
+        dv.holdAlt.use();
+      }
+      return true;
+    }
+    if (!(dv.holdS && this.primary && !hasTake)) {
       if (this.primary && this.deviceHoldId === dv.id) {
         this.progress = 0;
         this.spent = true;
@@ -2289,7 +2308,10 @@ export class ModPlayer {
     const card = deviceCard(dv);
     const take = held && dv.take ? dv.take(held) : null;
     if (take) acts.push(take.ok ? { keys: E, text: take.word[ui.lang] } : { keys: E, text: take.word[ui.lang], off: true, why: take.word[ui.lang] });
-    else acts.push(dv.why ? { keys: E, hold: !!dv.holdS, text: dv.word[ui.lang], off: true, why: dv.why[ui.lang] } : { keys: E, hold: !!dv.holdS, text: dv.word[ui.lang] });
+    else {
+      acts.push(dv.why ? { keys: E, hold: !!dv.holdS, text: dv.word[ui.lang], off: true, why: dv.why[ui.lang] } : { keys: E, hold: !!dv.holdS, text: dv.word[ui.lang] });
+      if (dv.holdAlt && !dv.why) acts.push({ keys: E, hold: true, text: dv.holdAlt.word[ui.lang] });
+    }
     // its second thing: the wheel (a flame turned up or down)
     const alt = dv.alt;
     if (alt) acts.push({ keys: ['Wheel'], text: alt.word[ui.lang] });
@@ -2309,8 +2331,8 @@ export class ModPlayer {
     return null;
   }
 
-  /** the hands' system told of this frame (E and RMB passed separately), and the last one told when the thing has left the hands */
-  private stepHands(dt: number, e: boolean, rmb = false): void {
+  /** the hands' system told of this frame (E, RMB and F passed separately), and the last one told when the thing has left the hands */
+  private stepHands(dt: number, e: boolean, rmb = false, empty = false): void {
     const hu = this.handsUse();
     const was = this.handsWas;
     if (was && (was.use !== hu || was.held !== this.held)) {
@@ -2320,7 +2342,7 @@ export class ModPlayer {
     if (!hu || !this.held) return;
     this.handsWas = { use: hu, held: this.held };
     if (hu.takesF?.(this.held)) this.secondary = this.secondaryWas = false;
-    hu.step?.(this.held, dt, e, rmb);
+    hu.step?.(this.held, dt, e, rmb, empty);
   }
 
   /** what F does with the thing in the hands wherever one looks (a drink with something in it, food, a backpack): F is taken */
@@ -2706,8 +2728,13 @@ export class ModPlayer {
         // (what is in it: its own where it can hold any — a bucket of rain, a mug of coffee: core/v3/nd/water.ts)
         const liquid = u.item.state?.liquid ?? d.drink.liquid;
         u.item.litres = Math.max(0, (u.item.litres ?? 0) - l);
-        if (u.item.litres <= 0 && u.item.state?.liquid) delete u.item.state.liquid;
-        host.drank(liquid, l);
+        const finished = u.item.litres <= 0.001;
+        if (finished) {
+          // Snap tiny 240fps drinking residue (< 0.001 L) cleanly to 0 so multi-liquid vessels (mug/bucket/pot) never stay locked to the old liquid!
+          u.item.litres = 0;
+          if (u.item.state?.liquid) delete u.item.state.liquid;
+        }
+        host.drank(liquid, l, finished);
         host.sound('glug');
       }
       this.progress = d.drink ? 1 - (u.item.litres ?? 0) / d.drink.litres : 0;
@@ -3083,6 +3110,7 @@ export class ModPlayer {
     const hands = held ? this.handsUse() : null;
     const handsAim = hands && held ? (hands.aims?.(held) ?? null) : null;
     if (handsAim) acts.splice(0, acts.length, ...handsAim);
+    if (!xfer && hands && held) xfer = hands.transfer?.(held) ?? null;
     // (the card only for what is close by: from further off it would stand in the way of the view)
     if (aim && t && (t.at ?? t.dist) > CARD_NEAR) aim = null;
     if (t?.kind === 'loose' && noRoom && !handsAim) acts.splice(0, acts.length, { keys: E, text: '拿起', off: true, why: '手满了' });

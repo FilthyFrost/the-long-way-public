@@ -53,6 +53,8 @@ for (const [oldId, nextId] of Object.entries(RETIRED_INGREDIENTS)) {
   retireItem(`cut_${oldId}`, FOOD_LOOK[nextId]?.chop ? `cut_${nextId}` : `ing_${nextId}`);
 }
 for (const [oldKit, nextKit] of Object.entries(RETIRED_COOKWARE)) retireItem(oldKit, plain(nextKit));
+retireItem('cook_jar', plain('kit_pot'));
+retireItem('cook_cooler', plain('kit_cooler'));
 for (const [oldDish, nextDish] of Object.entries(RETIRED_DISHES)) retireItem(dishItem(oldDish), dishItem(nextDish));
 
 if (!hasItemCat(KITCHEN_CAT.id)) registerItemCat(KITCHEN_CAT);
@@ -137,6 +139,7 @@ for (const id of Object.values(VESSEL)) registerItemCardLines({ item: id }, (ins
 registerItemCardLines({ item: BOARD }, (inst, card) => {
   const f = kitOf(inst).food;
   if (!f) card.notes.push({ text: '空着', tone: 'info' });
+  else if (!FOOD_LOOK[f.id]?.chop) card.rows.push({ value: '可留种', label: portionName(f.id) });
   else card.rows.push({ value: f.cut ? '切好了' : `${f.chops ?? 0}/${CHOPS} 刀`, label: portionName(f.id) });
 });
 registerItemCardLines({ cat: MEAL_CAT.id }, (inst, card) => {
@@ -145,24 +148,32 @@ registerItemCardLines({ cat: MEAL_CAT.id }, (inst, card) => {
   const def = DISH[dishId];
   if (meal?.zh) card.name = meal.zh;
   if (meal?.stars) card.stars = meal.stars;
+  const stars = meal?.stars ?? def?.stars ?? 0;
   const food = meal?.food ?? (def ? STAR_DEFAULT_FOOD[Math.max(1, Math.min(5, def.stars))] : itemDef(inst.item).eat?.food ?? 0);
   const water = meal?.water ?? (def ? WAYS[def.way].water : 0);
+  const hp = def ? Math.round(stars * 2 * (meal?.perfect ? 1.5 : 1)) : 0;
   const buffs = meal?.buffs ?? (def ? defaultDishBuffs(def) : []);
   if (food > 0) card.rows.push({ value: `+${food}`, label: '饱腹', tone: 'good' });
-  if (water > 0) card.rows.push({ value: `+${water}`, label: '补水', tone: 'good' });
+  if (water > 0) card.rows.push({ value: `+${water}`, label: '解渴', tone: 'good' });
+  if (hp > 0) card.rows.push({ value: `+${hp}`, label: '生命', tone: 'good' });
+  if (def?.way === 'boil') card.rows.push({ value: '+1.5 °C', label: '热汤暖胃', tone: 'good' });
   for (const b of buffs) {
     const bd = BUFFS[b.id];
     if (bd) card.rows.push({ value: `${b.sec}秒`, label: `超能力 · ${bd.name.zh}`, tone: 'good' });
   }
   if (meal?.perfect) card.badges.push({ text: '完美', tone: 'note' });
+  if (meal?.ware) card.notes.push({ text: '吃完返还餐具', tone: 'info' });
 });
 registerItemCardLines({ cat: INGREDIENT_CAT.id }, (inst, card) => {
   const p = portionOf(inst.item);
   if (!p) return;
+  const catBuff = FOOD[p.id]?.catalyst;
+  if (catBuff && BUFFS[catBuff]) {
+    card.rows.push({ value: BUFFS[catBuff].name.zh, label: '入锅催化', tone: 'good' });
+  }
   const b = kitchen.book;
   const { named } = dishesWith(p.id);
   const known = named.filter((d) => knows(b, d.id));
-  if (named.length) card.rows.push({ value: `${known.length}/${named.length}`, label: '点名要它的菜，做出来过的' });
   if (known.length) card.notes.push({ text: `做过：${known.slice(0, 4).map((d) => d.zh).join('、')}${known.length > 4 ? '…' : ''}`, tone: 'info' });
   const pin = pinned(b);
   if (pin && asksFor(pin, p.id)) card.notes.push({ text: `钉住的「${pin.zh}」要它`, tone: 'ok' });

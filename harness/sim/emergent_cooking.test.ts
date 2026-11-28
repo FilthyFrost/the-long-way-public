@@ -23,34 +23,50 @@ import { portionOfItem } from '../../src/core/v3/kitchen/standins';
 const WAY_LIST: readonly Way[] = ['fry', 'boil', 'mix'];
 
 describe('Two-Layer Emergent Cooking Engine', () => {
-  it('exhaustively tests all 1,218 golden singles & pairs across pan/pot/bowl: 0% mess failures, every dish feeds >= 30 with buffs', () => {
+  it('exhaustively tests all 1,218 golden singles & pairs across pan/pot/bowl: 0% mess failures, heated combos feed >= 30 with buffs, unheated bowl blocks unsafe raw items', () => {
     expect(FOODS.length).toBe(28);
     const ids = FOODS.map((f) => f.id);
     let tested = 0;
+    let heatedOk = 0;
+    let coldOk = 0;
+    let coldRawBlocked = 0;
     const failures: string[] = [];
+
+    const check = (way: Way, items: string[]) => {
+      const o = cook({ way, items, done: 1 });
+      tested++;
+      if (way === 'mix') {
+        if (o.fail === 'raw') {
+          coldRawBlocked++;
+          return;
+        }
+        if (o.fail || o.food < 30 || !o.zh || !o.buffs.length) {
+          failures.push(`${way}(${items.join('+')}) -> fail=${o.fail} food=${o.food} zh=${o.zh} buffs=${o.buffs.length}`);
+          return;
+        }
+        coldOk++;
+        return;
+      }
+      if (o.fail || o.food < 30 || !o.zh || !o.buffs.length) {
+        failures.push(`${way}(${items.join('+')}) -> fail=${o.fail} food=${o.food} zh=${o.zh} buffs=${o.buffs.length}`);
+        return;
+      }
+      heatedOk++;
+    };
 
     for (const way of WAY_LIST) {
       // 28 singles
-      for (let i = 0; i < ids.length; i++) {
-        const o = cook({ way, items: [ids[i]], done: 1 });
-        tested++;
-        if (o.fail || o.food < 30 || !o.zh || !o.buffs.length) {
-          failures.push(`${way}(${ids[i]}) -> fail=${o.fail} food=${o.food} zh=${o.zh} buffs=${o.buffs.length}`);
-        }
-      }
+      for (let i = 0; i < ids.length; i++) check(way, [ids[i]]);
       // 378 pairs
       for (let i = 0; i < ids.length; i++) {
-        for (let j = i + 1; j < ids.length; j++) {
-          const o = cook({ way, items: [ids[i], ids[j]], done: 1 });
-          tested++;
-          if (o.fail || o.food < 30 || !o.zh || !o.buffs.length) {
-            failures.push(`${way}(${ids[i]}+${ids[j]}) -> fail=${o.fail} food=${o.food} zh=${o.zh} buffs=${o.buffs.length}`);
-          }
-        }
+        for (let j = i + 1; j < ids.length; j++) check(way, [ids[i], ids[j]]);
       }
     }
 
     expect(tested).toBe(1218);
+    expect(heatedOk).toBe(812);
+    expect(coldOk).toBeGreaterThan(50);
+    expect(coldRawBlocked).toBeGreaterThan(0);
     expect(failures).toEqual([]);
   });
 

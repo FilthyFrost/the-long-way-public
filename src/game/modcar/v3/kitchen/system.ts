@@ -115,9 +115,7 @@ const SOUNDS: readonly string[] = [
  * something that could be cut goes into a hot vessel whole.
  */
 export const TIPS = {
-  // (lifting a pot is on the pot's own words: only where the book is, which nothing on the screen shows — a page of the
-  // Tab screen since the keys were made one: docs/V3/plan/finish.md §十三)
-  start: '菜谱在 Tab 里',
+  start: '把食材放进锅里就能做出料理！',
   cut: '切过熟得快',
 } as const;
 
@@ -186,6 +184,10 @@ export class KitDevice implements GarageDevice {
 
   get alt(): { word: Text; use(): void } | null {
     return this.sys.altOf(this);
+  }
+
+  get holdAlt(): { holdS: number; word: Text; use(): void } | null {
+    return this.sys.holdAltOf(this);
   }
 
   grabbable(): NonNullable<Held> | null {
@@ -695,8 +697,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     this.metUid = uid;
     if (h?.kind !== 'item') return;
     const p = portionOfItem(h.item.item);
-    const more = p ? meet(this.book, p.id) : [];
-    if (more.length) ctx.ui.say(`菜谱里多了 ${more.length} 道没做过的菜`, 3.5);
+    if (p) meet(this.book, p.id);
   }
 
   /** how many °C the lit stoves add to the air at a point (GameContext.warmers): the warmest of them there, by how near it is and how high its flame */
@@ -935,11 +936,17 @@ export class Kitchen implements System<GameContext>, InteractSource {
       if (!f) return null;
       return f === 2 ? { word: T('调成小火', 'Turn it down'), use: () => this.flame(u, 1) } : { word: T('调成大火', 'Turn it up'), use: () => this.flame(u, 2) };
     }
-    if (u.kind === 'board') {
-      const f = kitOf(it).food;
-      if (f && !f.cut && f.id in CROP_INFO) {
-        return { word: T(`留一包${CROP_INFO[f.id as CropId].zh}种子`, 'Save seeds'), use: () => this.saveBoardSeeds(u) };
-      }
+    return null;
+  }
+
+  /** Cutting board: tap LMB chops, hold LMB (0.8s) saves seeds without wheel-scroll accidental destruction */
+  holdAltOf(d: KitDevice): { holdS: number; word: Text; use(): void } | null {
+    const u = d.unit;
+    const it = u.item;
+    if (u.busy > 0 || u.kind !== 'board') return null;
+    const f = kitOf(it).food;
+    if (f && !f.cut && FOOD_LOOK[f.id]?.chop && f.id in CROP_INFO) {
+      return { holdS: 0.8, word: T(`留一包<b>${CROP_INFO[f.id as CropId].zh}种子</b>`, 'Save seeds'), use: () => this.saveBoardSeeds(u) };
     }
     return null;
   }
@@ -1101,6 +1108,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     if (v && asksStir(it) && (p || kind === 'ware' || kind === 'spice')) return null;
     if (p) {
       if (!v) return no('先放锅', 'Set a vessel on the burner first');
+      if (id === 'ing_milk' && (held.item.litres ?? 0) < 0.05) return no('牛奶瓶空了', 'The milk bottle is empty');
       const lack = addLack(it);
       if (lack === 'full') return no('满了', 'It is full');
       if (lack === 'served') return no('先装完剩下的', 'Dish up what is left first');
@@ -1186,6 +1194,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     }
     const p = portionOfItem(id);
     if (p) {
+      if (id === 'ing_milk' && (held.item.litres ?? 0) < 0.05) return;
       if (!addPortion(it, p)) return;
       this.spend(ctx, held);
       u.added++;
@@ -1519,7 +1528,14 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const water = meal?.water ?? d.eat?.water ?? (dish ? WAYS[dish.way].water : 0);
     const buffs = meal?.buffs ?? d.eat?.buffs ?? (dish ? defaultDishBuffs(dish) : []);
     dine(ctx.body, food, dish ? Math.round(stars * 2 * k) : 0);
-    if (water > 0) drinkVital(ctx.body, 'water', water / 100);
+    if (water > 0) {
+      if (dish?.way === 'boil') {
+        // Hot soups hydrate AND gently warm the body instead of applying cold-water cooling
+        ctx.body.gains.push({ food: 0, hp: 0, water, temp: 1.5, left: 5 });
+      } else {
+        drinkVital(ctx.body, 'water', water / 100);
+      }
+    }
     if (ctx.buffs) {
       for (const b of buffs) ctx.buffs.add(b.id, b.sec, b.slot ?? 'meal', b.strength ?? 1);
     }
@@ -1552,7 +1568,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     if (held?.kind !== 'item') return;
     const id = held.item.item;
     const kind = kitKind(id);
-    const portion = portionOfItem(id);
+    const portion = id === 'ing_milk' && (held.item.litres ?? 0) < 0.05 ? null : portionOfItem(id);
     const t = p.target;
     const on = t?.kind === 'device' ? t.device : null;
     if (kind || portion) {

@@ -75,7 +75,7 @@ export const FOODS: readonly Food[] = [
     ['egg', '鸡蛋', 'Egg', 1, 10, 0, '', 'larder', 0xf6d56a],
   ]),
   ...rows('dairy', [
-    ['milk', '牛奶', 'Milk', 2, 12, 1, '', 'larder', 0xf8f6ee, 'sturdy'],
+    ['milk', '牛奶', 'Milk', 2, 14, 1, '', 'larder', 0xf8f6ee, 'sturdy'],
     ['butter', '黄油', 'Butter', 2, 12, 1, '', 'larder', 0xf4dc7a],
     ['cheese', '奶酪', 'Cheese', 3, 18, 1, '', 'larder', 0xf0c44a, 'sturdy'],
   ]),

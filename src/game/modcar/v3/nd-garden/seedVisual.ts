@@ -370,8 +370,8 @@ function seedLabelMaterial(crop: CropId): THREE.Material | null {
   g.textBaseline = 'middle';
   g.fillText(`优质良种 · 收×${info.bears}`, 128, 33);
 
-  // Cream illustration medallion
-  g.fillStyle = '#fffaf0';
+  // Cream illustration medallion (soft sage backdrop for white garlic bulb so it stays high-contrast in direct sun)
+  g.fillStyle = crop === 'garlic' ? '#dce6d4' : '#fffaf0';
   g.beginPath();
   g.arc(128, 124, 62, 0, Math.PI * 2);
   g.fill();

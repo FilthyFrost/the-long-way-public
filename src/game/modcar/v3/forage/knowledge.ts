@@ -48,8 +48,8 @@ let at = -1;
 
 /** is a kind known, by the compendium or by the skill? (not asked every frame: it builds the compendium's key) */
 function knownNow(k: ForageKind, level: number, twins: boolean): boolean {
-  if (progress.knowledge(FORAGE_DOMAIN, k.id) === 2) return true;
-  return k.twin !== undefined ? twins : level >= KNOWN_FROM[k.rarity];
+  if (twins || progress.knowledge(FORAGE_DOMAIN, k.id) === 2) return true;
+  return k.twin !== undefined ? false : level >= KNOWN_FROM[k.rarity];
 }
 
 /** the states brought up to the Progress, when it has changed since they were worked out */
@@ -120,7 +120,7 @@ export function twinKinds(): string[] {
 // ------------------------------------------------------------------ the cards
 
 /** the note the item card puts on a kind whose `eat` makes one sick (itemInfo.ts): hidden while the kind is taken for its twin */
-const SICK_NOTE = '吃了会闹肚子';
+const SICK_NOTE = '闹肚子';
 
 /**
  * A forage item's card, after the card's ordinary lines (registered for the ten categories). An unknown kind

@@ -80,6 +80,9 @@ function portionOf(id: string, classOf?: ClassOf): Portion | null {
   if (id === 'food_nuggets') {
     return { id, zh: '鸡块', en: 'Chicken nuggets', tags: ['nugget', 'meat', 'poultry'], food: 22, star: 3, raw: false, toxic: false, catalyst: 'sturdy' };
   }
+  if (id === 'nd_mushroom') {
+    return { id, zh: '野蘑菇', en: 'Wild mushroom', tags: ['mushroom', 'veg'], food: 12, star: 2, raw: false, toxic: false, catalyst: 'lucky' };
+  }
   const f = FOOD[id];
   if (f) {
     return { id, zh: f.zh, en: f.en, tags: f.tags, food: f.food, star: f.star, raw: f.raw, toxic: false, catalyst: f.catalyst };
@@ -132,12 +135,34 @@ function weight(d: DishDef): number {
   return w + 0.6 * d.stars + (d.layer === 'feast' ? 3 : d.layer === 'named' ? 2 : 0);
 }
 
-/** Layer 1 tolerant matcher: needs must be met, and ANY extra normal ingredients are welcome! */
+/** light garnish/seasoning items that never stop a 1-ingredient signature dish (e.g. steak + garlic = steak) */
+const GARNISH_IDS = new Set(['butter', 'garlic', 'chili', 'honey', 'lemon']);
+
+/** Layer 1 matcher: 2+ need recipes tolerate any extra normal items; 1-need recipes require extras to be duplicates, listed extras, or garnish so combos like chicken+egg or beef+rice don't get hijacked! */
 export function makes(d: DishDef, way: Way, pot: readonly Portion[]): boolean {
   if (d.way !== way || d.emergent || pot.length < d.need.length) return false;
   if (pot.some((p) => p.toxic)) return false;
   const need = [...d.need].sort((a, b) => Number(a.startsWith('@')) - Number(b.startsWith('@')));
-  return assign(need, pot) !== null;
+  const used = assign(need, pot);
+  if (!used) return false;
+  if (d.need.length === 1 && pot.length > 1) {
+    for (let i = 0; i < pot.length; i++) {
+      if (used[i]) continue;
+      const p = pot[i];
+      if (fits(p, d.need[0])) continue;
+      if (d.extra.some((tok) => fits(p, tok))) continue;
+      if (GARNISH_IDS.has(p.id)) continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+/** True when a bowl mix contains ONLY fruit/milk/honey (suitable for chilled drinks/smoothies, not salads) */
+function isSweetMix(pot: readonly Portion[]): boolean {
+  const hasSweet = pot.some((p) => p.tags.includes('fruit') || p.id === 'milk' || p.id === 'honey');
+  if (!hasSweet) return false;
+  return !pot.some((p) => p.tags.includes('meat') || p.tags.includes('veg') || p.tags.includes('grain') || p.tags.includes('seafood') || p.tags.includes('egg') || p.tags.includes('mushroom') || p.id === 'cheese' || p.id === 'butter');
 }
 
 /** Pick the Layer 2 emergent template best matching the pot's dominant ingredients */
@@ -158,20 +183,19 @@ function emergentTemplate(way: Way, pot: readonly Portion[]): DishDef {
     return DISH.em_boil_soup;
   }
   // mix (bowl)
-  if (has('fruit') || has('milk') || has('honey')) {
-    if (!has('meat') && !has('veg') && !has('grain') && !has('seafood')) return DISH.em_mix_drink;
-  }
+  if (isSweetMix(pot)) return DISH.em_mix_drink;
   return DISH.em_mix_salad;
 }
 
 /** Synthesize an appetizing dynamic name for any Layer 2 emergent combination */
 function emergentName(way: Way, pot: readonly Portion[]): { zh: string; en: string } {
-  // Rank ingredients: seafood/meat > mushroom/cheese/egg > grain/fruit/veg > aromatic
+  // Rank ingredients: seafood/meat > mushroom/cheese/egg > grain/fruit > veg/milk > seasoning/butter/honey/chili
   const score = (p: Portion): number => {
     if (p.id === 'lobster') return 100;
     if (p.tags.includes('meat') || p.tags.includes('seafood')) return 80 + p.star;
     if (p.tags.includes('mushroom') || p.id === 'cheese' || p.tags.includes('egg')) return 60 + p.star;
     if (p.tags.includes('grain') || p.tags.includes('fruit')) return 45 + p.star;
+    if (p.id === 'butter' || p.id === 'honey' || p.id === 'chili' || p.id === 'garlic' || p.id === 'sichuan_pepper') return 15 + p.star;
     if (p.tags.includes('veg') || p.tags.includes('dairy')) return 35 + p.star;
     return 15 + p.star;
   };
@@ -191,17 +215,23 @@ function emergentName(way: Way, pot: readonly Portion[]): { zh: string; en: stri
   const hasNoodle = seen.has('noodle');
   const hasBread = seen.has('bread');
   const p1 = unique[0];
-  const p2 = unique.find((p) => p !== p1 && p.id !== 'butter' && p.id !== 'garlic' && p.id !== 'chili' && p.id !== 'honey');
+  const p2 = unique.find((p) => p !== p1 && p.id !== 'butter' && p.id !== 'garlic' && p.id !== 'chili' && p.id !== 'honey' && p.id !== 'sichuan_pepper');
+  const shownIds = new Set([p1.id, ...(p2 ? [p2.id] : [])]);
 
-  const prefixZh = hasChili ? '香辣' : hasHoney ? '蜜汁' : hasButter ? '黄油' : hasCheese && p1.id !== 'cheese' ? '芝士' : '';
-  const prefixEn = hasChili ? 'Spicy ' : hasHoney ? 'Honey ' : hasButter ? 'Buttered ' : hasCheese && p1.id !== 'cheese' ? 'Cheesy ' : '';
+  const useChili = hasChili && !shownIds.has('chili') && !shownIds.has('sichuan_pepper');
+  const useHoney = !useChili && hasHoney && !shownIds.has('honey');
+  const useButter = !useChili && !useHoney && hasButter && !shownIds.has('butter');
+  const useCheese = !useChili && !useHoney && !useButter && hasCheese && !shownIds.has('cheese');
+  const prefixZh = useChili ? '香辣' : useHoney ? '蜜汁' : useButter ? '黄油' : useCheese ? '芝士' : '';
+  const prefixEn = useChili ? 'Spicy ' : useHoney ? 'Honey ' : useButter ? 'Buttered ' : useCheese ? 'Cheesy ' : '';
 
   if (way === 'fry') {
     if (hasRice && p1.id !== 'rice') return { zh: `${prefixZh}${p1.zh}炒饭`, en: `${prefixEn}${p1.en} fried rice` };
     if (hasNoodle && p1.id !== 'noodle') return { zh: `${prefixZh}${p1.zh}炒面`, en: `${prefixEn}${p1.en} stir-fried noodles` };
     if (hasBread && p1.id !== 'bread') return { zh: `${prefixZh}${p1.zh}煎吐司`, en: `${prefixEn}${p1.en} pan toast` };
     if (p2) return { zh: `${prefixZh}${p1.zh}炒${p2.zh}`, en: `${prefixEn}pan-fried ${p1.en.toLowerCase()} & ${p2.en.toLowerCase()}` };
-    return { zh: `${prefixZh}香煎${p1.zh}`, en: `${prefixEn}pan-seared ${p1.en.toLowerCase()}` };
+    const verb = prefixZh === '香辣' ? '煎' : '香煎';
+    return { zh: `${prefixZh}${verb}${p1.zh}`, en: `${prefixEn}pan-seared ${p1.en.toLowerCase()}` };
   }
   if (way === 'boil') {
     if (hasNoodle && p1.id !== 'noodle') return { zh: `${prefixZh}${p1.zh}汤面`, en: `${prefixEn}${p1.en} noodle soup` };
@@ -216,8 +246,10 @@ function emergentName(way: Way, pot: readonly Portion[]): { zh: string; en: stri
     const fr = p1.tags.includes('fruit') ? p1 : p2!;
     return { zh: `冰爽${fr.zh}奶昔`, en: `Chilled ${fr.en.toLowerCase()} shake` };
   }
-  if (!pot.some((p) => p.tags.includes('meat') || p.tags.includes('veg') || p.tags.includes('grain') || p.tags.includes('seafood'))) {
+  if (isSweetMix(pot)) {
+    if (p1.id === 'milk' && !p2) return { zh: hasHoney ? '冰爽蜂蜜鲜奶' : '冰镇鲜奶', en: hasHoney ? 'Iced honey milk' : 'Chilled milk' };
     if (p2) return { zh: `冰镇${p1.zh}${p2.zh}饮`, en: `Iced ${p1.en.toLowerCase()} & ${p2.en.toLowerCase()} drink` };
+    if (p1.id === 'honey') return { zh: '冰爽蜂蜜饮', en: 'Iced honey drink' };
     return { zh: `冰镇${p1.zh}汁`, en: `Iced ${p1.en.toLowerCase()} juice` };
   }
   if (hasNoodle) return { zh: `${prefixZh}凉拌${p1.id === 'noodle' ? '面' : `${p1.zh}面`}`, en: `${prefixEn}cold tossed noodles` };
@@ -233,7 +265,7 @@ export function mealBuffsOf(way: Way, pot: readonly Portion[], stars: number, pe
 
   const baseBuff: BuffId =
     way === 'fry'
-      ? (pot.some((p) => p.tags.includes('meat') || p.id === 'cheese' || p.id === 'bacon') ? 'sturdy' : pot.some((p) => p.id === 'honey' || p.tags.includes('fruit')) ? 'speed' : 'sturdy')
+      ? (pot.some((p) => p.tags.includes('meat') || p.id === 'cheese' || p.id === 'bacon' || p.tags.includes('nugget')) ? 'sturdy' : pot.some((p) => p.id === 'honey' || p.tags.includes('fruit')) ? 'speed' : 'hearty')
       : way === 'boil'
         ? (pot.some((p) => p.tags.includes('grain') || p.id === 'potato') && !pot.some((p) => p.id === 'chili') ? 'hearty' : 'warm')
         : 'cool';
@@ -274,6 +306,9 @@ export function defaultDishBuffs(d: DishDef): BuffGrant[] {
       if (p) pot.push(p);
     } else if (tok === '@fruit') {
       const p = portionOf('watermelon');
+      if (p) pot.push(p);
+    } else if (tok === '@veg') {
+      const p = portionOf('tomato');
       if (p) pot.push(p);
     } else if (tok === '@dumpling') {
       const p = portionOf('food_dumplings');
@@ -346,21 +381,31 @@ export function cook(pot: Pot, classOf?: ClassOf): Outcome {
   const portions = items.map((id) => portionOf(id, classOf));
   if (portions.some((p) => p === null || p.toxic)) return failed('mess');
   const ps = portions as Portion[];
-  // Undercooked check applies ONLY to heated vessels pulled off before DONE_UNDER
+  // Undercooked check: heated vessels pulled off too early, OR unheated bowl containing raw meat / wild mushrooms / dry grains not explicitly allowed by a Layer-1 raw recipe (sashimi/tartare/lobster salad/caesar)
   const uncooked = ps.filter((p) => !p.raw);
   if (way.heats && done < DONE_UNDER && uncooked.length > 0) return failed('raw');
 
   const dish = dishOf(pot.way, items, classOf)!;
-  const stars = computeStars(dish, ps);
+  if (!way.heats && uncooked.length > 0) {
+    const allowedRaw =
+      !dish.emergent &&
+      dish.raw &&
+      uncooked.every((p) => dish.need.some((tok) => fits(p, tok)) || dish.extra.some((tok) => fits(p, tok)));
+    if (!allowedRaw) return failed('raw');
+  }
+  let stars = computeStars(dish, ps);
+  // Prevent zero-fuel cold bowls from reaching ★4-5 off cheap ★1 aromatics/veggies alone
+  if (!way.heats && dish.emergent && !ps.some((p) => p.star >= 3)) stars = Math.min(stars, 3);
   const right = !way.heats || (done >= DONE_RIGHT[0] && done <= DONE_RIGHT[1]);
   const perfect = right && (pot.cut ?? 0) >= 0.5 && !!pot.seasoned;
-  const servings = items.length >= 4 ? 2 : 1;
-
-  // Star-guaranteed food floor so cooked meals ALWAYS crush canned snacks!
   let rawSum = 0;
   for (const p of ps) rawSum += p.food;
+  const servings = items.length >= 4 && rawSum >= 44 ? 2 : 1;
+
+  // Star-guaranteed food floor so real cooked meals crush canned snacks, while cheap cold-bowl aromatics can't exploit +200 food
   const computed = (rawSum * way.gain * (0.95 + 0.1 * stars)) / servings;
-  const floor = STAR_DEFAULT_FOOD[stars];
+  const rawFloorCap = !way.heats && dish.emergent ? Math.max(30, Math.round(rawSum * way.gain * 1.45)) : FOOD_CAP;
+  const floor = Math.min(STAR_DEFAULT_FOOD[stars], rawFloorCap);
   const baseFood = Math.max(floor, computed);
   const food = Math.min(FOOD_CAP, Math.round(baseFood * (perfect ? 1.25 : 1)));
 

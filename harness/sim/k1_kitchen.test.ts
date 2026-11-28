@@ -106,15 +106,18 @@ describe('the kitchen: what a pot comes to', () => {
     expect(cook({ way: 'fry', items: ['perch'], done: 0.3 }, cls).fail).toBe('raw');
   });
 
-  it('makes a real dish of 100% of random normal ingredient combinations (zero mess frustration)', () => {
+  it('makes a real dish of 100% of random normal heated combinations and raw-safe bowl combinations (zero mess frustration)', () => {
     const r = rng(20261122);
     const ways = Object.keys(WAYS) as Way[];
+    const rawSafe = FOODS.filter((f) => f.raw);
     let ok = 0;
     const N = 2000;
     for (let i = 0; i < N; i++) {
+      const way = pick(r, ways);
       const n = 1 + Math.floor(r() * 5);
-      const items = Array.from({ length: n }, () => pick(r, FOODS).id);
-      const out = cook({ way: pick(r, ways), items });
+      const pool = way === 'mix' ? rawSafe : FOODS;
+      const items = Array.from({ length: n }, () => pick(r, pool).id);
+      const out = cook({ way, items });
       if (!out.fail && out.food >= 30 && out.zh.length > 0) ok++;
     }
     expect(ok).toBe(N);

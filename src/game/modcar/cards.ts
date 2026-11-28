@@ -30,6 +30,12 @@ export const CARD_CSS = `
 .mc-ic.compact .hd { padding: 9px 16px 8px; }
 .mc-ic.compact .nm { display: flex; align-items: center; gap: 8px; margin-top: 0; font-size: 18px; }
 .mc-ic.compact .nm svg { width: 17px; height: 17px; flex: none; opacity: 0.8; }
+.mc-ic.compact .bd { padding: 2px 16px 6px; font-size: 13.5px; }
+.mc-ic.compact .sec { padding: 6px 0; }
+.mc-ic.compact .rw { row-gap: 3px; }
+.mc-ic.compact .br .t { font-size: 13.5px; }
+.mc-ic.compact .br .n { font-size: 13px; }
+.mc-ic.compact .nt { font-size: 13px; margin: 2px 0; }
 .mc-ic .st { display: flex; gap: 4px; margin-top: 5px; }
 .mc-ic .st svg { width: 15px; height: 15px; }
 .mc-ic .st.lv svg { width: 17px; height: 17px; }
@@ -209,6 +215,16 @@ export function cardHtml(c: ItemCard, compact = false, notes = true): string {
   const tags = c.badges.length ? `<div class="tg">${c.badges.map((b) => `<span class="${b.tone}">${esc(b.text)}</span>`).join('')}</div>` : '';
   const secs: string[] = [];
   if (compact) {
+    if (c.showStatsHeld) {
+      if (c.rows.length) {
+        secs.push(`<div class="sec"><div class="rw">${c.rows.map((r) => `${r.stars !== undefined ? starsHtml(r.stars, r.value) : `<b class="${r.tone ?? ''}">${esc(r.value)}</b>`}<span>${esc(r.label)}</span>`).join('')}</div></div>`);
+      }
+      if (c.bars.length) secs.push(`<div class="sec">${c.bars.map((b, i) => barHtml(b, i, false)).join('')}</div>`);
+      const keyNotes = c.notes.filter((n) => n.tone === 'warn' || n.tone === 'ok');
+      if (keyNotes.length) secs.push(`<div class="sec">${keyNotes.map((n) => `<div class="nt ${n.tone}">${esc(n.text)}</div>`).join('')}</div>`);
+      if (c.wanting) secs.push(`<div class="sec"><div class="nt info">${esc(c.wanting)}</div></div>`);
+      return `<div class="hd"><div class="nm">${iconSvg(c.icon)}${esc(c.name)}</div>${stars}${state}${tags}</div>${secs.length ? `<div class="bd">${secs.join('')}</div>` : ''}`;
+    }
     if (c.bars.length) secs.push(`<div class="sec">${c.bars.map((b, i) => barHtml(b, i, false)).join('')}</div>`);
     if (notes && c.notes.length) secs.push(`<div class="sec">${c.notes.map((n) => `<div class="nt ${n.tone}">${esc(n.text)}</div>`).join('')}</div>`);
     // (what is wanting of its set: on the cut-down card too — it is what one is looking out for)

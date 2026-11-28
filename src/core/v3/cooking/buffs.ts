@@ -68,12 +68,16 @@ export const DRINK_PLACES = 2;
 export interface ActiveBuff {
   id: BuffId;
   left: number;
+  /** initial / refreshed duration (s) for exact cooldown ring progress and VFX decay */
+  total: number;
   strength: number;
   slot: BuffSlot;
+  /** monotonic activation/refresh sequence number (highest = most recently triggered buff) */
+  seq: number;
 }
 
 /** what the save keeps */
-export type BuffsSave = { id: string; left: number; k: number; slot: BuffSlot }[];
+export type BuffsSave = { id: string; left: number; total?: number; k: number; slot: BuffSlot; seq?: number }[];
 
 /** migrate retired legacy buff ids from older saves */
 const LEGACY_BUFF: Readonly<Record<string, BuffId>> = {
@@ -91,14 +95,22 @@ function normalizeBuffId(raw: string): BuffId | null {
 
 export class Buffs {
   private readonly list: ActiveBuff[] = [];
+  private seqCounter = 0;
 
-  /** Grant a buff for `seconds` in a slot. Same buff keeps the longer time and higher strength. */
+  /** Grant a buff for `seconds` in a slot. Same buff refreshes seq (newest VFX), keeps longer time & higher strength, and upgrades drink->meal slot. */
   add(id: BuffId, seconds: number, slot: BuffSlot, strength = 1): BuffId | null {
     if (!(seconds > 0) || !BUFFS[id]) return null;
     for (const a of this.list) {
       if (a.id !== id) continue;
-      if (seconds > a.left) a.left = seconds;
+      if (seconds >= a.left) {
+        a.left = seconds;
+        a.total = seconds;
+      } else {
+        a.total = Math.max(a.total, a.left);
+      }
       if (strength > a.strength) a.strength = strength;
+      if (a.slot === 'drink' && slot !== 'drink') a.slot = slot;
+      a.seq = ++this.seqCounter;
       return null;
     }
     let out: BuffId | null = null;
@@ -114,7 +126,7 @@ export class Buffs {
       out = this.list[oldest].id;
       this.list.splice(oldest, 1);
     }
-    this.list.push({ id, left: seconds, strength, slot });
+    this.list.push({ id, left: seconds, total: seconds, strength, slot, seq: ++this.seqCounter });
     return out;
   }
 
@@ -143,6 +155,16 @@ export class Buffs {
     return 0;
   }
 
+  /** Most recently activated or refreshed active buff (zero allocations; null when none active) */
+  latest(): Readonly<ActiveBuff> | null {
+    let best: ActiveBuff | null = null;
+    for (let i = 0; i < this.list.length; i++) {
+      const a = this.list[i];
+      if (!best || a.seq > best.seq) best = a;
+    }
+    return best;
+  }
+
   get count(): number {
     return this.list.length;
   }
@@ -161,19 +183,34 @@ export class Buffs {
   }
 
   snapshot(): BuffsSave | undefined {
-    return this.list.length ? this.list.map((a) => ({ id: a.id, left: Math.round(a.left * 10) / 10, k: a.strength, slot: a.slot })) : undefined;
+    return this.list.length
+      ? this.list.map((a) => ({
+          id: a.id,
+          left: Math.round(a.left * 10) / 10,
+          total: Math.round(a.total * 10) / 10,
+          k: a.strength,
+          slot: a.slot,
+          seq: a.seq,
+        }))
+      : undefined;
   }
 
   restore(s: BuffsSave | null | undefined): void {
     this.list.length = 0;
+    this.seqCounter = 0;
     if (!Array.isArray(s)) return;
-    for (const a of s) {
+    // Restore in saved seq order so relative recency is preserved
+    const ordered = [...s].sort((a, b) => (a?.seq ?? 0) - (b?.seq ?? 0));
+    for (const a of ordered) {
       if (!a || !(a.left > 0) || !Number.isFinite(a.left)) continue;
       const id = normalizeBuffId(String(a.id));
       if (!id) continue;
       const slot: BuffSlot = a.slot === 'meal' || a.slot === 'drink' ? a.slot : 'other';
       const k = a.k > 0 && Number.isFinite(a.k) ? a.k : 1;
+      const total = a.total && Number.isFinite(a.total) && a.total >= a.left ? a.total : a.left;
       this.add(id, a.left, slot, k);
+      const added = this.list.find((x) => x.id === id);
+      if (added) added.total = total;
     }
   }
 }
@@ -195,6 +232,7 @@ export function buffBodyMods(b: Buffs, m: BodyMods): BodyMods {
   const speed = b.strength('speed');
   if (speed > 0) {
     m.staminaK *= 1 + BUFF_WORTH.speedStamina * speed;
+    m.sprintK = Math.max(0.45, (m.sprintK ?? 1) * Math.max(0.5, 1 - 0.35 * speed));
   }
   const warm = b.strength('warm');
   if (warm > 0) {

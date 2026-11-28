@@ -41,17 +41,17 @@ interface BloomStyle {
 }
 
 const HABIT: Readonly<Record<CropId, { habit: Habit; fruit: number; ripe?: number; leaf: number; second: number; bloom: BloomStyle }>> = {
-  apple: { habit: 'tree', fruit: 0.6, leaf: 0x6ea342, second: 0x6b4a35, bloom: { petalHex: 0xffd6e0, centerHex: 0xf5d44a, scale: 1.0 } },
-  lemon: { habit: 'citrus', fruit: 0.68, leaf: 0x357838, second: 0x5c422c, bloom: { petalHex: 0xfffdf5, centerHex: 0xf7cf38, scale: 0.95 } },
-  tomato: { habit: 'cane', fruit: 0.5, leaf: 0x5c943e, second: 0x5d7a3a, bloom: { petalHex: 0xffe033, centerHex: 0xc97b12, scale: 0.85 } },
-  chili: { habit: 'bush', fruit: 0.74, leaf: 0x458538, second: 0x506e32, bloom: { petalHex: 0xfbf9f0, centerHex: 0xe6c84a, scale: 0.72 } },
-  potato: { habit: 'mound', fruit: 0.62, ripe: 0.66, leaf: 0x689a42, second: 0x587638, bloom: { petalHex: 0xe6dcff, centerHex: 0xf2c938, scale: 0.9 } },
-  watermelon: { habit: 'trail', fruit: 1.0, leaf: 0x588a38, second: 0x6a8a42, bloom: { petalHex: 0xffd028, centerHex: 0xd97d14, scale: 1.15 } },
-  onion: { habit: 'onion', fruit: 0.78, ripe: 0.78, leaf: 0x5da44e, second: 0x8cc26e, bloom: { petalHex: 0xf4f2e8, centerHex: 0xc6db8c, scale: 0.8 } },
-  garlic: { habit: 'garlic', fruit: 0.8, ripe: 0.78, leaf: 0x6ba854, second: 0x88b862, bloom: { petalHex: 0xeadcf2, centerHex: 0xb896cc, scale: 0.92 } },
-  cabbage: { habit: 'cabbage', fruit: 1.28, leaf: 0x5f9972, second: 0x4c7e5c, bloom: { petalHex: 0xbce6a4, centerHex: 0x8bc972, scale: 1.0 } },
-  lettuce: { habit: 'lettuce', fruit: 1.0, leaf: 0x8bd14f, second: 0x70b43c, bloom: { petalHex: 0xd2f598, centerHex: 0xa4db62, scale: 0.95 } },
-  rice: { habit: 'rice', fruit: 0.72, leaf: 0x68a83c, second: 0xa4ba48, bloom: { petalHex: 0xeec142, centerHex: 0xc99220, scale: 1.1, keepRipe: true, panicle: true } },
+  apple: { habit: 'tree', fruit: 0.56, leaf: 0x6ea342, second: 0x6b4a35, bloom: { petalHex: 0xffd6e0, centerHex: 0xf5d44a, scale: 1.0 } },
+  lemon: { habit: 'citrus', fruit: 0.46, leaf: 0x357838, second: 0x5c422c, bloom: { petalHex: 0xfffdf5, centerHex: 0xf7cf38, scale: 0.95 } },
+  tomato: { habit: 'cane', fruit: 0.48, leaf: 0x5c943e, second: 0x5d7a3a, bloom: { petalHex: 0xffe033, centerHex: 0xc97b12, scale: 0.85 } },
+  chili: { habit: 'bush', fruit: 0.42, leaf: 0x458538, second: 0x506e32, bloom: { petalHex: 0xfbf9f0, centerHex: 0xe6c84a, scale: 0.72 } },
+  potato: { habit: 'mound', fruit: 0.56, ripe: 0.66, leaf: 0x689a42, second: 0x587638, bloom: { petalHex: 0xe6dcff, centerHex: 0xf2c938, scale: 0.9 } },
+  watermelon: { habit: 'trail', fruit: 0.92, leaf: 0x588a38, second: 0x6a8a42, bloom: { petalHex: 0xffd028, centerHex: 0xd97d14, scale: 1.15 } },
+  onion: { habit: 'onion', fruit: 0.52, ripe: 0.78, leaf: 0x5da44e, second: 0x8cc26e, bloom: { petalHex: 0xf4f2e8, centerHex: 0xc6db8c, scale: 0.8 } },
+  garlic: { habit: 'garlic', fruit: 0.54, ripe: 0.78, leaf: 0x6ba854, second: 0x88b862, bloom: { petalHex: 0xeadcf2, centerHex: 0xb896cc, scale: 0.92 } },
+  cabbage: { habit: 'cabbage', fruit: 1.18, leaf: 0x5f9972, second: 0x4c7e5c, bloom: { petalHex: 0xbce6a4, centerHex: 0x8bc972, scale: 1.0 } },
+  lettuce: { habit: 'lettuce', fruit: 0.96, leaf: 0x8bd14f, second: 0x70b43c, bloom: { petalHex: 0xd2f598, centerHex: 0xa4db62, scale: 0.95 } },
+  rice: { habit: 'rice', fruit: 0.34, leaf: 0x68a83c, second: 0xa4ba48, bloom: { petalHex: 0xeec142, centerHex: 0xc99220, scale: 1.15, keepRipe: true, panicle: true } },
 };
 
 export const CROP_LOOK: Readonly<Record<CropId, CropLook>> = Object.fromEntries(

@@ -299,7 +299,7 @@ I('junk_lamp', 'junk', '台灯', 'Desk lamp', 0, 1, { scrap: 3 }, '弯脖子的�
 I('junk_barrel', 'junk', '铁皮桶', 'Steel drum', 0, 30, { scrap: 16 }, '空的大铁皮桶，沉得很。', { paint: 0x2e4a6b, paint2: 0x6f7a82 });
 I('junk_mop', 'junk', '拖把', 'Mop', 0, 1.5, { scrap: 1 }, '一把拖把。', { carry: 'medium', paint: 0x7fb3d5, paint2: 0xede3c8 });
 I('junk_mug', 'junk', '马克杯', 'Mug', 0, 0.3, { scrap: 1 }, '缺了个口的马克杯。', { paint: 0xc8323a, paint2: 0xf4efe2 });
-I('junk_ball', 'junk', '旧皮球', 'Old ball', 0, 0.5, {}, '瘪了的皮球。', { paint: 0xe07b39, paint2: 0xf4efe2 });
+I('junk_ball', 'junk', '旧皮球', 'Old ball', 0, 0.5, { scrap: 1 }, '瘪了的皮球。', { paint: 0xe07b39, paint2: 0xf4efe2 });
 I('junk_pillow', 'junk', '枕头', 'Pillow', 0, 1, { scrap: 1 }, '软乎乎的枕头。抱着睡一觉多好。', { paint: 0xf4efe2, paint2: 0x7fb3d5 });
 I('junk_pillow_s', 'junk', '小靠垫', 'Cushion', 0, 0.5, { scrap: 1 }, '沙发上的小靠垫。', { paint: 0xe8a3a8, paint2: 0xf4efe2 });
 I('junk_crate_plastic', 'junk', '塑料筐', 'Plastic crate', 0, 1, { scrap: 2 }, '红色的塑料周转筐。', { paint: 0xc8323a, paint2: 0x2f3236 });
@@ -315,12 +315,12 @@ I('junk_tv', 'junk', '旧电视', 'Old television', 0, 6, { scrap: 10, component
 // (the workshop's at the start, docs/V3/plan/growth.md §一 1: no plug, a cracked screen — scrap, not a set to switch on)
 I('junk_tv_dead', 'junk', '坏电视', 'Dead television', 0, 6, { scrap: 10, components: 3 }, '屏幕裂了，插头也没了，只能回收。', { model: 'junk_tv', paint: 0x4a3326, paint2: 0x2f3236 });
 I('junk_cone', 'junk', '路锥', 'Traffic cone', 0, 1, { scrap: 1 }, '一个路锥。', { paint: 0xe07b39, paint2: 0xf4efe2 });
-I('junk_bag', 'junk', '垃圾袋', 'Bin bag', 0, 6, {}, '鼓鼓的一袋垃圾，最好别打开。', { paint: 0x2f3236, paint2: 0x6f7a82 });
-I('junk_bag_s', 'junk', '小垃圾袋', 'Small bin bag', 0, 1, {}, '一小袋垃圾。', { model: 'junk_bag', paint: 0x557a46, paint2: 0x6f7a82 });
+I('junk_bag', 'junk', '垃圾袋', 'Bin bag', 0, 6, { scrap: 1 }, '鼓鼓的一袋垃圾，最好别打开。', { paint: 0x2f3236, paint2: 0x6f7a82 });
+I('junk_bag_s', 'junk', '小垃圾袋', 'Small bin bag', 0, 1, { scrap: 1 }, '一小袋垃圾。', { model: 'junk_bag', paint: 0x557a46, paint2: 0x6f7a82 });
 I('junk_trolley', 'junk', '手推车', 'Hand truck', 0, 5, { scrap: 4 }, '搬货用的两轮手推车。', { carry: 'large', paint: 0xc8323a, paint2: 0x2f3236 });
 I('junk_jack', 'junk', '卧式千斤顶', 'Trolley jack', 0, 12, { scrap: 6 }, '车间里的卧式千斤顶，液压早漏光了。', { paint: 0xc8323a, paint2: 0x6f7a82 });
 I('junk_trumpet', 'junk', '小号', 'Trumpet', 0, 1.2, { scrap: 2 }, '一把凹了的小号，还吹得响。', { paint: 0xd4a53b, paint2: 0x5a3a2b });
-I('junk_food_bucket', 'junk', '粮食桶', 'Feed bucket', 0, 8, {}, '一桶喂牲口的粮食，早就不能吃了，桶还能回收。', { paint: 0xede3c8, paint2: 0x557a46 });
+I('junk_food_bucket', 'junk', '空粮桶', 'Empty feed bucket', 0, 4, { scrap: 2 }, '一只结实的空塑料桶，可以直接回收。', { paint: 0xede3c8, paint2: 0x557a46 });
 
 // ------------------------------------------------------------------ boxes of components (the recycler's best friends)
 
@@ -330,7 +330,7 @@ I('crate_parts_heavy', 'crate', '重零件箱', 'Heavy box of components', 0, 12
 I('crate_junk', 'crate', '一箱破烂', 'Box of junk', 0, 3.5, { scrap: 8 }, '什么都有一点的破烂箱子。', { paint: 0xb9915f, paint2: 0x2f3236 });
 I('crate_chem', 'crate', '元件箱', 'Box of electrical components', 0, 2.4, { components: 12 }, '一箱旧电路板、开关和小电机，回收出十二个元件。', { paint: 0xede3c8, paint2: 0x58b8e8 });
 I('crate_lye', 'crate', '重元件箱', 'Heavy box of electrical components', 0, 10, { components: 10 }, '一箱拆下来的电机和变压器，沉，回收出十个元件。', { paint: 0xf4efe2, paint2: 0x7a7f45 });
-I('crate_supps', 'crate', '营养品箱', 'Box of food supplements', 0, 5, {}, '一箱过期的营养品，瓶瓶罐罐还能回收一点。', { paint: 0xa9d3b5, paint2: 0xf4efe2 });
+I('crate_supps', 'crate', '金属补给箱', 'Metal supply crate', 0, 5, { scrap: 5 }, '一只结实的金属箱壳，里面早空了，壳子可以回收。', { paint: 0xa9d3b5, paint2: 0xf4efe2 });
 
 /** every kind of thing, in the catalogue's order: the kinds above, then what systems registered, in the order they did */
 export const ITEMS: readonly ItemDef[] = ALL;
@@ -657,19 +657,49 @@ export function forEachItem(inst: ItemInstance, fn: (x: ItemInstance, box: ItemI
   if (inst.inside) for (const x of inst.inside) fn(x, inst);
 }
 
+const NON_RECYCLABLE_CATS: ReadonlySet<string> = new Set(['food', 'drink', 'ingredient', 'meal', 'fish', 'med']);
+const NON_RECYCLABLE_IDS: ReadonlySet<string> = new Set([
+  'nd_coffee_pack',
+  'ing_spoiled',
+  'forage_spoiled',
+  'nd_photo',
+  'bait_worm',
+  'bait_bread',
+  'bait_shrimp',
+  'bait_squid_strip',
+]);
+
+/** True when an item is food, drink, ingredient, meal, fish, seed, edible forage, or consumable that must NEVER enter the hardware recycler */
+export function isFoodOrConsumableDef(d: ItemDef): boolean {
+  if (NON_RECYCLABLE_CATS.has(d.cat)) return true;
+  if (NON_RECYCLABLE_IDS.has(d.id)) return true;
+  if (d.id.startsWith('nd_seeds_')) return true;
+  if (d.cat.startsWith('forage_')) {
+    const mineral = d.tags?.includes('stone') || d.tags?.includes('chemical') || d.id === 'clay';
+    if (!mineral) return true;
+  }
+  return false;
+}
+
+/** True when an item definition is hardware/furniture/salvageable junk that yields materials in the recycler */
+export function canRecycleDef(d: ItemDef): boolean {
+  if (isFoodOrConsumableDef(d)) return false;
+  return (d.salvage.scrap ?? 0) > 0 || (d.salvage.components ?? 0) > 0;
+}
+
 /**
- * What the recycler gives for it: its kind's salvage — one scrap at the least, whatever it is (anything gives a
- * little) — a stack that for each, a container also what is in it. A liquid in it gives nothing more.
+ * What the recycler gives for it: strictly hardware, crates, furniture, tools & salvageable junk with explicit salvage.
+ * Food, drinks, ingredients, cooked meals, seeds, fish, edible forage & meds yield NOTHING and cannot be recycled.
  */
 export function salvageOf(inst: ItemInstance): Partial<Record<Material, number>> {
   const d = itemDef(inst.item);
+  if (!canRecycleDef(d)) return {};
   const n = inst.n ?? 1;
   const out: Partial<Record<Material, number>> = {};
   for (const m of MATERIAL_IDS) {
     const v = d.salvage[m];
     if (v) out[m] = v * n;
   }
-  if (!out.scrap && !out.components) out.scrap = n;
   if (inst.inside) {
     for (const x of inst.inside) {
       const s = salvageOf(x);
@@ -729,8 +759,10 @@ export function itemName(inst: ItemInstance, lang: 'zh' | 'en' = 'zh'): string {
     return k > 1 ? `${v[lang]} ×${k}` : v[lang];
   }
   if (d.drink) return `${d.name[lang]}（${(inst.litres ?? 0).toFixed(2)} L）`;
+  const mealName = d.cat === 'meal' ? (lang === 'zh' ? inst.state?.meal?.zh : inst.state?.meal?.en) : undefined;
+  const base = mealName || d.name[lang];
   const n = inst.n ?? 1;
-  return n > 1 ? `${d.name[lang]} ×${n}` : d.name[lang];
+  return n > 1 ? `${base} ×${n}` : base;
 }
 
 /** the colours its model is painted, and how much of a full gloss its paint has (absent: all) */

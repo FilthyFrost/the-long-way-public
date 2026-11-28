@@ -114,7 +114,7 @@ import { HeldThing } from './held';
 import { Radio, stationLabel } from './radio';
 import { soundTab, type SoundStatus } from './soundTab';
 import { clearSave, writeSave, type SaveV1, type SavedLoose } from './save';
-import { hasItem, itemDef, itemMass, itemModelOf, itemPaint, newItem } from '../../core/modcar/items';
+import { freshNow, hasItem, itemDef, itemMass, itemModelOf, itemPaint, newItem } from '../../core/modcar/items';
 import { setItemClock } from './itemTime';
 import { setItemCardFault } from './itemInfo';
 import { backInTheWorld } from './save';
@@ -1896,7 +1896,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** what the air round one will do to one as one is dressed (the cab's thermometer and the Tab's line say it before one gets out): 会冷, 会热, or nothing */
   airFeel(c = this.env.state.temp): '' | 'cold' | 'hot' {
     const l = airLines(this.warmth(), false, this.vitalsR);
-    return c < l.cold ? 'cold' : c > l.hot ? 'hot' : '';
+    const m = buffBodyMods(this.buffs, resetBodyMods(this.bodyMods));
+    return c < l.cold - m.warmth ? 'cold' : c > l.hot + m.heatLineBonus ? 'hot' : '';
   }
 
   /** the body, every step: what one does to it, what it does to one */
@@ -1909,10 +1910,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const jumps = w.jumps - this.jumpsSeen;
     this.jumpsSeen = w.jumps;
     if (this.deadT < 0) {
+      // Buffs always count down while alive, even when survival needs are toggled off
+      this.buffs.step(dt);
       if (this.assists.needs) {
         // (sitting still in a seat: energy comes back slowly — docs/V3/plan/growth.md §四)
         const resting = !!this.seated && Math.abs(this.seated.sim.kmh) < 1;
-        this.buffs.step(dt);
         const mods = buffBodyMods(this.buffs, resetBodyMods(this.bodyMods));
         const ev = stepVitals(b, { dt, sprinting, jumped: jumps > 0, ambientC: this.bodyAirC(), warmth: this.warmth(), rain: !this.seated && (this.seamless ? !this.indoors() : this.place === 'road') && this.shelterNow < 0.5 && this.env.state.rain > 0.15, resting, mods }, this.vitalsR);
         if (ev.hurt > 0) {
@@ -2055,26 +2057,38 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     } else s.beatT = 0;
   }
 
-  /** eaten or taken: meals delegate full nutrition & buffs to kitchen.ate() via body:ate; all other foods apply directly */
+  /** eaten or taken: meals delegate full nutrition & buffs to kitchen.ate() via body:ate; spoiled perishables cause sick2 with zero buffs (N3) */
   consume(item: ItemInstance): void {
     const d = itemDef(item.item);
     if (d.cat !== 'meal') {
-      if (d.eat && (d.eat.food !== 0 || d.eat.hp !== 0 || d.eat.effect || d.eat.water || d.eat.temp || d.eat.cure)) {
-        // (poison — a deadly mushroom's ten of health, off at once: the bar's grey end jumps)
-        const ev = eatVital(this.body, d.eat.food, d.eat.hp, d.eat.effect, this.vitalsR, {
-          water: d.eat.water,
-          temp: d.eat.temp,
-          cure: d.eat.cure,
-        });
+      const rotten = !!d.perish && freshNow(item, itemNow()) <= 0.001;
+      if (rotten) {
+        const ev = eatVital(this.body, 4, 0, 'sick2', this.vitalsR);
+        this.sound('yuck', 0.9);
+        this.ui.say('放坏了……肚子一阵翻江倒海！', 2.4);
         if (ev.sapped > 0) {
           this.vitHud?.sap();
           this.sound('hurt', 0.6);
         }
         if (ev.died) this.onDeath('sick');
-      }
-      if (d.eat?.buffs?.length) {
-        for (const bf of d.eat.buffs) {
-          this.buffs.add(bf.id, bf.sec, bf.slot ?? 'other', bf.strength ?? 1);
+      } else {
+        if (d.eat && (d.eat.food !== 0 || d.eat.hp !== 0 || d.eat.effect || d.eat.water || d.eat.temp || d.eat.cure)) {
+          // (poison — a deadly mushroom's ten of health, off at once: the bar's grey end jumps)
+          const ev = eatVital(this.body, d.eat.food, d.eat.hp, d.eat.effect, this.vitalsR, {
+            water: d.eat.water,
+            temp: d.eat.temp,
+            cure: d.eat.cure,
+          });
+          if (ev.sapped > 0) {
+            this.vitHud?.sap();
+            this.sound('hurt', 0.6);
+          }
+          if (ev.died) this.onDeath('sick');
+        }
+        if (d.eat?.buffs?.length) {
+          for (const bf of d.eat.buffs) {
+            this.buffs.add(bf.id, bf.sec, bf.slot ?? 'other', bf.strength ?? 1);
+          }
         }
       }
     }
@@ -2119,11 +2133,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
   }
 
-  drank(liquid: DrinkLiquid, litres: number): void {
+  drank(liquid: DrinkLiquid, litres: number, finished = false): void {
     drinkVital(this.body, liquid, litres, this.vitalsR);
     const acc = (this.sipAcc.get(liquid) ?? 0) + litres;
-    if (acc >= 0.06) {
-      this.sipAcc.set(liquid, acc % 0.06);
+    if (acc >= 0.04 || (finished && acc > 0.002)) {
+      this.sipAcc.set(liquid, finished ? 0 : acc % 0.04);
       this.grantDrinkBuff(liquid);
     } else {
       this.sipAcc.set(liquid, acc);
@@ -2141,6 +2155,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private onDeath(why: VitalsEvents['why']): void {
     if (this.deadT >= 0) return;
     this.deadT = 0;
+    this.buffs.clear();
+    this.sipAcc.clear();
     const WHY: Partial<Record<VitalsEvents['why'], string>> = { starve: '饿得撑不住了。', thirst: '渴得撑不住了。', cold: '冻得撑不住了。', heat: '热得撑不住了。', sick: '病得撑不住了。', fall: '摔得太重了。', crash: '撞得太重了。' };
     this.deathWhy = WHY[why] ?? '伤得太重了。';
     this.player.use = null;
@@ -3578,7 +3594,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
     if (item.kind === 'item') {
       const it = newItem(item.id);
-      return itemGlb(itemDef(item.id).model).then((m) => (m ? cloneModel(m) : itemStandIn(it)));
+      return itemGlb(itemModelOf(it)).then((m) => (m ? cloneModel(m) : itemStandIn(it)));
     }
     const f = frameDef(item.frame);
     return frameModel(item.frame, () => standInFrame(f.body, f.kind)).then((m) => cloneModel(m));
@@ -3686,7 +3702,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       if (!h) return false;
       const item = 'kind' in h ? (h.kind === 'item' ? h.item : null) : (h.item ?? null);
       const part = 'kind' in h ? (h.kind === 'part' ? h.inst : null) : (h.part ?? null);
-      if (item) return item.item === key || !!item.inside?.some((x) => x.item === key);
+      if (item) {
+        if (item.item === key || !!item.inside?.some((x) => x.item === key)) return true;
+        const st = item.state;
+        if (st?.kit?.on === key) return true;
+        if (st?.burners?.some((b) => b.state?.kit?.on === key)) return true;
+        if ((st as { ndCoffee?: { cup?: string } } | undefined)?.ndCoffee?.cup === key) return true;
+        return false;
+      }
       return !!part && `part:${part.part}` === key;
     };
     if (this.player.slots.some((h) => isIt(h))) return true;
@@ -6358,8 +6381,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         jump: !listing && (i.isDown('Space') || this.pad.jump),
         crouch: this.crouch || this.workCrouch,
         drop: !listing && (this.dropButton || this.pad.drop),
-        // ND secondary interaction & held-item use on E; RMB reserved for eye zoom / free-rotate / viewfinder.
+        // ND secondary interaction & held-item use on E; F empties liquid containers; RMB reserved for eye zoom / free-rotate / viewfinder.
         take: !listing && (i.isDown('KeyE') || this.pad.take),
+        empty: !listing && i.isDown('KeyF'),
         rmb: !listing && this.rightButton,
       } as never);
       // Q charge-to-throw on foot: tap (<0.18 s) = soft 4 m/s toss, hold = charge 4 -> 14 m/s over 1.2 s.

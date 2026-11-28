@@ -14,17 +14,19 @@ import type { Text } from '../../../../core/modcar/types';
 import { smoothstep } from '../../../../core/math/util';
 import { CROP_IDS, CROP_INFO, ND_FRUIT, type CropId } from '../../../../core/v3/nd/items';
 import { bedsOf, cropOfSeeds, fruitsLeft, growSOf, growing, grownOf, pick, potOf, potStep, POT, sow, stageOf, water } from '../../../../core/v3/nd/plants';
+import { nonWaterToolWhy } from '../../../../core/v3/nd/water';
 import { floraMaterial } from '../../../scene/flora/material';
 import { surfaceMaterial } from '../../../render/materials';
 import { cloneModel, itemGlb, type Model } from '../../assets';
 import type { GarageDevice } from '../../garageStub';
+import type { TransferView } from '../../hudItems';
 import { itemCardKept, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import type { GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import type { Loose } from '../../loose';
 import { applyMaterials, CarMaterials } from '../../materials';
-import type { Held } from '../../player';
+import type { HandsUse, Held } from '../../player';
 import { blenderBox, boxHit, extraOf, markerOf, modelOf } from '../../nd/kit';
 import { heldVessel } from '../../nd/vessel';
 import type { NdWater } from '../nd-water/system';
@@ -52,15 +54,28 @@ function elasticPop(t: number): number {
   return 1 - Math.exp(-6.5 * t) * Math.cos(t * Math.PI * 2.5) * s;
 }
 
-/** water the hands can pour (a vessel of water: core/v3/nd/water.ts) */
-function waterIn(h: NonNullable<Held>): { litres: number; flow: number; take(l: number): void } | null {
+/** water the hands can pour (ANY pure-water vessel: bucket, water can, bottle, mug, coffee pot, radiator bottle, or water-filled jerrycan) */
+function waterIn(h: NonNullable<Held>): { litres: number; holds: number; flow: number; take(l: number): void } | null {
+  if (h.kind === 'item' && h.item.item === 'ing_milk') return null;
   const v = heldVessel(h);
   if (!v || (v.liquid !== null && v.liquid !== 'water')) return null;
   return {
     litres: v.litres,
+    holds: v.holds,
     flow: v.flow,
     take: (l) => void (v.litres = Math.max(0, v.litres - l)),
   };
+}
+
+/** Human-readable name of a held water vessel for TransferView ("油桶 · 水", "矿泉水", "水桶", etc.) */
+function vesselLabel(h: NonNullable<Held>): string {
+  if (h.kind === 'tool') {
+    if (h.tool.kind === 'jerrycan') return '油桶 · 水';
+    if (h.tool.kind === 'bottle') return '水壶 · 水';
+    return '容器';
+  }
+  if (h.kind === 'item') return `${itemDef(h.item.item).name.zh} · 水`;
+  return '水容器';
 }
 
 class PotThing implements GarageDevice {
@@ -161,6 +176,11 @@ class FruitThing implements GarageDevice {
     const crop = potOf(this.p.item, this.p.bed).crop;
     return T(`摘${crop ? CROP_NAME[crop] : ''}`, 'Pick it');
   }
+  get card(): ItemCard | undefined {
+    const crop = potOf(this.p.item, this.p.bed).crop;
+    if (!crop) return undefined;
+    return itemCardKept(newItemOf(ND_FRUIT[crop]), itemNow(), this.sys.time);
+  }
   readonly alt = null;
   use(): void {
     this.sys.pickFruit(this.p, this.i);
@@ -244,15 +264,83 @@ export class NdGarden implements System<GameContext>, InteractSource {
   private rev = -1;
   private readonly mats = new CarMaterials();
   private readonly fruitModels = new Map<string, Model | null>();
-  private caneMat: THREE.MeshLambertMaterial | null = null;
+  private caneMat: THREE.Material | null = null;
+  private riceSheafGeo: THREE.BufferGeometry | null = null;
+  private riceSheafMat: THREE.Material | null = null;
   /** pooled water-droplet splash particles (zero per-frame allocations) */
   private dropGeo: THREE.BufferGeometry | null = null;
   private dropMat: THREE.Material | null = null;
+  private readonly dropPool: THREE.Mesh[] = [];
   private readonly drops: SplashDrop[] = [];
   private readonly tmpV = new THREE.Vector3();
+  private activePourPot: Pot | null = null;
+  private activePourAt = -9;
+  private activePourMoved = 0;
+  private readonly xferView: TransferView = { from: { name: '', amount: '', fill: 0 }, to: { name: '', amount: '', fill: 0 }, tone: 'water' };
+
+  /** HandsUse hook: when aiming at a pot/planter holding ANY water vessel, both LMB and E water cleanly (never accidentally drinking!), and live TransferView is displayed */
+  readonly hands: HandsUse = {
+    id: 'nd-garden',
+    claims: (h) => this.aimedPot(h) !== null,
+    takesF: (h) => this.aimedPot(h) !== null,
+    step: (h, dt, e) => {
+      const p = this.aimedPot(h);
+      if (e && p && dt > 0) {
+        const w = waterIn(h);
+        if (w && w.litres >= 0.01 && this.room(p) >= 0.01) {
+          this.pourAmount(p, w, w.flow * dt);
+        }
+      }
+    },
+    words: (h) => {
+      const p = this.aimedPot(h);
+      const w = p ? waterIn(h) : null;
+      if (!p || !w || w.litres < 0.01 || this.room(p) < 0.01) return [];
+      return [{ keys: ['E'], hold: true, text: '浇水' }];
+    },
+    transfer: (h) => this.activeTransfer(h),
+    gone: () => this.finishPourNote(),
+  };
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
+    ctx.player.hands?.push(this.hands);
+  }
+
+  private aimedPot(h: NonNullable<Held>): Pot | null {
+    const t = this.ctx?.player.target;
+    if (!t || t.kind !== 'device' || !(t.device instanceof PotThing)) return null;
+    if (!waterIn(h)) return null;
+    return t.device.p;
+  }
+
+  private activeTransfer(h: NonNullable<Held>): TransferView | null {
+    const p = this.activePourPot;
+    if (!p || this.time - this.activePourAt > 0.16) return null;
+    const w = waterIn(h);
+    if (!w) return null;
+    const maxSoil = POT.holds * p.beds;
+    const curSoil = Math.max(0, maxSoil - this.room(p));
+    const pct = Math.round((curSoil / Math.max(1e-6, maxSoil)) * 100);
+    const xv = this.xferView;
+    xv.from.name = vesselLabel(h);
+    xv.from.amount = `${w.litres.toFixed(w.holds >= 5 ? 1 : 2)} / ${w.holds} L`;
+    xv.from.fill = w.litres / Math.max(1e-6, w.holds);
+    xv.to.name = p.beds > 1 ? '木花箱 · 土壤湿度' : '花盆 · 土壤湿度';
+    xv.to.amount = `${pct}% · ${curSoil.toFixed(2)} / ${maxSoil.toFixed(0)} L`;
+    xv.to.fill = curSoil / Math.max(1e-6, maxSoil);
+    xv.tone = 'water';
+    return xv;
+  }
+
+  private finishPourNote(): void {
+    const p = this.activePourPot;
+    const moved = this.activePourMoved;
+    this.activePourPot = null;
+    this.activePourMoved = 0;
+    if (!p || moved < 0.02) return;
+    const soaked = this.room(p) < 0.01;
+    this.ctx?.ui.items.showDone(`浇水 <b>${moved.toFixed(2)} L</b>${soaked ? ' · 土湿透了' : ''}`);
   }
 
   origin(): { x: number; y: number; z: number } {
@@ -278,7 +366,7 @@ export class NdGarden implements System<GameContext>, InteractSource {
     }
     for (const [l, beds] of [...this.pots]) {
       if (seen.has(l)) continue;
-      for (const p of beds) this.clearPlant(p);
+      for (const p of beds) this.clearPlant(p, true);
       loose.keepApart(l.uid, false);
       this.pots.delete(l);
     }
@@ -335,6 +423,14 @@ export class NdGarden implements System<GameContext>, InteractSource {
         return { ok: true, word: T(`种下 <b>${CROP_NAME[crop]}</b>`, 'Sow the seeds') };
       }
     }
+    if (held.kind === 'tool') {
+      const toolWhy = nonWaterToolWhy(held.tool);
+      if (toolWhy) return { ok: false, word: T(toolWhy, 'Only pure water can water plants') };
+    }
+    const hv = heldVessel(held);
+    if (hv && hv.liquid !== null && hv.liquid !== 'water') {
+      return { ok: false, word: T('里面装的不是清水，不能浇花', 'Only pure water can water plants') };
+    }
     const wtr = waterIn(held);
     if (wtr) {
       if (wtr.litres < 0.01) return { ok: false, word: T('没水了', 'Water · it is empty') };
@@ -358,12 +454,12 @@ export class NdGarden implements System<GameContext>, InteractSource {
     }
   }
 
-  waterHeld(): { litres: number; flow: number; take(l: number): void } | null {
+  waterHeld(): { litres: number; holds: number; flow: number; take(l: number): void } | null {
     const h = this.ctx?.player.held;
     return h ? waterIn(h) : null;
   }
 
-  /** spawn lightweight water-droplet splash particles in the pot's extra group */
+  /** spawn lightweight pooled water-droplet splash particles in the pot's extra group (zero per-frame mesh allocations) */
   private spawnSplash(p: Pot): void {
     if (this.time - p.lastSplashAt < 0.14) return;
     p.lastSplashAt = this.time;
@@ -372,22 +468,16 @@ export class NdGarden implements System<GameContext>, InteractSource {
     const g = extraOf(p.l);
     for (let i = 0; i < 4; i++) {
       const a = this.time * 9 + i * 1.57;
-      const m = new THREE.Mesh(this.dropGeo, this.dropMat);
+      const m = this.dropPool.pop() ?? new THREE.Mesh(this.dropGeo, this.dropMat);
       m.position.set(p.soil.x + Math.cos(a) * 0.02, p.soil.y + 0.03, p.soil.z + Math.sin(a) * 0.02);
+      m.scale.setScalar(1);
       g.add(m);
       this.drops.push({ mesh: m, vx: Math.cos(a) * 0.22, vy: 0.52 + (i % 2) * 0.18, vz: Math.sin(a) * 0.22, life: 0.32 });
     }
   }
 
-  pouring(p: Pot, k: number, holdS: number): void {
+  private pourAmount(p: Pot, w: { litres: number; flow: number; take(l: number): void }, want: number): void {
     const ctx = this.ctx!;
-    const w = this.waterHeld();
-    if (!w) return;
-    if (k < p.pourK || this.time - p.pourAt > 0.25) p.pourK = 0;
-    const dk = Math.max(0, k - p.pourK);
-    p.pourK = k;
-    p.pourAt = this.time;
-    const want = holdS > 0 ? dk * holdS * w.flow : 0;
     if (want <= 0) return;
     let left = Math.min(want, w.litres);
     let took = 0;
@@ -405,6 +495,13 @@ export class NdGarden implements System<GameContext>, InteractSource {
     }
     w.take(took);
     if (took > 0) {
+      if (this.activePourPot !== p) {
+        this.finishPourNote();
+        this.activePourPot = p;
+        this.activePourMoved = 0;
+      }
+      this.activePourAt = this.time;
+      this.activePourMoved += took;
       ctx.loose.touch(p.l);
       this.spawnSplash(p);
       this.tmpV.copy(p.soil).applyMatrix4(p.l.obj.matrixWorld);
@@ -413,6 +510,17 @@ export class NdGarden implements System<GameContext>, InteractSource {
       if (nw) nw.pourOut(this.tmpV.x + o.x, this.tmpV.y + o.y, this.tmpV.z + o.z, 'water');
       else ctx.sound('pour_water');
     }
+  }
+
+  pouring(p: Pot, k: number, holdS: number): void {
+    const w = this.waterHeld();
+    if (!w) return;
+    if (k < p.pourK || this.time - p.pourAt > 0.25) p.pourK = 0;
+    const dk = Math.max(0, k - p.pourK);
+    p.pourK = k;
+    p.pourAt = this.time;
+    const want = holdS > 0 ? dk * holdS * w.flow : 0;
+    this.pourAmount(p, w, want);
   }
 
   pickUp(p: Pot): void {
@@ -531,14 +639,16 @@ export class NdGarden implements System<GameContext>, InteractSource {
 
   lateUpdate(dt: number, ctx: GameContext): void {
     this.refresh(ctx);
+    if (this.activePourPot && this.time - this.activePourAt > 0.18) this.finishPourNote();
     const rain = (ctx.env.state as { rain?: number } | undefined)?.rain ?? 0;
     const windAmp = 0.028 + Math.min(0.06, rain * 0.08);
-    // Step pooled water droplets in place
+    // Step pooled water droplets in place and return expired meshes to dropPool
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i];
       d.life -= dt;
       if (d.life <= 0) {
         d.mesh.removeFromParent();
+        if (this.dropPool.length < 32) this.dropPool.push(d.mesh);
         this.drops.splice(i, 1);
         continue;
       }
@@ -551,15 +661,25 @@ export class NdGarden implements System<GameContext>, InteractSource {
     for (let i = 0; i < this.all.length; i++) this.draw(this.all[i], dt, windAmp);
   }
 
-  private clearPlant(p: Pot): void {
+  private clearPlant(p: Pot, dropWet = false): void {
     p.pivot?.removeFromParent();
     p.pivot = null;
     p.sprout = null;
     p.bloom = null;
     p.plant?.geometry.dispose();
     p.plant = null;
-    p.cane?.removeFromParent();
-    p.cane = null;
+    if (p.cane) {
+      p.cane.removeFromParent();
+      p.cane.geometry.dispose();
+      p.cane = null;
+    }
+    if (dropWet && p.wet) {
+      p.wet.removeFromParent();
+      p.wet.geometry.dispose();
+      p.wetMat?.dispose();
+      p.wet = null;
+      p.wetMat = null;
+    }
     p.fruitObjs = [];
     p.fruitPop = [];
     p.fruits = [];
@@ -635,9 +755,9 @@ export class NdGarden implements System<GameContext>, InteractSource {
         p.bloom = bloom;
       }
 
-      // Climbing cane (tomato) stays rigid in the soil
+      // Climbing bamboo cane (tomato) uses scene surfaceMaterial so it looks warm bamboo, never pitch-black
       if (d.cane) {
-        this.caneMat ??= new THREE.MeshLambertMaterial({ color: 0x9a7a4e });
+        this.caneMat ??= surfaceMaterial({ color: 0xb69358, brush: 0.45, cabinLift: true });
         p.cane = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.006, d.cane, 6).translate(0, d.cane / 2, 0), this.caneMat);
         p.cane.position.set(p.soil.x + 0.04, p.soil.y - 0.02, p.soil.z - 0.03);
         g.add(p.cane);
@@ -698,7 +818,10 @@ export class NdGarden implements System<GameContext>, InteractSource {
         p.plant.scale.setScalar(sc);
       }
     }
-    if (p.cane) p.cane.visible = frac >= 0.25;
+    if (p.cane) {
+      p.cane.visible = frac >= 0.25;
+      if (p.cane.visible) p.cane.scale.y = Math.min(1, 0.35 + 0.65 * ((frac - 0.25) / 0.55));
+    }
 
     // 3. Stage 2-3 crop-specific 3D flower blossoms (rice keeps golden panicles through Stage 4)
     if (p.bloom) {
@@ -711,27 +834,49 @@ export class NdGarden implements System<GameContext>, InteractSource {
       }
     }
 
-    // 4. Stage-4 ripe 3D fruits with elastic pop-in
+    // 4. Stage-4 ripe 3D fruits with elastic pop-in (unique CarMaterials owner per bed, natural crop-specific poses & rice golden sheaves!)
     const mask = s.left ?? 0;
     const lamp = this.ctx ? this.ctx.loose.cabinLampOf(p.l.riding?.on ?? null) : null;
     for (let i = 0; i < d.fruits.length; i++) {
       const want = (mask & (1 << i)) !== 0;
       let o = p.fruitObjs[i];
       const kind = ND_FRUIT[s.crop];
-      const owner = `nd-garden:fruit:${p.l.uid}:${kind}`;
+      const owner = `nd-garden:fruit:${p.l.uid}:b${p.bed}:${kind}`;
       if (want && !o) {
-        const m = this.fruitModel(kind);
-        if (m) {
-          o = cloneModel(m);
-          const look = this.mats.look(owner, itemPaint(newItemOf(kind)));
-          if (lamp) look.setCabinLamp(lamp);
-          applyMaterials(o, look);
+        if (s.crop === 'rice') {
+          // Render authentic golden drooping rice grain bundle instead of giant white burlap sacks
+          this.riceSheafGeo ??= new THREE.ConeGeometry(0.024, 0.11, 7).translate(0, 0.055, 0);
+          this.riceSheafMat ??= surfaceMaterial({ color: 0xe6ba42, brush: 0.5, cabinLift: true });
+          const bundle = new THREE.Group();
+          for (let g0 = 0; g0 < 3; g0++) {
+            const ear = new THREE.Mesh(this.riceSheafGeo, this.riceSheafMat);
+            ear.rotation.set(0.28 + g0 * 0.08, g0 * 2.1, 0.18);
+            bundle.add(ear);
+          }
+          o = bundle;
           o.position.copy(d.fruits[i]);
-          o.rotation.y = i * 1.7;
+          o.position.y += 0.06;
+          o.rotation.y = i * 2.1;
           p.fruitPop[i] = 0;
-          o.scale.setScalar(d.fruitScale * 0.15);
+          o.scale.setScalar(0.15);
           pivot.add(o);
           p.fruitObjs[i] = o;
+        } else {
+          const m = this.fruitModel(kind);
+          if (m) {
+            o = cloneModel(m);
+            const look = this.mats.look(owner, itemPaint(newItemOf(kind)));
+            if (lamp) look.setCabinLamp(lamp);
+            applyMaterials(o, look);
+            o.position.copy(d.fruits[i]);
+            if (s.crop === 'onion' || s.crop === 'garlic') o.position.y -= 0.012;
+            o.rotation.y = i * 1.7;
+            if (s.crop === 'chili') o.rotation.z = Math.PI * 0.45;
+            p.fruitPop[i] = 0;
+            o.scale.setScalar(d.fruitScale * 0.15);
+            pivot.add(o);
+            p.fruitObjs[i] = o;
+          }
         }
       } else if (!want && o) {
         o.removeFromParent();
@@ -739,12 +884,13 @@ export class NdGarden implements System<GameContext>, InteractSource {
         p.fruitPop[i] = 0;
       }
       if (o) {
+        const targetSc = s.crop === 'rice' ? 1.0 : d.fruitScale;
         if (p.fruitPop[i] < 1) {
           p.fruitPop[i] = Math.min(1, p.fruitPop[i] + dt * 2.6);
-          const fsc = d.fruitScale * (0.15 + 0.85 * elasticPop(p.fruitPop[i]));
+          const fsc = targetSc * (0.15 + 0.85 * elasticPop(p.fruitPop[i]));
           o.scale.setScalar(fsc);
         }
-        if (lamp) {
+        if (lamp && s.crop !== 'rice') {
           o.updateMatrixWorld(true);
           this.mats.setFrameOf(owner, o.matrixWorld);
           this.mats.lookOf(owner)?.setCabinLamp(lamp);

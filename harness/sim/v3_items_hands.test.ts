@@ -22,8 +22,8 @@ registerItemCat({ id: 'h_t', name: { zh: '试验品', en: 'Test things' } });
 registerItems([
   { id: 'h_berry', cat: 'h_t', name: { zh: '试验莓', en: 'Test berry' }, stars: 1, mass: 0.05, stack: 12, tags: ['h_t'], perish: { hours: 24, into: 'h_mush' }, eat: { food: 6, hp: 0, sec: 1.5 }, salvage: { scrap: 1 } },
   { id: 'h_mush', cat: 'h_t', name: { zh: '烂莓', en: 'Mush' }, stars: 0, mass: 0.05, stack: 12 },
-  { id: 'h_jerky', cat: 'h_t', name: { zh: '试验肉干', en: 'Test jerky' }, stars: 2, mass: 0.1, stack: 8, tags: ['h_t'], eat: { food: 15, hp: 1, sec: 2 } },
-  { id: 'h_basket', cat: 'h_t', name: { zh: '试验篮', en: 'Test basket' }, stars: 1, mass: 0.6, carry: 'small', holds: { slots: 4, accepts: ['#h_t'], maxKg: 3, decay: 0.5 } },
+  { id: 'h_jerky', cat: 'h_t', name: { zh: '试验肉干', en: 'Test jerky' }, stars: 2, mass: 0.1, stack: 8, tags: ['h_t'], eat: { food: 15, hp: 1, sec: 2 }, salvage: { scrap: 1 } },
+  { id: 'h_basket', cat: 'h_t', name: { zh: '试验篮', en: 'Test basket' }, stars: 1, mass: 0.6, carry: 'small', holds: { slots: 4, accepts: ['#h_t'], maxKg: 3, decay: 0.5 }, salvage: { scrap: 1 } },
 ]);
 
 const HOUR = 3600;
