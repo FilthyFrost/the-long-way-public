@@ -14,3 +14,4 @@ The user explicitly resumed the goal on 2026-11-28 using the latest game, supers
 - Cindy discovery currently exposes goal defaults but no current-session goal activation operation. This document records the user's goal; it does not activate native `/goal` mode.
 
 Status: active. Round 22 ordinary-entry defaults measured 149.324 FPS in the garage and 160.867 FPS on the road at unchanged native quality. All 16 input actions and cache/thumbnail/save/held-overlay parity passed, but a 61.6 ms repeat-placement frame gap remains. Round 23 adds RGB/RGBA loading preparation and experiments with exact current-frame sky depth rejection. The 240 FPS and universal no-stutter gates remain unmet. See OPTIMIZATION_STATUS.md and the round reports under loop/optimization-20261128/.
+
