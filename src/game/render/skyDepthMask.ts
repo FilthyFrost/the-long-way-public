@@ -35,7 +35,7 @@ export function skyMaskSceneSafe(scene: THREE.Scene, camera: THREE.Camera): bool
     if ((object.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender && !canonicalBatchCallback(object)) || object.onAfterRender !== THREE.Object3D.prototype.onAfterRender) { safe = false; return; }
     const material = (object as THREE.Mesh).material;
     if (!material) return;
-    const emptyInstanced = object instanceof THREE.InstancedMesh && object.count === 0;
+    const emptyInstanced = Object.getPrototypeOf(object) === THREE.InstancedMesh.prototype && (object as THREE.InstancedMesh).count === 0;
     const check = (m: THREE.Material): boolean => {
       if (!m.visible) return true;
       // An empty InstancedMesh emits no fragments. Keep its material and

@@ -38,3 +38,19 @@ it('ignores invisible or other-layer hazardous objects and releases only owned w
 it('allows an empty canonical InstancedMesh while retaining child traversal and rejects it once populated',()=>{const f=fixture(),material=new THREE.MeshBasicMaterial({blending:THREE.CustomBlending,depthWrite:true}),empty=new THREE.InstancedMesh(f.geometry,material,4),child=new THREE.Mesh(f.geometry,new THREE.MeshBasicMaterial({colorWrite:false}));try{empty.count=0;f.scene.add(empty);expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(true);empty.add(child);expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(false);child.visible=false;expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(true);empty.count=1;expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(false);}finally{empty.remove(child);empty.dispose();material.dispose();child.material.dispose();f.dispose();}});
 it('accepts pinned Three r187 batch preparation without permitting depth-only batches',()=>{const f=fixture(),material=new THREE.MeshBasicMaterial(),batch=new THREE.BatchedMesh(1,24,36,material),box=new THREE.BoxGeometry();try{const id=batch.addGeometry(box);batch.addInstance(id);f.scene.add(batch);expect(batch.onBeforeRender).not.toBe(THREE.Object3D.prototype.onBeforeRender);expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(true);batch.onBeforeRender(f.renderer as unknown as THREE.WebGLRenderer,f.scene,f.camera,batch.geometry,material,new THREE.Group());expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(true);f.control.renderMain(f.scene,f.camera);expect(f.control.stats.draws).toBe(1);material.colorWrite=false;expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(false);}finally{batch.dispose();box.dispose();material.dispose();f.dispose();}});
 it.each(['onBeforeRender','onAfterRender','customSort','_updateDrawParameters','getMatrixAt','validateInstanceId','getBoundingSphereAt','getBoundingBoxAt','getIndex'])('rejects modified batch %s',name=>{const f=fixture(),material=new THREE.MeshBasicMaterial(),batch=new THREE.BatchedMesh(1,24,36,material);try{f.scene.add(batch);if(name==='getIndex')batch.geometry.getIndex=()=>null;else (batch as unknown as Record<string,unknown>)[name]=()=>{};expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(false);f.control.renderMain(f.scene,f.camera);expect(f.control.stats.draws).toBe(0);expect(f.control.stats.lastFallback).toBe('scene-safety');}finally{batch.dispose();material.dispose();f.dispose();}});
+it.each(['before','after','material','compile','subclass','child','negative','NaN','fraction'])('does not exempt hazardous empty-instanced %s contracts',kind=>{
+  const f=fixture(),material=new THREE.MeshBasicMaterial({blending:THREE.CustomBlending});
+  class CustomInstances extends THREE.InstancedMesh {}
+  const empty=kind==='subclass'?new CustomInstances(f.geometry,material,2):new THREE.InstancedMesh(f.geometry,material,2);
+  try{empty.count=0;f.scene.add(empty);
+    if(kind==='before')empty.onBeforeRender=()=>{};
+    if(kind==='after')empty.onAfterRender=()=>{};
+    if(kind==='material')material.onBeforeRender=()=>{};
+    if(kind==='compile')material.onBeforeCompile=()=>{};
+    if(kind==='child')empty.add(new THREE.Mesh(f.geometry,material));
+    if(kind==='negative')empty.count=-1;
+    if(kind==='NaN')empty.count=NaN;
+    if(kind==='fraction')empty.count=.5;
+    expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(false);
+  }finally{empty.dispose();material.dispose();f.dispose();}
+});
