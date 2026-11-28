@@ -10,6 +10,20 @@ export interface SkyDepthMask {
 }
 const SNAPSHOT = ['version','vertexShader','fragmentShader','side','blending','transparent','colorWrite','depthTest','depthWrite','depthFunc','alphaTest','alphaHash','alphaToCoverage','stencilWrite','polygonOffset','wireframe','clippingPlanes','onBeforeCompile','customProgramCacheKey','onBeforeRender'] as const;
 const sameRecord = (a: Record<string, unknown>, b: Record<string, unknown>): boolean => Object.getPrototypeOf(a) === Object.prototype && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => Object.hasOwn(b,k) && Object.is(a[k],b[k]));
+// Audited Three r187 BatchedMesh callback: updates only this batch's draw arrays,
+// indirect texture and cached bounds. Its only user callback is customSort.
+// Pin every overridable method called transitively; future versions fail closed.
+const BATCH_METHODS = ['onBeforeRender','_updateDrawParameters','getMatrixAt','validateInstanceId','getBoundingSphereAt','getBoundingBoxAt'] as const;
+const batchPrototype = THREE.BatchedMesh.prototype as unknown as Record<string,unknown>;
+const batchMethods = BATCH_METHODS.map(name => batchPrototype[name]);
+function canonicalBatchCallback(object: THREE.Object3D): boolean {
+  const batch = object as THREE.BatchedMesh;
+  const methods = object as unknown as Record<string,unknown>;
+  return THREE.REVISION === '187' && Object.getPrototypeOf(object) === THREE.BatchedMesh.prototype
+    && batch.isBatchedMesh && batch.customSort === null
+    && BATCH_METHODS.every((name,i) => typeof batchMethods[i] === 'function' && methods[name] === batchMethods[i])
+    && batch.geometry.getIndex === THREE.BufferGeometry.prototype.getIndex;
+}
 
 /** Full-scene guard: a depth-only/custom-blended writer must not prevent the
  * certified original opaque color from replacing a rejected sky sample. */
@@ -18,7 +32,7 @@ export function skyMaskSceneSafe(scene: THREE.Scene, camera: THREE.Camera): bool
   let safe = true;
   scene.traverseVisible(object => {
     if (!safe || !object.layers.test(camera.layers)) return;
-    if (object.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender || object.onAfterRender !== THREE.Object3D.prototype.onAfterRender) { safe = false; return; }
+    if ((object.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender && !canonicalBatchCallback(object)) || object.onAfterRender !== THREE.Object3D.prototype.onAfterRender) { safe = false; return; }
     const material = (object as THREE.Mesh).material;
     if (!material) return;
     const check = (m: THREE.Material): boolean => !m.visible || (m.onBeforeRender === THREE.Material.prototype.onBeforeRender && m.onBeforeCompile === THREE.Material.prototype.onBeforeCompile && (!m.depthWrite || (m.colorWrite && (m.transparent || m.blending === THREE.NormalBlending || m.blending === THREE.NoBlending))));
