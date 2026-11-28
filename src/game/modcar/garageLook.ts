@@ -13,6 +13,7 @@ import { glassMaterial } from '../render/materials';
 import { GLSL_COMMON, GLSL_FRAGMENT_PARS, GLSL_VERTEX_MAIN, GLSL_VERTEX_PARS, globals, ROOM_LAMPS } from '../render/shaderlib';
 import { garageShadowZeroShader, GARAGE_SHADOW_ZERO_ENABLED } from '../render/lightZeroShader';
 import { garageBoundsShader, shadowBoundsUniforms, SHADOW_BOUNDS_ENABLED } from '../render/shadowBounds';
+import { garageRingExitShader } from '../render/garageRingExit';
 
 interface GroupLook {
   /** brushwork in the plane of each face (the building) */
@@ -71,7 +72,7 @@ const GLOW_NAMES: readonly string[] = ['bulb', 'led', 'dial', 'fire', 'lamp_out'
  * frame's): a patch of sun on the floor reads as light on concrete, not a sheet of white paper; a lamp's
  * shade seen from under it is cream, not burnt out. The lights themselves (bulbs, the fire) are exempt.
  */
-const GLSL_GARAGE_SUN = garageBoundsShader(garageShadowZeroShader(/* glsl */ `
+const GLSL_GARAGE_SUN = garageRingExitShader(garageBoundsShader(garageShadowZeroShader(/* glsl */ `
   uniform float uExposure;
   const vec3 GARAGE_WARM = vec3(0.92, 0.77, 0.59);
   // one look into the shadow maps, no filter (for the wide ring below: it only has to say "in or out")
@@ -123,7 +124,7 @@ const GLSL_GARAGE_SUN = garageBoundsShader(garageShadowZeroShader(/* glsl */ `
     float seen = dot(col, vec3(0.2126, 0.7152, 0.0722)) * uExposure;
     if (seen > 0.55) col *= (0.55 + 0.2 * (1.0 - exp(-(seen - 0.55) / 0.2))) / seen;
     return col;
-  }`, GARAGE_SHADOW_ZERO_ENABLED));
+  }`, GARAGE_SHADOW_ZERO_ENABLED)));
 
 const VERTEX = /* glsl */ `
   ${GLSL_VERTEX_PARS}
