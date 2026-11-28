@@ -26,6 +26,7 @@ import { reduceLater } from './carFar';
 import { FAR_ERROR, FAR_HIDDEN, FAR_SHARE, MID_ERROR, MID_SHARE } from './farSimplify';
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from './shadow';
 import { cloneForPreparedMerge, MERGE_SELECTIVE_COPY_ENABLED } from './mergeSelectiveCopy';
+import { computeMergedBounds } from './mergedBounds';
 
 export interface MergePart {
   /** the part as placed on the car (a loaded GLB scene, or any object whose meshes carry conventional material names) */
@@ -68,6 +69,7 @@ export const MOVES = /^(P_|PG_|pivot_|N_|WIPER_|FUEL_CAP|M_)/;
 /** attributes every merged geometry carries (missing ones are filled with neutral values) */
 const KEEP = ['position', 'normal', 'uv', 'color', 'aPaint', 'aWear', 'aPartId'] as const;
 const MERGE_DIRECT_BUFFERS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergedirectbuffers') === '1';
+const MERGE_BOUNDS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergebounds') === '1';
 
 /** Only receives freshly allocated, full-buffer arrays owned by prepared().
  * r187's constructor copies a typed array, but makes a view of its ArrayBuffer. */
@@ -243,8 +245,8 @@ function meshOf(name: string, list: Collected[]): THREE.Mesh {
   const g = list.length === 1 ? list[0].geo : mergeGeometries(list.map((c) => c.geo), false);
   if (!g) throw new Error(`could not merge the ${name} geometry`);
   for (const c of list) if (c.geo !== g) c.geo.dispose();
-  g.computeBoundingSphere();
-  g.computeBoundingBox();
+  if (MERGE_BOUNDS_ENABLED) computeMergedBounds(g);
+  else { g.computeBoundingSphere(); g.computeBoundingBox(); }
   const placeholder = new THREE.MeshBasicMaterial();
   placeholder.name = name;
   const mesh = new THREE.Mesh(g, placeholder);
