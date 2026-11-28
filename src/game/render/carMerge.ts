@@ -27,6 +27,7 @@ import { FAR_ERROR, FAR_HIDDEN, FAR_SHARE, MID_ERROR, MID_SHARE } from './farSim
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from './shadow';
 import { cloneForPreparedMerge, MERGE_SELECTIVE_COPY_ENABLED } from './mergeSelectiveCopy';
 import { computeMergedBounds } from './mergedBounds';
+import { deferPreparedBounds } from './deferPreparedBounds';
 
 export interface MergePart {
   /** the part as placed on the car (a loaded GLB scene, or any object whose meshes carry conventional material names) */
@@ -70,6 +71,7 @@ export const MOVES = /^(P_|PG_|pivot_|N_|WIPER_|FUEL_CAP|M_)/;
 const KEEP = ['position', 'normal', 'uv', 'color', 'aPaint', 'aWear', 'aPartId'] as const;
 const MERGE_DIRECT_BUFFERS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergedirectbuffers') === '1';
 const MERGE_BOUNDS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergebounds') === '1';
+const MERGE_PREPARED_BOUNDS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergepreparedbounds') === '1';
 
 /** Only receives freshly allocated, full-buffer arrays owned by prepared().
  * r187's constructor copies a typed array, but makes a view of its ArrayBuffer. */
@@ -86,6 +88,7 @@ function ordinal(n: number): THREE.BufferAttribute {
 
 function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Color | null, wear: THREE.Vector4, id: number): THREE.BufferGeometry {
   const g = MERGE_SELECTIVE_COPY_ENABLED ? cloneForPreparedMerge(src, !!paint) : src.clone();
+  if (MERGE_PREPARED_BOUNDS_ENABLED) deferPreparedBounds(src, g, m);
   g.applyMatrix4(m);
   // a mirrored part (the right-hand twin of a left part) comes out inside out: turn its faces back
   if (m.determinant() < 0) {

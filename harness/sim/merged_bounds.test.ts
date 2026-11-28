@@ -72,7 +72,7 @@ describe('merged bounds preserve native exact extrema and sphere', () => {
   },20000);
   it('preserves complete merged car arrays, bounds, layers and source visibility', async () => {
     const modules=[];
-    for(const search of ['?mergebounds=0','?mergebounds=1']) {
+    for(const search of ['?mergebounds=0&mergepreparedbounds=0','?mergebounds=1&mergepreparedbounds=0','?mergebounds=0&mergepreparedbounds=1','?mergebounds=1&mergepreparedbounds=1']) {
       vi.stubGlobal('location',{search}); vi.resetModules();
       modules.push(await import('../../src/game/render/carMerge'));
     }
@@ -94,7 +94,7 @@ describe('merged bounds preserve native exact extrema and sphere', () => {
           const visibility:boolean[]=[];source.traverse(o=>visibility.push(o.visible));
           merged.dispose();return {state,visibility};
         });
-        expect(snapshots[1]).toEqual(snapshots[0]);
+        for(const snapshot of snapshots.slice(1))expect(snapshot).toEqual(snapshots[0]);
       }
     } finally { vi.unstubAllGlobals(); vi.resetModules(); }
   },20000);

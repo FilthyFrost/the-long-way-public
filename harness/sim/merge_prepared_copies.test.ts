@@ -8,7 +8,7 @@ import { cloneForPreparedMerge } from '../../src/game/render/mergeSelectiveCopy'
 // oracle is independent of page flags and does not duplicate the preparation code.
 const source = readFileSync(new URL('../../src/game/render/carMerge.ts', import.meta.url), 'utf8');
 const start = source.indexOf('function prepared(');
-const body = source.slice(start, source.indexOf('/** a mesh', start));
+const body = source.slice(start, source.indexOf('/** a mesh', start)).replace('  if (MERGE_PREPARED_BOUNDS_ENABLED) deferPreparedBounds(src, g, m);', '');
 const originalBody = body
   .replace('const g = MERGE_SELECTIVE_COPY_ENABLED ? cloneForPreparedMerge(src, !!paint) : src.clone();', 'const g = src.clone();')
   .replaceAll('ownedFloat32Attribute(', 'new THREE.Float32BufferAttribute(');
