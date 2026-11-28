@@ -260,6 +260,13 @@ export class ItemHud {
    * over it. A card taller than the room left is cut at the bottom and fades out there.
    */
   private place(): void {
+    // Hidden cards have no layout to place. Avoid forcing browser layout just
+    // to read the root height while driving or with the item cards closed.
+    // Invalidate the placement key so reopening still measures current bounds.
+    if (this.held.el.style.display === 'none' && this.aim.el.style.display === 'none') {
+      this.placed = '';
+      return;
+    }
     const H = this.root.clientHeight || window.innerHeight;
     if (this.keysH < 0) this.keysH = this.keys.style.display === 'none' ? 0 : this.keys.offsetHeight;
     const key = `${this.held.drawn}|${this.aim.drawn}|${this.keysH}|${H}|${this.topRight}|${this.held.el.style.display}|${this.aim.el.style.display}|${this.compactT > 0}`;
