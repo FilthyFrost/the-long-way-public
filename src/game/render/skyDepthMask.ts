@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 
-export const SKY_DEPTH_MASK_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('skydepthmask') === '1';
+// Native original/first/hot/restored pixels match exactly; `=0` retains the
+// original control path. The live safety guard still rejects unknown writers.
+export const SKY_DEPTH_MASK_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('skydepthmask') !== '0';
 export interface SkyDepthMask {
   enabled: boolean;
   readonly stats: { frames: number; draws: number; fallbacks: number; lastFallback: string; reasons: Record<string,number> };
