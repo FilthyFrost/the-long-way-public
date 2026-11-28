@@ -13,6 +13,7 @@ import { STYLE } from './style';
 import { OUTLINE_BOUNDS_ENABLED, OutlineBounds } from './outlineBounds';
 import { ExactDepthPrepass, DEPTH_PREPASS_ENABLED } from './exactDepthPrepass';
 import { installSkyDepthMask, type SkyDepthMask } from './skyDepthMask';
+import { PostOverwrite, POST_OVERWRITE_ENABLED } from './postOverwrite';
 
 const fullscreenVertex = /* glsl */ `
 varying vec2 vUv;
@@ -125,6 +126,7 @@ export class Frame {
   private readonly bloomDown: THREE.ShaderMaterial;
   private readonly bloomUp: THREE.ShaderMaterial;
   private readonly finalMat: THREE.ShaderMaterial;
+  readonly postOverwrite: PostOverwrite | null;
   private width = 0;
   private height = 0;
   /** the thing laid over the frame this frame (null: none) — set by whoever draws it, each frame */
@@ -471,6 +473,7 @@ export class Frame {
         uOutlineRect: { value: new THREE.Vector4(0, 0, 1, 1) },
       },
     );
+    this.postOverwrite = POST_OVERWRITE_ENABLED ? new PostOverwrite(this.scene,this.camera,this.quad,[this.bloomFirst,this.bloomDown,this.bloomUp,this.finalMat]) : null;
   }
 
   /**
@@ -667,7 +670,8 @@ export class Frame {
   private pass(material: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null): void {
     this.quad.material = material;
     this.renderer.setRenderTarget(target);
-    this.renderer.render(this.scene, this.camera);
+    if(this.postOverwrite)this.postOverwrite.render(this.renderer,material,target,!!target&&(target===this.rtFinal||this.rtDown.includes(target)||this.rtUp.includes(target)));
+    else this.renderer.render(this.scene, this.camera);
   }
 
   /**
@@ -754,6 +758,7 @@ export class Frame {
     ul.uOutline.value = outOn ? 1 : 0;
 
     // bloom chain
+    this.postOverwrite?.begin();
     let src: THREE.WebGLRenderTarget = this.rtScene;
     for (let i = 0; i < this.rtDown.length; i++) {
       const m = i === 0 ? this.bloomFirst : this.bloomDown;
