@@ -24,6 +24,7 @@ from parts._kit import V
 from places import _common as C
 from nd import _nd as N
 from nd._nd import Face, face_box
+from nd import _props as Pr
 from nd import station as S
 
 PL = 0.15                      # the floor over the yard
@@ -312,9 +313,9 @@ def roofs(P, B, card):
         N.bm_box(B['trim'], (xf2 - 0.05, (YP + YR1) / 2 + 0.06, zf2 - 0.05), (0.1, YR1 - YP + 0.13, 0.08))
     tin_main()
     tin_east()
-    for k, (x, y) in enumerate(((-12.0, -7.0), (2.0, -8.5), (13.5, -2.0), (14.0, 7.5))):
-        z = zmain(y) if x < XE else zeast(x)
-        card.spot(f'eave_{"abcd"[k]}', x, y, z + 0.1, 40 + 90 * k)
+    # Relocated from unreachable stairless roofs down to sheltered covered-walk spots under the eaves
+    for k, (x, y) in enumerate(((-15.8, YP - 0.8), (4.2, YP - 0.8), (XP + 0.8, 1.2), (XP + 0.8, 6.2))):
+        card.spot(f'eave_{"abcd"[k]}', x, y, 0.0, 40 + 90 * k)
 
 
 def wing_ends(P, B, card):
@@ -332,17 +333,14 @@ def wing_ends(P, B, card):
         S.band(B, 'trim', Face((XB, ya), (XB, yb), (1, 0), TW), 0.0, 0.03, G, 0.12)
     S.band(B, 'trim', back, 0.0, 0.03, G, 0.12, gaps=[(1.2 - 0.07, 2.1 + 0.07)])
     S.opening_trim(B, back, 1.2, 2.1, 0.0, 2.05, mat='paint_b')
-    # (the store room's floor and ceiling; its shelves of linen)
+    # (the store room's floor and ceiling; clean bare shelves — zero fake linen blocks)
     N.bm_box(B['ceramic'], ((XE + XB) / 2, (YB + YF) / 2, -0.015), (XB - XE - 0.3, YF - YB - 0.3, 0.03))
     N.bm_box(B['paint_b'], ((XE + XB) / 2, (YB + YF) / 2, CEIL - 0.015), (XB - XE - 0.3, YF - YB - 0.3, 0.03))
     card.box(XE, XB, YB, YF, G - 0.5, 0.0, floor=True)
     for z in (0.5, 1.2, 1.9):
         N.bm_box(B['wood'], (XB - TW - 0.25, (YB + YF) / 2, z), (0.5, 3.4, 0.03))
-        for j in range(5):
-            N.bm_box(B['paint_b'] if (j + int(z * 10)) % 3 else B['fabric'], (XB - TW - 0.25, (YB + YF) / 2 - 1.4 + j * 0.7, z + 0.09), (0.4, 0.5, 0.16))
     for y in ((YB + YF) / 2 - 1.7, (YB + YF) / 2 + 1.7):
         N.bm_box(B['wood'], (XB - TW - 0.25, y, 1.0), (0.5, 0.04, 2.0))
-    card.box(XB - TW - 0.5, XB - TW, (YB + YF) / 2 - 1.72, (YB + YF) / 2 + 1.72, 0.0, 2.0)
     for z in (0.5, 1.2, 1.9):
         card.box(XB - TW - 0.48, XB - TW - 0.02, (YB + YF) / 2 - 1.68, (YB + YF) / 2 + 1.68, z - 0.03, z + 0.015, floor=True)
     P.cyl('heater', 0.28, 1.5, loc=(XE + 0.45, YB + TW + 0.4, 0.75), material='paint_b', segs=20)
@@ -362,14 +360,16 @@ def wing_ends(P, B, card):
     card.box(XB - 1.2, XB, YB, YB + TW, G, TOP)
     card.box(XB - 2.1, XB - 1.2, YB, YB + TW, 2.05, TOP)
     card.box(XB - TW, XB, YB, YR1, G, TOP)
-    # the electric boxes on the row's back wall, outside (two doors each, stuck one time in four)
+    # the hollow electric boxes on the row's back wall, outside (two doors each, stuck one time in four)
     for j, x in enumerate((X0 + 1.6 * RW, X0 + 4.3 * RW)):
         y = YB - 0.02
-        N.bm_box(B['steel'], (x, y - 0.12, 1.25), (0.62, 0.24, 0.8))
-        N.bm_box(B['trim'], (x, y - 0.12, 1.67), (0.66, 0.28, 0.04))
-        C.post(P, 'conduit', (x, y - 0.08, 1.67), (x, y - 0.08, TOP - 0.1), 0.02, 'steel', segs=6)
-        card.box(x - 0.31, x + 0.31, y - 0.24, y, 0.85, 1.65)
-        card.spot(f'eb{j}', x, y - 0.12, 0.86, 270)
+        Pr.hollow_cabinet(
+            B, card, x - 0.31, x + 0.31, y - 0.24, y, 0.85, 1.65,
+            open_side='-y', wall_t=0.016, mat='steel', inner_mat='trim', trim_mat='trim',
+            base_h=0.02, top_over=0.02, top_h=0.04,
+        )
+        C.post(P, 'conduit', (x, y - 0.08, 1.69), (x, y - 0.08, TOP - 0.1), 0.02, 'steel', segs=6)
+        card.spot(f'eb{j}', x, y - 0.12, 0.87, 270)
         for side, sg in (('l', -1), ('r', 1)):
             hx2 = x + sg * 0.3
             since = len(P.statics)
@@ -438,18 +438,23 @@ def reception(P, B, card):
         if j % 3 != 1:
             N.bm_box(B['steel'], (XB - TW - 0.075, y, z - 0.06), (0.01, 0.025, 0.06))
             N.bm_box(B['paint'], (XB - TW - 0.075, y, z - 0.12), (0.012, 0.035, 0.06))
-    # the lobby: a sofa's place by the road window, a low table's, a plant's
-    card.spot('lobby_a', 12.4, YR1 - TW - 0.55, 0.0, -90)
-    card.spot('lobby_b', 12.5, 8.2, 0.0, 0)
-    card.spot('lobby_c', XE + TW + 0.3, YR1 - TW - 0.3, 0.0, 45)
-    # the lockers along the wall to room 8: eleven, six of one tall door, five of two (each its own compartment)
+    # the lobby: sofa/table/plant placed completely clear of DOOR_office inward swing (x <= 11.95, y >= 8.17)
+    card.spot('lobby_a', 12.95, YR1 - TW - 0.48, 0.0, -90)
+    card.spot('lobby_b', 12.95, 8.15, 0.0, 0)
+    card.spot('lobby_c', 11.30, 7.65, 0.0, 45)
+    # the genuinely hollow lockers along the wall to room 8: eleven columns (16 compartments: 6 single, 5 double)
     ly = YR0 + TP / 2
     lx0 = 11.3
     LW, LD = 0.38, 0.48
-    N.bm_box(B['steel'], (lx0 + 11 * LW / 2, ly + LD / 2, 1.0), (11 * LW, LD, 2.0))
-    N.bm_box(B['trim'], (lx0 + 11 * LW / 2, ly + LD / 2, 2.02), (11 * LW + 0.04, LD + 0.04, 0.04))
-    card.box(lx0, lx0 + 11 * LW, ly, ly + LD, 0.0, 2.04)
     singles = (0, 2, 3, 6, 8, 10)
+    div_x = [lx0 + i * LW for i in range(1, 11)]
+    mid_shelves = [(1.02, lx0 + i * LW + 0.008, lx0 + (i + 1) * LW - 0.008) for i in range(11) if i not in singles]
+    Pr.hollow_cabinet(
+        B, card, lx0, lx0 + 11 * LW, ly, ly + LD, 0.0, 2.00,
+        open_side='+y', wall_t=0.016, mat='steel', inner_mat='trim', trim_mat='trim',
+        dividers_x=div_x, shelves=mid_shelves, shelf_mat='steel',
+        base_h=0.10, top_over=0.02, top_h=0.04,
+    )
     for i in range(11):
         x = lx0 + i * LW
         doors = [(0.08, 1.92)] if i in singles else [(0.08, 0.96), (1.0, 1.92)]

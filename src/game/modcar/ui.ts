@@ -90,6 +90,17 @@ const CSS = `
 .mc-place b { display: block; font-size: 50px; line-height: 1.1; font-weight: 800; letter-spacing: 0.16em; padding-left: 0.16em; }
 .mc-place i { display: block; width: 240px; height: 2px; margin: 9px auto 8px; background: linear-gradient(90deg, transparent, var(--gold) 30%, var(--gold) 70%, transparent); box-shadow: 0 1px 2px rgba(0,0,0,0.5); }
 .mc-place small { display: block; font-size: 18px; font-weight: 700; letter-spacing: 0.3em; padding-left: 0.3em; color: #f4ecdb; text-shadow: 0 1px 2px rgba(0,0,0,0.95), 0 0 8px rgba(0,0,0,0.7); }
+/* Minecraft-style centered big-title temporary banner (sleep / dawn / rapid-heal / blueprint unlock): GPU-composited transform + opacity only */
+.mc-banner { position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%) scale(0.86); padding: 14px 48px; text-align: center; white-space: nowrap; opacity: 0; will-change: transform, opacity; transition: opacity 0.26s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1); pointer-events: none; z-index: 6; background: radial-gradient(closest-side, rgba(12,10,8,0.48), rgba(12,10,8,0.16) 66%, transparent); }
+.mc-banner.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.mc-banner .t { font-size: 40px; font-weight: 800; line-height: 1.16; letter-spacing: 0.12em; padding-left: 0.12em; color: #fff; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 18px rgba(0,0,0,0.55); }
+.mc-banner .s { margin-top: 6px; font-size: 16px; font-weight: 700; letter-spacing: 0.18em; padding-left: 0.18em; color: #efe6d3; text-shadow: 0 1px 3px rgba(0,0,0,0.92), 0 0 10px rgba(0,0,0,0.65); }
+.mc-banner.sleep .t { color: #dce8ff; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 20px rgba(108,158,255,0.55); }
+.mc-banner.dawn .t { color: #ffe08a; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 22px rgba(255,198,84,0.65); }
+.mc-banner.heal .t { color: #7ef7b2; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 20px rgba(62,226,136,0.6); }
+.mc-banner.bp .t { color: #8fd8ff; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 20px rgba(72,172,255,0.6); }
+.mc-banner.warn .t { color: #ffab7a; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 20px rgba(255,120,76,0.55); }
+.mc-banner.info .t { color: #f6eedc; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 18px rgba(233,193,74,0.45); }
 .mc-toast { position: absolute; left: 50%; top: 9%; transform: translateX(-50%); padding: 8px 20px; white-space: nowrap; font-size: 16px; font-weight: 700; transition: opacity 0.4s; }
 .mc-list { position: absolute; right: 30px; top: 22px; width: 320px; text-align: right; text-shadow: var(--say-shadow); }
 .mc-list h4 { margin: 0; padding-bottom: 7px; font-size: 19px; font-weight: 700; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.75)) left bottom / 100% 1.5px no-repeat; }
@@ -176,6 +187,10 @@ export class ModUI {
   private readonly toast: HTMLDivElement;
   private readonly place: HTMLDivElement;
   private placeT = 0;
+  private readonly banner: HTMLDivElement;
+  private readonly bannerTitle: HTMLDivElement;
+  private readonly bannerSub: HTMLDivElement;
+  private bannerT = 0;
   private readonly list: HTMLDivElement;
   private readonly fade: HTMLDivElement;
   private readonly help: HTMLDivElement;
@@ -268,6 +283,9 @@ export class ModUI {
     this.items = new ItemHud(this.root);
     this.toast = el('div', 'mc-toast mc-frame', this.root);
     this.place = el('div', 'mc-place', this.root);
+    this.banner = el('div', 'mc-banner info', this.root);
+    this.bannerTitle = el('div', 't', this.banner);
+    this.bannerSub = el('div', 's', this.banner);
     this.list = el('div', 'mc-list', this.root);
     this.marker = el('div', 'mc-marker', this.root);
     this.pause = el('div', 'mc-pause mc-frame', this.root);
@@ -442,6 +460,15 @@ export class ModUI {
     this.placeT = seconds;
   }
 
+  /** Minecraft-style centered big-title temporary banner (zero per-frame innerHTML/reflow) */
+  showBanner(title: string, sub = '', tone: 'sleep' | 'dawn' | 'heal' | 'bp' | 'warn' | 'info' = 'info', sec = 1.15): void {
+    this.bannerTitle.textContent = title;
+    this.bannerSub.textContent = sub;
+    this.bannerSub.style.display = sub ? '' : 'none';
+    this.banner.className = `mc-banner ${tone} on`;
+    this.bannerT = Math.max(0.2, sec);
+  }
+
   /** is a place's name on the screen (or fading) */
   get placeShown(): boolean {
     return this.placeT > 0;
@@ -550,6 +577,13 @@ export class ModUI {
     if (this.placeT > 0) {
       this.placeT -= dt;
       if (this.placeT <= 0) this.place.style.opacity = '0';
+    }
+    if (this.bannerT > 0) {
+      this.bannerT -= dt;
+      if (this.bannerT <= 0) {
+        this.bannerT = 0;
+        this.banner.classList.remove('on');
+      }
     }
   }
 }

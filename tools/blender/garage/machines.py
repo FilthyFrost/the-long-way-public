@@ -216,18 +216,14 @@ def paint_corner(K, L):
     # the tarps: canvas hanging in folds; the front one drawn back to the wall
     tarp(K, (x1, z0 + 0.15), (x1, z0 + 1.1), rail_y, 0.08, folds=5)
     tarp(K, (x0 + 0.15, z1), (x1 - 0.05, z1), rail_y, 0.08, folds=9, gap=(-6.0, -5.2))
-    # the rack of spray cans on the back wall: three shelves
+    # the rack on the back wall: three clean wooden shelves (WYSIWYG: real spray cans spawned at runtime onto paint_shelf spots)
     rx = x0 + 0.13
     for k, y in enumerate((1.05, 1.42, 1.79)):
         K.box('wood', (rx, y - 0.015, -4.0), (0.16, 0.03, 1.15), bev=0.004, tint=P.wood(K))
         K.box('wood', (rx + 0.075, y + 0.02, -4.0), (0.012, 0.04, 1.15), bev=0.002, tint=P.wood(K))
-        for i in range(10):
-            col = K.pick([0xc8323a, 0x3e8e87, 0xf0c23c, 0x2e4a6b, 0xe07b39, 0x557a46, 0xf4efe2, 0x6b4a73, 0x7fb3d5, 0x2f3236, 0xe8a3a8, 0xd4a53b])
-            zz = -4.52 + i * 0.115 + K.jitter(0.01)
-            hh = 0.19 + K.jitter(0.01)
-            K.cyl('tinted', (rx, y + hh / 2, zz), 0.032, hh, segs=12, bev=0.003, tint=tint_of(col))
-            K.cyl('chrome', (rx, y + hh + 0.012, zz), 0.022, 0.024, segs=10)
-            K.cyl('tinted', (rx, y + hh + 0.028, zz), 0.03, 0.015, segs=10, tint=tint_of(col))
+        P.surface(L, rx - 0.08, rx + 0.08, -4.56, -3.44, y, 'paint_shelf')
+        for zz in (-4.32, -3.68):
+            P.spot(L, rx, y, zz, 0.0, 'paint_shelf')
     for (yb,) in ((1.0,), (1.85,)):
         K.box('wood_dark', (rx - 0.07, yb, -4.0), (0.02, 0.05, 1.2), bev=0.004)
     # overspray: soft blots of every colour on the boards behind and on the floor
@@ -266,11 +262,8 @@ def paint_corner(K, L):
     K.cyl('alu', (gx + 0.05, gy - 0.12, gz), 0.055, 0.12, segs=16, bev=0.006)
     K.box('p_black', (gx + 0.04, gy - 0.05, gz), (0.03, 0.12, 0.025), bev=0.005)
     K.tube('p_yellow', [(gx + 0.04, gy - 0.12, gz), (gx + 0.2, 0.6, gz - 0.3), (gx + 0.5, 0.05, gz - 0.9), (cx, 0.05, cz + 0.3), (cx - 0.3, 0.5, cz)], 0.01, segs=6, bend=0.25)
-    # tins of paint, a stool, a roll of masking tape
-    for (tx, tz, col, h) in ((-5.2, -4.6, 0x3e8e87, 0.2), (-5.45, -4.55, 0xc8323a, 0.2), (-5.32, -4.3, 0xf0c23c, 0.15), (-5.3, -4.45, 0xf4efe2, 0.2)):
-        paint_tin(K, tx, (0.2 if (tx, tz) == (-5.3, -4.45) else 0.0), tz, 0.09, h, tint_of(col))
-    stool(K, -5.6, -3.4)
-    K.lathe('tinted_matte', (-5.31, 0.4, -4.45), [(0.03, -0.025), (0.055, -0.025), (0.055, 0.025), (0.03, 0.025)], segs=18, tint=tint_of(0xe8dcb0))
+    # WYSIWYG: baked fake paint tins, stool & tape roll removed; real pickupable items spawn here via spots
+    P.spot(L, -5.6, 0.0, -3.4, 0.4, 'floor')
     P.device(L, 'paintbooth', cx + 0.18, 0.66, cz + 0.14, 0.18)
     return (x0, x1, z0, z1)
 
@@ -398,8 +391,7 @@ def sink(K, L, x, z):
     for i in range(5):
         K.lathe('p_green', (wx - 0.15, 1.25, hz), [(0.115 + i * 0.016, -0.055), (0.125 + i * 0.016, -0.055), (0.125 + i * 0.016, 0.055), (0.115 + i * 0.016, 0.055)], segs=24, axis='x', tint=0.85 + 0.03 * i)
     K.tube('p_green', [(wx - 0.15, 1.05, hz), (wx - 0.3, 0.4, hz + 0.1), (wx - 0.6, 0.02, hz + 0.25), (wx - 1.0, 0.02, hz + 0.1), (wx - 1.2, 0.02, hz - 0.3)], 0.014, segs=6, bend=0.2)
-    # a galvanised bucket with a sponge in it, under the sink
-    bucket(K, x - 0.05, z + 0.02, 0.0, water=True)
+    # WYSIWYG: baked fake bucket & yellow sponge removed (real pickupable junk_bucket & tool:sponge spawn at runtime)
     P.solid(L, x, z, w / 2, d / 2, 0, top)
     P.device(L, 'sink', wx - 0.12, top + 0.47, z, 0.16)
 
@@ -581,10 +573,8 @@ def stove(K, L, x, z):
         a = k / 3 * math.tau
         K.cyl('steel', (x - 0.08 + math.cos(a) * 0.065, top + 0.04, z + math.sin(a) * 0.065), 0.006, 0.09, segs=4)
     L['chimney'] = {'x': round(x - 0.08, 3), 'y': round(top + 0.08, 3), 'z': round(z, 3)}
-    # a kettle on top
-    K.lathe('galv', (x + 0.06, y0 + h + 0.04, z + 0.05), [(0.0, 0.0), (0.1, 0.0), (0.11, 0.06), (0.09, 0.13), (0.04, 0.15), (0.0, 0.15)], segs=18)
-    K.tube('p_black', [(x + 0.06 - 0.07, y0 + h + 0.19, z + 0.05), (x + 0.06, y0 + h + 0.26, z + 0.05), (x + 0.06 + 0.07, y0 + h + 0.19, z + 0.05)], 0.008, segs=6, bend=0.04)
-    K.tube('galv', [(x + 0.16, y0 + h + 0.09, z + 0.05), (x + 0.24, y0 + h + 0.16, z + 0.05)], 0.012, segs=6)
+    # WYSIWYG: baked fake kettle removed; stove top exposed as a real surface for real pots/kettles
+    P.surface(L, x - w / 2, x + w / 2, z - d / 2, z + d / 2, y0 + h + 0.04, 'stove')
     # a stack of split logs beside it: grey-brown bark, the pale wood at their sawn ends
     for k in range(5):
         c = (x + 0.05, 0.065 + (k // 3) * 0.115, z + d / 2 + 0.18 + (k % 3) * 0.11 - (k // 3) * 0.05)

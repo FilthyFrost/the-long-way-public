@@ -273,9 +273,7 @@ def books(P, bm_by, x0, y0, y1, z, k, depth=0.19):
 
 def nd_bookshelf(P):
     """A painted bookshelf (Nomad Drive's Bookshelf-01, 0.78 x 1.48 m): two sides, a top with a moulded lip, a
-    plinth, four shelves, a boarded back (wood); a row of books on its lowest shelf, some leaning. The three boards
-    over it are bare (docs/V3/plan/finish.md section 11.2): one stands one's own things on them - they carried books
-    on two more, a stack and a jar, in the way of whatever was put there."""
+    plinth, four open shelves (all bare — 100% WYSIWYG, zero baked fake books), and a boarded back (wood)."""
     P.ao_distance = 0.22
     D, W, H = 0.32, 0.8, 1.52
     for s in (-1, 1):
@@ -291,14 +289,6 @@ def nd_bookshelf(P):
         y = -W / 2 + 0.024 + (i + 0.5) * (W - 0.048) / n
         P.box('back', (0.01, (W - 0.048) / n - 0.003, H - 0.05), (-D / 2 + 0.008, y, (H - 0.05) / 2 + 0.01), 'wood', bev=0.002,
               segs=1)
-    bm_by = {m: bmesh.new() for m in set(BOOK_MATS) | {'trim', 'paint_b'}}
-    x0 = D / 2 - 0.03
-    books(P, bm_by, x0, -W / 2 + 0.03, W / 2 - 0.03, shelves[0] + 0.011, 1)
-    for mat, bm in bm_by.items():
-        if bm.verts:
-            P.mesh('books', bm, mat, bev=0.003, segs=1, sharp=40.0)
-        else:
-            bm.free()
     P.views = [('a', 30, 12), ('b', 150, 20)]
 
 

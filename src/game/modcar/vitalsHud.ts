@@ -18,6 +18,23 @@ const CSS = `
 .mc-vit { position: absolute; left: 22px; top: 20px; display: flex; align-items: flex-start; gap: 10px; z-index: 2; pointer-events: none; color: #fff; }
 .mc-vit .dial { position: relative; width: 96px; height: 96px; border-radius: 50% !important; padding: 0; box-sizing: border-box; }
 .mc-vit .dial svg.ring { position: absolute; inset: -9px; width: calc(100% + 18px); height: calc(100% + 18px); overflow: visible; }
+.mc-vit .dial svg.ring path.hp-glow { opacity: 0; filter: drop-shadow(0 0 6px rgba(96, 255, 148, 0.95)); will-change: opacity; pointer-events: none; }
+.mc-vit .dial.is-healing svg.ring path.hp-glow { animation: mc-hp-shimmer 0.95s ease-in-out infinite alternate; }
+.mc-vit .dial .heal-aura { position: absolute; inset: -10px; border-radius: 50%; pointer-events: none; opacity: 0; border: 2.5px solid rgba(110, 255, 158, 0.72); box-shadow: 0 0 18px rgba(80, 240, 132, 0.65), inset 0 0 12px rgba(80, 240, 132, 0.35); will-change: transform, opacity; }
+.mc-vit .dial.is-healing .heal-aura { animation: mc-heal-aura 1.1s ease-in-out infinite alternate; }
+.mc-vit .dial .heal-ticks { position: absolute; inset: -14px; pointer-events: none; overflow: visible; }
+.mc-vit .dial .heal-ticks i { position: absolute; font-style: normal; font: 900 15px/1 var(--key-font); color: #8fffaa; text-shadow: 0 1px 2px rgba(10, 32, 16, 0.95), 0 0 8px rgba(72, 245, 130, 0.85); opacity: 0; will-change: transform, opacity; }
+.mc-vit .dial .heal-ticks i:nth-child(1) { left: -4px; top: 68px; }
+.mc-vit .dial .heal-ticks i:nth-child(2) { left: 8px; top: 34px; }
+.mc-vit .dial .heal-ticks i:nth-child(3) { left: 26px; top: 82px; }
+.mc-vit .dial .heal-ticks i:nth-child(4) { left: 22px; top: 14px; }
+.mc-vit .dial.is-healing .heal-ticks i { animation: mc-heal-rise 1.4s ease-out infinite; }
+.mc-vit .dial.is-healing .heal-ticks i:nth-child(2) { animation-delay: 0.35s; }
+.mc-vit .dial.is-healing .heal-ticks i:nth-child(3) { animation-delay: 0.7s; }
+.mc-vit .dial.is-healing .heal-ticks i:nth-child(4) { animation-delay: 1.05s; }
+@keyframes mc-hp-shimmer { from { opacity: 0.22; } to { opacity: 0.92; } }
+@keyframes mc-heal-aura { from { opacity: 0.32; transform: scale(0.985); } to { opacity: 0.88; transform: scale(1.035); } }
+@keyframes mc-heal-rise { 0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.75); } 22% { opacity: 1; transform: translate3d(0, 0, 0) scale(1.05); } 100% { opacity: 0; transform: translate3d(0, -22px, 0) scale(0.95); } }
 .mc-vit .dial .t { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
 .mc-vit .dial .t b { font: 800 25px var(--key-font); letter-spacing: -0.02em; text-shadow: var(--say-shadow); }
 .mc-vit .dial .t i { font-style: normal; font-size: 11px; color: var(--tx-2); margin-top: 3px; }
@@ -62,6 +79,13 @@ const CSS = `
 .mc-fx .frost { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(220,240,255,0) 50%, rgba(214,236,255,0.75) 100%); opacity: 0; transition: opacity 1s; }
 .mc-fx .glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(255,190,90,0) 48%, rgba(255,150,60,0.5) 100%); opacity: 0; transition: opacity 1s; }
 .mc-fx .doze { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(10,8,14,0.35) 20%, rgba(6,4,10,0.96) 100%); opacity: 0; }
+/* GPU-composited Minecraft-style sleep eyelids & golden dawn glow: zero layout reflow, driven by --lid & --dawn */
+.mc-lids { position: absolute; inset: 0; pointer-events: none; overflow: hidden; --lid: 0; --dawn: 0; }
+.mc-lids .lid-dim { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(4,4,9,0.88) 0%, rgba(2,2,6,0.99) 70%, #010104 100%); opacity: var(--lid); will-change: opacity; }
+.mc-lids .lid-t, .mc-lids .lid-b { position: absolute; left: -6%; right: -6%; height: 58%; opacity: clamp(0, calc(var(--lid) * 3.5), 1); will-change: transform, opacity; }
+.mc-lids .lid-t { top: 0; border-radius: 0 0 50% 50% / 0 0 18% 18%; background: linear-gradient(180deg, #020205 0%, #05050b 78%, rgba(8,8,16,0.92) 93%, rgba(8,8,16,0) 100%); transform: translate3d(0, calc((var(--lid) - 1) * 100%), 0); }
+.mc-lids .lid-b { bottom: 0; border-radius: 50% 50% 0 0 / 18% 18% 0 0; background: linear-gradient(0deg, #020205 0%, #05050b 78%, rgba(8,8,16,0.92) 93%, rgba(8,8,16,0) 100%); transform: translate3d(0, calc((1 - var(--lid)) * 100%), 0); }
+.mc-lids .lid-dawn { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 42%, rgba(255,228,150,0.68) 0%, rgba(255,184,84,0.36) 52%, rgba(255,148,54,0.12) 100%); opacity: var(--dawn); will-change: opacity; }
 /* GPU-composited peripheral superpower VFX: 0 layout cost, center 65% crystal clear, decays smoothly to 0 via --bv */
 .mc-buff-vfx { position: absolute; inset: 0; pointer-events: none; --bv: 0; }
 .mc-buff-vfx .bv-layer { position: absolute; inset: 0; opacity: 0; will-change: opacity, transform; transition: opacity 0.28s ease; }
@@ -224,6 +248,7 @@ export class VitalsHud {
   private readonly fx: HTMLDivElement;
   private readonly dial: HTMLElement;
   private readonly hp: SVGPathElement;
+  private readonly hpGlow: SVGPathElement;
   private readonly lost: SVGPathElement;
   private readonly st: SVGPathElement;
   private readonly needle: SVGGElement;
@@ -235,10 +260,18 @@ export class VitalsHud {
   private readonly buffRow: HTMLDivElement;
   private readonly buffNodes = new Map<BuffId, { el: HTMLDivElement; arc: SVGCircleElement; lastOff: number; exp: boolean }>();
   private readonly buffVfx: HTMLDivElement;
+  private readonly lids: HTMLDivElement;
   private lastVfxBuff = '';
   private lastVfxVal = '';
   private lastTopSeq = -1;
   private vfxBurstT = 0;
+  private lastLid = 0;
+  private lastDawn = 0;
+  private restHealing = false;
+  private lastHealing = false;
+  private lastHpVal = -1;
+  private lastHpD = '';
+  private healHoldT = 0;
   private readonly vig: HTMLDivElement;
   private readonly hurtEl: HTMLDivElement;
   private readonly frost: HTMLDivElement;
@@ -262,9 +295,10 @@ export class VitalsHud {
     }
     this.fx = document.createElement('div');
     this.fx.className = 'mc-fx';
-    this.fx.innerHTML = `${buildBuffVfxHtml()}<div class="vig"></div><div class="hurt"></div><div class="frost"></div><div class="glow"></div><div class="doze"></div>`;
+    this.fx.innerHTML = `${buildBuffVfxHtml()}<div class="vig"></div><div class="hurt"></div><div class="frost"></div><div class="glow"></div><div class="doze"></div><div class="mc-lids"><div class="lid-dim"></div><div class="lid-t"></div><div class="lid-b"></div><div class="lid-dawn"></div></div>`;
     root.appendChild(this.fx);
     this.buffVfx = this.fx.querySelector('.mc-buff-vfx')!;
+    this.lids = this.fx.querySelector('.mc-lids')!;
     this.vig = this.fx.querySelector('.vig')!;
     this.hurtEl = this.fx.querySelector('.hurt')!;
     this.frost = this.fx.querySelector('.frost')!;
@@ -277,14 +311,17 @@ export class VitalsHud {
     // the ring: 114 across (the dial's 96 and 9 round it); life from the bottom up the left, stamina up the right
     this.el.innerHTML = `
       <div class="dial mc-frame" title="生命和健康、体力、体温">
+        <div class="heal-aura"></div>
         <svg class="ring" viewBox="0 0 114 114">
           <path d="${arc(57, 57, 52, 190, 350)}" stroke="rgba(0,0,0,0.55)" stroke-width="7" fill="none" stroke-linecap="round" />
           <path d="${arc(57, 57, 52, 170, 10)}" stroke="rgba(0,0,0,0.55)" stroke-width="7" fill="none" stroke-linecap="round" />
           <path class="lost" stroke="rgba(239,230,211,0.5)" stroke-width="5" stroke-dasharray="3 2.5" fill="none" />
+          <path class="hp-glow" stroke="#8fffaa" stroke-width="8.5" fill="none" stroke-linecap="round" />
           <path class="hp" stroke="#55cf6a" stroke-width="5" fill="none" stroke-linecap="round" />
           <path class="st" stroke="#4f9cf2" stroke-width="5" fill="none" stroke-linecap="round" />
           <g class="nd"><path d="M57 2 l-4.5 -7 h9 z" fill="#f2efe8" stroke="#17120f" stroke-width="1.5" /></g>
         </svg>
+        <div class="heal-ticks"><i>+</i><i>+</i><i>+</i><i>+</i></div>
         <div class="t"><b>37.5</b><i>°C</i></div>
         <span class="why"></span>
       </div>
@@ -296,6 +333,7 @@ export class VitalsHud {
     root.appendChild(this.el);
     this.dial = this.el.querySelector('.dial')!;
     this.hp = this.el.querySelector('path.hp')!;
+    this.hpGlow = this.el.querySelector('path.hp-glow')!;
     this.lost = this.el.querySelector('path.lost')!;
     this.st = this.el.querySelector('path.st')!;
     this.needle = this.el.querySelector('g.nd')!;
@@ -311,6 +349,33 @@ export class VitalsHud {
   show(on: boolean): void {
     this.el.style.display = on ? '' : 'none';
     this.fx.style.display = on ? '' : 'none';
+  }
+
+  /** Drive dual-eyelid sleep blackout (--lid), golden dawn bloom (--dawn), and daytime rapid-heal HP glow (.is-healing) */
+  setRestFx(fx: { lid: number; dawn: number; healing: boolean }): void {
+    const lid = fx.lid <= 1e-3 ? 0 : fx.lid >= 1 - 1e-3 ? 1 : fx.lid;
+    const dawn = fx.dawn <= 1e-3 ? 0 : fx.dawn >= 1 - 1e-3 ? 1 : fx.dawn;
+    if (Math.abs(lid - this.lastLid) > 1e-3 || (lid === 0 && this.lastLid !== 0) || (lid === 1 && this.lastLid !== 1)) {
+      this.lastLid = lid;
+      const v = lid === 0 ? '0' : lid === 1 ? '1' : lid.toFixed(3);
+      this.lids.style.setProperty('--lid', v);
+      this.lids.dataset.lid = v;
+    }
+    if (Math.abs(dawn - this.lastDawn) > 1e-3 || (dawn === 0 && this.lastDawn !== 0) || (dawn === 1 && this.lastDawn !== 1)) {
+      this.lastDawn = dawn;
+      const v = dawn === 0 ? '0' : dawn === 1 ? '1' : dawn.toFixed(3);
+      this.lids.style.setProperty('--dawn', v);
+      this.lids.dataset.dawn = v;
+    }
+    const want = !!fx.healing;
+    if (this.restHealing && !want) this.healHoldT = 0;
+    this.restHealing = want;
+    const eff = this.restHealing || this.healHoldT > 0;
+    if (eff !== this.lastHealing) {
+      this.lastHealing = eff;
+      this.dial.classList.toggle('is-healing', eff);
+      this.dial.dataset.healing = eff ? '1' : '0';
+    }
   }
 
   /** a blow: the view's edges flash red */
@@ -330,10 +395,26 @@ export class VitalsHud {
     const hp = Math.max(0, Math.min(cap, v.hp));
     const st = Math.max(0, Math.min(1, v.stamina / 100));
     const capA = LIFE_A0 + (LIFE_SPAN * cap) / 100;
-    this.hp.setAttribute('d', hp > 0.5 ? arc(57, 57, 52, LIFE_A0, LIFE_A0 + (LIFE_SPAN * hp) / 100) : '');
+    const hpD = hp > 0.5 ? arc(57, 57, 52, LIFE_A0, LIFE_A0 + (LIFE_SPAN * hp) / 100) : '';
+    if (hpD !== this.lastHpD) {
+      this.lastHpD = hpD;
+      this.hp.setAttribute('d', hpD);
+      this.hpGlow.setAttribute('d', hpD);
+    }
     this.lost.setAttribute('d', cap < 99.5 ? arc(57, 57, 52, capA, LIFE_A0 + LIFE_SPAN) : '');
     this.st.setAttribute('d', st > 0.005 ? arc(57, 57, 52, 170, 170 - 160 * st) : '');
     this.hp.setAttribute('stroke', hp < 20 ? '#ff6b5a' : '#55cf6a');
+    if (this.lastHpVal >= 0 && dt > 0) {
+      if (hp - this.lastHpVal > 4 * dt) this.healHoldT = 0.45;
+      else if (this.healHoldT > 0) this.healHoldT = Math.max(0, this.healHoldT - dt);
+    }
+    this.lastHpVal = hp;
+    const healing = this.restHealing || this.healHoldT > 0;
+    if (healing !== this.lastHealing) {
+      this.lastHealing = healing;
+      this.dial.classList.toggle('is-healing', healing);
+      this.dial.dataset.healing = healing ? '1' : '0';
+    }
     // (what the scripts read: life and health, in hundredths)
     this.dial.dataset.hp = hp.toFixed(1);
     this.dial.dataset.cap = cap.toFixed(1);

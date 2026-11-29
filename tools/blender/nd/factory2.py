@@ -22,6 +22,8 @@ from nd import _nd as N
 from nd._nd import face_box
 from nd import _props as Pr
 
+PL = 0.12
+G = -PL
 T = 0.41
 X0, X1, Y0, Y1 = -4.0, 9.19, -9.0, 3.69
 WALL, DECK, PARA, RAIL = 5.63, 5.70, 6.30, 7.33
@@ -39,7 +41,7 @@ def hall(P, B, card):
         's': [(3.0, 4.0, 0.0, 2.1, 'door'), (-2.8, 0.6, 3.9, 4.7, 'window'), (5.6, 8.0, 3.9, 4.7, 'window')],
         'w': [(-1.6, 0.8, 3.9, 4.7, 'window')],
     }
-    faces = Pr.block_walls(B, card, X0, X1, Y0, Y1, -0.15, PARA, T, holes, outer='paint', inner='ceramic')
+    faces = Pr.block_walls(B, card, X0, X1, Y0, Y1, G - 0.15, PARA, T, holes, outer='paint', inner='ceramic', floor_at=0.0)
     n, e, s = faces['n'], faces['e'], faces['s']
     # the shutters: the front's raised, the east side's two down to the floor; their card (the raised one's slats over
     # head height, the shut ones walls)
@@ -48,17 +50,21 @@ def hall(P, B, card):
     for (a, b) in ((0.2, -3.0), (-3.8, -7.0)):
         sa, sb = (Y1 - T) - a, (Y1 - T) - b
         Pr.roller_shutter(P, B, e, sa, sb, 0.0, 3.6, 0.0)
-        card.box(X1 - T, X1, min(a, b), max(a, b), -0.3, 3.6)
+        card.box(X1 - T, X1, min(a, b), max(a, b), G - 0.3, 3.6)
     # the back door, shut: a steel leaf fixed in its frame
     face_box(B['paint_b'], s, X1 - 4.0, X1 - 3.0, -0.2, -0.16, 0.0, 2.1)
     face_box(B['steel'], s, X1 - 3.15, X1 - 3.08, -0.15, -0.12, 0.95, 1.1)
-    card.box(3.0, 4.0, Y0, Y0 + T, -0.3, 2.1)
-    # the front door's leaf, gone off its hinges: lying in the grass before it
-    P.box('door_fallen', (1.0, 2.05, 0.05), (-2.4, 5.4, 0.04), 'paint_b', rot=(0, 0, 14), bev=0.006)
-    P.box('door_fallen_plate', (0.3, 0.12, 0.01), (-2.35, 5.0, 0.07), 'steel', rot=(0, 0, 14), bev=None)
-    card.solids.append(dict(u=N.r4(-2.4), v=N.r4(-5.4), hx=0.55, hz=1.05, y0=-0.3, y1=0.07, turn=N.r4(-math.radians(14)), floor=True))
-    # the floor; the roof's slab and its deck; skylights in it
-    Pr.slab(B, card, X0 + T, X1 - T, Y0 + T, Y1 - T, 0.0, th=0.2, top='ceramic', under='ceramic')
+    card.box(3.0, 4.0, Y0, Y0 + T, G - 0.3, 2.1)
+    # the front door's leaf, gone off its hinges: lying in the grass before it at G
+    P.box('door_fallen', (1.0, 2.05, 0.05), (-2.4, 5.4, G + 0.04), 'paint_b', rot=(0, 0, 14), bev=0.006)
+    P.box('door_fallen_plate', (0.3, 0.12, 0.01), (-2.35, 5.0, G + 0.07), 'steel', rot=(0, 0, 14), bev=None)
+    card.solids.append(dict(u=N.r4(-2.4), v=N.r4(-5.4), hx=0.55, hz=1.05, y0=G - 0.3, y1=G + 0.07, turn=N.r4(-math.radians(14)), floor=True))
+    # concrete plinth floor extending below G + threshold aprons at front shutter and open doorway
+    fl_h = -G + 0.15
+    Pr.slab(B, card, X0, X1, Y0, Y1, 0.0, th=fl_h, top='ceramic', under='ceramic')
+    for (ax0, ax1) in ((SHUTTER[0] - 0.1, SHUTTER[1] + 0.1), (DOORWAY[0] - 0.15, DOORWAY[1] + 0.15)):
+        N.bm_box(B['ceramic'], ((ax0 + ax1) / 2, Y1 + 0.25, -fl_h / 2), (ax1 - ax0, 0.5, fl_h))
+        card.box(ax0, ax1, Y1, Y1 + 0.5, G - 0.3, 0.0, floor=True)
     sky = [(0.0, 2.0, -6.0, -4.6), (0.0, 2.0, -1.6, -0.2), (5.0, 7.0, -4.0, -2.6)]
     Pr.slab(B, card, X0 + T, X1 - T, Y0 + T, Y1 - T, DECK, th=0.3, top='rubber', under='ceramic', holes=sky)
     for (a, b, c, d) in sky:
@@ -86,23 +92,22 @@ def roof_rail(P, B, card):
 
 
 def stair(P, B, card):
-    Pr.steel_stair(P, B, card, (SX, SFOOT), (SX, SHEAD), 0.0, STOP, w=1.0, n=35, rails=(False, True), name='stair')
+    Pr.steel_stair(P, B, card, (SX, SFOOT), (SX, SHEAD), G, STOP, w=1.0, n=35, rails=(False, True), name='stair')
     Pr.landing(P, B, card, *LAND, STOP, rails='ws')
     for y in (1.0, -2.0, -5.0):
-        z = STOP * (SFOOT - y) / (SFOOT - SHEAD)
+        z = G + (STOP - G) * (SFOOT - y) / (SFOOT - SHEAD)
         N.bm_box(B['paint_b'], (X0 - 0.3, y, z - 0.28), (0.6, 0.08, 0.08))
 
 
 def shelves(P, B, card):
-    """eleven shelving units: two rows of two and one of one either side of the lane from the shutter, two against
-    the back wall in the lane"""
+    """eleven shelving units: two rows of two and one of one either side of the lane, two pulled cleanly off the back wall facing into the room"""
     k = 0
     for y in (-7.4, -4.4, -1.4):
         for x in (-2.3, 0.0, 7.2):
             Pr.shelving(P, B, card, f'sh{k}', x, y, yaw=0.0 if k % 2 else 180.0, k=k)
             k += 1
     for x in (2.4, 4.6):
-        Pr.shelving(P, B, card, f'sh{k}', x, Y0 + T + 0.36, yaw=0.0, k=k)
+        Pr.shelving(P, B, card, f'sh{k}', x, Y0 + T + 0.44, yaw=180.0, k=k)
         k += 1
     return k
 
@@ -114,19 +119,19 @@ def warehouse(P):
     roof_rail(P, B, card)
     stair(P, B, card)
     shelves(P, B, card)
-    Pr.tank(P, B, card, 11.6, -4.0, 'lying', yaw=90.0, mat='paint_b')
+    Pr.tank(P, B, card, 11.6, -4.0, 'lying', yaw=90.0, mat='paint_b', z=G)
     # on its floor: in the lane and the aisles
     for k, (x, y) in enumerate(((3.5, 1.8), (2.6, -2.9), (4.4, -5.9), (-1.2, -2.9), (-1.0, -5.9), (6.6, -2.9), (8.0, 0.4), (-3.0, 1.6),
                                 (3.2, -7.4), (-2.8, -8.0), (7.8, -8.0), (5.0, -0.2), (1.9, 0.6), (-2.0, 0.2), (8.2, -5.9))):
         card.spot(f'f_{"abcdefghijklmno"[k]}', x, y, 0.0, 37 * k)
-    # on the ground about it
+    # on the ground about it at G
     for k, (x, y) in enumerate(((-8.0, 8.0), (-3.0, 7.5), (4.0, 8.4), (9.5, 7.0), (12.2, 3.0), (12.6, -8.5), (10.0, -10.2), (4.0, -10.4),
                                 (-2.0, -10.2), (-7.5, -9.8), (-9.5, -5.0), (-8.6, 0.5), (-11.5, 4.0), (-12.5, -1.5), (0.0, 5.6),
                                 (6.5, 5.5), (11.2, -1.0), (-6.4, 6.2), (2.0, 9.6), (-10.8, 9.2), (12.9, 9.6), (7.4, -10.6), (-12.8, -9.6), (10.2, 4.6))):
-        card.spot(f'g_{k:02d}', x, y, 0.0, 51 * k)
+        card.spot(f'g_{k:02d}', x, y, G, 51 * k)
     N.finish_bms(P, B)
     P.views = [('a', -50, 26), ('b', 40, 30), ('c', 160, 24)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     return card, (26.95, 22.00, 7.66), {}
 
 

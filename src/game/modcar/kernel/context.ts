@@ -61,6 +61,31 @@ export function powerOf(ctx: GameContext, l: Loose): 'on' | 'flat' | null {
   return null;
 }
 
+/** where a bed or folding camp cot lies in the world (for BedRest: nd_cot or fixed building bed) */
+export interface BedPose {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  /** mattress or canvas top height in world metres */
+  topY: number;
+  /** half-width across bed (side step-off) and half-length head-to-foot (m) */
+  halfW: number;
+  halfL: number;
+  /** loose cot reference when lying on a carryable nd_cot */
+  loose?: Loose;
+}
+
+/** GPU-composited rest overlay state passed to VitalsHud (0 allocation / 0 reflow) */
+export interface RestFx {
+  /** 0 = eyes open … 1 = eyelids fully closed / black */
+  lid: number;
+  /** 0 = clear … 1 = warm golden dawn glow */
+  dawn: number;
+  /** daytime rapid-heal active (emerald HP bar glow & rising '+' ticks) */
+  healing: boolean;
+}
+
 export interface GameContext {
   // ---------------------------------------------------------------- the kernel
   /** what happened, said and heard (core/kernel/events.ts) */
@@ -101,6 +126,14 @@ export interface GameContext {
   readonly startBlockers?: ((v: ModVehicle) => { zh: string; en: string } | null)[];
   /** lie down in a bed and sleep (the camper's): the night gone by as in a seat, rested sooner; why not, or null when it begins */
   sleepInBed?(): { zh: string; en: string } | null;
+  /** drive dual-eyelid / golden dawn overlay and daytime rapid-heal HUD shimmer (vitalsHud.ts) */
+  setRestFx?(fx: RestFx): void;
+  /** advance world clock to dawn after a full night's sleep, refresh sky/clouds, and autosave */
+  sleepToDawn?(hours: number): void;
+  /** lie down on a camp cot or building bed (v3/nd-home/bedRest.ts) */
+  lieInBed?(pose: BedPose): void;
+  /** true while the player is lying on a bed or camp cot */
+  isResting?(): boolean;
   /** what one has learnt to make at a bench (recipe ids: docs/V3/plan/finish.md §六 2); absent in the tests */
   readonly learned?: ReadonlySet<string>;
   /** a making learnt from its blueprint, for good (true: new; false: known already) */

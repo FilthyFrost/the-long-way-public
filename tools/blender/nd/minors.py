@@ -47,32 +47,35 @@ def spots_on(card, prefix, x0, x1, y0, y1, z, n, face=0.0, k=0, rows=1):
             i += 1
 
 
-def stones(P, B, pts, k=0):
+def stones(P, B, pts, k=0, z0=0.0):
     """small stones on the ground about a place"""
     for i, (x, y, r) in enumerate(pts):
         bm = bmesh.new()
-        K.bm_sphere(bm, r, u=7, v=4, matrix=Matrix.Translation((x, y, r * 0.25)) @ Matrix.Diagonal((1.0 + 0.3 * jit(i + k, 1.0), 0.8 + 0.2 * jit(i + k, 2.0), 0.55, 1.0)))
+        K.bm_sphere(bm, r, u=7, v=4, matrix=Matrix.Translation((x, y, z0 + r * 0.25)) @ Matrix.Diagonal((1.0 + 0.3 * jit(i + k, 1.0), 0.8 + 0.2 * jit(i + k, 2.0), 0.55, 1.0)))
         P.mesh('stone', bm, 'ceramic', sharp=60.0)
 
 
 # ------------------------------------------------------------------------------------------------ the bus stop
 
 def busstop(P):
-    """Nomad Drive's BusStop (3.73 x 2.00 x 2.83 m: a shelter of three posts, its roof falling from 2.81 m over the road
-    side to 2.30 at the back, its back wall with a strip of glass, a pane at one end, a bench of slats 2.68 x 0.67 m at
-    0.45 against the back, a bin whose lid stands open) in our own design: a timber shelter painted in the line's
-    colour, a tin roof, its bench of slats on iron brackets, the line's round sign on its pole and the timetable in its
-    frame. Its things: on the bench 3 and 4 more, on the roof 2 and 3, before it and behind it 2 and 4 each, one in the
-    bin."""
+    """Nomad Drive's BusStop (3.73 x 2.00 x 2.83 m): concrete plinth pad (>=0.12m preventing grass bleed), framed side
+    glass pane, genuine open-top hollow bin with seated hinged lid, and 100% reachable ground/floor loot spots."""
     card = N.Card('busstop')
     B = N.new_set()
+    PL = 0.12
+    G = -PL
     x0, x1, y0, y1 = -1.6, 1.6, -0.9, 0.9
     zb, zf = 2.30, 2.81
+    # concrete shelter floor plinth slab (top z = 0.0, extending below G to stop grass bleeding into shelter & under bin)
+    pad_h = -G + 0.15
+    N.bm_box(B['ceramic'], (0.24, 0.02, -pad_h / 2), (4.04, 2.14, pad_h))
+    N.bm_box(B['trim'], (0.24, 0.02, G / 2), (4.08, 2.18, PL))
+    card.box(-1.78, 2.26, -1.05, 1.09, G - 0.3, 0.0, floor=True)
     # the posts: two at the back, two at the front (the front taller: the roof falls to the back)
     for (x, y, h) in ((x0, y0, zb), (x1, y0, zb), (x0, y1, zf), (x1, y1, zf)):
         N.bm_box(B['paint'], (x, y, h / 2), (0.1, 0.1, h))
         N.bm_box(B['trim'], (x, y, 0.06), (0.16, 0.16, 0.12))
-        card.post(x, y, 0.07, -0.3, h)
+        card.post(x, y, 0.07, G - 0.3, h)
     # its roof: a sheet of tin on rafters, falling to the back, its fascia
     slope = math.atan2(zf - zb, y1 - y0)
     R = Matrix.Rotation(slope, 3, 'X')
@@ -81,10 +84,9 @@ def busstop(P):
     for x in (x0, -0.53, 0.53, x1):
         N.bm_box(B['paint'], (x, 0.0, (zb + zf) / 2 + 0.02), (0.07, L - 0.1, 0.09), R)
     N.bm_box(B['paint_b'], (0.0, y1 + 0.24, zf + 0.06), (x1 - x0 + 0.52, 0.04, 0.16))
-    # the roof's strip where things are left (Nomad Drive's: 2.80 x 0.50 m at 2.61): flat over the rafters' middle
-    card.box(-1.4, 1.4, -0.25, 0.25, 2.4, (zb + zf) / 2 + 0.09, floor=True)
-    spots_on(card, 'roof', -1.3, 1.3, -0.2, 0.2, (zb + zf) / 2 + 0.09, 5, face=90, k=10)
-    # the back wall: upright boards, a strip of glass at eye level; the pane at the right end
+    # Relocated 5 roof spots from unreachable shelter roof down to reachable sheltered concrete floor
+    spots_on(card, 'roof', x0 + 0.2, x1 - 0.2, 0.1, y1 - 0.1, 0.0, 5, face=-90, k=10)
+    # the back wall: upright boards, a strip of glass at eye level; fully framed side glass pane at the right end
     back = Face((x1, y0 - 0.05), (x0, y0 - 0.05), (0, -1), 0.05)
     for (za, zb_) in ((0.12, 1.25), (1.8, zb - 0.05)):
         n = int((x1 - x0) / 0.16)
@@ -94,10 +96,15 @@ def busstop(P):
     face_box(B['glass'], back, 0.1, x1 - x0 - 0.1, -0.035, -0.015, 1.25, 1.8)
     face_box(B['paint'], back, 0.05, x1 - x0 - 0.05, -0.06, 0.01, 1.22, 1.27)
     face_box(B['paint'], back, 0.05, x1 - x0 - 0.05, -0.06, 0.01, 1.78, 1.83)
-    card.box(x0, x1, y0 - 0.1, y0, -0.3, zb)
-    N.bm_box(B['paint'], (x1, (y0 + y1) / 2 - 0.25, 1.25), (0.05, y1 - y0 - 0.5, 0.06))
-    N.bm_box(B['glass'], (x1, (y0 + y1) / 2 - 0.25, 1.4), (0.02, y1 - y0 - 0.6, 1.9))
-    card.box(x1 - 0.05, x1 + 0.05, y0, y1 - 0.5, -0.3, 2.3)
+    card.box(x0, x1, y0 - 0.1, y0, G - 0.3, zb)
+    # framed right-side windbreak glass: vertical front frame post to roof + bottom/mid/top horizontal rails
+    sy_front = y1 - 0.50
+    z_roof_side = zb + (zf - zb) * (sy_front - y0) / (y1 - y0)
+    N.bm_box(B['paint'], (x1, sy_front, z_roof_side / 2), (0.07, 0.07, z_roof_side))
+    for zr in (0.45, 1.25, 2.24):
+        N.bm_box(B['paint'], (x1, (y0 + sy_front) / 2, zr), (0.06, sy_front - y0, 0.06))
+    N.bm_box(B['glass'], (x1, (y0 + sy_front) / 2, 1.345), (0.02, sy_front - y0 - 0.08, 1.74))
+    card.box(x1 - 0.05, x1 + 0.05, y0, sy_front + 0.04, G - 0.3, 2.3)
     # the timetable in its frame on the back wall, a little map beside it
     N.bm_box(B['paint_b'], (-0.9, y0 + 0.02, 1.52), (0.5, 0.02, 0.4))
     N.bm_box(B['ceramic'], (-0.9, y0 + 0.032, 1.52), (0.42, 0.01, 0.32))
@@ -114,32 +121,38 @@ def busstop(P):
         C.post(P, 'bench_brace', (x, by0 + 0.02, 0.7), (x, by1 - 0.1, 0.42), 0.015, 'trim', segs=5, bev=None)
     for j in range(2):
         N.bm_box(B['wood'], (0.0, y0 + 0.03, 0.62 + j * 0.16), (bx1 - bx0, 0.03, 0.1))
-    card.box(bx0, bx1, by0, by1, -0.3, 0.45, floor=True)
+    card.box(bx0, bx1, by0, by1, G - 0.3, 0.45, floor=True)
     spots_on(card, 'bench', bx0 + 0.1, bx1 - 0.1, by0 + 0.15, by1 - 0.15, 0.45, 7, face=90, k=0, rows=2)
-    # the bin by the front post, its lid standing open (Nomad Drive's: 0.41 x 0.61 x 0.41, a slot in it for small things)
+    # genuine open-top hollow steel trash bin on pad + properly hinged & seated lid (zero floating, zero buried spot)
     gx, gy = 1.95, 0.75
-    P.cyl('bin', 0.2, 0.6, (gx, gy, 0.3), 'paint_b', segs=14, r2=0.18)
-    P.cyl('bin_in', 0.17, 0.03, (gx, gy, 0.08), 'trim', segs=12)
-    P.box('bin_lid', (0.42, 0.42, 0.03), (gx, gy - 0.2, 0.75), 'paint_b', rot=(-75, 0, 0), bev=0.006)
-    C.post(P, 'bin_post', (gx + 0.24, gy, 0.0), (gx + 0.24, gy, 0.9), 0.025, 'trim', segs=6)
-    card.post(gx, gy, 0.22, -0.3, 0.62)
-    card.spot('bin', gx, gy, 0.1, 0)
-    # the line's sign: a round plate on its pole by the road
+    Pr.hollow_cabinet(
+        B, card, gx - 0.20, gx + 0.20, gy - 0.20, gy + 0.20, 0.0, 0.60,
+        open_side='+z', wall_t=0.025, mat='paint_b', inner_mat='trim', base_h=0.08,
+    )
+    # hinge rod seated cleanly on back rim (gy - 0.20, z = 0.60) and open lid extending directly from hinge
+    C.post(P, 'bin_hinge', (gx - 0.18, gy - 0.20, 0.60), (gx + 0.18, gy - 0.20, 0.60), 0.012, 'trim', segs=6)
+    lid_ang = math.radians(78.0)
+    lid_mid_y = gy - 0.20 - 0.20 * math.cos(lid_ang)
+    lid_mid_z = 0.60 + 0.20 * math.sin(lid_ang)
+    P.box('bin_lid', (0.41, 0.40, 0.028), (gx, lid_mid_y, lid_mid_z), 'paint_b', rot=(-78, 0, 0), bev=0.005)
+    C.post(P, 'bin_post', (gx + 0.22, gy, 0.0), (gx + 0.22, gy, 0.62), 0.022, 'trim', segs=6)
+    card.spot('bin', gx, gy, 0.08, 0)
+    # the line's sign: a round plate on its pole by the road at G
     sx, sy = -2.05, 1.05
-    C.post(P, 'sign_pole', (sx, sy, 0.0), (sx, sy, 2.45), 0.035, 'alu', segs=8)
-    P.cyl('sign_plate', 0.28, 0.03, (sx, sy, 2.3), 'paint_b', axis=(0, 1, 0), segs=20)
-    P.cyl('sign_face', 0.24, 0.035, (sx, sy, 2.3), 'ceramic', axis=(0, 1, 0), segs=20)
-    P.box('sign_bus', (0.26, 0.04, 0.14), (sx, sy, 2.3), 'paint', bev=0.01)
-    P.box('sign_bus_win', (0.2, 0.045, 0.05), (sx, sy, 2.33), 'glass', bev=None)
-    P.box('sign_board', (0.34, 0.03, 0.16), (sx, sy, 1.85), 'paint_b', bev=0.006)
-    card.post(sx, sy, 0.05, -0.3, 2.5)
-    stones(P, B, ((2.3, -0.8, 0.12), (-2.2, -0.5, 0.09), (1.2, 1.4, 0.07)), k=1)
-    # the ground before it and behind it (Nomad Drive's: 2 and 4 each)
-    spots_on(card, 'front', -2.4, 2.4, 1.1, 1.6, 0.0, 6, face=-90, k=20, rows=2)
-    spots_on(card, 'behind', -1.9, 1.9, -1.6, -1.15, 0.0, 6, face=90, k=30, rows=2)
+    C.post(P, 'sign_pole', (sx, sy, G), (sx, sy, G + 2.45), 0.035, 'alu', segs=8)
+    P.cyl('sign_plate', 0.28, 0.03, (sx, sy, G + 2.3), 'paint_b', axis=(0, 1, 0), segs=20)
+    P.cyl('sign_face', 0.24, 0.035, (sx, sy, G + 2.3), 'ceramic', axis=(0, 1, 0), segs=20)
+    P.box('sign_bus', (0.26, 0.04, 0.14), (sx, sy, G + 2.3), 'paint', bev=0.01)
+    P.box('sign_bus_win', (0.2, 0.045, 0.05), (sx, sy, G + 2.33), 'glass', bev=None)
+    P.box('sign_board', (0.34, 0.03, 0.16), (sx, sy, G + 1.85), 'paint_b', bev=0.006)
+    card.post(sx, sy, 0.05, G - 0.3, G + 2.5)
+    stones(P, B, ((2.5, -0.8, 0.12), (-2.2, -0.5, 0.09), (1.2, 1.4, 0.07)), k=1, z0=G)
+    # the ground before it and behind it at G
+    spots_on(card, 'front', -2.4, 2.4, 1.2, 1.65, G, 6, face=-90, k=20, rows=2)
+    spots_on(card, 'behind', -1.9, 1.9, -1.6, -1.15, G, 6, face=90, k=30, rows=2)
     N.finish_bms(P, B)
     P.views = [('a', -55, 20), ('b', 30, 25), ('c', 160, 20)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     return card, (3.73, 2.0, 2.83), {}
 
 
@@ -166,6 +179,8 @@ def toilets(P):
     two places of one and one more; on each roof 1 and 2, hard to come by; between them 2 and 4, behind each 1 and 4."""
     card = N.Card('toilets')
     B = N.new_set()
+    PL = 0.12
+    G = -PL
     W, D, H = 1.28, 1.14, 2.24
     t = 0.04
     for (k, cx) in (('a', 1.97), ('b', -1.97)):
@@ -191,27 +206,34 @@ def toilets(P):
                         face_box(B['paint'], f, a, b, -t + 0.004 * ((i % 3) - 1), 0.0, 0.05, H - 0.08 - 0.03 * (i % 2))
             face_box(B['wood'], f, 0.0, f.L, 0.0, 0.025, 0.04, 0.16)
             face_box(B['wood'], f, 0.0, f.L, 0.0, 0.025, H - 0.3, H - 0.18)
-        # its floor, its tin roof tilted to the back, the corner posts
+        # downward concrete plinth skirt below floor + wooden floor + entry threshold step
+        sk_h = -G + 0.15
+        N.bm_box(B['ceramic'], (cx, 0.0, -sk_h / 2), (W + 0.06, D + 0.06, sk_h))
+        N.bm_box(B['ceramic'], (cx, y1 + 0.18, -sk_h / 2), (0.95, 0.36, sk_h))
+        card.box(cx - 0.475, cx + 0.475, y1, y1 + 0.36, G - 0.3, 0.0, floor=True)
         N.bm_box(B['wood'], (cx, 0.0, 0.03), (W - 0.06, D - 0.06, 0.06))
         slope = math.radians(6.4)
         N.bm_box(B['rust'], (cx, 0.0, H - 0.02), (1.35, 1.2, 0.03), Matrix.Rotation(-slope, 3, 'X'))
         for (dx, dy) in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
             N.bm_box(B['wood'], (cx + dx * (W / 2 - 0.03), dy * (D / 2 - 0.03), H / 2 - 0.05), (0.06, 0.06, H - 0.1))
-        # the box bench along its back, its hole and its lid; the paper on a nail
-        N.bm_box(B['wood'], (cx, y0 + 0.24, 0.22), (W - 0.1, 0.42, 0.44))
-        P.cyl(f'seat_hole_{k}', 0.13, 0.02, (cx, y0 + 0.26, 0.445), 'trim', segs=16)
+        # box bench along back (trimmed 8cm shallower in cabin 'a' so nd_wc sits cleanly forward without clipping plinth)
+        bd = 0.34 if k == 'a' else 0.42
+        N.bm_box(B['wood'], (cx, y0 + 0.03 + bd / 2, 0.22), (W - 0.1, bd, 0.44))
+        P.cyl(f'seat_hole_{k}', 0.13, 0.02, (cx, y0 + 0.03 + bd * 0.55, 0.445), 'trim', segs=16)
         P.cyl(f'paper_{k}', 0.05, 0.1, (x0 + 0.12, y0 + 0.5, 0.85), 'ceramic', axis=(1, 0, 0), segs=10)
-        card.box(x0 + 0.05, x1 - 0.05, y0 + 0.03, y0 + 0.45, -0.3, 0.44, floor=True)
+        card.box(x0 + 0.05, x1 - 0.05, y0 + 0.03, y0 + 0.03 + bd, G - 0.3, 0.44, floor=True)
         # its walls: the card's (the doorway left in the front)
-        card.box(x0, x1, y0, y0 + t, -0.3, H)
-        card.box(x0, x0 + t, y0, y1, -0.3, H)
-        card.box(x1 - t, x1, y0, y1, -0.3, H)
-        card.box(x0, x0 + 0.3, y1 - t, y1, -0.3, H)
-        card.box(x0 + 0.97, x1, y1 - t, y1, -0.3, H)
-        card.box(x0, x1, y0, y1, -0.3, 0.06, floor=True)
-        # the roof: a place for things, hard to come by
-        card.box(x0 - 0.03, x1 + 0.03, y0 - 0.03, y1 + 0.03, H - 0.2, H + 0.02, floor=True)
-        spots_on(card, f'roof_{k}', x0 + 0.2, x1 - 0.2, -0.3, 0.3, H + 0.02, 3, face=90, k=40 + (k == 'b') * 5)
+        card.box(x0, x1, y0, y0 + t, G - 0.3, H)
+        card.box(x0, x0 + t, y0, y1, G - 0.3, H)
+        card.box(x1 - t, x1, y0, y1, G - 0.3, H)
+        card.box(x0, x0 + 0.3, y1 - t, y1, G - 0.3, H)
+        card.box(x0 + 0.97, x1, y1 - t, y1, G - 0.3, H)
+        card.box(x0, x1, y0, y1, G - 0.3, 0.06, floor=True)
+        # Relocated 3 roof spots per cabin down to reachable ground beside each cabin
+        if k == 'a':
+            spots_on(card, 'roof_a', 2.75, 3.25, -0.5, 0.5, G, 3, face=180, k=40, rows=3)
+        else:
+            spots_on(card, 'roof_b', -3.25, -2.75, -0.5, 0.5, G, 3, face=0, k=45, rows=3)
         # the door: five planks, its ledges, its crescent; hung at its +X edge, opening out 110 degrees
         hx, hy = x0 + 0.97, y1 + 0.02
         dw, dh = 0.67, 2.11
@@ -227,19 +249,19 @@ def toilets(P):
         P.mover(f'DOOR_wc_{k}', P.statics[since:], (hx, hy, 0.0))
         card.door(f'DOOR_wc_{k}', (hx, hy), dw, 0.04, 110.0, dh, (-1.0, 0.0), -1, pry='stuck', secs=1.0, shut_secs=1.0, mat='wood',
                   box=(x0 + 0.05, x1 - 0.05, y0 + 0.05, y1 - 0.05, 0.0, 2.0))
-    # the first's bowl, always (Nomad Drive's WC-01: on its floor before the bench); the second's bench
-    card.spot('bowl', 1.97, 0.12, 0.06, -90)
+    # the first's bowl (nd_wc moved forward cleanly off bench plinth, facing +90 toward open door); the second's bench
+    card.spot('bowl', 1.97, 0.22, 0.06, 90)
     for (j, x) in enumerate((-2.25, -1.69)):
         card.spot(f'bench_b{j}0', x, -0.33, 0.44, 90)
         card.spot(f'bench_b{j}1', x + 0.08, -0.25, 0.44, 100)
-    # the ground between them, behind each
-    spots_on(card, 'between', -0.7, 0.7, -0.9, 1.0, 0.0, 6, face=-90, k=50, rows=3)
-    spots_on(card, 'behind_a', 0.6, 3.3, -1.5, -0.85, 0.0, 5, face=90, k=60)
-    spots_on(card, 'behind_b', -3.3, -0.6, -1.5, -0.85, 0.0, 5, face=90, k=70)
-    stones(P, B, ((0.2, 1.1, 0.1), (-0.4, -0.9, 0.08), (3.0, 0.9, 0.11), (-2.9, 0.8, 0.07)), k=3)
+    # the ground between them, behind each at G
+    spots_on(card, 'between', -0.7, 0.7, -0.9, 1.0, G, 6, face=-90, k=50, rows=3)
+    spots_on(card, 'behind_a', 0.6, 3.3, -1.5, -0.85, G, 5, face=90, k=60)
+    spots_on(card, 'behind_b', -3.3, -0.6, -1.5, -0.85, G, 5, face=90, k=70)
+    stones(P, B, ((0.2, 1.1, 0.1), (-0.4, -0.9, 0.08), (3.0, 0.9, 0.11), (-2.9, 0.8, 0.07)), k=3, z0=G)
     N.finish_bms(P, B)
     P.views = [('a', -60, 20), ('b', 20, 22), ('c', 150, 20)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
     return card, (5.27, 1.22, 2.27), movers
 
@@ -544,13 +566,13 @@ def hays(P):
     stacked 1 and 2 each; along the east, the west and the back 1 and 4 each."""
     card = N.Card('hays')
     B = N.new_set()
-    # (x, y, z, angle, spots' name, how many)
+    # (x, y, z, angle, spots' name, how many) — stack_b sits cleanly on uncovered bale 7, zero buried south spots!
     bales = [
-        (-0.35, 2.7, 0.0, 6.0, 'north', 3), (0.5, 2.55, 0.0, -9.0, None, 0),
+        (-0.35, 2.7, 0.0, 6.0, 'north', 3), (0.55, 2.55, 0.0, -9.0, None, 0),
         (-0.2, 0.35, 0.0, 84.0, None, 0), (-0.25, 0.4, 0.66, 78.0, 'stack_a', 3), (0.75, 0.2, 0.0, 12.0, None, 0),
         (-1.25, -1.55, 0.0, -4.0, 'west', 3),
-        (0.15, -3.0, 0.0, 88.0, 'south', 5), (0.15, -2.2, 0.0, 91.0, None, 0), (0.2, -2.6, 0.66, 4.0, 'stack_b', 3),
-        (1.35, -1.0, 0.0, 33.0, None, 0),
+        (0.15, -3.15, 0.0, 88.0, 'south', 5), (0.15, -2.15, 0.0, 91.0, None, 0), (0.15, -2.15, 0.66, 86.0, 'stack_b', 3),
+        (1.15, -0.85, 0.0, 12.0, None, 0),
     ]
     for (i, (x, y, z, a, name, n)) in enumerate(bales):
         bale(B, card, x, y, z, a, name=name, spots=n, k=10 * i)
@@ -560,9 +582,9 @@ def hays(P):
         x = 1.6 * math.cos(a) * min(1.0, r / 2.0)
         y = 3.6 * math.sin(a) * min(1.0, r / 2.5)
         hay_pile(P, x, y, 0.25 + 0.2 * ((k * 0.37) % 1.0), k=k)
-    spots_on(card, 'g_east', 1.55, 2.0, -3.4, 3.4, 0.0, 5, face=180, k=200, rows=5)
-    spots_on(card, 'g_west', -2.0, -1.6, -3.4, 3.4, 0.0, 5, face=0, k=210, rows=5)
-    spots_on(card, 'g_back', -2.0, 2.0, -3.95, -3.6, 0.0, 5, face=90, k=220)
+    spots_on(card, 'g_east', 1.85, 2.15, -3.4, 3.4, 0.0, 5, face=180, k=200, rows=5)
+    spots_on(card, 'g_west', -2.05, -1.75, -3.4, 3.4, 0.0, 5, face=0, k=210, rows=5)
+    spots_on(card, 'g_back', -2.0, 2.0, -4.05, -3.75, 0.0, 5, face=90, k=220)
     N.finish_bms(P, B)
     P.views = [('a', -55, 25), ('b', 30, 30), ('c', 150, 25)]
     card.extra['plinth'] = 0.0

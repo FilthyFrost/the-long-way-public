@@ -46,9 +46,9 @@ describe('J9c: the roof rack', () => {
     expect(r.cost).toEqual({ scrap: 70 });
     expect(r.makes).toEqual({ kind: 'part', part: 'roof_rack' });
     for (const seed of [7, 1000, 8919]) {
-      // the chapter's blueprint places: as many as it has sheets and one more, all within its kilometres, at the big places
+      // the chapter's blueprint places: as many as it has sheets and one more (2 Ch2 sheets + 1 = 3; 3 starter sheets moved to Ch1)
       const bp = plan(seed, 100).filter((f) => 'blueprint' in f.thing && f.thing.blueprint === 2);
-      expect(bp.length).toBe(6);
+      expect(bp.length).toBe(3);
       for (const f of bp) {
         expect(f.s / 1000).toBeGreaterThanOrEqual(12);
         expect(f.s / 1000).toBeLessThanOrEqual(30);

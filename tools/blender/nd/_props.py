@@ -140,7 +140,7 @@ def tsolid(card, cx, cy, hx, hy, z0, z1, ang=0.0, floor=False):
     card.solids.append(d)
 
 
-def fence(P, B, card, pts, h=1.9, mat='alu', strands=5, barbed=True, gap=None, post_every=2.6):
+def fence(P, B, card, pts, h=1.9, mat='alu', strands=5, barbed=True, gap=None, post_every=2.6, z0=0.0):
     """a wire fence along a line of points: posts, a top and a bottom rail, strands of wire between (barbed: three more
     on arms leaning out at the posts' tops, out to the line's right); `gap` (i, s0, s1): a gate's opening left in
     segment i; the card a thin wall along each run"""
@@ -158,22 +158,22 @@ def fence(P, B, card, pts, h=1.9, mat='alu', strands=5, barbed=True, gap=None, p
             n = max(1, int(math.ceil((s1 - s0) / post_every)))
             for k in range(n + 1):
                 p = a + d * (s0 + (s1 - s0) * k / n)
-                C.post(P, 'fence_post', (p.x, p.y, -0.05), (p.x, p.y, h + 0.05), 0.03, mat, segs=6, bev=None)
+                C.post(P, 'fence_post', (p.x, p.y, z0 - 0.15), (p.x, p.y, z0 + h + 0.05), 0.03, mat, segs=6, bev=None)
                 if barbed:
-                    C.post(P, 'fence_arm', (p.x, p.y, h), (p.x + out.x * 0.28, p.y + out.y * 0.28, h + 0.32), 0.012, mat, segs=4, bev=None)
+                    C.post(P, 'fence_arm', (p.x, p.y, z0 + h), (p.x + out.x * 0.28, p.y + out.y * 0.28, z0 + h + 0.32), 0.012, mat, segs=4, bev=None)
             pa, pb = a + d * s0, a + d * s1
-            for z in (0.08, h - 0.03):
+            for z in (z0 + 0.08, z0 + h - 0.03):
                 C.post(P, 'fence_rail', (pa.x, pa.y, z), (pb.x, pb.y, z), 0.02, mat, segs=6, bev=None)
             for k in range(strands):
-                z = 0.08 + (h - 0.11) * (k + 1) / (strands + 1)
+                z = z0 + 0.08 + (h - 0.11) * (k + 1) / (strands + 1)
                 C.post(P, 'fence_wire', (pa.x, pa.y, z), (pb.x, pb.y, z), 0.005, 'steel', segs=3, bev=None)
             if barbed:
                 for k in range(3):
                     t = (k + 1) / 3
                     o = out * (0.28 * t)
-                    C.post(P, 'fence_barb', (pa.x + o.x, pa.y + o.y, h + 0.32 * t), (pb.x + o.x, pb.y + o.y, h + 0.32 * t), 0.006, 'steel', segs=3, bev=None)
+                    C.post(P, 'fence_barb', (pa.x + o.x, pa.y + o.y, z0 + h + 0.32 * t), (pb.x + o.x, pb.y + o.y, z0 + h + 0.32 * t), 0.006, 'steel', segs=3, bev=None)
             mid = (pa + pb) / 2
-            tsolid(card, mid.x, mid.y, (pb - pa).length / 2, 0.04, -0.3, h, math.atan2(d.y, d.x))
+            tsolid(card, mid.x, mid.y, (pb - pa).length / 2, 0.04, z0 - 0.3, z0 + h, math.atan2(d.y, d.x))
 
 
 def headstone(P, B, card, x, y, kind, face=90.0, k=0):
@@ -503,4 +503,121 @@ def roller_shutter(P, B, face, s0, s1, z0, z1, up, mat='paint_b'):
     for s in (s0, s1 - 0.06):
         face_box(B['trim'], face, s, s + 0.06, o - 0.05, o + 0.05, z0, z1)
     face_box(B[mat], face, s0 - 0.1, s1 + 0.1, -face.t - 0.45, -face.t, z1, z1 + 0.45)
+
+
+def hollow_cabinet(B, card, x0, x1, y0, y1, z0, z1, open_side='+y', wall_t=0.02,
+                   mat='steel', inner_mat='trim', trim_mat=None,
+                   dividers_x=(), dividers_y=(), shelves=(), shelf_mat=None,
+                   base_h=0.0, top_over=0.0, top_h=0.0):
+    """Build a genuine hollow cabinet carcass (back, sides, bottom, top, optional dividers & shelves)
+    and emit panel-only collision solids (NEVER a single solid block burying interior spots).
+
+    open_side: '+y' | '-y' | '+x' | '-x' | '+z' (top open, e.g. bin).
+    base_h: height of bottom floor plate over z0 (defaults to wall_t); its top is z0 + max(wall_t, base_h).
+    shelves: sequence of z (full interior span) or (z, a0, a1) along width axis (x for +-y, y for +-x),
+             each shelf's top sitting exactly at z (solid floor=True).
+    """
+    t = wall_t
+    bh = max(t, base_h)
+    tm = trim_mat or mat
+    sm = shelf_mat or inner_mat
+    bm_out = B[mat]
+    bm_in = B[inner_mat]
+    bm_trim = B[tm]
+    bm_sh = B[sm]
+
+    def panel(bm, ax0, ax1, ay0, ay1, az0, az1, floor=False, solid=True):
+        if ax1 - ax0 < 1e-4 or ay1 - ay0 < 1e-4 or az1 - az0 < 1e-4:
+            return
+        N.bm_box(bm, ((ax0 + ax1) / 2, (ay0 + ay1) / 2, (az0 + az1) / 2), (ax1 - ax0, ay1 - ay0, az1 - az0))
+        if solid:
+            card.box(ax0, ax1, ay0, ay1, az0, az1, floor=floor)
+
+    def wall_lined(ax0, ax1, ay0, ay1, az0, az1, inner_face):
+        """A vertical carcass wall split into outer material + thin dark inner face so open interiors read cleanly."""
+        if inner_mat == mat:
+            panel(bm_out, ax0, ax1, ay0, ay1, az0, az1)
+            return
+        lin = min(0.006, t * 0.4)
+        if inner_face == '+y':
+            panel(bm_out, ax0, ax1, ay0, ay1 - lin, az0, az1, solid=False)
+            panel(bm_in, ax0, ax1, ay1 - lin, ay1, az0, az1, solid=False)
+        elif inner_face == '-y':
+            panel(bm_out, ax0, ax1, ay0 + lin, ay1, az0, az1, solid=False)
+            panel(bm_in, ax0, ax1, ay0, ay0 + lin, az0, az1, solid=False)
+        elif inner_face == '+x':
+            panel(bm_out, ax0, ax1 - lin, ay0, ay1, az0, az1, solid=False)
+            panel(bm_in, ax1 - lin, ax1, ay0, ay1, az0, az1, solid=False)
+        elif inner_face == '-x':
+            panel(bm_out, ax0 + lin, ax1, ay0, ay1, az0, az1, solid=False)
+            panel(bm_in, ax0, ax0 + lin, ay0, ay1, az0, az1, solid=False)
+        else:
+            panel(bm_out, ax0, ax1, ay0, ay1, az0, az1, solid=False)
+        card.box(ax0, ax1, ay0, ay1, az0, az1)
+
+    if open_side == '+y':
+        wall_lined(x0, x1, y0, y0 + t, z0, z1, '+y')
+        wall_lined(x0, x0 + t, y0 + t, y1, z0, z1, '+x')
+        wall_lined(x1 - t, x1, y0 + t, y1, z0, z1, '-x')
+        ix0, ix1, iy0, iy1 = x0 + t, x1 - t, y0 + t, y1
+    elif open_side == '-y':
+        wall_lined(x0, x1, y1 - t, y1, z0, z1, '-y')
+        wall_lined(x0, x0 + t, y0, y1 - t, z0, z1, '+x')
+        wall_lined(x1 - t, x1, y0, y1 - t, z0, z1, '-x')
+        ix0, ix1, iy0, iy1 = x0 + t, x1 - t, y0, y1 - t
+    elif open_side == '+x':
+        wall_lined(x0, x0 + t, y0, y1, z0, z1, '+x')
+        wall_lined(x0 + t, x1, y0, y0 + t, z0, z1, '+y')
+        wall_lined(x0 + t, x1, y1 - t, y1, z0, z1, '-y')
+        ix0, ix1, iy0, iy1 = x0 + t, x1, y0 + t, y1 - t
+    elif open_side == '-x':
+        wall_lined(x1 - t, x1, y0, y1, z0, z1, '-x')
+        wall_lined(x0, x1 - t, y0, y0 + t, z0, z1, '+y')
+        wall_lined(x0, x1 - t, y1 - t, y1, z0, z1, '-y')
+        ix0, ix1, iy0, iy1 = x0, x1 - t, y0 + t, y1 - t
+    elif open_side == '+z':
+        wall_lined(x0, x1, y0, y0 + t, z0, z1, '+y')
+        wall_lined(x0, x1, y1 - t, y1, z0, z1, '-y')
+        wall_lined(x0, x0 + t, y0 + t, y1 - t, z0, z1, '+x')
+        wall_lined(x1 - t, x1, y0 + t, y1 - t, z0, z1, '-x')
+        ix0, ix1, iy0, iy1 = x0 + t, x1 - t, y0 + t, y1 - t
+    else:
+        raise ValueError(f'unknown open_side {open_side!r}')
+
+    # bottom floor panel (floor=True so items rest cleanly inside without falling through)
+    panel(bm_in, ix0, ix1, iy0, iy1, z0, z0 + bh, floor=True)
+
+    # top roof panel (skipped for open-top '+z' bins)
+    zt_in = z1
+    if open_side != '+z':
+        panel(bm_out, ix0, ix1, iy0, iy1, z1 - t, z1, floor=True)
+        zt_in = z1 - t
+        if top_h > 1e-4:
+            panel(bm_trim, x0 - top_over, x1 + top_over, y0 - top_over, y1 + top_over, z1, z1 + top_h, floor=True)
+
+    # vertical dividers
+    for dv in dividers_x:
+        if isinstance(dv, (tuple, list)):
+            dx, dza, dzb = dv
+        else:
+            dx, dza, dzb = dv, z0 + bh, zt_in
+        panel(bm_in, dx - t / 2, dx + t / 2, iy0, iy1, dza, dzb)
+    for dv in dividers_y:
+        if isinstance(dv, (tuple, list)):
+            dy, dza, dzb = dv
+        else:
+            dy, dza, dzb = dv, z0 + bh, zt_in
+        panel(bm_in, ix0, ix1, dy - t / 2, dy + t / 2, dza, dzb)
+
+    # horizontal interior shelves (each top at exact z, floor=True)
+    for sh in shelves:
+        if isinstance(sh, (tuple, list)):
+            sz, a0, a1 = sh
+            if open_side in ('+y', '-y'):
+                panel(bm_sh, a0, a1, iy0, iy1, sz - t, sz, floor=True)
+            else:
+                panel(bm_sh, ix0, ix1, a0, a1, sz - t, sz, floor=True)
+        else:
+            panel(bm_sh, ix0, ix1, iy0, iy1, sh - t, sh, floor=True)
+
 

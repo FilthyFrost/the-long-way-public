@@ -90,10 +90,13 @@ const BLUEPRINT_PLACES: readonly PlaceSort[] = [...WORKSHOP, 'station', 'shop', 
  */
 function blueprintSlots(): ScheduleEntry[] {
   const out: ScheduleEntry[] = [];
-  for (let c = 2; c <= 7; c++) {
-    const n = BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length + 1;
-    const a = CHAPTER_KM[c] + 0.5;
-    const w = (CHAPTER_KM[c + 1] - 0.5 - a) / n;
+  for (let c = 1; c <= 7; c++) {
+    const count = BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length;
+    if (count <= 0) continue;
+    const n = c === 1 ? count : count + 1;
+    const a = c === 1 ? 3.0 : CHAPTER_KM[c] + 0.5;
+    const b = c === 1 ? 10.5 : CHAPTER_KM[c + 1] - 0.5;
+    const w = (b - a) / n;
     for (let k = 0; k < n; k++) out.push({ id: `bp${c}_${k}`, thing: { blueprint: c }, novelty: false, firstKm: [a + k * w, a + (k + 0.8) * w], themes: BLUEPRINT_PLACES });
   }
   out.push({ id: 'bp8', thing: { blueprint: 8 }, novelty: false, firstKm: [191, 198], everyKm: [12, 16], themes: BLUEPRINT_PLACES });
@@ -383,8 +386,8 @@ export function placesPlan(seed: number, toKm: number, difficulty: Difficulty = 
  * a bigger one than the plan's canvas rucksack, for it
  */
 const HELD_KIN: Readonly<Record<string, string>> = { nd_bobble_2: 'nd_bobble_1', nd_bobble_3: 'nd_bobble_1', nd_bobble_4: 'nd_bobble_1', pack_hike: 'pack_std' };
-/** the new things that are a building's furnishing (its table and chairs, its shelf, its kitchen's fridge): never held back */
-const FURNISHING: ReadonlySet<string> = new Set(['furniture', 'shelves', 'fridge']);
+/** the new things that are a building's furnishing (its table and chairs, its shelf, its kitchen's fridge and cabinets): never held back */
+const FURNISHING: ReadonlySet<string> = new Set(['furniture', 'shelves', 'fridge', 'kitchen2', 'oven']);
 
 /**
  * How far down the road a place's own may first have each of the new things (§六 3: 新东西按里程放出): where the plan's

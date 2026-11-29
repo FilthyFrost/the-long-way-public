@@ -108,7 +108,7 @@ describe('ModCar workshop', () => {
     expect(generatorLeft(r, ROADSIDE_GENERATOR)).toBeCloseTo(600, 0);
   });
 
-  it('pulling the rope: a cold one may need more than one pull, never more than three; no fuel only turns it over; petrol coughs', () => {
+  it('pulling the rope: a cold one may need more than one pull, never more than three; no fuel only turns it over; diesel coughs', () => {
     for (const seed of [0.99, 0.9, 0.8]) {
       const g = newGenerator(GARAGE_GENERATOR, 3);
       let pulls = 0;
@@ -125,12 +125,13 @@ describe('ModCar workshop', () => {
     const dry = newGenerator(GARAGE_GENERATOR, 0);
     expect(pullCord(dry, 0)).toBe('turn');
     expect(dry.on).toBe(false);
-    const wrong = newGenerator(GARAGE_GENERATOR, 2, 'petrol');
+    const wrong = newGenerator(GARAGE_GENERATOR, 2, 'diesel');
     expect(pullCord(wrong, 0)).toBe('cough');
     expect(generatorFuel(wrong).runs).toBe(false);
-    // a little petrol in the diesel: it runs, and burns a quarter more
+    expect(generatorFuel(wrong).why?.zh).toBe('请加汽油');
+    // a little diesel in the petrol: it runs, and burns a quarter more
     const mixed = newGenerator(GARAGE_GENERATOR, 9);
-    mixed.tank.fuel.petrol = 1.5;
+    mixed.tank.fuel.diesel = 1.5;
     expect(generatorFuel(mixed).runs).toBe(true);
     expect(generatorFuel(mixed).burnK).toBe(1.25);
     stopGenerator(mixed);
@@ -139,14 +140,14 @@ describe('ModCar workshop', () => {
 
   it('its tank takes a jerrycan like a vehicle\'s: 2 L a second in, drawn back slower, no more than it holds', () => {
     const g = newGenerator(GARAGE_GENERATOR, 0);
-    const can = newTool('jerrycan', { fuel: 'diesel', litres: 20 });
+    const can = newTool('jerrycan', { fuel: 'petrol', litres: 20 });
     for (let t = 0; t < 10; t += 0.1) pourTank(can, g.tank, 0.1);
     expect(tankLitres(g.tank)).toBeCloseTo(10, 5);
     expect(can.litres).toBeCloseTo(10, 5);
-    const empty = newTool('jerrycan', { fuel: 'petrol', litres: 0 });
+    const empty = newTool('jerrycan', { fuel: 'diesel', litres: 0 });
     const moved = siphonTank(empty, g.tank, 1);
     expect(moved).toBeCloseTo(1.4, 5);
-    expect(empty.fuel).toBe('diesel');
+    expect(empty.fuel).toBe('petrol');
   });
 
   it('the recycler: 2.4 s a thing, counted up while it is ground, several at once; nothing moves without power', () => {

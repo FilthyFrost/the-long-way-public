@@ -14,6 +14,7 @@ import type { RenderCore } from '../render/core';
 import { cloneModel, type Model } from './assets';
 import { buildingKit, coatOf, kitSeed, leafMatrix, type KitLeaf, type KitOpening } from './buildingKit';
 import type { GarageDevice } from './garageStub';
+import type { ItemCard } from './itemInfo';
 import { applyMaterials, CarMaterials } from './materials';
 import { PLACE_GLOSS } from './siteArt';
 
@@ -147,6 +148,7 @@ export class Doors {
     const s = Math.sin(d.o.yaw);
     const wx = d.o.x + c * d.op.cx - s * d.op.cz;
     const wz = d.o.z + s * d.op.cx + c * d.op.cz;
+    const doorName = shop ? '店门' : d.op.name === 'door_shed' ? '棚门' : '房门';
     return {
       id: `door:${d.id}`,
       x: wx,
@@ -154,7 +156,26 @@ export class Doors {
       z: wz,
       radius: 0.5,
       get word(): Text {
-        return d.target ? { zh: '关上<b>门</b>', en: 'Shut the door' } : { zh: '打开<b>门</b>', en: 'Open the door' };
+        return d.target ? { zh: '关上门', en: 'Shut the door' } : { zh: '打开门', en: 'Open the door' };
+      },
+      get state(): Text {
+        return d.target ? { zh: '开着', en: 'Open' } : { zh: '关着', en: 'Shut' };
+      },
+      get card(): ItemCard {
+        const open = !!d.target;
+        return {
+          key: `door:${d.id}:${open ? 1 : 0}`,
+          icon: 'device',
+          cat: '建筑',
+          name: doorName,
+          stars: 0,
+          badges: [],
+          blurb: '',
+          rows: [],
+          bars: [],
+          notes: [{ text: open ? '开着' : '关着', tone: 'info' }],
+          foot: {},
+        };
       },
       use: (): void => {
         d.target = d.target ? 0 : 1;

@@ -44,51 +44,33 @@ def main(args):
     # ---- the building
     S.build(K, L)
 
-    # ---- the left wall: bench, pegboard, charger, tool chest, drums
+    # ---- the left wall: bench, pegboard, charger, tool chest (WYSIWYG: zero baked fake props)
     P.workbench(K, L)
     P.pegboard(K, L, -4.4, -2.05, 1.18, 2.45)
-    D.pegboard_tools(K, -4.4, -2.05, 1.18, 2.45)
-    D.bench_clutter(K, L)
     P.charger_cart(K, L, 2.2, S.Z0 + 0.42)
     M.tool_chest(K, L, 3.55, S.Z0 + 0.36, yaw_deg=90)
     M.radio(K, L, 3.5, 1.21, S.Z0 + 0.38, yaw_deg=90)
-    for (x, z) in ((5.0, S.Z0 + 0.42), (5.65, S.Z0 + 0.4)):
-        P.drum(K, L, x, z, 'p_red' if x < 5.3 else 'p_blue')
-    P.drum(K, L, 5.3, S.Z0 + 0.98, 'p_yellow')
     D.extinguisher(K, S.X1 - 0.24, 0.55, S.Z0 + 0.62)
-    D.broom(K, S.X1 - 0.3, S.Z0 + 0.2, lean_to=(0.6, -0.8))
-    for x in (-1.55, -0.8):
-        D.potted_plant(K, x, 1.3, S.Z0 + 0.06, 1.0, 'geranium')
     D.hanging_plant(K, 0.15, 2.35, S.Z0 + 0.55)
 
-    # ---- the back: paint corner, chalkboard, clock, calendar, boxes
+    # ---- the back: paint corner, chalkboard, clock, calendar, stove
     M.paint_corner(K, L)
     M.chalkboard(K, L, S.X0 + 0.12, 1.66, -0.45)
     M.wall_clock(K, L, S.X0 + 0.12, 2.82, -0.45)
     M.calendar(K, S.X0 + 0.12, 1.82, 0.95)
     D.poster(K, S.X0 + 0.12, 1.85, 3.95, 0.5, 0.7, 1, 0, 'map')
-    D.potted_plant(K, S.X0 + 0.1, 1.45, 2.25, 1.2, 'snake')
     M.stove(K, L, S.X0 + 0.45, 1.55)
-    D.crate(K, L, -6.55, -1.7, yaw=8)
-    D.cardboard(K, L, -6.6, -1.75, 0.5, 0.36, 0.42, yaw=-6, y=0.42)
-    D.cardboard(K, L, -6.45, -0.95, 0.55, 0.42, 0.45, yaw=12)
 
-    # ---- the right wall: rack, lift, shelves, tyre changer, tyres, sink
+    # ---- the right wall: rack, lift, shelves, tyre changer, sink (WYSIWYG: real items placed at runtime)
     P.steel_rack(K, L, -6.75, -4.85, [0.16, 0.95, 1.72])
     M.lift(K, L, -4.45, 3.2, span=2.9)
     zs0, zs1 = P.shelves(K, L, -2.2, 2.0, [0.42, 0.9, 1.38])
-    spot_xs = [-1.75 + i * 1.15 for i in range(4)]
-    D.shelf_fill(K, L, -2.2, 2.0, [0.42, 0.9, 1.38], zs0, zs1, spot_xs)
     M.tyre_changer(K, L, 3.7, S.Z1 - 0.62, yaw_deg=90)
-    P.tyre_stack(K, L, 5.15, S.Z1 - 0.5, 5)
-    P.tyre_stack(K, L, 5.75, S.Z1 - 0.45, 3)
     M.sink(K, L, S.X1 - 0.3, S.Z1 - 0.62)
     # (hung over the crafting bench's pegboard)
     D.poster(K, S.X1 - 0.12, 2.42, 3.55, 0.48, 0.66, -1, 0, 'car')
     D.poster(K, S.X1 - 0.12, 2.1, -4.05, 0.46, 0.64, -1, 0, 'oil')
     D.front_wall_things(K, L)
-    # (the fern by the left wall, between the boxes and the paint corner: the crafting bench stands by the doors)
-    D.potted_plant(K, S.X0 + 0.5, 0.0, -2.75, 2.2, 'fern')
 
     # ---- the floor round the car: jack, stands, a creeper, a drip pan, a mat by the bench
     M.floor_jack(K, 3.1, -1.75, yaw_deg=-30)
@@ -130,25 +112,45 @@ def main(args):
     O.bench(K, L, S.X1 + 0.55, 3.55)
     O.weathervane(K, S.X1 - 0.6, 0.0)
 
+    # ---- window sill support surfaces so real pots/small items rest solidly on the sills
+    P.surface(L, -2.02, -0.32, S.Z0 - 0.02, S.Z0 + 0.22, 1.3, 'sill')
+    P.surface(L, S.X0 - 0.02, S.X0 + 0.22, 1.94, 3.26, 1.45, 'sill')
+    P.surface(L, -1.97, -0.37, S.Z1 - 0.22, S.Z1 + 0.02, 1.55, 'sill')
+
     # ---- where the cars stand, where the player starts, the spots
     L['carSpot'] = {'x': 0.4, 'z': CAR_Z, 'yaw': 0.0}
     L['bay2'] = {'x': 11.4, 'z': 4.6, 'yaw': -0.22}
     L['spawn'] = {'x': -5.6, 'z': -1.25, 'heading': 0.1}
     L['exitX'] = 21.0
-    # floor: the tutorial's two wheels and engine first (left of the car, between it and the bench),
-    # then the big fun parts round the room
+    # extra clean workbench spots (clear of both vices and the 7 front-row spots from P.workbench)
+    for (x, z) in ((-4.20, -4.60), (0.32, -4.58), (0.76, -4.74),
+                   (-3.00, -4.74), (-2.00, -4.74), (-1.00, -4.74), (0.00, -4.74)):
+        P.spot(L, x, P.BENCH_TOP, z, math.pi / 2, 'bench')
+    # window sill spots (inside the deep sills, clear of window glass)
+    for (x, y, z, yaw) in ((-1.45, 1.3, S.Z0 + 0.15, math.pi / 2),
+                           (-0.80, 1.3, S.Z0 + 0.15, math.pi / 2),
+                           (S.X0 + 0.15, 1.45, 2.60, 0.0),
+                           (-1.17, 1.55, S.Z1 - 0.15, -math.pi / 2)):
+        P.spot(L, x, y, z, yaw, 'sill')
+    # floor: original tutorial & bay spots first, followed by cleared corner spots (old drums, tyre stacks, crates)
     for (x, z, yaw) in ((-0.6, -2.55, 0.3), (0.75, -2.95, -0.2), (2.6, -2.55, 0.0),
                         (-5.5, 0.45, 0.0), (1.2, 2.55, -2.6), (4.65, 3.0, 0.0), (-1.1, 2.6, 0.4),
                         (2.9, 2.35, 0.0), (4.4, 1.6, 0.0), (5.2, 3.3, 0.0), (5.3, 2.1, 0.0),
-                        (-5.9, 2.55, 0.0), (4.5, -2.2, 0.0), (-1.9, 1.9, 0.0), (0.2, 2.4, 0.0)):
+                        (-5.9, 2.55, 0.0), (4.5, -2.2, 0.0), (-1.9, 1.9, 0.0), (0.2, 2.4, 0.0),
+                        (5.05, 4.45, 0.2), (5.75, 4.45, -0.3),
+                        (5.55, -4.45, 0.1), (6.25, -4.45, -0.2),
+                        (-6.35, -1.65, 0.15), (-6.35, -0.95, -0.1)):
         P.spot(L, x, 0.0, z, yaw, 'floor')
+    # shelves: 4 bays between the 5 uprights (x = -2.2, -1.15, -0.1, 0.95, 2.0), 2 clean spots per bay
+    # ordered 1-per-bay first so sparse sets spread evenly across the full length with zero upright clipping
+    shelf_xs = [-1.90, -0.86, 0.19, 1.24, -1.44, -0.39, 0.66, 1.71]
     for y in (0.42, 0.9, 1.38):
-        for x in spot_xs:
+        for x in shelf_xs:
             P.spot(L, x, y, (zs0 + zs1) / 2, -math.pi / 2, 'shelf')
     for y in (0.17, 0.96, 1.73):
         for i in range(2):
             P.spot(L, -6.3 + i * 0.95, y, S.Z1 - 0.52, -math.pi / 2, 'rack')
-    # jerrycans stand by the drums
+    # jerrycans stand along the front-left wall
     for i in range(3):
         P.spot(L, 4.35 + i * 0.3, 0.0, S.Z0 + 0.32, 0.0, 'cans')
 

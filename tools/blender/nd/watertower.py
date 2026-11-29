@@ -159,8 +159,10 @@ def tank(P, B, card):
             ring_box(card, R_TANK - 0.09, R_TANK + 0.02, TFLOOR - 0.05, TWALL, a0, a1)
     for z in (TFLOOR + 0.25, TFLOOR + 1.2, TFLOOR + 2.2, TWALL - 0.3):
         P.torus('hoop', R_TANK + 0.005, 0.022, loc=(0.0, 0.0, z), material='trim', segs=40, rsegs=4)
-    # the floor inside, of boards on the pipe's head
-    N.bm_box(B['wood'], (0.0, 0.0, TFLOOR - 0.03), (2 * R_TANK - 0.2, 2 * R_TANK - 0.2, 0.06))
+    # the floor inside, circular wooden deck flush inside the circular stave wall
+    bm_fl = bmesh.new()
+    K.bm_cyl(bm_fl, R_TANK - 0.08, 0.06, segs=28, matrix=Matrix.Translation((0.0, 0.0, TFLOOR - 0.03)))
+    P.mesh('tank_floor', bm_fl, 'wood', sharp=30.0)
     for (hx, hy) in ((R_TANK - 0.2, (R_TANK - 0.2) * 0.42), ((R_TANK - 0.2) * 0.42, R_TANK - 0.2)):
         card.box(-hx, hx, -hy, hy, TFLOOR - 0.3, TFLOOR, floor=True)
     # its cone of tin, the eave's lip, the ball on its point

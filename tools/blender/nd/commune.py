@@ -22,9 +22,11 @@ from places import _common as C
 from nd import _nd as N
 from nd._nd import Face, face_box
 from nd import _house as Hs
+from nd import _props as Pr
 
-G = 0.0                 # the yard: the prefab's floor
-F = 0.3                 # the houses' floors over it
+PL = 0.12               # plinth skirt over levelled yard (prevents terrain bleed-through)
+G = -PL                 # the yard in building frame
+F = 0.3                 # the houses' floors over origin
 
 
 def jit(k, a=0.0):
@@ -47,9 +49,10 @@ def porch_deck(P, B, card, x0, y0, x1, y1, z, posts, roof=None):
         L = math.hypot(xb - xa, zb - za)
         d = V(((xb - xa) / L, 0.0, (zb - za) / L))
         N.tin(B, (xa, y0 - 0.15, za), (0, 1, 0), tuple(d), y1 - y0 + 0.3, L + 0.25, seed=x0, rust_every=4, segs=3, rowlen=2.6)
-    # its step down to the yard
-    N.bm_box(B['wood'], (x0 - 0.2, (y0 + y1) / 2, z / 2), (0.4, 1.0, z))
-    card.box(x0 - 0.4, x0, (y0 + y1) / 2 - 0.5, (y0 + y1) / 2 + 0.5, G - 0.5, z / 2, floor=True)
+    # its step down to the yard G
+    step_z = (G + z) / 2
+    N.bm_box(B['wood'], (x0 - 0.2, (y0 + y1) / 2, (G - 0.15 + step_z) / 2), (0.4, 1.0, step_z - (G - 0.15)))
+    card.box(x0 - 0.4, x0, (y0 + y1) / 2 - 0.5, (y0 + y1) / 2 + 0.5, G - 0.5, step_z, floor=True)
 
 
 def rail(P, pts, z0, z1, post_every=0.9):
@@ -84,12 +87,14 @@ def h1(P, B, card):
     porch_deck(P, B, card, 7.6, 4.9, x0, 8.3, F, [(7.68, 4.98), (7.68, 8.22)], roof=(x0, 7.45, F + 2.2, F + 2.55))
     # its light, and the switch inside the door
     h.lamp('h1', (x0 + x1) / 2, (y0 + y1) / 2, (x0 + h.t, y0 + 2.85, (1, 0)))
-    # the electric box on the south wall, its two doors (stuck one time in four)
+    # the hollow electric box on the south wall, its two doors (stuck one time in four)
     ex, ey = 12.4, y0 - 0.02
-    N.bm_box(B['steel'], (ex, ey - 0.12, F + 1.25), (0.6, 0.24, 0.78))
-    N.bm_box(B['trim'], (ex, ey - 0.12, F + 1.66), (0.64, 0.28, 0.04))
-    C.post(P, 'conduit', (ex, ey - 0.08, F + 1.66), (ex, ey - 0.08, F + 2.35), 0.02, 'steel', segs=6)
-    card.box(ex - 0.3, ex + 0.3, ey - 0.24, ey, F + 0.85, F + 1.65)
+    Pr.hollow_cabinet(
+        B, card, ex - 0.3, ex + 0.3, ey - 0.24, ey, F + 0.85, F + 1.65,
+        open_side='-y', wall_t=0.016, mat='steel', inner_mat='trim', trim_mat='trim',
+        base_h=0.02, top_over=0.02, top_h=0.04,
+    )
+    C.post(P, 'conduit', (ex, ey - 0.08, F + 1.69), (ex, ey - 0.08, F + 2.35), 0.02, 'steel', segs=6)
     card.spot('eb0', ex, ey - 0.12, F + 0.87, 270)
     for side, sg in (('l', -1), ('r', 1)):
         hx2 = ex + sg * 0.29
@@ -104,11 +109,11 @@ def h1(P, B, card):
     for z in (0.2, 0.7):
         P.torus('barrel_rib', 0.305, 0.012, loc=(13.75, 9.45, G + z), material='rust', segs=24, rsegs=4)
     card.post(13.75, 9.45, 0.32, G, G + 0.9)
-    # where things stand in it, in its kitchen, on its porch
+    # where things stand in it, in its kitchen, on its porch (h1_cab, h1_k_stand, h1_k_fridge inset cleanly off walls)
     for (name, x, y, z, f) in (('h1_table', 11.6, 7.4, F, 0), ('h1_chair_a', 10.8, 7.5, F, 0), ('h1_chair_b', 12.4, 7.3, F, 180),
-                               ('h1_sofa', 10.0, 5.2, F, 90), ('h1_cab', 13.15, 4.7, F, 90), ('h1_fa', 12.4, 5.6, F, 30),
-                               ('h1_fb', 10.0, 8.5, F, 200), ('h1_k_stand', 14.55, 7.6, F, 180), ('h1_k_fridge', 14.5, 5.5, F, 180),
-                               ('h1_k_fa', 14.1, 6.6, F, 60), ('h1_porch_a', 8.1, 7.6, F, 0), ('h1_porch_b', 8.0, 5.4, F, 20)):
+                               ('h1_sofa', 10.0, 5.2, F, 90), ('h1_cab', 12.90, 4.62, F, 90), ('h1_fa', 12.4, 5.6, F, 30),
+                               ('h1_fb', 10.0, 8.5, F, 200), ('h1_k_stand', 14.44, 7.32, F, 180), ('h1_k_fridge', 14.42, 5.52, F, 180),
+                               ('h1_k_fa', 13.85, 6.35, F, 60), ('h1_porch_a', 8.1, 7.6, F, 0), ('h1_porch_b', 8.0, 5.4, F, 20)):
         card.spot(name, x, y, z, f)
 
 
@@ -125,8 +130,9 @@ def h2(P, B, card):
     h.build()
     # the entry: a deck under a lean-to, its sides boarded
     Hs.lean_to(P, B, card, x1, -1.5, -10.15, 1.5, F + 2.35, F + 2.0, falls='e', walls='ns', ground=G, z0=F)
-    N.bm_box(B['wood'], (-10.0, 0.0, F / 2), (0.3, 1.2, F))
-    card.box(-10.15, -9.85, -0.6, 0.6, G - 0.5, F / 2, floor=True)
+    step_z = (G + F) / 2
+    N.bm_box(B['wood'], (-10.0, 0.0, (G - 0.15 + step_z) / 2), (0.3, 1.2, step_z - (G - 0.15)))
+    card.box(-10.15, -9.85, -0.6, 0.6, G - 0.5, step_z, floor=True)
     h.lamp('h2', (x0 + x1) / 2, (y0 + y1) / 2, (x1 - h.t, -0.8, (-1, 0)))
     # the air conditioner on the south wall
     ax, ay = -13.0, y0 - 0.32
@@ -162,7 +168,7 @@ def h3(P, B, card):
     card.box(-1.95, -0.55, -10.5, -9.35, F, F + 0.45, floor=True)
     h.lamp('h3', (x0 + x1) / 2, (y0 + y1) / 2, (x0 + 1.2, y1 - h.t, (0, -1)))
     for (name, x, y, z, f) in (('h3_stove', -5.8, -10.45, F, 90), ('h3_table', -3.3, -9.8, F, 180), ('h3_chair', -4.0, -10.3, F, 0),
-                               ('h3_fa', -5.4, -8.7, F, 300), ('h3_fb', -2.9, -8.7, F, 210), ('h3_s_a', -0.7, -9.6, F, 160),
+                               ('h3_fa', -5.4, -8.7, F, 300), ('h3_fb', -2.9, -8.7, F, 210), ('h3_s_a', -0.9, -9.05, G, 160),
                                ('h3_s_b', -1.9, -9.65, F + 0.45, 90)):
         card.spot(name, x, y, z, f)
 
@@ -194,10 +200,10 @@ def h4(P, B, card):
     rail(P, [(bx1, by0), (bx0, by0), (bx0, by1), (bx1, by1)], UP, UP + 0.95)
     for y in (by0 + 0.1, by1 - 0.1):
         C.plank(P, 'bracket', (gx0, y, UP - 1.2), (bx0 + 0.15, y, UP - 0.12), 0.08, 0.08, 'wood', up=(0, 0, 1), bev=0.004, floor=False)
-    # the outside stair up the east, its landing at the door
+    # the outside stair up the east, its landing flush with the upper doorway (7.30)
     Hs.stair(P, B, card, 7.8, -5.1, -8.6, G, UP, w=0.9)
-    Hs.upper_floor(P, B, card, 7.35, -9.6, 8.25, -8.6, UP)
-    rail(P, [(7.35, -9.6), (8.25, -9.6), (8.25, -8.6)], UP, UP + 0.95)
+    Hs.upper_floor(P, B, card, 7.3, -9.6, 8.25, -8.6, UP)
+    rail(P, [(7.3, -9.6), (8.25, -9.6), (8.25, -8.6)], UP, UP + 0.95)
     for (x, y) in ((8.2, -9.55), (8.2, -8.65), (7.4, -9.55)):
         C.post(P, 'landing_post', (x, y, G), (x, y, UP - 0.05), 0.05, 'wood', segs=8)
         card.post(x, y, 0.06, G, UP)
@@ -216,47 +222,47 @@ def h4(P, B, card):
 
 
 def yard(P, B, card):
-    """The yard: the long table and its benches, the raised beds, pallets stacked, a clothes line; its spots."""
+    """The yard: the long table and its benches, the raised beds, pallets stacked, a clothes line; its spots (all grounded at G)."""
     # the long table and two benches
     tx0, tx1, ty0, ty1 = -3.2, -0.6, 1.5, 2.4
-    N.bm_box(B['wood'], ((tx0 + tx1) / 2, (ty0 + ty1) / 2, 0.74), (tx1 - tx0, ty1 - ty0, 0.05))
+    N.bm_box(B['wood'], ((tx0 + tx1) / 2, (ty0 + ty1) / 2, G + 0.74), (tx1 - tx0, ty1 - ty0, 0.05))
     for x in (tx0 + 0.15, tx1 - 0.15):
         for y in (ty0 + 0.12, ty1 - 0.12):
-            N.bm_box(B['wood'], (x, y, 0.36), (0.08, 0.08, 0.72))
-    card.box(tx0, tx1, ty0, ty1, G, 0.765, floor=True)
+            N.bm_box(B['wood'], (x, y, G + 0.36), (0.08, 0.08, 0.72))
+    card.box(tx0, tx1, ty0, ty1, G - 0.3, G + 0.765, floor=True)
     for y in (ty0 - 0.42, ty1 + 0.42):
-        N.bm_box(B['wood'], ((tx0 + tx1) / 2, y, 0.44), (tx1 - tx0 - 0.2, 0.3, 0.04))
+        N.bm_box(B['wood'], ((tx0 + tx1) / 2, y, G + 0.44), (tx1 - tx0 - 0.2, 0.3, 0.04))
         for x in (tx0 + 0.25, tx1 - 0.25):
-            N.bm_box(B['wood'], (x, y, 0.21), (0.06, 0.24, 0.42))
-        card.box(tx0 + 0.1, tx1 - 0.1, y - 0.15, y + 0.15, G, 0.46, floor=True)
+            N.bm_box(B['wood'], (x, y, G + 0.21), (0.06, 0.24, 0.42))
+        card.box(tx0 + 0.1, tx1 - 0.1, y - 0.15, y + 0.15, G - 0.3, G + 0.46, floor=True)
     for k, x in enumerate((-2.85, -2.25, -1.65, -1.2, -0.85)):
-        card.spot(f'tbl_{"abcde"[k]}', x, (ty0 + ty1) / 2 + 0.15 * jit(k, 1.0), 0.765, 360 * jit(k, 2.0))
+        card.spot(f'tbl_{"abcde"[k]}', x, (ty0 + ty1) / 2 + 0.15 * jit(k, 1.0), G + 0.765, 360 * jit(k, 2.0))
     # the raised beds: a frame of boards round a bed of earth
     for k, (cx, cy) in enumerate(((-9.0, -4.6), (-6.6, -4.6), (-0.9, -4.9), (1.5, -4.9))):
         w, d, h = 1.2, 2.6, 0.34
         for (sx, sy, lx, ly) in ((0, -d / 2, w, 0.05), (0, d / 2, w, 0.05), (-w / 2, 0, 0.05, d), (w / 2, 0, 0.05, d)):
-            N.bm_box(B['wood'], (cx + sx, cy + sy, h / 2), (lx + 0.05, ly + 0.05, h))
-        N.bm_box(B['rust'], (cx, cy, h - 0.05), (w - 0.05, d - 0.05, 0.06))
+            N.bm_box(B['wood'], (cx + sx, cy + sy, G + h / 2), (lx + 0.05, ly + 0.05, h))
+        N.bm_box(B['rust'], (cx, cy, G + h - 0.05), (w - 0.05, d - 0.05, 0.06))
         for j in range(4):
-            N.bm_box(B['trim'], (cx + 0.3 * jit(k * 4 + j, 3.0), cy - 0.9 + j * 0.6, h - 0.015), (0.5, 0.06, 0.012))
-        card.box(cx - w / 2, cx + w / 2, cy - d / 2, cy + d / 2, G, h, floor=True)
-        card.spot(f'bed{k}_a', cx, cy - 0.6, h - 0.02, 90 + 20 * jit(k, 4.0))
+            N.bm_box(B['trim'], (cx + 0.3 * jit(k * 4 + j, 3.0), cy - 0.9 + j * 0.6, G + h - 0.015), (0.5, 0.06, 0.012))
+        card.box(cx - w / 2, cx + w / 2, cy - d / 2, cy + d / 2, G - 0.3, G + h, floor=True)
+        card.spot(f'bed{k}_a', cx, cy - 0.6, G + h - 0.02, 90 + 20 * jit(k, 4.0))
         card.spot(f'bed{k}_b', cx + 0.75, cy + 0.5, G, 180 + 40 * jit(k, 5.0))
     # pallets stacked
     for k, (cx, cy, n) in enumerate(((-9.2, 8.6, 4), (2.2, 9.7, 3))):
         for j in range(n):
-            z = j * 0.145
+            z = G + j * 0.145
             for y in (-0.36, 0.0, 0.36):
                 N.bm_box(B['wood'], (cx, cy + y, z + 0.05), (1.2, 0.1, 0.1))
             for x in (-0.55, -0.3, -0.05, 0.2, 0.45):
                 N.bm_box(B['wood'], (cx + x + 0.05, cy, z + 0.125), (0.1, 0.8, 0.022))
-        card.box(cx - 0.6, cx + 0.6, cy - 0.4, cy + 0.4, G, n * 0.145, floor=True)
-        card.spot(f'pal_{"ab"[k]}', cx, cy, n * 0.145, 30 + 50 * k)
+        card.box(cx - 0.6, cx + 0.6, cy - 0.4, cy + 0.4, G - 0.3, G + n * 0.145, floor=True)
+        card.spot(f'pal_{"ab"[k]}', cx, cy, G + n * 0.145, 30 + 50 * k)
     # the clothes line between two posts, two things on it
-    a, b = V((-11.0, -6.6, 0.0)), V((-7.6, -7.9, 0.0))
+    a, b = V((-11.0, -6.6, G)), V((-7.6, -7.9, G))
     for p in (a, b):
         C.post(P, 'line_post', p, p + V((0, 0, 1.8)), 0.045, 'wood', segs=8)
-        card.post(p.x, p.y, 0.06, G, 1.8)
+        card.post(p.x, p.y, 0.06, G, G + 1.8)
     C.post(P, 'line', a + V((0, 0, 1.72)), b + V((0, 0, 1.72)), 0.004, 'fabric', segs=4)
     d = (b - a).normalized()
     for t, (w, hh, m) in ((0.3, (0.5, 0.6, 'paint')), (0.66, (0.4, 0.45, 'paint_b'))):
@@ -264,11 +270,11 @@ def yard(P, B, card):
         bm = bmesh.new()
         K.bm_cube(bm, (w, 0.012, hh), matrix=Matrix.Translation(p) @ Matrix.Rotation(math.atan2(d.y, d.x), 4, 'Z'))
         P.mesh('laundry', bm, m, sharp=40.0)
-    # the yard's own spots, about it
+    # the yard's own spots, about it (roof_a relocated from unreachable h2 roof to open yard)
     for k, (x, y, f) in enumerate(((-6.0, 3.5, 20), (3.0, 3.0, 140), (-12.6, 6.4, 260), (6.5, 6.5, 80), (-8.5, -9.3, 200),
                                    (9.5, -6.5, 330), (-3.5, -6.6, 100), (13.0, 2.2, 250))):
         card.spot(f'gr_{"abcdefgh"[k]}', x, y, G, f)
-    card.spot('roof_a', -13.9, 1.4, F + 2.5 + 1.0, 90)
+    card.spot('roof_a', -11.0, 4.0, G, 90)
 
 
 def commune(P):
@@ -281,7 +287,7 @@ def commune(P):
     yard(P, B, card)
     N.finish_bms(P, B)
     P.views = [('a', -55, 28), ('b', 35, 30), ('c', 150, 28)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
     return card, (32.1, 25.6, 8.2), movers
 

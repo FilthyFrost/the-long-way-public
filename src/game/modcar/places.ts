@@ -21,7 +21,8 @@ import { itemDef, newItem, putInside, stackMax, stampFresh, type ItemInstance, t
 import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
 import { pumpInto, tankRoomOf, type FuelTank, type Tool } from '../../core/modcar/tools';
 import type { FuelType, PartInstance, Text } from '../../core/modcar/types';
-import type { Site, SiteContainer, SiteObject } from '../../core/world/sites';
+import type { Site, SiteContainer, SiteLoose, SiteObject } from '../../core/world/sites';
+import { solidWithin } from '../../core/world/solids';
 import { fitToPlaces, heldBackUntil, placesPlan, scheduleOf, SitePlanner, THEME_WAIT_M, type PlannedFind, type PlanPlace, type ScheduledThing } from '../../core/modcar/schedule';
 import { CHAPTER_KM } from '../../core/modcar/crafting';
 import type { Difficulty } from '../../core/modcar/difficulty';
@@ -31,11 +32,14 @@ import type { World } from '../../core/world/terrain';
 import type { GarageDevice } from './garageStub';
 import { FUEL_ZH, type ItemCard } from './itemInfo';
 import { itemNow } from './itemTime';
+import type { BedPose } from './kernel/context';
 import { layOut, type LayoutRoom, type LayoutThing, type LayoutWay } from '../../core/modcar/containerLayout';
 import { lieBox, type Lie, type ThingBox } from '../../core/modcar/cargo';
 import type { Carrier, Loose, LooseThings } from './loose';
 import type { Held, TankPort } from './player';
 import type { ContainerSlot } from './siteArt';
+import { roomsOf } from './v3/nd-home/rooms';
+import type { Carried } from './v3/nd-home/system';
 import type { ModVehicle } from './vehicle';
 import type { Workshop, WorkshopSave } from './workshop';
 
@@ -280,6 +284,56 @@ export interface PlacesHost {
   keep?(): number;
   /** the parts lying beside the vehicles to find at a place (wrecks.ts besideAt); absent: none */
   besideOf?(site: Site): readonly { id: string; inst: PartInstance; x: number; z: number; yaw: number }[];
+  /** lie down on a fixed procedural building bed (ModGame wires to ctx.lieInBed) */
+  lieInBed?(pose: BedPose): void;
+}
+
+/** Deterministic oriented support plane used by the synchronous grounding guard in come() (Pillar 2). */
+interface SupportPlane {
+  x: number;
+  z: number;
+  hx: number;
+  hz: number;
+  c: number;
+  s: number;
+  y: number;
+  isDeck: boolean;
+}
+
+/** Wall-mounted items hung at fixed wall height: exempt from floor-drop grounding. */
+const WALL_MOUNTED = new Set(['nd_top_cabinet', 'nd_wall_shelf', 'nd_pegboard', 'nd_rod_rack']);
+
+/** Carryable furniture footprints (local +X depth, +Z width) & support surface heights (matching nd-home/system.ts SURFACES). */
+const FURN_SURFACES: Readonly<Record<string, { hx: number; hz: number; ys: readonly number[] }>> = {
+  nd_table: { hx: 0.38, hz: 0.59, ys: [0.762] },
+  nd_dinner_table: { hx: 0.45, hz: 0.37, ys: [0.664] },
+  nd_kitchen_stand: { hx: 0.32, hz: 0.72, ys: [0.722] },
+  nd_cabinet: { hx: 0.32, hz: 0.41, ys: [0.09, 0.389, 0.72] },
+  nd_top_cabinet: { hx: 0.18, hz: 0.47, ys: [0.025, 0.296, 0.63] },
+  nd_bookshelf: { hx: 0.18, hz: 0.42, ys: [0.096, 0.451, 0.811, 1.171, 1.53] },
+  nd_fridge: { hx: 0.36, hz: 0.36, ys: [1.36] },
+  nd_nightstand: { hx: 0.23, hz: 0.24, ys: [0.318, 0.59] },
+  nd_workbench: { hx: 0.35, hz: 0.6, ys: [0.197, 0.75] },
+  nd_chair: { hx: 0.24, hz: 0.24, ys: [0.462] },
+  nd_chair_fold: { hx: 0.32, hz: 0.3, ys: [0.44] },
+  nd_dinner_chair: { hx: 0.24, hz: 0.24, ys: [0.46] },
+  nd_stool: { hx: 0.2, hz: 0.2, ys: [0.585] },
+  nd_sofa: { hx: 0.44, hz: 0.8, ys: [0.445] },
+  nd_sofa_2: { hx: 0.44, hz: 0.72, ys: [0.4] },
+  nd_cot: { hx: 0.37, hz: 0.96, ys: [0.4] },
+  nd_wall_shelf: { hx: 0.1, hz: 0.38, ys: [0.04, 0.32] },
+};
+
+/** Open/glazed nd-home storage furniture whose rolled INSIDE loot spawns visibly as places-owned MergedCar loose items. */
+const OPEN_SHELF_FURN = new Set(['nd_bookshelf', 'nd_top_cabinet']);
+
+/** True when (x, z) lies over support plane `p` within `pad` m. */
+function overPlane(p: SupportPlane, x: number, z: number, pad: number): boolean {
+  const dx = x - p.x;
+  const dz = z - p.z;
+  const lx = dx * p.c + dz * p.s;
+  const lz = -dx * p.s + dz * p.c;
+  return Math.abs(lx) <= p.hx + pad && Math.abs(lz) <= p.hz + pad;
 }
 
 /** a place there now: its containers and pumps as the hands know them, its things in plain sight */
@@ -527,8 +581,14 @@ export class Places {
         i++;
       }
     }
-    // the things in plain sight
+    // procedural building beds (house, lighthouse cottage): press E for Minecraft-style sleep / daytime rapid-heal
+    for (let bi = 0; bi < site.objects.length; bi++) {
+      const o = site.objects[bi];
+      if (o.kind === 'bed') lp.devices.push(this.bedDevice(site, o, bi));
+    }
+    // the things in plain sight: filter first so our synchronous grounding guard knows which furniture pieces actually spawned
     const held = this.heldBack();
+    const spawned: { t: SiteLoose; h: NonNullable<Held> }[] = [];
     for (const t of site.loose) {
       if (this.taken.has(t.id)) continue;
       // (one of the new things not yet: the plan gives its first — at the first place of its sort within THEME_WAIT_M of
@@ -541,16 +601,24 @@ export class Places {
       if (this.heldNow(foundKey(f), site.s)) continue;
       // (a piece of a set whose main thing has not been picked up yet: not yet)
       if (this.host.withheld?.(foundKey(f))) continue;
-      const h = heldOfFound(f);
-      // (a world of version 7: what a piece of the place's furniture holds inside — a motel's nightstand, its drawer's small things)
-      if (h.kind === 'item') this.fillInside(h.item, t.id, site);
-      const L = this.host.loose;
-      const l = h.kind === 'part' ? L.addPart(h.inst, t.x, t.y, t.z, t.yaw) : h.kind === 'tool' ? L.addTool(h.tool, t.x, t.y, t.z, t.yaw) : L.addItem(h.item, t.x, t.y, t.z, t.yaw);
-      // (it lies where it lies: on the ground — as it is drawn — on a counter, on a pump; its lowest point on it, whatever its model's origin)
+      spawned.push({ t, h: heldOfFound(f) });
+    }
+    // Synchronously collect deterministic support planes (solids, object tops, and post-filter spawned furniture)
+    const supports = this.collectSupports(site, spawned);
+    const L = this.host.loose;
+    for (const { t, h } of spawned) {
+      const itemId = h.kind === 'item' ? h.item.item : '';
       const ground = typeof this.host.world?.heightAt === 'function' ? this.host.world.heightAt(t.x, t.z) : t.y;
-      L.seat(l, t.y, Math.abs(t.y - ground) < 0.06);
-      lp.loose.set(t.id, { l, x: t.x, y: t.y, z: t.z });
+      const seatY = this.groundLooseY(t.x, t.y, t.z, ground, itemId, supports);
+      // (a world of version 7: populate carryable storage furniture — holds drawers/fridges & closed cupboards)
+      if (h.kind === 'item' && !OPEN_SHELF_FURN.has(h.item.item)) this.fillInside(h.item, t.id, site);
+      const l = h.kind === 'part' ? L.addPart(h.inst, t.x, seatY, t.z, t.yaw) : h.kind === 'tool' ? L.addTool(h.tool, t.x, seatY, t.z, t.yaw) : L.addItem(h.item, t.x, seatY, t.z, t.yaw);
+      // (it lies where it lies: on the ground — as it is drawn — on a counter, on a pump; its lowest point on it, whatever its model's origin)
+      L.seat(l, seatY, Math.abs(seatY - ground) < 0.06);
+      lp.loose.set(t.id, { l, x: t.x, y: seatY, z: t.z });
       this.owned.set(l, { site: site.id, id: t.id });
+      // (open/glazed nd-home shelves: spawn visible interior loot as places-owned MergedCar loose items, 0 drive-past leaks)
+      if (h.kind === 'item' && OPEN_SHELF_FURN.has(h.item.item)) this.spawnOpenShelfLoot(lp, site, h.item, t, seatY);
     }
     // the plan's finds where there is no box of the place's own for them
     this.layByWreck(site, lp);
@@ -558,19 +626,187 @@ export class Places {
     this.layBeside(site, lp);
   }
 
+  /** Collect all deterministic support planes at `site` (solids, procedural object tops, and post-filter carryable furniture). */
+  private collectSupports(site: Site, spawned: readonly { t: SiteLoose; h: NonNullable<Held> }[]): SupportPlane[] {
+    const out: SupportPlane[] = [];
+    for (const sd of site.solids ?? []) {
+      const hz = sd.hz > 0 ? sd.hz : sd.hx;
+      out.push({ x: sd.x, z: sd.z, hx: sd.hx, hz, c: Math.cos(sd.yaw), s: Math.sin(sd.yaw), y: sd.y1, isDeck: sd.floor });
+    }
+    for (const o of site.objects ?? []) {
+      if (o.kind === 'building') {
+        out.push({ x: o.x, z: o.z, hx: o.w / 2, hz: o.d / 2, c: Math.cos(o.yaw), s: Math.sin(o.yaw), y: o.y, isDeck: true });
+        continue;
+      }
+      if (o.kind === 'prefab' || o.kind === 'canopy' || o.kind === 'fence' || o.kind === 'rail' || o.kind === 'line' || o.kind === 'signpole' || o.kind === 'board') continue;
+      out.push({
+        x: o.x,
+        z: o.z,
+        hx: o.w / 2,
+        hz: o.d / 2,
+        c: Math.cos(o.yaw),
+        s: Math.sin(o.yaw),
+        y: o.y + o.h,
+        isDeck: o.kind === 'jetty' || o.kind === 'stand',
+      });
+    }
+    for (const { t, h } of spawned) {
+      if (h.kind !== 'item') continue;
+      const spec = FURN_SURFACES[h.item.item];
+      if (!spec) continue;
+      const c = Math.cos(t.yaw);
+      const s = Math.sin(t.yaw);
+      for (const sy of spec.ys) {
+        out.push({ x: t.x, z: t.z, hx: spec.hx, hz: spec.hz, c, s, y: t.y + sy, isDeck: false });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Synchronous high-surface grounding guard (Pillar 2):
+   * preserves upper floors (2F / watchtower / balcony) and wall-mounted items, snaps supported items within 0.15 m
+   * cleanly onto their actual supporting surface, and drops unsupported floating items safely onto the floor/deck below.
+   */
+  private groundLooseY(x: number, y: number, z: number, ground: number, itemId: string, supports: readonly SupportPlane[]): number {
+    if (WALL_MOUNTED.has(itemId)) return y;
+    let nearestDeckY = ground <= y + 0.15 ? ground : -Infinity;
+    for (let i = 0; i < supports.length; i++) {
+      const p = supports[i];
+      if (!p.isDeck || p.y > y + 0.15 || p.y <= nearestDeckY) continue;
+      if (overPlane(p, x, z, 0.14)) nearestDeckY = p.y;
+    }
+    if (!Number.isFinite(nearestDeckY)) nearestDeckY = ground;
+    if (y <= nearestDeckY + 0.12) return y;
+    // Item is elevated (> 12 cm above nearest floor/deck): look for an actual supporting furniture/fixture top near y
+    let bestSnap = NaN;
+    let bestDiff = 0.151;
+    let highestBelow = nearestDeckY;
+    for (let i = 0; i < supports.length; i++) {
+      const p = supports[i];
+      if (p.y > y + 0.15) continue;
+      if (!overPlane(p, x, z, 0.12)) continue;
+      const diff = Math.abs(p.y - y);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestSnap = p.y;
+      }
+      if (!p.isDeck && p.y <= y + 0.02 && p.y > highestBelow) highestBelow = p.y;
+    }
+    if (Number.isFinite(bestSnap)) return bestSnap;
+    return highestBelow;
+  }
+
   /**
    * What a piece of furniture of a place's own holds inside as it is laid (loot.ts insideFound: by the piece, the sort
-   * of place and the thing's own seed — the same every visit; none in a world made before version 7): put into it,
-   * the piece's while the piece is the place's. Opened (its drawer pulled out: the furniture's system touches it), the
-   * piece is one's own from then on with what is in it, and kept with the game.
+   * of place and the thing's own seed — the same every visit; none in a world made before version 7):
+   *   - `holds` containers (nd_fridge, nd_nightstand, nd_table, nd_kitchen_stand drawers) -> putInside() (nd-store renders on open)
+   *   - closed nd-home cupboards (nd_cabinet, nd_kitchen_stand bays) -> ItemState.carried (nd-home defers unstash until first door open)
+   * Zero Loose items are spawned while closed, so driving past leaves places.taken.size === 0 and 0 leaks.
    */
   private fillInside(box: ItemInstance, id: string, site: Site): void {
-    if (!itemDef(box.item).holds) return;
+    const def = itemDef(box.item);
+    const closedRooms = roomsOf(box.item).filter((r) => !r.top && r.behind && !r.glass);
+    if (!def.holds && !closedRooms.length) return;
     const found = insideFound(box.item, site.sort, hashId(id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.());
-    for (const f of found ?? []) {
-      const h = heldOfFound(f);
-      if (h.kind === 'item') putInside(box, h.item, itemNow());
+    if (!found?.length) return;
+    const carried: Carried[] = [];
+    const perRoom = new Array<number>(closedRooms.length).fill(0);
+    for (let i = 0; i < found.length; i++) {
+      const h = heldOfFound(found[i]);
+      if (h.kind !== 'item') continue;
+      // For dual-storage nd_kitchen_stand: put first small item in drawer (`holds`), rest in closed cupboard bays
+      const toDrawer = !!def.holds && (!closedRooms.length || (i === 0 && itemDef(h.item.item).mass <= 0.6));
+      if (toDrawer) {
+        putInside(box, h.item, itemNow());
+      } else if (closedRooms.length) {
+        const ri = i % closedRooms.length;
+        const r = closedRooms[ri];
+        const slotIdx = perRoom[ri]++;
+        const span = Math.max(0.08, r.z[1] - r.z[0] - 0.18);
+        const lz = r.z[0] + 0.09 + ((slotIdx + 0.5) / Math.max(1, Math.min(3, found.length))) * span;
+        const lx = (r.x[0] + r.x[1]) * 0.5;
+        carried.push({ item: h.item, at: [lx, r.y + 0.002, Math.max(r.z[0] + 0.07, Math.min(r.z[1] - 0.07, lz))], yaw: 0 });
+      }
     }
+    if (carried.length) (box.state ??= {}).carried = carried;
+  }
+
+  /**
+   * Populate open/glazed nd-home shelves (nd_bookshelf, nd_top_cabinet) with visible places-owned Loose items
+   * (static, MergedCar-batched, auto-removed on places.go() with 0 drive-past leaks, auto-stashed if furniture is picked up).
+   */
+  private spawnOpenShelfLoot(lp: LivePlace, site: Site, box: ItemInstance, t: SiteLoose, baseY: number): void {
+    const shelfRooms = roomsOf(box.item).filter((r) => !r.top);
+    if (!shelfRooms.length) return;
+    const found = insideFound(box.item, site.sort, hashId(t.id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.());
+    if (!found?.length) return;
+    const c = Math.cos(t.yaw);
+    const s = Math.sin(t.yaw);
+    const L = this.host.loose;
+    const perRoom = new Array<number>(shelfRooms.length).fill(0);
+    for (let k = 0; k < found.length; k++) {
+      const cid = `${t.id}/in${k}`;
+      if (this.taken.has(cid)) continue;
+      const ch = heldOfFound(found[k]);
+      if (ch.kind !== 'item') continue;
+      const ri = k % shelfRooms.length;
+      const r = shelfRooms[ri];
+      const slotIdx = perRoom[ri]++;
+      const span = Math.max(0.1, r.z[1] - r.z[0] - 0.18);
+      const lz = Math.max(r.z[0] + 0.08, Math.min(r.z[1] - 0.08, r.z[0] + 0.09 + ((slotIdx + 0.5) / Math.max(1, Math.min(3, found.length))) * span));
+      const lx = (r.x[0] + r.x[1]) * 0.5;
+      const wx = t.x + lx * c - lz * s;
+      const wz = t.z + lx * s + lz * c;
+      const wy = baseY + r.y;
+      const cl = L.addItem(ch.item, wx, wy, wz, t.yaw);
+      L.seat(cl, wy, false);
+      lp.loose.set(cid, { l: cl, x: wx, y: wy, z: wz });
+      this.owned.set(cl, { site: site.id, id: cid });
+    }
+  }
+
+  /** Procedural building bed device (house, lighthouse cottage) hooked into MC-style BedRest. */
+  private bedDevice(site: Site, o: SiteObject, bi: number): GarageDevice {
+    const host = this.host;
+    const id = `bed:${site.id}/${bi}`;
+    const topY = o.y + o.h;
+    return {
+      id,
+      x: o.x,
+      y: topY,
+      z: o.z,
+      radius: Math.max(o.w, o.d) * 0.5,
+      word: { zh: '躺下休息', en: 'Lie down' },
+      card: {
+        key: id,
+        icon: 'device',
+        cat: `${PLACE_ZH[site.sort] ?? '建筑'} · 家具`,
+        name: '床铺',
+        stars: 0,
+        badges: [],
+        blurb: '一张旧木床。夜间躺 5 秒睡到天亮，白天小憩快速回血。',
+        rows: [],
+        bars: [],
+        notes: [],
+        foot: {},
+      },
+      use: (): void => {
+        host.lieInBed?.({
+          x: o.x,
+          y: o.y,
+          z: o.z,
+          yaw: o.yaw - Math.PI / 2,
+          topY,
+          halfW: o.d / 2,
+          halfL: o.w / 2,
+        });
+      },
+      hit: (ray: THREE.Ray, reach: number): number | null => {
+        const d = boxHit(ray, host.origin, o.x, o.y, o.z, o.yaw, o.w / 2, o.h + 0.1, o.d / 2, reach);
+        return d === null ? null : d + 0.12;
+      },
+    };
   }
 
   /** the parts lying beside the vehicles to find here (the place's own: gone for good once picked up, as what lies about) */
@@ -896,8 +1132,11 @@ export class Places {
       const b = boxes[i] ?? ROUGH;
       const way = WAYS[w.way] ?? WAYS[0];
       const size = things[i].ways[w.way] ?? things[i].ways[0];
+      // Keep oversized meme toilet seat off narrow shelves (place on floor in front instead)
+      const narrowShelf = (c.kind === 'shelf' || c.kind === 'garage') && (rooms[0]?.depth ?? 2 * c.hz) <= 0.55;
+      const forceFloor = narrowShelf && h.kind === 'part' && h.inst.part === 'seat_toilet';
       let slot: ContainerSlot | null = null;
-      if (w.room >= 0) {
+      if (w.room >= 0 && !forceFloor) {
         frameOf(w.room);
         slot = slots[w.room] ?? null;
         // (deeper than the place: its back against the place's back, standing out of the front)
@@ -905,11 +1144,33 @@ export class Places {
         const out = size.d > room.depth ? (size.d - room.depth) / 2 : 0;
         at.addScaledVector(az, w.along).addScaledVector(ax, out);
       } else {
-        // on the floor before it: out of its front by half its depth and the thing's
+        // on the floor before it: clear of the container face by >= 0.26 m and validated against nearby wall/fixture solids
         frameOf(0);
-        const depth = slots.length ? slots[0].depth : 2 * c.hz;
-        at.addScaledVector(ax, depth / 2 + size.d / 2 + 0.12).addScaledVector(az, w.along);
-        at.y = c.y;
+        const depth = Math.max(slots[0]?.depth ?? 0, 2 * c.hz);
+        const baseOut = depth / 2 + size.d / 2 + 0.26;
+        const baseX = at.x;
+        const baseZ = at.z;
+        const rCheck = Math.max(0.18, Math.max(size.w, size.d) * 0.45);
+        const blocked = (px: number, pz: number): boolean => {
+          for (const sd of pc.site.solids) {
+            if (sd.floor || sd.y1 <= c.y + 0.05 || sd.y0 >= c.y + Math.max(0.35, size.h)) continue;
+            if (solidWithin(sd, px, pz, rCheck)) return true;
+          }
+          return false;
+        };
+        let picked = false;
+        for (const [df, da] of [[0, 0], [0, 0.35], [0, -0.35], [0.18, 0], [0.18, 0.55], [0.18, -0.55]] as const) {
+          const px = baseX + ax.x * (baseOut + df) + az.x * (w.along + da);
+          const pz = baseZ + ax.z * (baseOut + df) + az.z * (w.along + da);
+          if (!blocked(px, pz)) {
+            at.set(px, c.y, pz);
+            picked = true;
+            break;
+          }
+        }
+        if (!picked) {
+          at.set(baseX + ax.x * baseOut + az.x * w.along, c.y, baseZ + ax.z * baseOut + az.z * w.along);
+        }
       }
       // facing out of the container (its own +x along the place's), a quarter round if it was turned to fit
       const yaw = Math.atan2(ax.z, ax.x) + (way.turn ? Math.PI / 2 : 0);
@@ -922,8 +1183,8 @@ export class Places {
       const y = at.y - lb.minY;
       const l = h.kind === 'part' ? L.addPart(h.inst, x, y, z, yaw) : h.kind === 'tool' ? L.addTool(h.tool, x, y, z, yaw) : L.addItem(h.item, x, y, z, yaw);
       l.resting = true;
-      // (in a drawer it rides the drawer; laid on its side it rides its place, which holds it turned so)
-      if (slot && (slot.moves || way.lie)) {
+      // (240fps MergedCar batching: only call L.ride() when slot.moves is true (drawers); non-moving shelves lay statically via l.lie!)
+      if (slot && slot.moves) {
         const frame = slot.frame;
         frame.updateWorldMatrix(true, false);
         q.setFromAxisAngle(Y_UP, -yaw);
@@ -932,6 +1193,8 @@ export class Places {
         const pos = frame.worldToLocal(p.set(x - o.x, y - o.y, z - o.z)).clone();
         L.ride(l, this.drawerOf(frame), { pos, rot: qf.multiply(q).clone() });
         if (way.lie) l.lie = way.lie;
+      } else if (way.lie) {
+        l.lie = way.lie;
       }
       const shut = !!slot?.shut;
       if (shut) this.inShut.add(l);

@@ -243,7 +243,7 @@ describe('J9e: the plan', () => {
       if (moto && mr && where.get(mr)) expect(sites[where.get(mr)!.i].s).toBeGreaterThanOrEqual(moto.s + 2000 - 1);
     }
     console.info(`the second chapter's blueprint places over ${seeds} worlds: ${laid} of ${all} laid (${sorted} at a place of their sorts), the last at ${lastKm.toFixed(1)} km`);
-    expect(all).toBe(seeds * 6);
+    expect(all).toBe(seeds * 3);
     expect(laid).toBeGreaterThanOrEqual(Math.ceil(all * 0.9));
     expect(lastKm).toBeLessThanOrEqual(32);
     // (six sheets' places in eighteen kilometres: a little under half find no place of their sorts within the wait and are

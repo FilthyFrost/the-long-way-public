@@ -296,6 +296,7 @@ const SHELF: Record<string, readonly string[]> = {
   sh3: ['nd_first_aid', 'nd_pills', 'nd_flashlight', 'nd_battery', 'nd_film_pack', 'nd_compass', 'nd_mug', 'junk_candle', 'nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon', 'nd_seeds_lemon', 'nd_seeds_rice', 'nd_seeds_onion', 'nd_seeds_cabbage', 'nd_seeds_lettuce', 'nd_seeds_garlic', 'nd_seeds_chili'],
   sh4: ['fuel.oil', 'nd_tire_kit', 'junk_lamp', 'nd_battery', 'drink_water', 'food_chips', 'nd_plant_pot'],
 };
+const COOLER_DRINKS: readonly string[] = ['drink_water', 'drink_soda', 'drink_cola', 'drink_energy', 'drink_beer', 'ing_milk'];
 const STATION_FURNISH: readonly Furnish[] = [
   // (each shelf's first place at eye height a likely one, the rest less so: some twenty things in all)
   ...Object.entries(SHELF).flatMap(([sh, items]) =>
@@ -303,6 +304,8 @@ const STATION_FURNISH: readonly Furnish[] = [
       ['m', 'h'].flatMap((lv) => [0, 1].map((k) => ({ spot: `${sh}${f}${lv}${k}`, items, any: true, chance: lv === 'm' && k === 0 ? 0.75 : 0.45 }))),
     ),
   ),
+  // (WYSIWYG glass double-door cooler: four real shelves behind DOOR_cooler_l / DOOR_cooler_r)
+  ...Array.from({ length: 8 }, (_, k) => ({ spot: `cooler_${k}`, items: COOLER_DRINKS, any: true, chance: 0.8 })),
   // (the road's shelf: a tape the world deals next now and then)
   { spot: 'sh4wh1', items: ['nd_tape_01'], chance: 0.3 },
   { spot: 'counter_a', items: ['nd_tape_01'], chance: 0.35 },
@@ -446,6 +449,8 @@ const STARTER_FURNISH: readonly Furnish[] = [
   { spot: 'lv_shelf', items: ['nd_bookshelf'], chance: 0.7 },
   { spot: 'lv_fa', items: JUNK_IN, any: true, chance: 0.35 },
   { spot: 'lv_fb', items: JUNK_IN, any: true, chance: 0.35 },
+  // (real carryable CRT TV replacing the old baked fake TV block)
+  { spot: 'lv_tv', items: ['junk_tv'] },
   { spot: 'tv_top', items: ['nd_tape_01'], chance: 0.35 },
   { spot: 'hl_a', items: ['junk_bucket', 'junk_chair_wood', 'pack_old'], any: true, chance: 0.35 },
   { spot: 'hl_b', items: ['junk_bucket', 'junk_chair_wood', 'pack_old'], any: true, chance: 0.35 },
@@ -513,7 +518,8 @@ const WATERTOWER_FURNISH: readonly Furnish[] = [
 const WATCHTOWER_FURNISH: readonly Furnish[] = [
   ...['a', 'b', 'c', 'd', 'e'].map((k) => ({ spot: `c_${k}`, items: ['nd_flashlight', 'nd_compass', 'junk_transceiver', 'nd_camera', 'nd_film_pack', 'pack_hike', 'nd_first_aid', 'nd_mug', 'junk_lamp', 'junk_clockradio'], any: true, chance: 0.55 })),
   { spot: 'finder', items: ['nd_compass'], chance: 0.5 },
-  { spot: 'cot', items: ['junk_pillow', 'pack_old', 'nd_tape_01'], any: true, chance: 0.35 },
+  // (real carryable & sleepable camp cot replacing the old baked fake cot)
+  { spot: 'cot', items: ['nd_cot'] },
   ...['a', 'b', 'c', 'd', 'e', 'f'].map((k) => ({ spot: `w_${k}`, items: ['nd_chair_fold', 'drink_beer', 'nd_mug', 'junk_bag_s', 'junk_camera', 'nd_battery'], any: true, chance: 0.55 })),
   { spot: 'roof_a', items: ['drink_water', 'food_chips', 'nd_chocolate_1', 'nd_tuna'], any: true, chance: 0.12 },
   { spot: 'roof_b', items: ['drink_water', 'food_chips', 'nd_chocolate_1', 'nd_tuna'], any: true, chance: 0.12 },
@@ -892,17 +898,27 @@ export const ND_BUILDINGS: Readonly<Record<string, NdBuilding>> = {
   },
 };
 
-/** the things a building's spots hold for a seed: the same every visit (`s`: how far along the road, for later grading); nothing at the spots in `skip` */
-export function furnishOf(b: NdBuilding, seed: number, _s: number, out: PrefabThing[], skip?: ReadonlySet<string>): void {
+/** Minimum road distance (m) before high-tier ND repair kits & power tools appear at ND prefab spots (Pillar 4). Furniture, nd_wc and fuel.jerrycan stay ungated at s = 0. */
+export const ND_KIT_FROM_M: Readonly<Record<string, number>> = {
+  nd_engine_kit: 12_000,
+  nd_charger: 12_000,
+  nd_grinder: 25_000,
+  nd_polisher: 30_000,
+  nd_metal_detector: 45_000,
+};
+
+/** the things a building's spots hold for a seed: the same every visit (`s`: how far along the road, for km-gated high-tier kits); nothing at the spots in `skip` */
+export function furnishOf(b: NdBuilding, seed: number, s: number, out: PrefabThing[], skip?: ReadonlySet<string>): void {
   const spots = new Map(b.geo.spots.map((sp) => [sp.name, sp]));
   b.furnish.forEach((f, i) => {
     const sp = spots.get(f.spot);
     if (!sp || skip?.has(f.spot)) return;
     const r = new Rng(hash2(seed | 0, i, 0x7a5e));
     if (f.chance !== undefined && r.next() >= f.chance) return;
-    // (the old game's kinds, with a dot, as they are: the places make them what they are in ModCar)
-    const known = f.items.filter((id) => id.includes('.') || hasItem(id));
-    const item = f.any ? known[Math.floor(r.next() * known.length) % Math.max(1, known.length)] : known[0];
+    // (the old game's kinds, with a dot, as they are: the places make them what they are in ModCar; km-gate high-tier ND kits)
+    const known = f.items.filter((id) => (id.includes('.') || hasItem(id)) && (ND_KIT_FROM_M[id] ?? 0) <= s);
+    if (!known.length) return;
+    const item = f.any ? known[Math.floor(r.next() * known.length) % known.length] : known[0];
     if (!item) return;
     out.push({ item, u: sp.u, v: sp.v, y: sp.y, yaw: sp.yaw, ...(f.n ? { n: f.n } : {}) });
   });

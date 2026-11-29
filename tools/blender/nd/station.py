@@ -25,6 +25,7 @@ from parts._kit import V, mat4
 from places import _common as C
 from nd import _nd as N
 from nd._nd import Face, face_box
+from nd import _props as Pr
 from items import nd_fuel as F
 
 TAU = math.tau
@@ -114,8 +115,11 @@ def gondola(P, B, card, name, x, y0, y1):
     for y in (y0 + 0.02, y1 - 0.02):
         N.bm_box(B['paint_b'], (x, y, 0.85), (0.88, 0.04, 1.72))
         N.bm_box(B['paint'], (x, y + (0.024 if y > yc else -0.024), 1.62), (0.72, 0.012, 0.2))
-    card.box(x - 0.44, x + 0.44, y0, y1, 0.0, 1.75)
-    # (its shelves: what is put on them comes to rest there — the whole shelf keeps one out)
+    # panel-only solids: plinth + center spine + end caps + individual shelf floors (zero solid burying sh* spots!)
+    card.box(x - 0.43, x + 0.43, y0, y1, 0.0, 0.12, floor=True)
+    card.box(x - 0.03, x + 0.03, y0, y1, 0.12, 1.75)
+    card.box(x - 0.44, x + 0.44, y0, y0 + 0.04, 0.12, 1.75)
+    card.box(x - 0.44, x + 0.44, y1 - 0.04, y1, 0.12, 1.75)
     for z in (0.3, 0.85, 1.37):
         for sg in (-1, 1):
             card.box(x + sg * 0.03, x + sg * 0.42, y0 + 0.04, y1 - 0.04, z - 0.03, z, floor=True)
@@ -195,7 +199,8 @@ def canopy(P, B, card):
         N.bm_box(B['trim'], (x, (CY0 + CY1) / 2, CZ - 0.015), (1.4, 0.5, 0.03))
         lit_panel(P, f'canopy_panel_{k}', f'canopy_{"ab"[k]}', (1.3, 0.42, 0.012), (x, (CY0 + CY1) / 2, CZ - 0.032))
         card.lamp(f'canopy_{"ab"[k]}', x, (CY0 + CY1) / 2, CZ - 0.05, 9.0, warm=False, hours=(18, 6))
-    card.spot('roof_a', CX0 + 1.5, CY1 - 1.2, CZ + 0.5, 30)
+    # Relocated from unreachable canopy roof down to forecourt ground beside canopy
+    card.spot('roof_a', CX0 + 0.8, CY1 - 1.2, G, 30)
 
 
 def neon_text(P, text, at, face, size):
@@ -279,7 +284,8 @@ def shop(P, B, card):
         face_box(B['paint_b'], f, -0.05, f.L + 0.05, -T - 0.03, 0.06, HS + 0.4, HS + 0.47)
     N.bm_box(B['trim'], ((SX0 + SX1) / 2, (SY0 + SY1) / 2, HS - 0.02), (SX1 - SX0 - 0.1, SY1 - SY0 - 0.1, 0.12))
     N.bm_box(B['paint_b'], ((SX0 + SX1) / 2, (SY0 + SY1) / 2, HS - 0.1), (SX1 - SX0 - 2 * T, SY1 - SY0 - 2 * T, 0.03))
-    card.spot('roof_b', SX0 + 2.0, SY0 + 2.5, HS + 0.05, 120)
+    # Relocated from unreachable shop roof down to ground behind shop
+    card.spot('roof_b', SX0 + 1.5, SY0 - 0.8, G, 120)
     # the floor: cream tiles, dark ones laid over them in a check
     iw, idp = SX1 - SX0 - 2 * T, SY1 - SY0 - 2 * T
     N.bm_box(B['ceramic'], ((SX0 + SX1) / 2, (SY0 + SY1) / 2, -0.01), (iw, idp, 0.02))
@@ -303,45 +309,65 @@ def shop(P, B, card):
     # the shelves: five in a row across the back of the shop
     for k, x in enumerate((-4.4, -2.6, -0.8, 1.0, 2.8)):
         gondola(P, B, card, f'sh{k}', x, -10.35, -6.67)
-    # the counter along the east wall, the clerk's floor behind it: its panelled front, its top, the till, a rack of
-    # sweets; a shelf in it (under the counter)
+    # the genuinely hollow counter along the east wall (open to clerk side +X for under_counter), zero fake sweets
     cx0, cx1, cy0, cy1 = 3.0, 3.52, -5.8, -4.04
     cx, cy = (cx0 + cx1) / 2, (cy0 + cy1) / 2
-    N.bm_box(B['paint'], (cx, cy, 0.5), (cx1 - cx0, cy1 - cy0, 1.0))
+    Pr.hollow_cabinet(
+        B, card, cx0, cx1, cy0, cy1, 0.0, 1.00,
+        open_side='+x', wall_t=0.04, mat='paint', inner_mat='wood',
+        shelves=[0.33], shelf_mat='wood', base_h=0.04,
+    )
     N.bm_box(B['paint_b'], (cx0 - 0.01, cy, 0.5), (0.02, cy1 - cy0 - 0.1, 0.8))
     N.bm_box(B['wood'], (cx - 0.02, cy, 1.02), (cx1 - cx0 + 0.1, cy1 - cy0 + 0.06, 0.04))
-    N.bm_box(B['wood'], (cx + 0.08, cy, 0.32), (0.3, cy1 - cy0 - 0.1, 0.02))
+    card.box(cx0 - 0.07, cx1 + 0.03, cy0 - 0.03, cy1 + 0.03, 1.00, 1.04, floor=True)
     P.box('till', (0.32, 0.36, 0.16), (cx + 0.02, cy0 + 0.4, 1.12), 'trim', bev=0.02, segs=2)
     P.box('till_screen', (0.04, 0.24, 0.14), (cx + 0.12, cy0 + 0.4, 1.28), 'trim', rot=(0, -20, 0), bev=0.01, segs=1)
     P.box('till_glass', (0.005, 0.2, 0.1), (cx + 0.1, cy0 + 0.4, 1.28), 'glass', rot=(0, -20, 0), bev=None)
-    for k in range(3):
-        P.box('sweets', (0.18, 0.32, 0.06), (cx - 0.05, cy1 - 0.3, 1.07 + k * 0.08), 'paint_b' if k % 2 else 'paint', bev=0.01, segs=1)
-    card.box(cx0, cx1, cy0, cy1, 0.0, 1.04, floor=True)
     card.spot('counter_a', cx - 0.05, cy0 + 0.95, 1.04, 180)
     card.spot('counter_b', cx, cy0 + 1.25, 1.04, 200)
     card.spot('counter_c', cx - 0.08, cy0 + 0.75, 1.04, 160)
     card.spot('under_counter', cx + 0.1, cy0 + 0.9, 0.33, 0)
     card.spot('behind_a', 4.15, -5.3, 0.0, 180)
     card.spot('behind_b', 4.3, -4.5, 0.0, 200)
-    # a shelf of cigarettes and oil on the wall behind the clerk
+    # bare shelves on the wall behind the clerk (zero fake cigarettes/oil boxes)
     for z in (1.5, 1.85):
         N.bm_box(B['wood'], (SX1 - T - 0.12, cy, z), (0.24, 1.6, 0.03))
-    for k in range(9):
-        N.bm_box(B['paint' if k % 3 else 'paint_b'], (SX1 - T - 0.12, cy - 0.7 + k * 0.17, 1.6), (0.12, 0.12, 0.18))
-    # the drinks cooler on the west wall: its body, its glass doors, the bottles in it
+    # true glass double-door 4-shelf WYSIWYG drinks cooler on west wall (zero fake bottles, >=0.38m shelf clearance)
     kx = SX0 + T + 0.36
-    N.bm_box(B['paint_b'], (kx, -5.2, 1.0), (0.7, 1.6, 2.0))
-    N.bm_box(B['trim'], (kx + 0.36, -5.2, 1.0), (0.03, 1.5, 1.85))
-    for y in (-5.6, -4.8):
-        N.bm_box(B['glass'], (kx + 0.375, y, 1.02), (0.01, 0.7, 1.7))
-        C.post(P, 'handle', (kx + 0.4, y + 0.3, 0.8), (kx + 0.4, y + 0.3, 1.3), 0.012, 'chrome', segs=6)
-    N.bm_box(B['paint'], (kx + 0.37, -5.2, 1.93), (0.02, 1.5, 0.12))
-    for row, z in enumerate((0.35, 0.8, 1.25, 1.7)):
-        N.bm_box(B['alu'], (kx + 0.05, -5.2, z - 0.03), (0.55, 1.45, 0.02))
-        for k in range(8):
-            y = -5.85 + k * 0.18
-            P.cyl('bottle', 0.035, 0.24, loc=(kx + 0.12, y, z + 0.12), material='paint' if (k + row) % 3 else 'paint_b', segs=8)
-    card.box(kx - 0.36, kx + 0.4, -6.0, -4.4, 0.0, 2.0)
+    kx0, kx1, ky0, ky1 = kx - 0.35, kx + 0.35, -6.0, -4.4
+    cooler_shelves = (0.16, 0.56, 0.96, 1.36)
+    Pr.hollow_cabinet(
+        B, card, kx0, kx1, ky0, ky1, 0.0, 2.00,
+        open_side='+x', wall_t=0.04, mat='paint_b', inner_mat='ceramic',
+        shelves=list(cooler_shelves[1:]), shelf_mat='alu', base_h=0.16,
+    )
+    # illuminated sign header across cooler top front (z = 1.84..2.00)
+    N.bm_box(B['paint'], (kx1 + 0.01, -5.2, 1.92), (0.04, 1.56, 0.16))
+    card.box(kx1 - 0.02, kx1 + 0.03, ky0, ky1, 1.84, 2.00)
+    # two real hinged glass doors (DOOR_cooler_l / DOOR_cooler_r) swinging outward +X
+    cooler_box = (kx0 + 0.04, kx1, ky0 + 0.04, ky1 - 0.04, 0.14, 1.84)
+    for side, (hy, y_dir, turn) in (('l', (ky0 + 0.04, 1.0, -1)), ('r', (ky1 - 0.04, -1.0, 1))):
+        dw, dh, dt = 0.75, 1.66, 0.03
+        dx = kx1 + 0.015
+        ym = hy + y_dir * dw / 2
+        z0d = 0.16
+        since = len(P.statics)
+        # slim metal frame + crystal-clear glass pane + vertical chrome handle
+        P.box('cooler_stile', (dt, 0.045, dh), (dx, hy + y_dir * 0.0225, z0d + dh / 2), 'trim', bev=0.003)
+        P.box('cooler_stile', (dt, 0.045, dh), (dx, hy + y_dir * (dw - 0.0225), z0d + dh / 2), 'trim', bev=0.003)
+        P.box('cooler_rail', (dt, dw, 0.05), (dx, ym, z0d + 0.025), 'trim', bev=0.003)
+        P.box('cooler_rail', (dt, dw, 0.05), (dx, ym, z0d + dh - 0.025), 'trim', bev=0.003)
+        P.box('cooler_glass', (0.008, dw - 0.09, dh - 0.10), (dx, ym, z0d + dh / 2), 'glass', bev=None)
+        C.post(P, 'cooler_handle', (dx + 0.035, hy + y_dir * (dw - 0.06), z0d + 0.65),
+               (dx + 0.035, hy + y_dir * (dw - 0.06), z0d + 1.15), 0.011, 'chrome', segs=6)
+        P.mover(f'DOOR_cooler_{side}', P.statics[since:], (dx, hy, 0.0))
+        card.door(f'DOOR_cooler_{side}', (dx, hy), dw, dt, 100.0, z0d + dh, (0.0, y_dir), turn,
+                  pry='none', z0=z0d, box=cooler_box, secs=0.4, mat='metal')
+    # 4 multi-shelf markers + 8 real WYSIWYG interior drink spots (2 per shelf)
+    for row, z in enumerate(cooler_shelves):
+        P.empty(f'M_inside_{row + 1}', loc=(kx, -5.2, z))
+        card.spot(f'cooler_{row * 2}', kx + 0.02, -5.55, z, 0)
+        card.spot(f'cooler_{row * 2 + 1}', kx + 0.02, -4.85, z, 0)
     # the lights: two tube fittings under the ceiling over the shelves, the switch by the door
     for k, x in enumerate((-2.6, 1.6)):
         N.bm_box(B['paint_b'], (x, -8.5, HS - 0.2), (0.25, 2.4, 0.08))
@@ -383,7 +409,8 @@ def store(P, B, card):
         face_box(B['paint_b'], ff, -0.03, ff.L + 0.03, -t - 0.03, 0.05, HW, HW + 0.07)
     N.bm_box(B['trim'], ((WX0 + SX0) / 2, (SY0 + WY1) / 2, HW - 0.03), (SX0 - WX0 - 0.1, WY1 - SY0 - 0.1, 0.06))
     N.bm_box(B['paint_b'], ((WX0 + SX0) / 2, (SY0 + WY1) / 2, HW - 0.075), (SX0 - WX0 - 2 * t, WY1 - SY0 - 2 * t, 0.03))
-    card.spot('roof_c', WX0 + 1.2, SY0 + 0.9, HW + 0.0, 60)
+    # Relocated from unreachable store roof down to ground west of store room
+    card.spot('roof_c', WX0 - 0.8, SY0 + 1.5, G, 60)
     # its floor of boards, a step up at its door, a tin awning over the door on two brackets
     N.bm_box(B['wood'], ((WX0 + SX0) / 2, (SY0 + WY1) / 2, -0.015), (SX0 - WX0 - 0.3, WY1 - SY0 - 0.3, 0.03))
     for k in range(9):
@@ -399,15 +426,13 @@ def store(P, B, card):
     card.box(WX0 + 1.5, WX0 + 2.45, WY1 - t, WY1, 2.05, HW)
     card.box(WX0, WX0 + t, SY0, WY1, G, HW)
     card.box(WX0, SX0, SY0, SY0 + t, G, HW)
-    # a shelf of boxes against its back
+    # bare wooden shelf against its back (zero fake baked boxes, panel-only floor solids so store_a/b are unobstructed)
     mx = (WX0 + SX0) / 2
     for z in (0.4, 1.1, 1.8):
         N.bm_box(B['wood'], (mx, SY0 + 0.45, z), (3.6, 0.5, 0.04))
     for x in (mx - 1.75, mx + 1.75):
         N.bm_box(B['wood'], (x, SY0 + 0.45, 1.0), (0.05, 0.5, 2.0))
-    for k in range(6):
-        N.bm_box(B['paint_b'] if k % 2 else B['wood'], (mx - 1.3 + k * 0.5, SY0 + 0.45, 0.62), (0.4, 0.38, 0.4))
-    card.box(mx - 1.8, mx + 1.8, SY0 + t, SY0 + 0.72, 0.0, 2.0)
+        card.box(x - 0.025, x + 0.025, SY0 + t, SY0 + 0.70, 0.0, 2.0)
     for z in (0.4, 1.1, 1.8):
         card.box(mx - 1.75, mx + 1.75, SY0 + t + 0.02, SY0 + 0.7, z - 0.03, z + 0.02, floor=True)
     card.spot('store_a', mx - 0.6, SY0 + 0.45, 1.12, 90)
@@ -435,7 +460,7 @@ def store(P, B, card):
 
 def garage(P, B, card):
     """The garage bay against the shop's east wall: open in front under a coloured lintel, its back and east walls,
-    the workbench and its tool board, a stack of tyres, a drum; a light and its switch."""
+    the workbench and bare pegboard (zero fake tool sticks/tyres/drum); a light and its switch."""
     t = 0.2
     e = Face((GX1, GY1), (GX1, SY0), (1, 0), t)
     b = Face((GX1, SY0), (SX1, SY0), (0, -1), t)
@@ -453,8 +478,9 @@ def garage(P, B, card):
     card.box(SX1, SX1 + 0.35, GY1 - t, GY1, G, HG)
     card.box(GX1 - 0.35, GX1, GY1 - t, GY1, G, HG)
     card.box(SX1, GX1, GY1 - t, GY1, 3.0, HG)
-    card.spot('roof_d', GX1 - 1.0, SY0 + 1.5, HG + 0.01, 200)
-    # oil stains on its floor (the ground's), the workbench along the back and its tool board
+    # Relocated from unreachable garage roof down to ground east of garage bay
+    card.spot('roof_d', GX1 + 0.8, SY0 + 2.0, G, 200)
+    # oil stains on its floor (the ground's), the workbench along the back and its bare pegboard
     for k in range(4):
         bm = bmesh.new()
         K.bm_cyl(bm, 0.3 + 0.4 * abs(jit(k, 1.0)), 0.004, segs=14,
@@ -467,21 +493,10 @@ def garage(P, B, card):
             N.bm_box(B['steel'], (x, y, G + 0.45), (0.06, 0.06, 0.9))
     N.bm_box(B['steel'], (bx, SY0 + 0.55, G + 0.25), (3.3, 0.6, 0.03))
     N.bm_box(B['paint_b'], (bx, SY0 + t + 0.015, G + 1.55), (2.6, 0.03, 1.0))
-    for k in range(9):
-        C.post(P, 'tool', (bx - 1.1 + k * 0.27, SY0 + t + 0.04, G + 1.85), (bx - 1.1 + k * 0.27, SY0 + t + 0.04, G + 1.45 - 0.08 * (k % 3)),
-               0.012, 'steel' if k % 2 else 'trim', segs=6)
     P.box('vise', (0.18, 0.14, 0.14), (bx + 1.3, SY0 + 0.75, G + 1.02), 'paint', bev=0.01, segs=1)
     card.box(bx - 1.75, bx + 1.75, SY0 + t, SY0 + 0.92, G, G + 0.98, floor=True)
     card.spot('garage_a', bx - 0.9, SY0 + 0.6, G + 0.95, 90)
     card.spot('garage_b', bx + 0.5, SY0 + 0.6, G + 0.95, 70)
-    # tyres stacked in a corner, a drum
-    for k in range(4):
-        P.torus('tyre', 0.3, 0.11, loc=(GX1 - 0.6, GY1 - 0.75, G + 0.12 + k * 0.23), material='rubber', segs=24, rsegs=8)
-    card.post(GX1 - 0.6, GY1 - 0.75, 0.42, G, G + 1.0)
-    P.cyl('drum', 0.29, 0.88, loc=(SX1 + 0.55, SY0 + 1.4, G + 0.44), material='paint', segs=20)
-    for z in (0.25, 0.65):
-        P.torus('drum_rib', 0.292, 0.012, loc=(SX1 + 0.55, SY0 + 1.4, G + z), material='paint', segs=24, rsegs=4)
-    card.post(SX1 + 0.55, SY0 + 1.4, 0.3, G, G + 0.9)
     for k, (x, y) in enumerate(((6.4, -6.2), (8.5, -6.0), (7.2, -8.4), (9.1, -8.8))):
         card.spot(f'garage_{"cdef"[k]}', x, y, G, 40 + 70 * k)
     N.bm_box(B['paint_b'], (bx, (SY0 + GY1) / 2, HG - 0.11), (0.2, 1.6, 0.08))
@@ -518,8 +533,8 @@ def station(P):
     N.finish_bms(P, B)
     P.views = [('a', -60, 20), ('b', 30, 25), ('c', 150, 25)]
     card.extra['plinth'] = FL
-    return card, (28.4, 29.3, 7.0), {'DOOR_shop': dict(move='hinge', axis='y', open=105.0),
-                                       'DOOR_old': dict(move='hinge', axis='y', open=105.0)}
+    movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
+    return card, (28.4, 29.3, 7.0), movers
 
 
 TABLE = {'station': station}

@@ -7,6 +7,7 @@
 import { BLUEPRINT_RECIPES, blueprintOf, type Cost } from '../../../../core/modcar/crafting';
 import { hasItem, MATERIAL_IDS, MATERIALS, registerItems } from '../../../../core/modcar/items';
 import type { GameModule } from '../../kernel/modules';
+import './blueprintVisual';
 import { Blueprints } from './system';
 
 /** what a making asks for, in words ("废料 30、元件 2") */
@@ -31,10 +32,10 @@ for (const r of BLUEPRINT_RECIPES) {
       mass: 0.05,
       carry: 'small',
       tags: ['blueprint'],
-      // (a sheet of paper: the recycler's one scrap for anything)
-      salvage: {},
-      // (a folded sheet: the photo's card, blue)
-      model: 'nd_photo',
+      // duplicate blueprints recycle cleanly into 2–5 scrap (strictly zero components)
+      salvage: { scrap: Math.max(2, Math.min(5, r.chapter + 1)) },
+      // tied Prussian-blue rolled scroll on ground/shelves (100% MergedCar batched); unfolds to bp_sheet:<id> when held
+      model: 'bp_scroll',
       paint: BLUES[Math.min(BLUES.length - 1, r.chapter)],
       paint2: 0xe8eef5,
       blurb: `一张${r.name.zh}的图纸。拿着它按 E 学会，图纸就用掉了；以后在哪张工作台上都能做，一个要${costWords(r.cost)}。`,

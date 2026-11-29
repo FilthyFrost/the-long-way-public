@@ -1,11 +1,11 @@
 """
-The things that make the workshop lived in (docs/MODCAR.md section 9): tools on the pegboard, the
-bench's clutter (jars of bolts, a mug and a thermos, a desk fan, rags, a parts tray), what fills the
-shelves between the parts, cardboard boxes and crates, plants on the sills, a broom, the extinguisher,
-posters, planks and a ladder stored over the tie beams, a bicycle hung from the roof.
+Architectural & wall/ceiling decor for the starting workshop (docs/MODCAR.md section 9):
+posters, extinguisher, hanging plant, hubcaps, number plate backings, roof beam storage, and ceiling bicycle.
 
-Most of it is in the 'tinted' and 'tinted_matte' materials (white paint whose colour is the per-object
-tint) so a hundred little colourful things are a couple of draw calls.
+WYSIWYG policy: indoor pickup-looking prop generators (pegboard_tools, bench_clutter, shelf_fill, crate,
+cardboard, broom, indoor potted_plant) are no longer invoked by garage.py — real pickupable items are spawned
+at runtime via garage.json spots instead. Shared helpers (ladder, leaf_disc, potted_plant, mug) remain here
+only for garage/outside.py compatibility.
 """
 
 import math

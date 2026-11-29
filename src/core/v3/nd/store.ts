@@ -22,7 +22,7 @@
  */
 import { COOLER } from '../kitchen/items';
 import { ND_CHEST, ND_CHEST_RARE } from './dig';
-import { ND_FRIDGE, ND_NIGHTSTAND } from './items';
+import { ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_TABLE } from './items';
 import { footprint, rectsOverlap, type Box3, type Rect } from './place';
 
 declare module '../../modcar/items' {
@@ -92,6 +92,11 @@ export const STORES: Readonly<Record<string, readonly Board[]>> = {
     B(0.366, 0.32, [0.152, 0.22], [-0.25, 0.25], ['P_door'], 'back', 'P_door'),
   ],
   [ND_NIGHTSTAND]: [B(0.444, 0.09, [-0.135, 0.195], [-0.165, 0.165], ['P_drawer_a'], 'top', 'P_drawer_a')],
+  [ND_TABLE]: [B(0.614, 0.082, [-0.2, 0.27], [-0.175, 0.175], ['P_drawer'], 'top', 'P_drawer')],
+  [ND_KITCHEN_STAND]: [
+    B(0.562, 0.088, [-0.135, 0.265], [0.047, 0.647], ['P_drawer_a'], 'top', 'P_drawer_a'),
+    B(0.562, 0.088, [-0.135, 0.265], [-0.647, -0.047], ['P_drawer_b'], 'top', 'P_drawer_b'),
+  ],
   [ND_CHEST]: CHEST_FLOOR,
   [ND_CHEST_RARE]: CHEST_FLOOR,
 };

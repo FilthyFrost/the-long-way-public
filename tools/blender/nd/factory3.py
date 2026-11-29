@@ -20,6 +20,8 @@ from nd import _nd as N
 from nd import _props as Pr
 from nd import station as S
 
+PL = 0.12
+G = -PL
 T = 0.3
 X0, X1, Y0, Y1 = -5.785, 5.785, -3.5, 6.7
 FLOORS = (0.0, 3.42, 6.83)
@@ -42,9 +44,10 @@ def block(P, B, card):
             holes['e'].append((a, b, z0, z0 + h, 'window'))
         for (a, b) in ((0.4, 1.8), (3.4, 4.8)):
             holes['w'].append((a, b, z0, z0 + h, 'window'))
-    Pr.block_walls(B, card, X0, X1, Y0, Y1, -0.15, TOP, T, holes, outer='paint', inner='ceramic')
-    # its floors (each over the stair's well but where one comes off it), the roof's slab
-    Pr.slab(B, card, XI0, XI1, YI0, YI1, FLOORS[0], th=0.2)
+    Pr.block_walls(B, card, X0, X1, Y0, Y1, G - 0.15, TOP, T, holes, outer='paint', inner='ceramic', floor_at=0.0)
+    # ground concrete plinth slab extending below G (covers walls + doorway threshold)
+    fl_h = -G + 0.15
+    Pr.slab(B, card, X0, X1, Y0, Y1, FLOORS[0], th=fl_h)
     for z in FLOORS[1:]:
         Pr.slab(B, card, XI0, XI1, YI0, YI1, z, th=0.25, holes=[WELL])
         # the rail round the well
@@ -99,16 +102,17 @@ def outside(P, B, card):
     lx, ly, lz = (DOOR[0] + DOOR[1]) / 2, Y1 + 0.09, 2.45
     P.box('lamp_back', (0.22, 0.04, 0.3), (lx, Y1 + 0.02, lz), 'trim', bev=0.006)
     S.lit_panel(P, 'lamp_glass', 'door', (0.14, 0.1, 0.2), (lx, ly, lz))
-    card.lamp('door', lx, ly + 0.05, lz - 0.05, 7.0, hours=(19, 6), pool=0.0)
-    # a step of concrete before the door
-    N.bm_box(B['ceramic'], ((DOOR[0] + DOOR[1]) / 2, Y1 + 0.5, -0.05), (1.8, 1.0, 0.2))
-    card.box(DOOR[0] - 0.35, DOOR[1] + 0.35, Y1, Y1 + 1.0, -0.4, 0.05, floor=True)
+    card.lamp('door', lx, ly + 0.05, lz - 0.05, 7.0, hours=(19, 6), pool=G)
+    # concrete step before the door reaching G
+    fl_h = -G + 0.15
+    N.bm_box(B['ceramic'], ((DOOR[0] + DOOR[1]) / 2, Y1 + 0.5, -fl_h / 2), (1.8, 1.0, fl_h))
+    card.box(DOOR[0] - 0.35, DOOR[1] + 0.35, Y1, Y1 + 1.0, G - 0.4, 0.0, floor=True)
     for (k, y) in enumerate((-1.6, 0.2, 2.0, 3.8)):
-        N.bm_box(B['alu'], (X1 + 0.3, y, 0.4), (0.5, 0.9, 0.7))
-        P.cyl('ac_grill', 0.26, 0.02, (X1 + 0.56, y, 0.42), 'trim', axis=(1, 0, 0), segs=14)
-        C.post(P, 'ac_pipe', (X1 + 0.1, y + 0.3, 0.7), (X1 + 0.1, y + 0.3, 2.4), 0.02, 'alu', segs=5, bev=None)
-        card.box(X1, X1 + 0.56, y - 0.45, y + 0.45, -0.3, 0.75)
-    Pr.tank(P, B, card, 2.8, -7.6, 'small', mat='paint_b')
+        N.bm_box(B['alu'], (X1 + 0.3, y, G + 0.4), (0.5, 0.9, 0.7))
+        P.cyl('ac_grill', 0.26, 0.02, (X1 + 0.56, y, G + 0.42), 'trim', axis=(1, 0, 0), segs=14)
+        C.post(P, 'ac_pipe', (X1 + 0.1, y + 0.3, G + 0.7), (X1 + 0.1, y + 0.3, 2.4), 0.02, 'alu', segs=5, bev=None)
+        card.box(X1, X1 + 0.56, y - 0.45, y + 0.45, G - 0.3, G + 0.75)
+    Pr.tank(P, B, card, 2.8, -7.6, 'small', mat='paint_b', z=G)
 
 
 def works(P):
@@ -118,17 +122,17 @@ def works(P):
     stairs(P, B, card)
     shelves(P, B, card)
     outside(P, B, card)
-    # on its floors, among the rows; on the ground about it
+    # on its floors, among the rows (f0_4 moved to (3.4, 5.6) clear of DOOR_main inward swing); on ground at G
     for (fi, z) in enumerate(FLOORS):
-        for k, (x, y) in enumerate(((-1.8, 2.15), (1.8, 2.15), (4.8, 5.5), (-4.6, 5.4), (1.6, 5.6), (-0.4, -0.4), (2.6, -2.2), (4.9, -2.5), (-0.5, -2.4), (4.6, 0.2))):
+        for k, (x, y) in enumerate(((-1.8, 2.15), (1.8, 2.15), (4.8, 5.5), (-4.6, 5.4), (3.4, 5.6), (-0.4, -0.4), (2.6, -2.2), (4.9, -2.5), (-0.5, -2.4), (4.6, 0.2))):
             card.spot(f'f{fi}_{k}', x, y, z, 41 * k + 90 * fi)
     for k, (x, y) in enumerate(((-7.2, 9.0), (-3.0, 8.6), (4.5, 9.5), (7.4, 7.2), (7.6, 1.0), (7.5, -4.6), (5.6, -9.8), (0.0, -6.0),
                                 (-4.0, -8.5), (-7.3, -5.0), (-7.4, 0.8), (-7.0, 4.6), (0.5, 11.0), (-5.5, 12.6), (6.6, 12.4), (-1.6, -12.2),
                                 (4.4, -12.8), (-7.6, -11.6), (7.8, -11.2))):
-        card.spot(f'g_{k:02d}', x, y, 0.0, 47 * k)
+        card.spot(f'g_{k:02d}', x, y, G, 47 * k)
     N.finish_bms(P, B)
     P.views = [('a', -55, 24), ('b', 35, 30), ('c', 150, 24)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
     return card, (16.55, 27.36, 13.61), movers
 

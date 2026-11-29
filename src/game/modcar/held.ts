@@ -20,6 +20,7 @@
  * taken up, it is shaken (shake).
  */
 import * as THREE from 'three';
+import { recipeOfBlueprint } from '../../core/modcar/crafting';
 import { itemDef, itemMass, itemModelOf, itemPaint, type ItemInstance } from '../../core/modcar/items';
 import { partDef } from '../../core/modcar/parts';
 import { toolModelId } from '../../core/modcar/tools';
@@ -33,6 +34,7 @@ import { itemStandIn, partLook, toolLook, toolModel } from './loose';
 import { applyMaterials, CarMaterials } from './materials';
 import { LIQUID } from './nd/vessel';
 import type { Held } from './player';
+import { BP_SHEET_PREFIX } from './v3/blueprints/blueprintVisual';
 
 
 const OWNER = 'held';
@@ -52,6 +54,9 @@ const NOZZLE: Partial<Record<string, [number, number, number]>> = {
 };
 /** how long a spray can is shaken when it is taken up (s) */
 const SHAKE_S = 0.8;
+/** map-style blueprint unfold and learn fold-flash durations (s) */
+const BP_UNFOLD_S = 0.38;
+const BP_LEARN_S = 0.38;
 
 /** a filler a can is held to (render space) */
 export interface Dock {
@@ -108,6 +113,13 @@ export class HeldThing {
   /** currently held item instance (for live liquid level rendering and per-item carry orientation) */
   private heldItem: ItemInstance | null = null;
   private itemId = '';
+  /** true while holding an illustrated engineering blueprint (`bp_*`) */
+  private isBlueprint = false;
+  /** blueprint unfold progress (0 → 1 over BP_UNFOLD_S) and subtle breathing phase */
+  private unfoldT = 1;
+  private bpTime = 0;
+  /** lightweight detached fold-and-flash vanish animation when a blueprint is learned */
+  private learnAnim: { group: THREE.Group; t: number; mats: THREE.ShaderMaterial[] } | null = null;
   private liquidMesh: THREE.Mesh | null = null;
   private readonly liquidOff = new THREE.Vector3();
   private readonly liquidMats = new Map<string, THREE.Material>();
@@ -231,20 +243,25 @@ export class HeldThing {
   set(held: Held): void {
     const key = !held ? '' : held.kind === 'part' ? `p:${held.inst.uid}:${held.inst.part}:${held.inst.paint}:${held.inst.sub.tire?.part ?? ''}` : held.kind === 'item' ? `i:${held.item.uid}:${held.item.item}:${held.item.tint ?? ''}` : `t:${held.tool.kind}:${held.tool.colour ?? ''}:${held.tool.fuel ?? ''}:${held.tool.tier ?? ''}`;
     if (key === this.key) return;
+    if (held !== null) this.clearLearnAnim();
     this.key = key;
     this.toolKind = held?.kind === 'tool' ? held.tool.kind : '';
     this.modelId = held?.kind === 'tool' ? toolModelId(held.tool) : '';
     this.heldItem = held?.kind === 'item' ? held.item : null;
     this.itemId = held?.kind === 'item' ? held.item.item : '';
+    const bpRecipe = held?.kind === 'item' ? recipeOfBlueprint(held.item.item) : null;
+    this.isBlueprint = !!bpRecipe;
+    this.unfoldT = bpRecipe ? 0 : 1;
+    this.inner.scale.set(bpRecipe ? 0.16 : 1, 1, 1);
     if (this.liquidMesh) {
       this.liquidMesh.removeFromParent();
       this.liquidMesh.geometry.dispose();
       this.liquidMesh = null;
     }
     // (another thing: whole at first, as Nomad Drive's comes into the hands; its pieces measured as its model comes in)
-    // Never fade long hand tools (shovel, scraper, brush) or the compass dial into ghost-transparency
+    // Never fade long hand tools (shovel, scraper, brush), the compass dial, or unfolded blueprints into ghost-transparency
     this.seeScale =
-      this.itemId === 'nd_shovel' || this.itemId === 'nd_compass' || this.toolKind === 'scraper' || this.toolKind === 'brush'
+      this.isBlueprint || this.itemId === 'nd_shovel' || this.itemId === 'nd_compass' || this.toolKind === 'scraper' || this.toolKind === 'brush'
         ? 0
         : held?.kind === 'item'
           ? viewFadeScale(held.item.item)
@@ -267,13 +284,19 @@ export class HeldThing {
       applyMaterials(obj, look);
       this.large = d.carry === 'large';
       this.mass = itemMass(it);
-      this.fit(obj);
+      if (!bpRecipe) this.fit(obj);
       const want = key;
-      void itemGlb(itemModelOf(it)).then((m) => {
-        if (!m || this.key !== want) return;
+      const modelName = bpRecipe ? `${BP_SHEET_PREFIX}${bpRecipe.id}` : itemModelOf(it);
+      void itemGlb(modelName).then((m) => {
+        if (this.key !== want) return;
+        if (!m) {
+          if (bpRecipe) this.fit(obj);
+          return;
+        }
         this.inner.clear();
         const real = cloneModel(m);
         applyMaterials(real, look);
+        if (bpRecipe) this.unfoldT = 0;
         this.fit(real);
       });
       return;
@@ -338,10 +361,10 @@ export class HeldThing {
       if (o.name === 'M_edge' || o.name === 'M_face' || o.name === 'M_grip') this.marks.set(o.name, o.getWorldPosition(new THREE.Vector3()));
     });
     const big = Math.max(size.x, size.y, size.z, 0.05);
-    // at its own size (it was cut down to 19 cm, 36 cm for a big thing: the user's "原始大小")
-    const k = 1;
-    this.big = big;
-    this.sizeV.copy(size);
+    // at its own size (unfolded blueprints scale to crisp handheld map reading size so title, diagram & BOM all fit cleanly)
+    const k = this.isBlueprint ? 0.68 : 1;
+    this.big = big * k;
+    this.sizeV.copy(size).multiplyScalar(k);
     obj.scale.setScalar(k);
     obj.position.set(-c.x * k, -c.y * k, -c.z * k);
     this.fitK = k;
@@ -435,6 +458,62 @@ export class HeldThing {
     }
   }
 
+  /** detach currently rendered blueprint sheet into a 0.38 s fold-and-flash vanish animation independent of set(null) */
+  playBlueprintLearn(): void {
+    this.clearLearnAnim();
+    const cur = this.inner.children[0];
+    if (!cur) return;
+    const vanish = new THREE.Group();
+    vanish.name = 'held:bpLearn';
+    vanish.scale.copy(this.inner.scale);
+    const clone = cur.clone(true);
+    const mats: THREE.ShaderMaterial[] = [];
+    clone.traverse((o) => {
+      o.layers.disable(LAYER_SHADOW_FAR);
+      o.layers.disable(LAYER_SHADOW_NEAR);
+      o.frustumCulled = false;
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const orig = Array.isArray(m.material) ? m.material[0] : m.material;
+      const origMap = (orig as THREE.ShaderMaterial | undefined)?.uniforms?.uMap?.value as THREE.Texture | null | undefined;
+      const mat = origMap
+        ? surfaceMaterial({ map: origMap, mapEmissive: 0.22, emissive: 0x70d4ff, emissiveIntensity: 0, spec: 0.04, side: THREE.DoubleSide, opacity: 0.999, cabinLift: true })
+        : surfaceMaterial({ color: 0x1b4d89, emissive: 0x70d4ff, emissiveIntensity: 0, spec: 0.04, side: THREE.DoubleSide, opacity: 0.999, cabinLift: true });
+      m.material = mat;
+      mats.push(mat);
+    });
+    vanish.add(clone);
+    this.root.add(vanish);
+    this.learnAnim = { group: vanish, t: 0, mats };
+  }
+
+  private clearLearnAnim(): void {
+    if (!this.learnAnim) return;
+    this.learnAnim.group.removeFromParent();
+    for (const m of this.learnAnim.mats) m.dispose();
+    this.learnAnim = null;
+  }
+
+  private stepLearnAnim(dt: number): void {
+    const a = this.learnAnim;
+    if (!a) return;
+    a.t += Math.max(0, dt);
+    const u = Math.min(1, a.t / BP_LEARN_S);
+    if (u >= 1) {
+      this.clearLearnAnim();
+      return;
+    }
+    const f = u * u;
+    a.group.scale.set(1 - 0.92 * f, 1 - 0.24 * f, 1);
+    a.group.position.set(0, 0.06 * u, -0.04 * u);
+    const flash = Math.sin(Math.min(1, u * 1.55) * Math.PI);
+    const op = Math.max(0, 1 - Math.pow(Math.max(0, (u - 0.12) / 0.88), 1.35));
+    for (const mat of a.mats) {
+      mat.uniforms.uEmissive.value.setRGB(0.45 * flash, 0.85 * flash, 1.2 * flash);
+      mat.uniforms.uOpacity.value = op;
+    }
+  }
+
   /**
    * Place it in front of the camera (first person on foot only).
    * @param sway the walk's side-to-side (m), bob its up-and-down (m)
@@ -442,14 +521,35 @@ export class HeldThing {
   update(dt: number, cam: THREE.Camera, show: boolean, sway: number, bob: number, dock: Dock | null = null): void {
     // (her eyes: the view stands a hand's breadth ahead of them — eyeShift — and what she holds is held from them)
     this.base.copy(cam.position).sub(this.eyeShift);
-    this.root.visible = show && this.key !== '' && this.liftB < 0.97;
-    if (!this.root.visible) this.liftB += (this.lift - this.liftB) * (1 - Math.exp(-dt * 18));
+    this.stepLearnAnim(dt);
+    const hasItem = this.key !== '' && this.liftB < 0.97;
+    this.inner.visible = hasItem;
+    this.root.visible = show && (hasItem || this.learnAnim !== null);
+    if (!hasItem) this.liftB += (this.lift - this.liftB) * (1 - Math.exp(-dt * 18));
     if (!this.root.visible) {
       this.lagInit = false;
       this.dockB = 0;
       // (not drawn: whole again at once, as Nomad Drive's is when the view is not its own)
       this.seeK = 0;
       this.useLayer(false);
+      return;
+    }
+    if (!hasItem && this.learnAnim) {
+      if (!this.lagInit || dt <= 0) {
+        this.lagQ.copy(cam.quaternion);
+        this.lagInit = true;
+      } else {
+        this.lagQ.slerp(cam.quaternion, 1 - Math.exp(-dt * 24));
+      }
+      this.off.set(0.04 + sway * 0.35, -0.122 + bob * 0.35, -0.4).applyQuaternion(this.lagQ).add(cam.position);
+      this.root.position.copy(this.off);
+      this.e.set(-0.22, -0.07, 0);
+      this.q.setFromEuler(this.e);
+      this.root.quaternion.copy(this.lagQ).multiply(this.q);
+      this.root.scale.setScalar(1);
+      this.seeK = 0;
+      this.useLayer(false);
+      this.root.updateMatrixWorld(true);
       return;
     }
     // heavier things trail the turn of the view more
@@ -463,37 +563,58 @@ export class HeldThing {
     // camera space: +x right, +y up, -z ahead. Anchored directly to cam.position so small items, food, meds,
     // fish and tools stay clearly framed in the foreground regardless of stance or pitch.
     const bg = this.big;
+    const isBlueprint = this.isBlueprint;
     const isScraper = this.toolKind === 'scraper' || this.toolKind === 'brush';
     const isShovel = this.itemId === 'nd_shovel';
     const isCompass = this.itemId === 'nd_compass';
     const isFish = this.itemId.startsWith('fish_') || this.itemId === 'ing_fish';
     const isMug = this.itemId === 'nd_mug';
     const isSeed = this.itemId.startsWith('nd_seeds_');
-    if (isShovel) {
-      this.off.set(0.34 + sway * 0.6, -0.32 + bob * 0.7, -0.72);
-    } else if (isCompass) {
-      // held right in front of the player's lower-center-right view so the circular dial and red North needle read directly face-on
-      this.off.set(0.14 + sway * 0.5, -0.13 + bob * 0.5, -0.28);
-    } else if (isScraper) {
-      this.off.set(0.2 + sway, -0.17 + bob, -0.45);
-    } else if (isFish) {
-      this.off.set(0.01 + sway * 0.8, -0.22 - bg * 0.04 + bob * 0.8, -0.58 - bg * 0.44);
-    } else if (isSeed) {
-      this.off.set(0.18 + sway * 0.7, -0.14 + bob * 0.7, -0.36);
-    } else if (isMug) {
-      this.off.set(0.2 + sway, -0.17 + bob, -0.44);
-    } else if (this.large || bg > 0.7) {
-      this.off.set(sway * 0.6, -0.3 - bg * 0.14 + bob * 0.7, -0.46 - bg * 0.24);
-    } else if (bg > 0.3) {
-      this.off.set(0.22 + sway * 0.8, -0.18 - bg * 0.08 + bob * 0.8, -0.46 - bg * 0.32);
+    let bpEase = 1;
+    if (isBlueprint) {
+      this.bpTime += Math.max(0, dt);
+      this.unfoldT = Math.min(1, this.unfoldT + Math.max(0, dt) / BP_UNFOLD_S);
+      const inv = 1 - this.unfoldT;
+      bpEase = 1 - inv * inv * inv;
+      this.inner.scale.set(0.16 + 0.84 * bpEase, 0.94 + 0.06 * bpEase, 1);
+      const breath = Math.sin(this.bpTime * 1.9) * 0.0028;
+      // Smoothly unfold from right-hand draw to map-style lower-center reading view without blocking center reticle
+      this.off.set(0.16 + (0.02 - 0.16) * bpEase + sway * 0.4, -0.22 + (-0.105 + 0.22) * bpEase + bob * 0.4 + breath, -0.42 + (-0.38 + 0.42) * bpEase);
     } else {
-      this.off.set(0.18 + sway, -0.14 + bob, -0.42 - bg * 0.32);
+      if (this.inner.scale.x !== 1 || this.inner.scale.y !== 1 || this.inner.scale.z !== 1) this.inner.scale.set(1, 1, 1);
+      if (isShovel) {
+        this.off.set(0.34 + sway * 0.6, -0.32 + bob * 0.7, -0.72);
+      } else if (isCompass) {
+        // held right in front of the player's lower-center-right view so the circular dial and red North needle read directly face-on
+        this.off.set(0.14 + sway * 0.5, -0.13 + bob * 0.5, -0.28);
+      } else if (isScraper) {
+        this.off.set(0.2 + sway, -0.17 + bob, -0.45);
+      } else if (isFish) {
+        this.off.set(0.01 + sway * 0.8, -0.22 - bg * 0.04 + bob * 0.8, -0.58 - bg * 0.44);
+      } else if (isSeed) {
+        this.off.set(0.18 + sway * 0.7, -0.14 + bob * 0.7, -0.36);
+      } else if (isMug) {
+        this.off.set(0.2 + sway, -0.17 + bob, -0.44);
+      } else if (this.large || bg > 0.7) {
+        this.off.set(sway * 0.6, -0.3 - bg * 0.14 + bob * 0.7, -0.46 - bg * 0.24);
+      } else if (bg > 0.3) {
+        this.off.set(0.22 + sway * 0.8, -0.18 - bg * 0.08 + bob * 0.8, -0.46 - bg * 0.32);
+      } else {
+        this.off.set(0.18 + sway, -0.14 + bob, -0.42 - bg * 0.32);
+      }
     }
-    // a wall in front: drawn back so its front stays this side of it (at most 0.45 m)
+    // a wall in front: drawn back so its front stays this side of it (at most 0.45 m; never pull blueprints behind the near plane)
     const front = -this.off.z + bg * 0.5;
-    this.off.z += Math.min(0.45, Math.max(0, front - (this.room - 0.05)));
+    if (isBlueprint) {
+      this.off.z = Math.min(-0.28, this.off.z + Math.min(0.1, Math.max(0, front - (this.room - 0.05))));
+    } else {
+      this.off.z += Math.min(0.45, Math.max(0, front - (this.room - 0.05)));
+    }
     // carry orientation: blade/working edge (+X) points forward (-Z) for scrapers/shovels; compass dial tilted face-on; fish upright side profile; mugs tilted to show liquid
-    if (isShovel) {
+    if (isBlueprint) {
+      // Unfolded 4:3 sheet front face (+Z) tilted gently upward toward the player's eyes
+      this.e.set(-0.22, -0.07, (1 - bpEase) * -0.14);
+    } else if (isShovel) {
       this.e.set(0.34, 1.52, -0.62);
     } else if (isCompass) {
       this.e.set(0.95, Math.PI / 2, 0);
@@ -836,7 +957,7 @@ export class HeldThing {
   }
 
   get shown(): boolean {
-    return this.root.visible;
+    return this.root.visible && this.key !== '';
   }
 
   /** what kind of thing it is: a tool's kind, else '' */

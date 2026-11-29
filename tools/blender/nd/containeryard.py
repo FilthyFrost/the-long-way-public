@@ -23,6 +23,8 @@ from places import _common as C
 from nd import _nd as N
 from nd import _props as Pr
 
+PL = 0.12
+G = -PL
 L, W, H = 6.05, 2.29, 2.60
 # the containers (Blender frame: x along the road, +y towards it): their middles, their headings (their doors at the
 # end they head to), what they are of, on what they lie
@@ -39,6 +41,16 @@ YARD = [
 POLE = (10.6, 8.6)
 POLE_H = 8.71
 FLOOD_Z = 6.2
+# Relocated from unreachable container roofs down to clean open ground spots inside the yard
+GROUND_ROOF = {
+    'c2': ((-10.4, -4.2), (-10.4, -7.2)),
+    'c3': ((-6.4, -9.5), (-4.4, -9.5)),
+    'c4': ((0.5, -9.8), (2.8, -9.8)),
+    'c5': ((10.4, -7.8), (8.4, -8.2)),
+    'c6': ((8.2, 2.2), (6.2, 2.4)),
+    'c7': ((-10.4, 5.2), (-10.4, 8.0)),
+    'c8': ((-0.6, 6.2), (-0.2, 8.2)),
+}
 
 
 def local(c, lx, ly):
@@ -51,16 +63,31 @@ def local(c, lx, ly):
 def containers(P, B, card):
     for c in YARD:
         name, x, y, z, yaw, mat = c
+        a = math.radians(yaw)
+        R3 = Matrix.Rotation(a, 3, 'Z')
+        if z < 0.01:
+            # concrete plinth pad under ground-level container extending down below G + front door threshold apron
+            pad_h = -G + 0.15
+            px, py = local(c, 0.25, 0.0)
+            N.bm_box(B['ceramic'], (px, py, -pad_h / 2), (L + 0.55, W + 0.16, pad_h), R3)
+            Pr.tsolid(card, px, py, (L + 0.55) / 2, (W + 0.16) / 2, G - 0.3, 0.0, a, floor=True)
         Pr.container(P, B, card, name, x, y, z, yaw=yaw, size=(L, W, H), mat=mat, pry='stuck', stacked=z > 0.01, secs=0.4)
-        # where things are left on its floor: two by its doors, two in the middle, two at its far end; on its roof two
+        # floor spots: a/b near door, c/d mid, e/f aligned cleanly along opposite walls with >=30cm separation (zero nd_cabinet overlap)
         fl = z + 0.155
-        for k, (lx, ly) in enumerate(((L / 2 - 0.8, 0.55), (L / 2 - 0.9, -0.55), (0.3, 0.6), (-0.2, -0.6), (-L / 2 + 0.8, 0.5), (-L / 2 + 0.9, -0.55))):
+        spots_local = (
+            (L / 2 - 0.8, 0.55, yaw + 90 + 40 * C.jit(0, x)),
+            (L / 2 - 0.9, -0.55, yaw - 90 + 40 * C.jit(1, x)),
+            (0.55, 0.55, yaw + 90 + 25 * C.jit(2, x)),
+            (0.25, -0.55, yaw - 90 + 25 * C.jit(3, x)),
+            (-L / 2 + 1.10, 0.56, yaw - 90.0),
+            (-L / 2 + 1.10, -0.56, yaw + 90.0),
+        )
+        for k, (lx, ly, face) in enumerate(spots_local):
             px, py = local(c, lx, ly)
-            card.spot(f'{name}_{"abcdef"[k]}', px, py, fl, yaw + 90 + 70 * C.jit(k, x))
-        if name != 'c1':
-            for k, (lx, ly) in enumerate(((1.4, 0.3), (-1.6, -0.35))):
-                px, py = local(c, lx, ly)
-                card.spot(f'{name}_roof{"ab"[k]}', px, py, z + H, yaw + 40 * C.jit(k, y))
+            card.spot(f'{name}_{"abcdef"[k]}', px, py, fl, face)
+        if name in GROUND_ROOF:
+            for k, (gx, gy) in enumerate(GROUND_ROOF[name]):
+                card.spot(f'{name}_roof{"ab"[k]}', gx, gy, G, yaw + 40 * C.jit(k, y))
 
 
 def floodlights(P, B, card):
@@ -70,10 +97,10 @@ def floodlights(P, B, card):
     aim = math.atan2(-py, -px)
     dx, dy = math.cos(aim), math.sin(aim)
     nx, ny = -dy, dx
-    N.bm_box(B['ceramic'], (px, py, 0.15), (0.7, 0.7, 0.3))
-    card.box(px - 0.35, px + 0.35, py - 0.35, py + 0.35, -0.3, 0.3)
+    N.bm_box(B['ceramic'], (px, py, (G - 0.15 + 0.3) / 2), (0.7, 0.7, 0.3 - (G - 0.15)))
+    card.box(px - 0.35, px + 0.35, py - 0.35, py + 0.35, G - 0.3, 0.3)
     P.cyl('pole', 0.13, POLE_H - 0.3, (px, py, 0.3 + (POLE_H - 0.3) / 2), 'alu', segs=14, r2=0.085)
-    card.post(px, py, 0.16, -0.3, POLE_H)
+    card.post(px, py, 0.16, G - 0.3, POLE_H)
     for k in range(4):
         P.box('pole_bolt', (0.06, 0.06, 0.08), (px + 0.26 * math.cos(k * math.pi / 2 + 0.78), py + 0.26 * math.sin(k * math.pi / 2 + 0.78), 0.34), 'steel', bev=None)
     # its pegs, side to side from 2.4 m (no ladder: Nomad Drive's pole is not climbed)
@@ -112,40 +139,28 @@ def floodlights(P, B, card):
 
 
 def props(P, B, card):
-    """what else lies about a yard: a cable reel on its rim, a stack of pallets, oil drums, a pile of tyres"""
+    """structural yard fixtures: cable reel and wooden pallets (zero fake oil drums or fake tyre piles)"""
     # the cable reel, its axle along X
     rx, ry = -2.3, -9.5
     for s in (-0.38, 0.38):
-        P.cyl('reel_side', 0.62, 0.05, (rx + s, ry, 0.62), 'wood', axis=(1, 0, 0), segs=20)
-    P.cyl('reel_drum', 0.3, 0.72, (rx, ry, 0.62), 'wood', axis=(1, 0, 0), segs=16)
-    P.cyl('reel_cable', 0.42, 0.66, (rx, ry, 0.62), 'rubber', axis=(1, 0, 0), segs=18)
-    card.box(rx - 0.42, rx + 0.42, ry - 0.62, ry + 0.62, -0.3, 1.24)
+        P.cyl('reel_side', 0.62, 0.05, (rx + s, ry, G + 0.62), 'wood', axis=(1, 0, 0), segs=20)
+    P.cyl('reel_drum', 0.3, 0.72, (rx, ry, G + 0.62), 'wood', axis=(1, 0, 0), segs=16)
+    P.cyl('reel_cable', 0.42, 0.66, (rx, ry, G + 0.62), 'rubber', axis=(1, 0, 0), segs=18)
+    card.box(rx - 0.42, rx + 0.42, ry - 0.62, ry + 0.62, G - 0.3, G + 1.24)
     # the pallets, stacked askew
     qx, qy = 8.6, 8.9
     for k in range(5):
         a = math.radians(8 * C.jit(k, 5.0))
         R = Matrix.Rotation(a, 3, 'Z')
-        z = 0.145 * k
+        z = G + 0.145 * k
         for j in range(5):
             N.bm_box(B['wood'], V((qx, qy, z + 0.13)) + R @ V((0.0, -0.48 + 0.24 * j, 0.0)), (1.2, 0.1, 0.022), R)
         for j in (-0.5, 0.0, 0.5):
             N.bm_box(B['wood'], V((qx, qy, z + 0.065)) + R @ V((j, 0.0, 0.0)), (0.1, 1.0, 0.1), R)
-    card.box(qx - 0.65, qx + 0.65, qy - 0.55, qy + 0.55, -0.3, 0.73)
-    card.spot('pallets', qx, qy, 0.73, 200)
-    # the oil drums by the back, one fallen
-    for k, (x, y) in enumerate(((-10.6, -1.5), (-10.0, -1.9))):
-        P.cyl('drum', 0.29, 0.88, (x, y, 0.44), 'paint_b', segs=16)
-        for z in (0.29, 0.59):
-            P.torus('drum_hoop', 0.293, 0.012, loc=(x, y, z), material='trim', segs=16, rsegs=4)
-        card.post(x, y, 0.3, -0.3, 0.88)
-    P.cyl('drum', 0.29, 0.88, (-9.8, -0.9, 0.29), 'rust', axis=(0.9, 0.44, 0), segs=16)
-    card.solids.append(dict(u=N.r4(-9.8), v=N.r4(0.9), hx=0.44, hz=0.3, y0=-0.3, y1=0.58, turn=N.r4(-math.atan2(0.44, 0.9))))
-    # the tyres, a pile of five
-    tx, ty = 3.6, 9.3
-    for k in range(5):
-        P.torus('tyre', 0.34, 0.11, loc=(tx + 0.04 * C.jit(k, 6.0), ty + 0.04 * C.jit(k, 7.0), 0.11 + 0.2 * k), material='rubber', segs=18, rsegs=6)
-    card.post(tx, ty, 0.46, -0.3, 1.05)
-    card.spot('tyres', tx, ty, 1.05, 90)
+    card.box(qx - 0.65, qx + 0.65, qy - 0.55, qy + 0.55, G - 0.3, G + 0.73, floor=True)
+    card.spot('pallets', qx, qy, G + 0.73, 200)
+    # ground spot where fake tyre pile used to sit (now clean ground spot for real tyre kit / jack)
+    card.spot('tyres', 3.6, 9.3, G, 90)
 
 
 def containeryard(P):
@@ -154,13 +169,13 @@ def containeryard(P):
     containers(P, B, card)
     floodlights(P, B, card)
     props(P, B, card)
-    # the ground's spots: in the lanes between the containers, about the pole and the drums
+    # the ground's spots: in the lanes between the containers, about the pole
     for k, (x, y, f) in enumerate(((-1.6, -4.6, 0), (6.2, -9.2, 60), (2.4, 6.6, 120), (-10.3, 0.8, 200), (10.2, 2.0, 260),
                                    (-3.0, 9.0, 320), (6.0, 9.2, 30), (-10.6, -9.6, 90), (3.6, -3.4, 150), (-6.0, 1.0, 240))):
-        card.spot(f'g_{"abcdefghij"[k]}', x, y, 0.0, f)
+        card.spot(f'g_{"abcdefghij"[k]}', x, y, G, f)
     N.finish_bms(P, B)
     P.views = [('a', -60, 28), ('b', 35, 32), ('c', 150, 26)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
     return card, (23.28, 20.75, 6.66), movers
 

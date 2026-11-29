@@ -130,6 +130,8 @@ const OUTLAMP_COLOUR: V3 = [1.0, 0.74, 0.45];
 /** the lit room seen through the open doors at night, as it falls on the yard (× the lamps) */
 const DOOR_SPILL: V3 = [4.0, 2.8, 1.5];
 
+export type GarageSpotWhere = 'floor' | 'bench' | 'shelf' | 'sill' | 'paint_shelf' | 'cans' | 'charger' | 'rack' | 'tyrechanger';
+
 export function buildGarage(core: RenderCore): GarageScene {
   return new Garage(core);
 }
@@ -142,7 +144,7 @@ class Garage implements GarageScene {
   readonly spawn = LAYOUT.spawn;
   readonly carSpot = LAYOUT.carSpot;
   readonly bay2 = LAYOUT.bay2;
-  readonly spots = LAYOUT.spots.map((s) => ({ ...s, where: s.where as 'floor' | 'bench' | 'shelf' }));
+  readonly spots: GarageScene['spots'] = LAYOUT.spots.map((s) => ({ ...s, where: s.where as GarageSpotWhere })) as unknown as GarageScene['spots'];
   readonly exitX = LAYOUT.exitX;
   readonly devices: GarageDevice[] = [];
   readonly ready: Promise<void>;

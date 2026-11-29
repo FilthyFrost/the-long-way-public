@@ -23,6 +23,8 @@ from nd import _nd as N
 from nd._nd import Face, face_box
 from nd import _house as Hs
 
+PL = 0.12                          # base plinth height over ground
+G = -PL                            # surrounding ground level in building frame
 WALK, CAB = 6.97, 7.04
 P_OUT = 3.75                       # the posts' corners
 C_HALF = 2.86                      # the cabin's half side
@@ -34,13 +36,16 @@ def jit(k, a=0.0):
 
 
 def frame(P, B, card):
-    """the four posts and their braces on every face, the joists under the walkway"""
+    """the four posts and their braces on every face, the joists under the walkway, and base concrete pad"""
+    # concrete plinth base pad extending below ground G so zero terrain bleeds through
+    N.bm_box(B['ceramic'], (0.0, 0.0, (G - 0.15) / 2), (7.9, 7.9, -G + 0.15))
+    card.box(-3.95, 3.95, -3.95, 3.95, G - 0.3, 0.0, floor=True)
     for sx in (-1, 1):
         for sy in (-1, 1):
             x, y = sx * P_OUT, sy * P_OUT
             N.bm_box(B['wood'], (x, y, WALK / 2), (0.26, 0.26, WALK))
-            N.bm_box(B['ceramic'], (x, y, 0.1), (0.5, 0.5, 0.3))
-            card.box(x - 0.15, x + 0.15, y - 0.15, y + 0.15, -0.3, WALK)
+            N.bm_box(B['ceramic'], (x, y, (G - 0.15 + 0.25) / 2), (0.5, 0.5, 0.25 - (G - 0.15)))
+            card.box(x - 0.15, x + 0.15, y - 0.15, y + 0.15, G - 0.3, WALK)
     # X braces on the four faces, two bays high; a girt at each landing's height
     for (a, b, out) in (((-P_OUT, -P_OUT), (P_OUT, -P_OUT), (0, -1)), ((P_OUT, -P_OUT), (P_OUT, P_OUT), (1, 0)),
                         ((P_OUT, P_OUT), (-P_OUT, P_OUT), (0, 1)), ((-P_OUT, P_OUT), (-P_OUT, -P_OUT), (-1, 0))):
@@ -57,16 +62,16 @@ def frame(P, B, card):
 
 
 def stairs(P, B, card):
-    """three flights of twelve up three sides inside the posts, their landings at the corners, their rails"""
+    """three flights of twelve up three sides inside the posts, their landings extended seamlessly to the corners"""
     w = 0.72
     # (flight 1 along the south side going east; 2 up the east side going north; 3 along the north side going west)
-    Hs.stair(P, B, card, -3.33, -2.2, 1.0, 0.05, 2.27, w=w, along='x')
-    Hs.upper_floor(P, B, card, 1.0, -3.75, 2.6, -2.9, 2.33)
+    Hs.stair(P, B, card, -3.33, -2.2, 1.0, 0.0, 2.27, w=w, along='x')
+    Hs.upper_floor(P, B, card, 1.0, -3.75, 3.75, -2.9, 2.33)
     Hs.stair(P, B, card, 3.33, -2.9, 0.3, 2.35, 4.56, w=w, along='y')
-    Hs.upper_floor(P, B, card, 2.95, 0.3, 3.75, 1.9, 4.60)
+    Hs.upper_floor(P, B, card, 2.6, 0.3, 3.75, 3.75, 4.60)
     Hs.stair(P, B, card, 3.33, 2.6, -0.6, 4.68, 6.89, w=w, along='x')
     # the hand rails up each flight, on its open side
-    for (a, b) in ((((-2.2, -2.95, 0.05)), (1.0, -2.95, 2.27)), ((2.95, -2.9, 2.35), (2.95, 0.3, 4.56)), ((2.6, 2.95, 4.68), (-0.6, 2.95, 6.89))):
+    for (a, b) in ((((-2.2, -2.95, 0.0)), (1.0, -2.95, 2.27)), ((2.95, -2.9, 2.35), (2.95, 0.3, 4.56)), ((2.6, 2.95, 4.68), (-0.6, 2.95, 6.89))):
         C.post(P, 'stair_rail', V(a) + V((0, 0, 0.95)), V(b) + V((0, 0, 0.95)), 0.022, 'wood', segs=6)
         for t in (0.0, 0.5, 1.0):
             p = V(a) + (V(b) - V(a)) * t
@@ -76,7 +81,8 @@ def stairs(P, B, card):
 def walkway(P, B, card):
     """the walkway round the cabin: its boards (an opening where the third flight comes up), its railing all round"""
     # the four strips (south, north, west, east) between the cabin's walls and the edge; the north one cut for the stair
-    hole = (-0.7, 1.5)
+    # hole spans [-0.6, 2.15] so Flight 3 meets -0.6 seamlessly with >=1.73m headroom under the east deck at 2.15
+    hole = (-0.6, 2.15)
     strips = [(-W_OUT, W_OUT, -W_OUT, -C_HALF), (-W_OUT, -C_HALF, -C_HALF, C_HALF), (C_HALF, W_OUT, -C_HALF, C_HALF),
               (-W_OUT, hole[0], C_HALF, W_OUT), (hole[1], W_OUT, C_HALF, W_OUT)]
     for (x0, x1, y0, y1) in strips:
@@ -85,13 +91,12 @@ def walkway(P, B, card):
             x = x0 + (i + 0.5) * (x1 - x0) / n
             N.bm_box(B['wood'], (x, (y0 + y1) / 2, WALK - 0.02), ((x1 - x0) / n - 0.006, y1 - y0, 0.04))
         card.box(x0, x1, y0, y1, WALK - 0.25, WALK, floor=True)
-    # (a little lip over the stair's head, and its railing round the opening's sides)
-    for x in hole:
-        C.post(P, 'hole_rail', (x, C_HALF, WALK + 0.95), (x, W_OUT, WALK + 0.95), 0.022, 'wood', segs=6)
-        C.post(P, 'hole_post', (x, W_OUT, WALK), (x, W_OUT, WALK + 0.95), 0.03, 'wood', segs=6)
-    # the railing: posts and two rails all round its edge, open where the stair comes up
-    edges = [((-W_OUT, -W_OUT), (W_OUT, -W_OUT)), ((W_OUT, -W_OUT), (W_OUT, W_OUT)), ((-W_OUT, W_OUT), (-W_OUT, -W_OUT))]
-    edges += [((W_OUT, W_OUT), (hole[1], W_OUT)), ((hole[0], W_OUT), (-W_OUT, W_OUT))]
+    # safety guard rail ONLY on the drop-off side of the stair opening (never across the -0.6 top exit!)
+    C.post(P, 'hole_rail', (hole[1], C_HALF, WALK + 0.95), (hole[1], W_OUT, WALK + 0.95), 0.022, 'wood', segs=6)
+    C.post(P, 'hole_post', (hole[1], W_OUT, WALK), (hole[1], W_OUT, WALK + 0.95), 0.03, 'wood', segs=6)
+    # the railing: posts and two rails all round its outer edge
+    edges = [((-W_OUT, -W_OUT), (W_OUT, -W_OUT)), ((W_OUT, -W_OUT), (W_OUT, W_OUT)), ((-W_OUT, W_OUT), (-W_OUT, -W_OUT)),
+             ((W_OUT, W_OUT), (-W_OUT, W_OUT))]
     for (a, b) in edges:
         pa, pb = V((a[0], a[1], WALK)), V((b[0], b[1], WALK))
         L = (pb - pa).length
@@ -125,14 +130,8 @@ def cabin(P, B, card):
         C.post(P, 'finder_sight', (sg * 0.4, 0.0, CAB + 1.02), (sg * 0.4, 0.0, CAB + 1.18), 0.008, 'chrome', segs=4)
     card.post(0.0, 0.0, 0.48, CAB, CAB + 1.0)
     card.spot('finder', 0.18, 0.12, CAB + 1.01, 40)
-    # a cot along the west wall, a stool by the finder
-    N.bm_box(B['wood'], (-2.35, -0.6, CAB + 0.22), (0.75, 1.9, 0.08))
-    for (x, y) in ((-2.68, -1.5), (-2.02, -1.5), (-2.68, 0.3), (-2.02, 0.3)):
-        N.bm_box(B['wood'], (x, y, CAB + 0.1), (0.05, 0.05, 0.2))
-    N.bm_box(B['paint'], (-2.35, -0.6, CAB + 0.31), (0.7, 1.84, 0.1))
-    N.bm_box(B['paint_b'], (-2.35, -1.35, CAB + 0.38), (0.55, 0.3, 0.08))
-    card.box(-2.74, -1.96, -1.56, 0.36, CAB, CAB + 0.36, floor=True)
-    card.spot('cot', -2.35, -0.4, CAB + 0.36, 0)
+    # West wall: zero baked fake cot — export clean floor spot for real carryable/sleepable nd_cot
+    card.spot('cot', -2.25, -0.5, CAB, 0)
     for (name, x, y, f) in (('c_a', 1.6, 1.8, 30), ('c_b', 2.1, -1.9, 160), ('c_c', -1.4, 2.0, 250), ('c_d', 0.9, -0.9, 300), ('c_e', -0.8, -1.9, 90)):
         card.spot(name, x, y, CAB, f)
     h.lamp('cabin', 0.0, 0.6, (-0.9, -C_HALF + 0.12, (0, 1)))
@@ -141,8 +140,9 @@ def cabin(P, B, card):
     lamp = card.lamps[-1]
     lamp['hours'] = [19.0, 6.0]
     lamp['inside'] = True
-    card.spot('roof_a', 0.8, 1.2, 9.55 + 0.35, 20)
-    card.spot('roof_b', -1.1, -1.4, 9.55 + 0.3, 200)
+    # Relocated from unreachable cabin roof down to walkable upper walkway
+    card.spot('roof_a', -3.35, 3.35, WALK, 45)
+    card.spot('roof_b', 3.35, 1.4, WALK, 180)
 
 
 def watchtower(P):
@@ -156,10 +156,11 @@ def watchtower(P):
     for k, (x, y, f) in enumerate(((-3.35, -3.35, 45), (3.35, -1.4, 180), (-3.35, 1.8, 0), (2.4, 3.35, 270), (-2.0, -3.35, 90), (0.2, -3.35, 120))):
         card.spot(f'w_{"abcdef"[k]}', x, y, WALK, f)
     for k, (x, y, f) in enumerate(((-1.5, -1.0, 30), (1.2, 1.4, 140), (-2.2, 2.4, 220), (4.6, 0.8, 300), (-4.6, -1.8, 80), (0.6, -4.7, 160), (-0.4, 4.7, 250), (2.0, -1.8, 10))):
-        card.spot(f'g_{"abcdefgh"[k]}', x, y, 0.0, f)
+        z_g = 0.0 if abs(x) <= 3.95 and abs(y) <= 3.95 else G
+        card.spot(f'g_{"abcdefgh"[k]}', x, y, z_g, f)
     N.finish_bms(P, B)
     P.views = [('a', -55, 15), ('b', 40, 22), ('c', 150, 15)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     return card, (7.99, 7.99, 9.58), {'DOOR_cabin': dict(move='hinge', axis='y', open=90.0)}
 
 

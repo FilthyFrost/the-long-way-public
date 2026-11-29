@@ -77,10 +77,11 @@ class House:
     def build(self, lining=True, floor=True, lamp=True, roof=True, sill=True, expo=0.22, board=0.2, skip=''):
         P, B, card = self.P, self.B, self.card
         self.skip = skip
+        self.has_roof = roof
         for f, face in self.faces.items():
             if f in skip:
                 continue
-            top = self.gable(f)
+            top = self.gable(f) if roof else None
             zt = self.z0 + self.ze
             N.siding(B[self.siding], face, self.z0 - 0.02, zt if top is None else 9.0, self.holes[f], top=top, expo=expo)
             if lining:
@@ -114,7 +115,7 @@ class House:
         for f, face in self.faces.items():
             if f in getattr(self, 'skip', ''):
                 continue
-            top = self.z0 + self.ze + (self.half * self.k if self.gable(f) else 0.0)
+            top = self.z0 + self.ze + (self.half * self.k if (getattr(self, 'has_roof', True) and self.gable(f)) else 0.0)
             doors = sorted([(d[0], d[1], d[2]) for d in self.doors[f]] + list(self.openings[f]))
             at = 0.0
             pieces = []

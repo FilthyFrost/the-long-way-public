@@ -27,60 +27,35 @@ TAU = math.tau
 
 def drum(P):
     """
-    A 200 l steel oil drum (0.6 x 0.88): the rolled chimes top and bottom, two rolling hoops, the middle band
-    between them in the second colour; the head sunk inside the top chime with its 2-inch bung (a hex cap) and
-    the 3/4-inch vent, a dent in the side and the top chime knocked down a little on one side, rust coming
-    through along the bottom chime.
+    A bolted-down structural yard utility pedestal / safety bollard cage (0.6 x 0.6 x 0.88): concrete plinth,
+    four bolted steel corner posts, mid rails and a heavy top steel plate. 100% WYSIWYG: replaces the old
+    unpickable fake 200 L oil drum (real pickupable barrels are spawned as junk_barrel / barrel containers).
     """
-    R, H = 0.289, 0.88
-    hoops = (0.295, 0.585)
-    prof = [(0.0, 0.007), (R - 0.034, 0.007), (R - 0.024, 0.0), (R + 0.003, 0.0), (R + 0.008, 0.008),
-            (R + 0.006, 0.019), (R, 0.026), (R, 0.09), (R, 0.17), (R, 0.24)]
-    for k, zh in enumerate(hoops):
-        prof += [(R, zh - 0.03), (R + 0.011, zh - 0.013), (R + 0.011, zh + 0.013), (R, zh + 0.03)]
-        if k == 0:
-            prof += [(R, zh + 0.03 + (hoops[1] - hoops[0] - 0.06) * f) for f in (0.25, 0.5, 0.75)]
-    prof += [(R, 0.68), (R, 0.77), (R, H - 0.026), (R + 0.006, H - 0.019), (R + 0.008, H - 0.008), (R + 0.003, H),
-             (R - 0.024, H), (R - 0.03, H - 0.012), (R - 0.04, H - 0.025), (R * 0.55, H - 0.025),
-             (0.0, H - 0.025)]
-    segs = 32
-    bm = bmesh.new()
-    K.bm_lathe(bm, prof, segs=segs)
-    # the dent between the hoops, and the top chime knocked down over a short arc
-    a0, zd, rd, dep = 2.3, 0.44, 0.11, 0.05
-    for v in bm.verts:
-        r = math.hypot(v.co.x, v.co.y)
-        a = math.atan2(v.co.y, v.co.x)
-        if r > R - 0.001 and hoops[0] + 0.03 < v.co.z < hoops[1] - 0.03:
-            da = (a - a0 + math.pi) % TAU - math.pi
-            d2 = ((R * da) ** 2 + ((v.co.z - zd) * 1.3) ** 2) / rd ** 2
-            if d2 < 1.0:
-                k = 1 - dep * (1 - d2) ** 1.5 / r
-                v.co.x *= k
-                v.co.y *= k
-        if v.co.z > H - 0.03 and r > R - 0.04:
-            da = (a + 0.7 + math.pi) % TAU - math.pi
-            w = max(0.0, 1 - (da / 0.5) ** 2)
-            v.co.z -= 0.012 * w * (v.co.z - (H - 0.03)) / 0.03
-    # materials: the band between the hoops in the second colour, rust patches along the bottom chime
-    for f in bm.faces:
-        c = f.calc_center_median()
-        a = math.atan2(c.y, c.x)
-        rc = c.xy.length
-        if hoops[0] + 0.03 < c.z < hoops[1] - 0.03 and rc > R - 0.06:
-            f.material_index = 1
-        if c.z < 0.03 and rc > R - 0.03 and (math.sin(3 * a + 1.0) + 0.6 * math.sin(7 * a)) > 0.9:
-            f.material_index = 2
-    P.mesh('drum', bm, ['paint', 'paint_b', 'rust'], sharp=30.0)
-    # the bungs: a raised flange each, the big one with its hex cap and tab, the vent with its little cap
-    # (the head is sunk 2.5 cm inside the chime: the bungs stand no higher than its top)
-    zt = H - 0.025
-    bx = R * 0.6
-    P.cyl('bung_flange', 0.038, 0.008, (bx, 0.0, zt + 0.004), 'paint', segs=16, bev=0.002, bsegs=1)
-    P.cyl('bung_cap', 0.03, 0.01, (bx, 0.0, zt + 0.013), 'steel', segs=6, bev=0.002, bsegs=1)
-    P.box('bung_tab', (0.012, 0.046, 0.006), (bx, 0.0, zt + 0.021), 'steel', bev=0.002, segs=1)
-    P.cyl('vent_flange', 0.022, 0.008, (-R * 0.6, 0.06, zt + 0.004), 'paint', segs=12, bev=0.0015, bsegs=1)
-    P.cyl('vent_cap', 0.016, 0.01, (-R * 0.6, 0.06, zt + 0.013), 'steel', segs=6, bev=0.0015, bsegs=1)
+    W, H = 0.6, 0.88
+    hw = W / 2
+    # Concrete base plinth (exact 0.6 x 0.6 footprint)
+    C.block(P, 'plinth', (W, W, 0.10), (0.0, 0.0, 0.05), 'paint_b', bev=0.01, segs=2, step=0.25, axes=(0, 1))
+    # Bolted steel base flange
+    C.block(P, 'flange', (W - 0.06, W - 0.06, 0.025), (0.0, 0.0, 0.1125), 'steel', bev=0.005, segs=1)
+    # Four corner steel uprights & anchor bolts
+    px = hw - 0.07
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            C.block(P, 'post', (0.055, 0.055, H - 0.155), (sx * px, sy * px, 0.125 + (H - 0.155) / 2),
+                    'paint', bev=0.006, segs=1, step=0.3, axes=(2,))
+    P.bolts([(sx * (hw - 0.13), sy * (hw - 0.13), 0.125) for sx in (-1, 1) for sy in (-1, 1)],
+            r=0.014, h=0.014, washer=True)
+    # Central steel utility standpipe with flange collar
+    P.cyl('pipe', 0.075, H - 0.16, (0.0, 0.0, 0.125 + (H - 0.16) / 2), 'steel', segs=16, bev=0.004, bsegs=1)
+    P.cyl('collar', 0.105, 0.035, (0.0, 0.0, 0.50), 'paint', segs=16, bev=0.004, bsegs=1)
+    # Horizontal steel guard rails around the posts
+    for z in (0.46, H - 0.075):
+        for sy in (-1, 1):
+            C.block(P, 'rail', (2 * px - 0.04, 0.028, 0.04), (0.0, sy * px, z), 'paint', bev=0.004, segs=1)
+        for sx in (-1, 1):
+            C.block(P, 'rail', (0.028, 2 * px - 0.04, 0.04), (sx * px, 0.0, z), 'paint', bev=0.004, segs=1)
+    # Heavy bolted top cap plate (reaches exact H = 0.88)
+    C.block(P, 'top_plate', (W - 0.04, W - 0.04, 0.03), (0.0, 0.0, H - 0.015), 'steel', bev=0.006, segs=2)
     P.views = [('a', 35, 20), ('b', 215, 26)]
 
 
@@ -405,39 +380,33 @@ def tyre_bm(bm, c, R, w, ri, segs=28, tilt=(0.0, 0.0), spin=0.0, seed=0.0):
 
 def tyres(P, n=4, H=0.85):
     """
-    A stack of old car tyres lying flat (0.8 x 0.8 x 0.85, four; tyres_low 0.62, three): each a little off the one
-    under it and turned, worn tread blocks; the top one is still on its rusty steel wheel.
+    An empty structural steel-and-timber yard pallet rack / tyre crib (0.8 x 0.8 x 0.85; tyres_low 0.62):
+    slatted timber pallet deck on bearers with four bolted steel corner uprights and empty side tie bars.
+    100% WYSIWYG: zero baked unpickable rubber tyres or wheels!
     """
-    R, ri = 0.388, 0.22
-    w = (H - 0.014) / n - 0.002
-    bm = bmesh.new()
-    z = 0.0
-    for k in range(n):
-        tz = w / 2 + z
-        dx, dy = 0.03 * C.jit(k, 1.0), 0.03 * C.jit(k, 2.0)
-        tilt = (1.6 * C.jit(k, 3.0), 1.6 * C.jit(k, 4.0)) if k < n - 1 else (2.2, -1.4)
-        tyre_bm(bm, (dx, dy, tz), R, w, ri, spin=40 * k, tilt=tilt)
-        z += w + 0.002
-    P.mesh('tyres', bm, 'rubber', sharp=40.0)
-    # the steel wheel in the top tyre
-    k = n - 1
-    c = V((0.03 * C.jit(k, 1.0), 0.03 * C.jit(k, 2.0), w / 2 + (w + 0.002) * k))
-    m = Matrix.Translation(c) @ Matrix.Rotation(math.radians(2.2), 4, 'X') @ Matrix.Rotation(math.radians(-1.4), 4, 'Y')
-    prof = [(0.06, 0.04), (0.12, 0.035), (0.16, 0.01), (0.205, 0.0), (0.215, -0.07), (0.22, -0.08)]
-    prof = K.shell_profile([(r, z) for (r, z) in prof][::-1], 0.006)
-    bm = bmesh.new()
-    rings = K.bm_lathe(bm, prof, segs=24, matrix=m, loop=True)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    for f in bm.faces:
-        cc = m.inverted() @ f.calc_center_median()
-        if math.sin(3 * math.atan2(cc.y, cc.x) + 1.0) > 0.4 and cc.xy.length > 0.17:
-            f.material_index = 1
-    P.mesh('wheel', bm, ['steel', 'rust'], sharp=45.0)
-    bm = bmesh.new()
-    for i in range(4):
-        a = TAU * i / 4 + 0.4
-        K.bm_cyl(bm, 0.022, 0.012, segs=8, matrix=m @ Matrix.Translation((0.1 * math.cos(a), 0.1 * math.sin(a), 0.034)))
-    P.mesh('wheel_holes', bm, 'trim', sharp=50.0)
+    W = 0.8
+    hw = W / 2
+    # Slatted timber pallet base (0.8 x 0.8)
+    for sy in (-1, 0, 1):
+        C.block(P, 'bearer', (W - 0.02, 0.07, 0.08), (0.0, sy * (hw - 0.055), 0.04), 'wood', bev=0.006, segs=1)
+    for i in range(5):
+        x = -hw + 0.075 + i * (W - 0.15) / 4
+        C.block(P, 'deck', (0.12, W, 0.024), (x, 0.0, 0.092), 'wood', bev=0.004, segs=1, step=0.35, axes=(1,))
+    # Four corner steel angle uprights rising cleanly to H
+    px = hw - 0.03
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            C.block(P, 'upright', (0.048, 0.048, H - 0.104), (sx * px, sy * px, 0.104 + (H - 0.104) / 2),
+                    'steel', bev=0.005, segs=1, step=0.3, axes=(2,))
+            C.block(P, 'foot_plate', (0.06, 0.06, 0.012), (sx * px, sy * px, 0.11), 'rust', bev=0.002)
+    # Horizontal steel retaining bars along three sides (open front +X)
+    levels = [H - 0.025] if H < 0.7 else [H * 0.56, H - 0.025]
+    for z in levels:
+        for sy in (-1, 1):
+            C.block(P, 'side_bar', (2 * px - 0.04, 0.024, 0.04), (0.0, sy * px, z), 'steel', bev=0.004, segs=1)
+        C.block(P, 'back_bar', (0.024, 2 * px - 0.04, 0.04), (-px, 0.0, z), 'steel', bev=0.004, segs=1)
+    P.bolts([(sx * (px - 0.01), sy * (px - 0.01), 0.116) for sx in (-1, 1) for sy in (-1, 1)],
+            r=0.009, h=0.01, washer=False)
     P.views = [('a', 35, 26), ('b', 215, 30)]
 
 
@@ -767,9 +736,9 @@ def washing_line(P):
 
 def veg_patch(P):
     """
-    A vegetable patch (4.2 x 2.4; its board edge 0.25 high, what grows in it higher): the edge of boards on edge
-    with stakes at the corners, the soil inside in three ridged rows, cabbages (paint: the leaves' green) in one,
-    a row of leeks, pumpkins (paint_b) lying among their leaves in the third, a few gaps.
+    A raised timber vegetable patch (4.2 x 2.4 x 0.25): wooden edging boards with corner stakes and three tilled
+    soil ridges inside (100% WYSIWYG: zero baked fake cabbages, leeks, or pumpkins — real harvestable vegetables
+    are spawned on the soil at runtime).
     """
     hy, hx, he = 2.1, 1.2, 0.25
     t = 0.03
@@ -787,50 +756,6 @@ def veg_patch(P):
         ridge = math.cos(3 * math.pi * (u - 1 / 6)) ** 2
         return (x, y, 0.13 + 0.05 * ridge + 0.006 * math.sin(11 * v + 3 * u))
     P.mesh('soil', junk.grid_sheet(15, 7, soil, 0.04), 'leather', sharp=60.0)
-    rx = [-hx + t + (2 * hx - 2 * t) * (k + 0.5) / 3 for k in range(3)]
-    # cabbages: a squashed ball and a ring of leaves
-    bm = bmesh.new()
-    leaves = bmesh.new()
-    for i in range(6):
-        y = -1.6 + 0.62 * i
-        if i == 3:
-            continue
-        c = V((rx[0] + 0.03 * C.jit(i, 1.0), y, 0.18))
-        K.bm_sphere(bm, 0.11, 10, 6, matrix=Matrix.Translation(c + V((0, 0, 0.07))) @ Matrix.Diagonal((1, 1, 0.8, 1)))
-        for j in range(5):
-            a = TAU * j / 5 + i
-            K.bm_cube(leaves, (0.17, 0.11, 0.012), Matrix.Translation(c + V((0.1 * math.cos(a), 0.1 * math.sin(a),
-                                                                             0.05))) @
-                      Matrix.Rotation(a, 4, 'Z') @ Matrix.Rotation(math.radians(-24), 4, 'Y'))
-    P.mesh('cabbages', bm, 'paint', sharp=70.0)
-    # leeks: a row of thin fans of blades
-    for i in range(9):
-        y = -1.75 + 0.44 * i
-        c = V((rx[1], y, 0.17))
-        for j in range(3):
-            a = math.radians(60 * j + 25 * C.jit(i, 2.0))
-            d = V((0.06 * math.cos(a), 0.06 * math.sin(a), 0.28)).normalized()
-            K.bm_cube(leaves, (0.022, 0.006, 0.26), Matrix.Translation(c + d * 0.13) @ K.frame_from_z(d, (1, 0, 0)))
-    P.mesh('leaves', leaves, 'paint', sharp=60.0)
-    # pumpkins among big leaves
-    bm = bmesh.new()
-    lv = bmesh.new()
-    for i, y in enumerate((-1.3, -0.2, 1.1)):
-        c = V((rx[2] + 0.05 * C.jit(i, 3.0), y, 0.17))
-        prof = [(0.0, 0.0), (0.1, 0.01), (0.15, 0.06), (0.155, 0.1), (0.12, 0.15), (0.03, 0.17), (0.0, 0.16)]
-        rings = K.bm_lathe(bm, prof, segs=12, matrix=Matrix.Translation(c))
-        for ring in rings:
-            for jv, v in enumerate(ring):
-                if jv % 2:
-                    q = v.co - c
-                    v.co = c + V((q.x * 0.92, q.y * 0.92, q.z))
-        for j in range(4):
-            a = TAU * j / 4 + 0.5 * i
-            K.bm_cube(lv, (0.26, 0.2, 0.012), Matrix.Translation(c + V((0.22 * math.cos(a), 0.22 * math.sin(a), 0.04)))
-                      @ Matrix.Rotation(a, 4, 'Z') @ Matrix.Rotation(math.radians(-10), 4, 'Y'))
-        K.bm_cyl(lv, 0.012, 0.05, segs=6, matrix=Matrix.Translation(c + V((0, 0, 0.18))))
-    P.mesh('pumpkins', bm, 'paint_b', sharp=60.0)
-    P.mesh('pumpkin_leaves', lv, 'paint', sharp=60.0)
     P.views = [('a', 30, 30), ('b', 210, 36)]
 
 
@@ -1149,9 +1074,8 @@ def tent(P):
             peg = V((sx * 0.7, y - sgn * 0.04, 0.0))
             P.tube('guy', [top, peg + V((0, 0, 0.05))], 0.004, 'fabric', segs=4)
             P.cyl('peg', 0.008, 0.08, tuple(peg + V((0, 0, 0.04))), 'steel', axis=(0, 0, 1), segs=6, bev=None)
-    # the ground sheet's edge showing at the door, the sleeping bag inside
+    # the ground sheet inside (100% WYSIWYG: zero fake sleeping bag)
     C.block(P, 'groundsheet', (2 * hx - 0.1, 2 * hy - 0.05, 0.006), (0.0, 0.0, 0.003), 'trim', bev=None)
-    junk.cushion(P, 'sleeping_bag', (0.7, 1.7, 0.1), (0.25, -0.1, 0.06), 'paint_b', r=0.04, sag=0.02, step=0.3)
     P.views = [('a', -55, 16), ('b', 160, 20)]
 
 
@@ -1200,9 +1124,7 @@ def tacklebox(P):
     for y in (-0.12, -0.04, 0.04, 0.12):
         C.block(P, 'divider', (D - 0.05, 0.006, 0.035), (0.0, y, zt + 0.02), 'paint_b', bev=None)
     C.block(P, 'divider', (0.006, W - 0.05, 0.035), (0.0, 0.0, zt + 0.02), 'paint_b', bev=None)
-    for k, (x, y, m) in enumerate(((0.06, -0.16, 'paint'), (-0.05, -0.08, 'chrome'), (0.07, 0.0, 'paint_b'),
-                                   (-0.06, 0.08, 'paint'), (0.05, 0.17, 'chrome'))):
-        C.block(P, 'lure', (0.05, 0.014, 0.012), (x, y, zt + 0.012), m, rot=(0, 0, 30 * k), bev=0.004)
+    # 100% WYSIWYG: empty divided tray (zero fake lures)
     C.marker(P, 'M_inside', (0.0, 0.0, zt + 0.004))
     objs = [C.block(P, 'lid', (D, W, 0.07), (0.0, 0.0, zl + 0.035), 'paint', bev=0.014, segs=2)]
     objs.append(P.tube('handle', [(0.0, -0.1, zl + 0.07), (0.0, -0.08, zl + 0.1), (0.0, 0.08, zl + 0.1),
@@ -1943,8 +1865,8 @@ SPECS = {
     'woodpile': spec(woodpile, (2.4, 0.7, 1.1), args=(2.4, 1.1), ao=0.12),
     'woodpile_s': spec(woodpile, (2.2, 0.7, 1.0), args=(2.2, 1.0), ao=0.12),
     'line': spec(washing_line, (5.2, 0.1, 1.9), 'small', front=False, colours=(0xd98a7a, 0x8fb7c4), ao=0.08),
-    'patch': spec(veg_patch, (4.2, 2.4, 0.25), bounds=(4.2, 2.4, 0.43), front=False, colours=(0x6f9a3c, 0xd9823c),
-                  ao=0.1, note='what grows in it rises over its edge'),
+    'patch': spec(veg_patch, (4.2, 2.4, 0.25), front=False, colours=(0x6f9a3c, 0xd9823c),
+                  ao=0.1, note='raised timber garden bed with ridged soil (zero fake vegetables)'),
     'mailbox': spec(mailbox, (0.3, 0.45, 1.15), 'small', colours=(0x4f7f8a, 0xc9503c), ao=0.06),
     'trough': spec(trough, (1.6, 0.5, 0.55), 'small', front=False, ao=0.08),
     'fence': spec(fence, (2.0, 0.1, 1.0), 'small', args=(False,), bounds=(2.05, 0.1, 1.0), centre=(0.0, -0.025), front=False,

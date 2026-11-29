@@ -26,6 +26,8 @@ from nd import _nd as N
 from nd import _props as Pr
 from nd import station as S
 
+PL = 0.12
+G = -PL
 TAU = math.tau
 TURBINES = [('a', -34.95, 0.0, 0.0), ('b', 34.95, 0.0, -16.4)]
 PLINTH = 0.4
@@ -71,15 +73,15 @@ class Frame:
 def tower(P, B, card, F, k):
     """the plinth, its two steps, the tapered tower with its door's opening; its walls the card's (an opening left
     for the door), the plinth's top a floor"""
-    # the plinth: an octagon of concrete
+    # the plinth: an octagon of concrete extending below G
     for a in (0.0, math.pi / 4):
-        N.bm_box(B['ceramic'], tuple(F.p(0.0, 0.0, (PLINTH - 0.3) / 2)), (5.54, 5.54, PLINTH + 0.3), F.R @ Matrix.Rotation(a, 3, 'Z'))
+        N.bm_box(B['ceramic'], tuple(F.p(0.0, 0.0, (PLINTH + G - 0.3) / 2)), (5.54, 5.54, PLINTH - (G - 0.3)), F.R @ Matrix.Rotation(a, 3, 'Z'))
         q = F.p(0.0, 0.0)
-        Pr.tsolid(card, q.x, q.y, 2.77, 2.77, -0.3, PLINTH, F.a + a, floor=True)
-    for (y0, y1, top) in ((2.95, 3.35, 0.27), (3.35, 3.75, 0.13)):
-        c = F.p(0.0, (y0 + y1) / 2, (top - 0.3) / 2)
-        N.bm_box(B['ceramic'], tuple(c), (1.6, y1 - y0, top + 0.3), F.R)
-        Pr.tsolid(card, c.x, c.y, 0.8, (y1 - y0) / 2, -0.3, top, F.a, floor=True)
+        Pr.tsolid(card, q.x, q.y, 2.77, 2.77, G - 0.3, PLINTH, F.a + a, floor=True)
+    for (y0, y1, top) in ((2.95, 3.35, 0.23), (3.35, 3.75, 0.06)):
+        c = F.p(0.0, (y0 + y1) / 2, (top + G - 0.3) / 2)
+        N.bm_box(B['ceramic'], tuple(c), (1.6, y1 - y0, top - (G - 0.3)), F.R)
+        Pr.tsolid(card, c.x, c.y, 0.8, (y1 - y0) / 2, G - 0.3, top, F.a, floor=True)
     # the tower: 24 pieces round, two of them over the door's opening (75–105°)
     bm = bmesh.new()
     SEG = 24
@@ -270,10 +272,13 @@ def rotor(P, B, card, F, k):
 
 
 def kiosk(P, B, card, x, y, k):
-    """the transformer's kiosk by a tower: concrete, its doorway open to the road, a shelf in it, its sign"""
+    """the transformer's kiosk by a tower: concrete on plinth >= 0.12m (zero terrain bleed), open doorway, shelf inside"""
     x0, x1, y0, y1 = x - 1.2, x + 1.2, y - 1.0, y + 1.0
-    Pr.block_walls(B, card, x0, x1, y0, y1, -0.15, 2.4, 0.15, {'n': [(x - 0.5, x + 0.5, 0.0, 2.1, 'door')]}, outer='ceramic', inner='ceramic', band=0.15)
-    Pr.slab(B, card, x0 + 0.15, x1 - 0.15, y0 + 0.15, y1 - 0.15, 0.0, th=0.15)
+    Pr.block_walls(B, card, x0, x1, y0, y1, G - 0.15, 2.4, 0.15, {'n': [(x - 0.5, x + 0.5, 0.0, 2.1, 'door')]}, outer='ceramic', inner='ceramic', band=0.15, floor_at=0.0)
+    fl_h = -G + 0.15
+    Pr.slab(B, card, x0, x1, y0, y1, 0.0, th=fl_h)
+    N.bm_box(B['ceramic'], (x, y1 + 0.2, -fl_h / 2), (1.2, 0.4, fl_h))
+    card.box(x - 0.6, x + 0.6, y1, y1 + 0.4, G - 0.3, 0.0, floor=True)
     Pr.slab(B, card, x0 - 0.1, x1 + 0.1, y0 - 0.1, y1 + 0.1, 2.55, th=0.15, top='rubber', under='ceramic', floor=False)
     Pr.shelving(P, B, card, f'kiosk_{k}', x, y0 + 0.5, yaw=0.0, k=7 * (1 if k == 'a' else 2))
     N.bm_box(B['paint_b'], (x + 0.85, y1 + 0.01, 1.5), (0.35, 0.02, 0.35))
@@ -291,7 +296,7 @@ def windfarm(P):
         rotor(P, B, card, F, k)
         kx = cx + (5.2 if k == 'a' else -5.2)
         kiosk(P, B, card, kx, -2.4, k)
-        # the ground's spots round its foot (none in its kiosk nor on its steps)
+        # the ground's spots round its foot at G (none in its kiosk nor on its steps)
         j = 0
         for i in range(36):
             a = math.radians(i * 10 + 5)
@@ -301,11 +306,11 @@ def windfarm(P):
                 continue
             if abs(y) > 4.7 or j >= 20:
                 continue
-            card.spot(f'g_{k}{j:02d}', x, y, 0.0, i * 37)
+            card.spot(f'g_{k}{j:02d}', x, y, G, i * 37)
             j += 1
     N.finish_bms(P, B)
     P.views = [('a', -60, 12), ('b', 20, 18), ('c', 160, 14)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
     return card, (77.93, 10.13, 57.16), movers
 

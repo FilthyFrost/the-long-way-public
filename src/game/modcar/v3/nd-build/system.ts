@@ -28,7 +28,7 @@ import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import { applyMaterials, CarMaterials } from '../../materials';
 import { mergeCarParts } from '../../../render/carMerge';
 import { blip, ndAudio } from '../../nd/kit';
-import { registerItemCardLines } from '../../itemInfo';
+import { registerItemCardLines, type ItemCard } from '../../itemInfo';
 import { PLACE_GLOSS } from '../../siteArt';
 import type { CarLook } from '../../../render/carMaterials';
 
@@ -45,6 +45,22 @@ const WALLS = [0x9f4a3c, 0x7d977a, 0x6c8fae, 0xc4973f, 0x52715a, 0x5f8f8a, 0xb77
 const TRIMS = [0xede4cb, 0xf3efe4, 0xe2d3ad, 0xdfe6e2];
 
 const T = (zh: string, en: string): Text => ({ zh, en });
+
+/** Contextual UI category and name for an ND prefab door/locker/tomb/electric-box (zero HTML, never '车库设备'). */
+function ndDoorMeta(cd: CardDoor): { cat: string; name: string } {
+  const n = cd.name;
+  if (cd.slide || /^DOOR_tomb/.test(n)) return { cat: '石棺', name: '石棺盖' };
+  if (/^DOOR_mail/.test(n)) return { cat: '建筑', name: '信箱盖' };
+  if (/^DOOR_eb|^DOOR_ebox/.test(n)) return { cat: '电箱', name: '电箱门' };
+  if (/^DOOR_lk/.test(n)) return { cat: '柜门', name: '储物柜门' };
+  if (/^DOOR_cl/.test(n)) return { cat: '柜门', name: '衣柜门' };
+  if (/^DOOR_cooler/.test(n)) return { cat: '柜门', name: '冰柜门' };
+  if (/^DOOR_c\d+[lr]$/.test(n)) return { cat: '建筑', name: '货柜门' };
+  if (/^DOOR_gar_/.test(n)) return { cat: '建筑', name: '车库门' };
+  if (/^DOOR_wc_/.test(n)) return { cat: '建筑', name: '隔间门' };
+  if (/^DOOR_tank/.test(n)) return { cat: '建筑', name: '水箱门' };
+  return { cat: '建筑', name: '房门' };
+}
 
 interface LiveDoor {
   id: string;
@@ -180,6 +196,11 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
   private pinned = false;
   private time = 0;
   private readonly q = new THREE.Quaternion();
+  private readonly bedM = new THREE.Matrix4();
+  private readonly bedInv = new THREE.Matrix4();
+  private readonly bedRay = new THREE.Ray();
+  private readonly bedBox = new THREE.Box3();
+  private readonly bedHit = new THREE.Vector3();
   private glowGeo: THREE.SphereGeometry | null = null;
   private glowMat: THREE.MeshBasicMaterial | null = null;
   private readonly warm = new THREE.Color(1.0, 0.72, 0.42);
@@ -339,10 +360,11 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
     ctx.core.place(root, o.x, o.y, o.z);
     const d: Drawn = { site, o, b, root, look: null, doors: [], lamps: [], devices: [], ready: false, batch: null, batched: new Set(), rest: 0, tone: { paint: 0, paint2: 0, dirt: 0, rust: 0, wear: 0 } };
     this.drawn.set(site.id, d);
-    // its doors and its switch work before the model is in (their solids from the card)
+    // its doors, switches and fixed building beds work before the model is in (their solids from the card)
     for (const cd of b.geo.doors) d.doors.push(this.door(d, cd));
     for (const sw of b.geo.switches) d.devices.push(this.switchDevice(d, sw));
     for (const dr of d.doors) d.devices.push(dr.device);
+    for (const bed of this.bedDevices(d)) d.devices.push(bed);
     this.devices.push(...d.devices);
     void placeGlb(`nd/${site.prefab}`).then((m) => {
       if (this.drawn.get(site.id) !== d || !m) return;
@@ -626,7 +648,33 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
         if (door.pry.locked && door.pry.stuck) return T('门锁着，还卡住了', 'Locked and stuck');
         if (door.pry.locked) return T('门锁着', 'The door is locked');
         if (door.pry.stuck) return T('门卡住了', 'The door is stuck');
+        if (cd.slide) return door.target ? T('石盖推开了', 'The lid is open') : T('石盖合着', 'The lid is shut');
         return door.target ? T('门开着', 'The door is open') : T('门关着', 'The door is shut');
+      },
+      get card(): ItemCard {
+        const meta = ndDoorMeta(cd);
+        const st = door.pry.locked && door.pry.stuck
+          ? '锁着，还卡住了'
+          : door.pry.locked
+            ? '锁着'
+            : door.pry.stuck
+              ? '卡住了'
+              : door.target
+                ? '开着'
+                : '关着';
+        return {
+          key: `nd-door:${id}:${door.target ? 1 : 0}:${door.pry.locked ? 'L' : ''}${door.pry.stuck ? 'S' : ''}`,
+          icon: 'device',
+          cat: meta.cat,
+          name: meta.name,
+          stars: 0,
+          badges: [],
+          blurb: '',
+          rows: [],
+          bars: [],
+          notes: [{ text: st, tone: door.pry.locked || door.pry.stuck ? 'warn' : 'info' }],
+          foot: {},
+        };
       },
       /** a crowbar in the hands on a door that will not give: E held pries it */
       get holdS(): number | undefined {
@@ -920,11 +968,99 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
         if (sw.name.startsWith('fire')) return on ? T('灭火', 'Put the fire out') : T('点火', 'Light the fire');
         return on ? T('关灯', 'Lights off') : T('开灯', 'Lights on');
       },
+      get card(): ItemCard {
+        const fire = sw.name.startsWith('fire');
+        const on = sys.switchOn(d, sw.name);
+        return {
+          key: `nd-sw:${d.site.id}/${sw.name}:${on ? 1 : 0}`,
+          icon: 'device',
+          cat: fire ? '营地' : '建筑',
+          name: fire ? '篝火' : '开关',
+          stars: 0,
+          badges: [],
+          blurb: '',
+          rows: [],
+          bars: [],
+          notes: [{ text: on ? '开着' : '关着', tone: 'info' }],
+          foot: {},
+        };
+      },
       use: () => {
         sys.toggle(d, sw);
         sys.sound(sw.name.startsWith('fire') ? 'cloth' : 'switch', 0.6);
       },
     };
+  }
+
+  /** Fixed building beds in ND prefabs (starter 2F bedroom, motel rooms 1..8) exposed for Minecraft-style sleep & daytime rapid-heal. */
+  private bedDevices(d: Drawn): GarageDevice[] {
+    const out: GarageDevice[] = [];
+    const o = d.o;
+    const c = Math.cos(o.yaw);
+    const s = Math.sin(o.yaw);
+    const sys = this;
+    for (const sp of d.b.geo.spots) {
+      if (!/_bed$/.test(sp.name)) continue;
+      const sd = d.b.geo.solids.find(
+        (x) =>
+          x.floor &&
+          x.hz > 0.3 &&
+          x.hx > 0.3 &&
+          Math.abs(x.y1 - sp.y) < 0.08 &&
+          Math.abs(sp.u - x.u) <= x.hx + 0.25 &&
+          Math.abs(sp.v - x.v) <= x.hz + 0.25,
+      );
+      if (!sd) continue;
+      const bx = o.x + c * sd.u - s * sd.v;
+      const bz = o.z + s * sd.u + c * sd.v;
+      const by = o.y + sd.y0;
+      const topY = o.y + sd.y1;
+      const alongU = sd.hx >= sd.hz;
+      const bedYaw = alongU ? o.yaw - Math.PI / 2 : o.yaw;
+      const halfW = alongU ? sd.hz : sd.hx;
+      const halfL = alongU ? sd.hx : sd.hz;
+      const bh = Math.max(0.25, sd.y1 - sd.y0);
+      const id = `nd-build:bed:${d.site.id}/${sp.name}`;
+      out.push({
+        id,
+        x: bx,
+        y: topY,
+        z: bz,
+        radius: Math.max(sd.hx, sd.hz),
+        word: T('躺下休息', 'Lie down'),
+        card: {
+          key: id,
+          icon: 'device',
+          cat: '建筑 · 家具',
+          name: '床铺',
+          stars: 0,
+          badges: [],
+          blurb: '房间里的床铺。夜间躺 5 秒睡到天亮，白天小憩快速回血。',
+          rows: [],
+          bars: [],
+          notes: [],
+          foot: {},
+        },
+        use: () => {
+          sys.ctx?.lieInBed?.({ x: bx, y: by, z: bz, yaw: bedYaw, topY, halfW, halfL });
+        },
+        hit: (ray: THREE.Ray, reach: number): number | null => {
+          const orig = sys.ctx?.core.origin;
+          if (!orig) return null;
+          sys.bedM.makeRotationY(-o.yaw).setPosition(bx - orig.x, by - orig.y, bz - orig.z);
+          sys.bedInv.copy(sys.bedM).invert();
+          sys.bedRay.copy(ray).applyMatrix4(sys.bedInv);
+          sys.bedBox.min.set(-sd.hx, 0, -sd.hz);
+          sys.bedBox.max.set(sd.hx, bh, sd.hz);
+          const p = sys.bedRay.intersectBox(sys.bedBox, sys.bedHit);
+          if (!p) return null;
+          const dist = p.distanceTo(sys.bedRay.origin);
+          // Slight +0.12 offset so loose items resting on the mattress remain pickable before lying down
+          return dist <= reach ? dist + 0.12 : null;
+        },
+      });
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ what the mark finds

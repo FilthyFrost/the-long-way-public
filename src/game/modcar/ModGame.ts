@@ -75,6 +75,8 @@ import { footfallGain, footingOf, type Footing } from '../../core/audio/footing'
 import { pickupOf } from '../../core/audio/cueSpec';
 import { BIOMES } from '../../core/world/biomes';
 import { salvageOfHeld, Workshop, WORKSHOP_PLAN, type WorkshopSave } from './workshop';
+import { ROADSIDE_GENERATOR } from '../../core/modcar/workshop';
+import type { BedPose, RestFx } from './kernel/context';
 import { MaterialsHud } from './vitalsHud';
 import { blueprintOf, CHAPTER_KM, chapterAt, newStock, recipeDef, recipeOfBlueprint, sheetAt, stockOf, type Cost, type Stock } from '../../core/modcar/crafting';
 import type { PaintAim, ScrubHit, Scrub, TankPort } from './player';
@@ -838,8 +840,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.makeWorld();
       this.ground = this.floored(new SeamlessGround(this.garage.ground, this.proving!));
     }
-    // (out in the world a thing let fall lands on the ground as it is drawn, or on a floor above it — a porch, a jetty's deck: floorGround.ts floorTop)
-    this.loose = new LooseThings(this.core, this.mats, (x, z, fromY) => (this.garage && (!this.seamless || onPlot(x, z)) ? this.garage.surfaceAt(x, z, fromY) : Math.max(this.drawnGroundAt(x, z), this.looseFloors().floorTop(x, z, fromY))));
+    // (out in the world a thing let fall lands on the ground as it is drawn, or on a floor/bench above it — a porch, a jetty's deck, a roadside bench)
+    this.loose = new LooseThings(this.core, this.mats, (x, z, fromY) =>
+      this.garage && (!this.seamless || onPlot(x, z))
+        ? this.garage.surfaceAt(x, z, fromY)
+        : Math.max(this.drawnGroundAt(x, z), this.looseFloors().floorTop(x, z, fromY), this.roadSurfaceTop(x, z, fromY)),
+    );
     // (things put on a vehicle ride with it)
     this.loose.carriers = () => this.vehicles;
     // (what a thing let go may not come down in: the walls, the props, the vehicles' bodies — Nomad Drive's drop)
@@ -1157,6 +1163,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           if (n <= START_JUNK.length) game.done.add(`junk:${n}`);
         },
         keep: (h) => game.neededPart(h),
+        insideBuilding: (x, z) => x < WORKSHOP_PLAN.generator.x - 0.45 && Math.abs(z) < 5.1,
       },
       WORKSHOP_PLAN,
       this.restore?.workshop,
@@ -1202,51 +1209,92 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       }
       return true;
     };
-    // the recycler along the back wall, beside the bench towards the middle; the generator outside an end wall
+    // the recycler along the back wall, beside the bench towards the middle
     let ru = bu - f * 2.4;
     for (let k = 0; k < 8 && !clear(ru, hd - 0.65, 0.65); k++) ru -= f * 0.5;
     const rec = W(ru, hd - 0.65);
+    // Pillar 1: place roadside generator RIGHT OUTSIDE the front gate wall first (clearly visible upon arrival!),
+    // falling back to front-most side wall (never hidden at the back corner).
+    const doorAt = shop.b?.doorAt ?? 0;
+    const doorW = shop.b?.doorW ?? 4.4;
     let gu = f * (hw + 0.95);
-    let gv = hd - 1.7;
-    search: for (const side of [f, -f]) {
-      for (let k = 0; k < 12; k++) {
-        const v = hd - 1.0 - k * 0.6;
-        if (v < -hd + 1.0) break;
-        if (clear(side * (hw + 0.95), v, 0.75)) {
-          gu = side * (hw + 0.95);
+    let gv = -hd + 0.9;
+    let atFront = false;
+    frontSearch: for (const side of [f, -f]) {
+      for (let k = 0; k < 5; k++) {
+        const u = doorAt + side * (doorW / 2 + 1.05 + k * 0.45);
+        const v = -hd - 0.95;
+        if (Math.abs(u) > hw + 1.1) break;
+        const gp = W(u, v);
+        if (clear(u, v, 0.72) && Math.abs(this.groundAt(gp.x, gp.z) - floor) < 0.75) {
+          gu = u;
           gv = v;
-          break search;
+          atFront = true;
+          break frontSearch;
+        }
+      }
+    }
+    if (!atFront) {
+      sideSearch: for (const side of [f, -f]) {
+        for (let k = 0; k < 10; k++) {
+          const v = -hd + 0.9 + k * 0.6;
+          if (v > hd - 1.0) break;
+          if (clear(side * (hw + 0.95), v, 0.72)) {
+            gu = side * (hw + 0.95);
+            gv = v;
+            break sideSearch;
+          }
         }
       }
     }
     const gen = W(gu, gv);
     const gf = Math.sign(gu) || f;
-    const P = (u: number, v: number, y: number): [number, number, number] => {
-      const p = W(u, v);
-      return [p.x, floor + y, p.z];
-    };
-    const plan = {
-      generator: { ...gen, heading: outward(gf) },
-      recycler: { ...rec, heading: inward },
-      bench: { ...benchAt, heading: inward },
-      spec: WORKSHOP_PLAN.spec,
-      cable: {
-        toBox: [P(gf * (hw + 0.55), gv, 0.03), P(gf * (hw + 0.14), gv, 0.03), P(gf * (hw - 0.14), gv, 0.12), P(gf * (hw - 0.18), gv, 1.1)],
-        box: P(gf * (hw - 0.17), gv, 1.28),
-        toRecycler: [P(gf * (hw - 0.18), gv, 0.04), P(gf * (hw - 0.6), hd - 0.3, 0.02), P(ru + f * 0.45, hd - 0.3, 0.02)],
-        toBench: [P(gf * (hw - 0.18), gv, 1.6), P(gf * (hw - 0.18), hd - 0.18, 1.6), P(bu + f * 0.9, hd - 0.18, 1.6)],
-      },
-    };
     const inside = (x: number, z: number): boolean => {
       const u = (x - shop.x) * c + (z - shop.z) * s;
       const v = -(x - shop.x) * s + (z - shop.z) * c;
       return Math.abs(u) < hw && Math.abs(v) < hd;
+    };
+    const P = (u: number, v: number, y: number): [number, number, number] => {
+      const p = W(u, v);
+      return [p.x, floor + y, p.z];
+    };
+    /** Ground-hugging point outside (groundAt + y), floor-relative inside (prevents cable burying into sloped aprons) */
+    const PG = (u: number, v: number, y: number): [number, number, number] => {
+      const p = W(u, v);
+      return [p.x, (inside(p.x, p.z) ? floor : this.groundAt(p.x, p.z)) + y, p.z];
+    };
+    // inward = atan2(-c, s) points along -v (outward from front gate toward the arriving road player)
+    const frontHeading = inward;
+    const doorSide = gu >= doorAt ? 1 : -1;
+    const edgeU = doorAt + doorSide * Math.max(0.2, doorW / 2 - 0.16);
+    const cable = atFront
+      ? {
+          toBox: [PG(gu, gv + 0.35, 0.035), PG(edgeU, -hd - 0.35, 0.035), PG(edgeU, -hd + 0.16, 0.04), P(edgeU, -hd + 0.22, 1.1)],
+          box: P(edgeU, -hd + 0.22, 1.28),
+          toRecycler: [P(edgeU, -hd + 0.22, 0.04), P(edgeU, hd - 0.3, 0.035), P(ru + f * 0.45, hd - 0.3, 0.035)],
+          toBench: [P(edgeU, -hd + 0.22, 1.6), P(gf * (hw - 0.2), -hd + 0.22, 1.6), P(gf * (hw - 0.2), hd - 0.18, 1.6), P(bu + f * 0.9, hd - 0.18, 1.6)],
+        }
+      : {
+          toBox: [PG(gf * (hw + 0.55), gv, 0.035), PG(gf * (hw + 0.14), gv, 0.035), P(gf * (hw - 0.14), gv, 0.12), P(gf * (hw - 0.18), gv, 1.1)],
+          box: P(gf * (hw - 0.17), gv, 1.28),
+          toRecycler: [P(gf * (hw - 0.18), gv, 0.04), P(gf * (hw - 0.6), hd - 0.3, 0.035), P(ru + f * 0.45, hd - 0.3, 0.035)],
+          toBench: [P(gf * (hw - 0.18), gv, 1.6), P(gf * (hw - 0.18), hd - 0.18, 1.6), P(bu + f * 0.9, hd - 0.18, 1.6)],
+        };
+    const plan = {
+      generator: { ...gen, heading: atFront ? frontHeading : outward(gf) },
+      recycler: { ...rec, heading: inward },
+      bench: { ...benchAt, heading: inward },
+      spec: ROADSIDE_GENERATOR,
+      initLitres: 2.0,
+      cableColor: 0xe2b714,
+      cable,
     };
     const root = new THREE.Group();
     root.name = `roadshop:${site.id}`;
     this.core.scene.add(root);
     this.core.place(root, 0, 0, 0);
     const solids = new SolidList();
+    const surfaces: { x0: number; x1: number; z0: number; z1: number; y: number }[] = [];
     this.player.addSolids(solids);
     this.vehicleSolids.add(solids);
     const core = this.core;
@@ -1269,7 +1317,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           const base = inside(x, z) ? floor : game.groundAt(x, z);
           solids.list.push(new Solid().set(x, z, hx, hz, yaw, base + y0, base + y1, false, `${site.id}:machine`));
         },
-        addSurface: () => undefined,
+        addSurface: (x0, x1, z0, z1, y) => {
+          surfaces.push({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), z0: Math.min(z0, z1), z1: Math.max(z0, z1), y });
+        },
+        insideBuilding: inside,
         sound: (name, gain) => game.sound(name, gain),
         loop: (name, gain) => game.loopFor(name, gain),
         stockChanged: (d) => game.stockChanged(d),
@@ -1285,16 +1336,29 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       plan,
       save,
     );
-    this.roadShops.set(ws, { root, solids });
+    this.roadShops.set(ws, { root, solids, surfaces });
     return ws;
   }
 
-  /** the roadside garages' machines there now: their root and their solids */
-  private readonly roadShops = new Map<Workshop, { root: THREE.Group; solids: SolidList }>();
+  /** the roadside garages' machines there now: their root, their solids, and their bench surfaces */
+  private readonly roadShops = new Map<Workshop, { root: THREE.Group; solids: SolidList; surfaces: { x0: number; x1: number; z0: number; z1: number; y: number }[] }>();
+
+  /** Highest roadside workbench surface at (x, z) below fromY (zero-alloc scan) */
+  private roadSurfaceTop(x: number, z: number, fromY: number): number {
+    let best = -Infinity;
+    for (const r of this.roadShops.values()) {
+      const list = r.surfaces;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (x >= s.x0 && x <= s.x1 && z >= s.z0 && z <= s.z1 && s.y <= fromY + 0.15 && s.y > best) best = s.y;
+      }
+    }
+    return best;
+  }
 
   private dropRoadWorkshop(ws: Workshop): void {
     const r = this.roadShops.get(ws);
-    if (ws.open) ws.closeBench();
+    if (ws.open) ws.closeBench(true);
     ws.dispose();
     this.genAsked.delete(ws);
     if (r) {
@@ -1670,18 +1734,36 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         }
       }
     }
-    // the can of petrol by the drums (enough to the first filling station); the rest on the bench
-    const can = take('cans');
-    if (can) this.loose.addTool(newTool('jerrycan', { fuel: 'petrol', litres: 20 }), can.x, can.y + 0.3, can.z, can.yaw);
-    for (const t of [newTool('bottle'), newTool('sponge')]) {
-      const sp = take('bench');
-      if (sp) this.loose.addTool(t, sp.x, sp.y + 0.3, sp.z, sp.yaw);
-    }
-    for (const id of ['drink_water', 'food_biscuits', 'food_biscuits']) {
-      const sp = take('bench');
-      if (sp) this.loose.addItem(newItem(id), sp.x, sp.y + 0.3, sp.z, sp.yaw);
-    }
-    // the junk the scraper is made from, by the recycler; plus starter cassette, vinyl records & turntable for immediate music play (#28)
+    // Pillar 3: 100% WYSIWYG Starter Garage — all baked fake props stripped; every visible object on the shelves,
+    // bench, windowsills, and floor is a real pickupable, usable, or recyclable item (~80-110 total scrap balanced for Ch1).
+    const putTool = (where: string, t: Tool): void => {
+      const sp = take(where);
+      if (sp) this.loose.addTool(t, sp.x, sp.y + 0.15, sp.z, sp.yaw);
+    };
+    const putItem = (where: string, id: string): void => {
+      if (!hasItem(id)) return;
+      const sp = take(where) ?? take('shelf') ?? take('bench') ?? take('floor');
+      if (sp) this.loose.addItem(newItem(id), sp.x, sp.y + 0.15, sp.z, sp.yaw);
+    };
+    // Petrol jerrycan + recyclable steel drums where the fake drums used to stand
+    putTool('cans', newTool('jerrycan', { fuel: 'petrol', litres: 20 }));
+    putItem('cans', 'junk_barrel');
+    putItem('cans', 'junk_bucket_paint');
+    // Bench essentials: radiator water bottle, sponge, drinking water, snacks, real enamel mug, motor oil, plate
+    for (const t of [newTool('bottle'), newTool('sponge'), newTool('oilcan')]) putTool('bench', t);
+    for (const id of ['drink_water', 'food_biscuits', 'food_biscuits', 'nd_mug', 'drink_soda', 'junk_plate']) putItem('bench', id);
+    // Sunny windowsills: real plant pots replacing baked fake geraniums
+    for (const id of ['nd_plant_pot', 'nd_plant_pot']) putItem('sill', id);
+    // Paint corner wall shelves: real usable spray paint cans replacing baked fake cans
+    putTool('paint_shelf', newTool('spray', { tier: 1, colour: 0 }));
+    putTool('paint_shelf', newTool('spray', { tier: 1, colour: 13 }));
+    putTool('paint_shelf', newTool('spray', { tier: 1, colour: 3 }));
+    // Wooden shelves: real motor oil, supplies crate, snacks, lamp, plastic crate
+    putTool('shelf', newTool('oilcan'));
+    for (const id of ['crate_supps', 'food_chips', 'junk_box_food', 'junk_crate_plastic', 'junk_lamp']) putItem('shelf', id);
+    // Floor corners: real drum, workshop stool, bucket & mop replacing baked fake drums/brooms/boxes
+    for (const id of ['junk_barrel', 'junk_stool', 'junk_bucket', 'junk_mop']) putItem('floor', id);
+    // the junk the scraper is made from (exact 50 scrap for J5), by the recycler; plus starter cassette, vinyl records & turntable (#28)
     if (this.workshop) {
       const pile: [number, number, number][] = [
         [3.85, -3.45, 0.3],
@@ -1689,10 +1771,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         [2.95, -3.75, 0.1],
       ];
       START_JUNK.forEach((id, i) => this.loose.addItem(newItem(id), pile[i][0], 0.3, pile[i][1], pile[i][2]));
-      for (const id of ['junk_record', 'nd_vinyl_04', 'nd_vinyl_09', 'nd_tape_01', 'nd_tape_08']) {
-        const sp = take('shelf') ?? take('bench');
-        if (sp) this.loose.addItem(newItem(id), sp.x, sp.y + 0.3, sp.z, sp.yaw);
-      }
+      for (const id of ['junk_record', 'nd_vinyl_04', 'nd_vinyl_09', 'nd_tape_01', 'nd_tape_08']) putItem('shelf', id);
     }
   }
 
@@ -1913,8 +1992,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       // Buffs always count down while alive, even when survival needs are toggled off
       this.buffs.step(dt);
       if (this.assists.needs) {
-        // (sitting still in a seat: energy comes back slowly — docs/V3/plan/growth.md §四)
-        const resting = !!this.seated && Math.abs(this.seated.sim.kmh) < 1;
+        // (sitting still in a seat or resting on a bed/cot: energy comes back slowly — docs/V3/plan/growth.md §四)
+        const resting = (!!this.seated && Math.abs(this.seated.sim.kmh) < 1) || !!this.isResting?.();
         const mods = buffBodyMods(this.buffs, resetBodyMods(this.bodyMods));
         const ev = stepVitals(b, { dt, sprinting, jumped: jumps > 0, ambientC: this.bodyAirC(), warmth: this.warmth(), rain: !this.seated && (this.seamless ? !this.indoors() : this.place === 'road') && this.shelterNow < 0.5 && this.env.state.rain > 0.15, resting, mods }, this.vitalsR);
         if (ev.hurt > 0) {
@@ -3086,6 +3165,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       movesOf: (id, site) => this.siteArt?.movesOf(id, site) ?? null,
       slots: (id, site) => (this.siteArt ? this.siteArt.slotsOf(id, site) : []),
       measure: (h) => this.cargo.measured(h),
+      lieInBed: (pose) => this.lieInBed?.(pose),
     };
   }
 
@@ -3251,9 +3331,43 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     ];
   }
 
-  /** sleep is disabled per player direction */
+  /** BedRest hooks bound by v3/nd-home/system.ts during kernel init */
+  lieInBed?: (pose: BedPose) => void;
+  isResting?: () => boolean;
+
+  /** Drive dual-eyelid / golden dawn overlay and daytime rapid-heal HUD shimmer (Pillar 5) */
+  setRestFx(fx: RestFx): void {
+    this.vitHud?.setRestFx(fx);
+  }
+
+  /** Advance world clock to 06:00 dawn after a completed 5-second night sleep, refresh clouds, and autosave */
+  sleepToDawn(hours: number): void {
+    const h = Math.max(0, Math.min(14, hours));
+    if (h > 0) {
+      const clock = this.env.clock;
+      const now = clock.hourAt(this.time);
+      const dp = (((DayClock.phaseOfHour(now + h) - DayClock.phaseOfHour(now)) % 1) + 1) % 1;
+      const seconds = dp * clock.dayLength;
+      clock.advance(seconds);
+      this.env.cloudsNow = true;
+    }
+    if (this.world) {
+      const at = this.seated?.sim ?? null;
+      const w = this.player.walker;
+      this.world.spine.project(at ? at.px : w.x, at ? at.pz : w.z, NaN, this.pr);
+      this.sleptAt = this.pr.s;
+    }
+    this.sleptSave = true;
+    if (this.params.keep && !this.saveOff) {
+      this.save();
+      const snap = this.snapshot();
+      if (snap) pushRestore(snap);
+    }
+  }
+
+  /** True when the player can lie down on a bed or camp cot (Pillar 5: Minecraft-style sleep & daytime rapid-heal) */
   canSleep(): boolean {
-    return false;
+    return !this.seated && !this.body.dead && !this.isResting?.();
   }
 
   /** the wheel as the hands hold it (sleepy: it follows what one asks a moment late) */
@@ -3274,9 +3388,20 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** the sleep under way is in a bed (rested sooner: vitals.ts sleepHours) */
   private sleepBed = false;
 
-  /** sleep is disabled */
+  /** Lie down on an RV/camper built-in bunk via BedRest (night 5s -> dawn, day rapid-heal) */
   sleepInBed(): { zh: string; en: string } | null {
-    return { zh: '已取消睡觉', en: 'Sleep disabled' };
+    if (!this.canSleep()) return { zh: '现在不能躺下', en: 'Cannot lie down now' };
+    const w = this.player.walker;
+    this.lieInBed?.({
+      x: w.x,
+      y: w.y,
+      z: w.z,
+      yaw: w.heading,
+      topY: w.y + 0.45,
+      halfW: 0.45,
+      halfL: 0.95,
+    });
+    return null;
   }
 
   private stepSleep(_dt: number): void {
@@ -3895,7 +4020,35 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.sheets.set(slot, { r: own.id, s });
       return { item: blueprintOf(own.id) };
     }
-    const next = sheetAt(slot, own ? chapterAt(s / 1000) : chapter, s, this.learned, this.sheets, (r) => this.player.slots.some((h) => h?.kind === 'item' && h.item.item === blueprintOf(r)));
+    /** Recursively check whether an item (or its inside/carried contents) holds the given blueprint ID */
+    const itemHasBp = (inst: ItemInstance, bpId: string): boolean => {
+      if (inst.item === bpId) return true;
+      if (inst.inside) {
+        for (let i = 0; i < inst.inside.length; i++) if (itemHasBp(inst.inside[i], bpId)) return true;
+      }
+      const carried = inst.state?.carried as readonly { item?: ItemInstance }[] | undefined;
+      if (carried) {
+        for (let i = 0; i < carried.length; i++) {
+          const ci = carried[i]?.item;
+          if (ci && itemHasBp(ci, bpId)) return true;
+        }
+      }
+      return false;
+    };
+    const ownsBp = (r: string): boolean => {
+      const bpId = blueprintOf(r);
+      for (let i = 0; i < this.player.slots.length; i++) {
+        const h = this.player.slots[i];
+        if (h?.kind === 'item' && itemHasBp(h.item, bpId)) return true;
+      }
+      const list = this.loose.list;
+      for (let i = 0; i < list.length; i++) {
+        const l = list[i];
+        if (l.item && itemHasBp(l.item, bpId)) return true;
+      }
+      return false;
+    };
+    const next = sheetAt(slot, own ? chapterAt(s / 1000) : chapter, s, this.learned, this.sheets, ownsBp);
     return { item: next ? blueprintOf(next.id) : 'crate_chem' };
   }
 

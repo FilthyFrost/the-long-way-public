@@ -23,11 +23,13 @@ from places import _common as C
 from nd import _nd as N
 from nd._nd import Face, face_box
 from nd import _house as Hs
+from nd import _props as Pr
 from nd import station as S
 
-G = 0.0                  # the yard
+PL = 0.12                # plinth over yard (prevents terrain bleed-through)
+G = -PL                  # the yard in building frame
 F = 0.4                  # the house's floor
-UP, ATT = 4.01, 7.15     # the upper floor, the attic's floor
+UP, ATT = 4.01, 7.15     # the upper floor (DOOR_bed.y0 === 4.01), the attic's floor
 X0, Y0, X1, Y1 = -8.8, -3.5, 4.6, 3.0      # the house
 GX1 = 9.4                                    # the garage, from the house's east wall
 T = 0.14
@@ -127,13 +129,12 @@ def house(P, B, card):
         card.door(f'DOOR_{name}', (x, hy), 0.82, dt, 90.0, UP + 2.03, (0.0, axis_y), turn, pry='none', z0=UP, secs=1.0)
     # the ship's ladder from the east room up into the attic
     Hs.stair(P, B, card, 3.0, -0.3, -2.7, UP, ATT, w=0.7)
-    # ---- the ground floor's fixed things: the carpet, the TV on its stand; the kitchen's counter and its shelves
+    # ---- the ground floor's fixed things: the carpet, bare TV stand (zero fake blocky TV — real junk_tv spot!), kitchen counter & shelves
     N.bm_box(B['fabric'], (-5.6, 0.0, F + 0.004), (3.2, 2.2, 0.008))
     N.bm_box(B['wood'], (ix0 + 0.22, -0.4, F + 0.25), (0.44, 1.4, 0.5))
-    N.bm_box(B['trim'], (ix0 + 0.25, -0.4, F + 0.82), (0.12, 0.9, 0.6))
-    N.bm_box(B['glass'], (ix0 + 0.315, -0.4, F + 0.84), (0.005, 0.8, 0.5))
     card.box(ix0, ix0 + 0.44, -1.1, 0.3, F, F + 0.5, floor=True)
-    card.spot('tv_top', ix0 + 0.22, 0.2, F + 0.5, 0)
+    card.spot('lv_tv', ix0 + 0.22, -0.45, F + 0.5, 0)
+    card.spot('tv_top', ix0 + 0.22, 0.15, F + 0.5, 0)
     cx0, cx1 = 0.4, 3.4
     N.bm_box(B['paint_b'], ((cx0 + cx1) / 2, iy0 + 0.3, F + 0.44), (cx1 - cx0, 0.6, 0.88))
     N.bm_box(B['wood'], ((cx0 + cx1) / 2, iy0 + 0.32, F + 0.9), (cx1 - cx0 + 0.04, 0.66, 0.04))
@@ -145,7 +146,7 @@ def house(P, B, card):
         N.bm_box(B['wood'], (ix1 - 0.13, 0.6, z), (0.26, 1.6, 0.03))
         card.box(ix1 - 0.26, ix1, -0.2, 1.4, z - 0.015, z + 0.015, floor=True)
         card.spot(f'kt_sh_{"ab"[k]}', ix1 - 0.13, 0.3 + 0.6 * k, z + 0.015, 180)
-    # ---- upstairs: the bed, the closet of two compartments (two cupboard doors)
+    # ---- upstairs: the bed, the genuinely hollow closet of two compartments (two cupboard doors)
     bx0, by0 = ix0 + 0.05, -0.2
     N.bm_box(B['wood'], (bx0 + 1.03, by0 + 0.8, UP + 0.22), (2.06, 1.64, 0.16))
     N.bm_box(B['paint_b'], (bx0 + 1.03, by0 + 0.8, UP + 0.4), (2.0, 1.6, 0.2))
@@ -156,8 +157,11 @@ def house(P, B, card):
     card.box(bx0, bx0 + 2.08, by0 - 0.02, by0 + 1.66, UP, UP + 0.54, floor=True)
     card.spot('bd_bed', bx0 + 1.3, by0 + 0.75, UP + 0.54, 30)
     wx0, wx1, wy0, wy1 = ix0 + 0.1, ix0 + 1.5, iy0, iy0 + 0.6
-    N.bm_box(B['wood'], ((wx0 + wx1) / 2, (wy0 + wy1) / 2, UP + 1.05), (wx1 - wx0, wy1 - wy0, 2.1))
-    card.box(wx0, wx1, wy0, wy1, UP, UP + 2.1)
+    Pr.hollow_cabinet(
+        B, card, wx0, wx1, wy0, wy1, UP, UP + 2.1,
+        open_side='+y', wall_t=0.03, mat='wood', inner_mat='wood',
+        dividers_x=[(wx0 + wx1) / 2], base_h=0.12,
+    )
     for j in range(2):
         a = wx0 + j * (wx1 - wx0) / 2
         name = f'cl{j}'
@@ -177,10 +181,12 @@ def house(P, B, card):
     for i in range(int((deck_x1 - deck_x0) / 0.13)):
         x = deck_x0 + (i + 0.5) * 0.13
         N.bm_box(B['wood'], (x, (Y1 + deck_y1) / 2, F - 0.015), (0.125, deck_y1 - Y1, 0.03))
-    N.bm_box(B['wood'], ((deck_x0 + deck_x1) / 2, (Y1 + deck_y1) / 2, F / 2 - 0.02), (deck_x1 - deck_x0 - 0.1, deck_y1 - Y1 - 0.1, F - 0.04))
+    N.bm_box(B['wood'], ((deck_x0 + deck_x1) / 2, (Y1 + deck_y1) / 2, (G + F) / 2 - 0.02), (deck_x1 - deck_x0 - 0.1, deck_y1 - Y1 - 0.1, F - G - 0.04))
     card.box(deck_x0, deck_x1, Y1, deck_y1, G - 0.5, F, floor=True)
-    N.bm_box(B['wood'], ((deck_x0 + deck_x1) / 2, deck_y1 + 0.2, F / 2), (1.2, 0.4, F / 2))
-    card.box((deck_x0 + deck_x1) / 2 - 0.6, (deck_x0 + deck_x1) / 2 + 0.6, deck_y1, deck_y1 + 0.4, G - 0.5, F / 2, floor=True)
+    # 2 smooth steps from G (-0.12) up to porch F (0.40)
+    for (ya, yb, zt) in ((deck_y1, deck_y1 + 0.35, 0.22), (deck_y1 + 0.35, deck_y1 + 0.70, 0.05)):
+        N.bm_box(B['wood'], ((deck_x0 + deck_x1) / 2, (ya + yb) / 2, (G - 0.15 + zt) / 2), (1.2, yb - ya, zt - (G - 0.15)))
+        card.box((deck_x0 + deck_x1) / 2 - 0.6, (deck_x0 + deck_x1) / 2 + 0.6, ya, yb, G - 0.5, zt, floor=True)
     for x in (deck_x0 + 0.08, deck_x1 - 0.08):
         C.post(P, 'porch_post', (x, deck_y1 - 0.08, G), (x, deck_y1 - 0.08, F + 2.5), 0.05, 'paint_b', segs=8)
         card.post(x, deck_y1 - 0.08, 0.06, G, F + 2.5)
@@ -191,17 +197,18 @@ def house(P, B, card):
     S.lit_panel(P, 'back_glass', 'backdoor', (0.12, 0.12, 0.15), (1.55, Y0 - 0.12, F + 2.3))
     P.box('back_lamp_cage', (0.16, 0.08, 0.2), (1.55, Y0 - 0.08, F + 2.3), 'steel', bev=0.004)
     card.lamp('backdoor', 1.55, Y0 - 0.12, F + 2.3, 6.0, hours=(18, 6), pool=G)
-    # the back door's steps
-    N.bm_box(B['ceramic'], (1.55, Y0 - 0.35, F / 2), (1.2, 0.7, F))
-    card.box(0.95, 2.15, Y0 - 0.7, Y0, G - 0.5, F, floor=True)
-    # ---- where things stand
+    # the back door's 2 steps down to G
+    for (ya, yb, zt) in ((Y0 - 0.55, Y0, 0.22), (Y0 - 0.95, Y0 - 0.55, 0.05)):
+        N.bm_box(B['ceramic'], (1.55, (ya + yb) / 2, (G - 0.15 + zt) / 2), (1.2, yb - ya, zt - (G - 0.15)))
+        card.box(0.95, 2.15, ya, yb, G - 0.5, zt, floor=True)
+    # ---- where things stand (kt_stand clear of DOOR_garage_in swing; er_chair separated cleanly from er_table)
     for (name, x, y, z, f) in (
             ('lv_sofa', -5.6, 1.9, F, 270), ('lv_arm', -7.4, 1.7, F, 315), ('lv_table', -5.6, 0.2, F, 0), ('lv_shelf', -3.4, -2.95, F, 90),
             ('lv_fa', -7.6, -2.6, F, 40), ('lv_fb', -4.0, 1.9, F, 200), ('hl_a', -0.9, 2.3, F, 230), ('hl_b', -0.8, -2.8, F, 120),
-            ('kt_table', 1.9, 1.0, F, 0), ('kt_chair_a', 1.2, 1.1, F, 0), ('kt_chair_b', 2.6, 0.95, F, 180), ('kt_stand', 3.9, -1.6, F, 180),
+            ('kt_table', 1.9, 1.0, F, 0), ('kt_chair_a', 1.2, 1.1, F, 0), ('kt_chair_b', 2.6, 0.95, F, 180), ('kt_stand', ix1 - 0.34, 0.55, F, 180),
             ('kt_fridge', 0.0, -2.9, F, 90), ('kt_fa', 3.6, 2.3, F, 230),
             ('bd_ns', bx0 + 0.25, by0 - 0.35, UP, 90), ('bd_cab', -3.1, 2.4, UP, 270), ('bd_fa', -4.4, -1.8, UP, 30), ('bd_fb', -6.0, 2.3, UP, 150),
-            ('er_table', 1.6, 2.1, UP, 0), ('er_chair', 1.6, 1.4, UP, 90), ('er_shelf', 4.15, 1.0, UP, 180), ('er_fa', 0.2, -2.6, UP, 60), ('er_fb', -0.6, 1.8, UP, 300),
+            ('er_table', 1.6, 2.1, UP, 0), ('er_chair', 1.6, 1.15, UP, 90), ('er_shelf', 4.15, 1.0, UP, 180), ('er_fa', 0.2, -2.6, UP, 60), ('er_fb', -0.6, 1.8, UP, 300),
             ('at_a', -7.0, -0.6, ATT, 30), ('at_b', -5.2, 0.9, ATT, 120), ('at_c', -3.0, -1.2, ATT, 210), ('at_d', -0.4, 0.6, ATT, 300),
             ('at_e', 1.6, -1.0, ATT, 60), ('at_f', 3.4, 1.2, ATT, 150), ('po_a', -1.0, Y1 + 0.7, F, 200)):
         card.spot(name, x, y, z, f)
@@ -209,23 +216,25 @@ def house(P, B, card):
 
 def garage(P, B, card):
     """The garage against the house's east wall: its own walls and gable, its two doors swinging out, the workbench and
-    its shelves, the tyres; its light; an electric box on its east wall outside."""
+    its shelves (zero fake pegboard sticks, zero fake tyres); its light; a hollow electric box on its east wall outside."""
     g = Hs.House(P, B, card, 'gar', X1, Y0, GX1, Y1, 2.85, pitch=24.0, ridge='y', z0=0.05, ground=G, t=0.14)
     g.door('n', 0.45, 2.4, 'gar_l', h=2.4, hinge='lo', into=False, pry='none', mat='paint_b', open_deg=115.0, secs=1.2)
     g.door('n', 2.4, 4.35, 'gar_r', h=2.4, hinge='hi', into=False, pry='none', mat='paint_b', open_deg=115.0, secs=1.2)
     g.window('e', 2.4, 3.6, 1.1, 1.9)
     g.build(lining=False, floor=False, skip='w')
-    N.bm_box(B['ceramic'], ((X1 + GX1) / 2, (Y0 + Y1) / 2, 0.025), (GX1 - X1 - 0.2, Y1 - Y0 - 0.2, 0.05))
+    # concrete floor plinth extending below G + threshold apron at garage doors
+    gfl_h = 0.05 - (G - 0.15)
+    N.bm_box(B['ceramic'], ((X1 + GX1) / 2, (Y0 + Y1) / 2, 0.05 - gfl_h / 2), (GX1 - X1, Y1 - Y0, gfl_h))
+    N.bm_box(B['ceramic'], ((X1 + GX1) / 2, Y1 + 0.25, 0.05 - gfl_h / 2), (GX1 - X1 - 0.6, 0.5, gfl_h))
     card.box(X1, GX1, Y0, Y1, G - 0.5, 0.05, floor=True)
-    # the workbench along the back, its tool board; the shelves along the east wall; tyres
+    card.box(X1 + 0.3, GX1 - 0.3, Y1, Y1 + 0.5, G - 0.5, 0.05, floor=True)
+    # the workbench along the back, its bare pegboard (zero fake tool sticks); the shelves along the east wall
     bx = (X1 + GX1) / 2
     N.bm_box(B['wood'], (bx, Y0 + 0.5, 0.95), (3.0, 0.66, 0.06))
     for x in (bx - 1.4, bx + 1.4):
         for y in (Y0 + 0.25, Y0 + 0.75):
             N.bm_box(B['steel'], (x, y, 0.48), (0.06, 0.06, 0.9))
     N.bm_box(B['paint_b'], (bx, Y0 + 0.16, 1.55), (2.4, 0.03, 0.9))
-    for k in range(8):
-        C.post(P, 'tool', (bx - 1.0 + k * 0.28, Y0 + 0.19, 1.85), (bx - 1.0 + k * 0.28, Y0 + 0.19, 1.45 - 0.08 * (k % 3)), 0.012, 'steel' if k % 2 else 'trim', segs=6)
     card.box(bx - 1.5, bx + 1.5, Y0 + 0.14, Y0 + 0.84, 0.0, 0.98, floor=True)
     card.spot('gr_bench_a', bx - 0.8, Y0 + 0.5, 0.98, 90)
     card.spot('gr_bench_b', bx + 0.6, Y0 + 0.5, 0.98, 70)
@@ -235,20 +244,18 @@ def garage(P, B, card):
         card.spot(f'gr_sh_{"def"[k]}', GX1 - 0.39, 0.9, z + 0.015, 180)
     for y in (-0.9, 1.5):
         N.bm_box(B['wood'], (GX1 - 0.39, y, 1.0), (0.5, 0.04, 2.0))
-    card.box(GX1 - 0.64, GX1 - 0.14, -0.92, 1.52, 0.0, 2.0)
     for z in (0.5, 1.1, 1.7):
         card.box(GX1 - 0.62, GX1 - 0.16, -0.88, 1.48, z - 0.03, z + 0.015, floor=True)
-    for k in range(3):
-        P.torus('tyre', 0.3, 0.11, loc=(X1 + 0.6, Y1 - 0.75, 0.17 + k * 0.23), material='rubber', segs=24, rsegs=8)
-    card.post(X1 + 0.6, Y1 - 0.75, 0.42, G, 0.8)
     for k, (x, y, f) in enumerate(((6.4, 0.4, 30), (7.6, -1.6, 140), (5.8, -2.4, 260))):
         card.spot(f'gr_f{"abc"[k]}', x, y, 0.05, f)
     pendant(P, card, 'garage', bx, 0.0, 2.85, (X1 + 0.15, Y1 - 0.9, (1, 0)), 0.05)
-    # the electric box outside on its east wall
+    # the hollow electric box outside on its east wall
     ex, ey = GX1 + 0.02, -1.6
-    N.bm_box(B['steel'], (ex + 0.12, ey, 1.25), (0.24, 0.6, 0.78))
-    N.bm_box(B['trim'], (ex + 0.12, ey, 1.66), (0.28, 0.64, 0.04))
-    card.box(ex, ex + 0.24, ey - 0.3, ey + 0.3, 0.85, 1.65)
+    Pr.hollow_cabinet(
+        B, card, ex, ex + 0.24, ey - 0.3, ey + 0.3, 0.85, 1.65,
+        open_side='+x', wall_t=0.016, mat='steel', inner_mat='trim', trim_mat='trim',
+        base_h=0.02, top_over=0.02, top_h=0.04,
+    )
     card.spot('eb0', ex + 0.12, ey, 0.87, 0)
     for side, sg in (('l', -1), ('r', 1)):
         hy = ey + sg * 0.29
@@ -261,15 +268,10 @@ def garage(P, B, card):
 
 
 def outside(P, B, card):
-    """The yard and the back: barrels, a box, the air conditioner; the shade net over the patio, the lean-to, a pallet."""
-    for k, (x, y, mat) in enumerate(((-7.6, 4.6, 'paint_b'), (-7.0, 4.9, 'rust'), (5.2, 4.4, 'paint_b'))):
-        P.cyl('barrel', 0.29, 0.88, loc=(x, y, G + 0.44), material=mat, segs=18)
-        for z in (0.2, 0.68):
-            P.torus('barrel_rib', 0.295, 0.012, loc=(x, y, G + z), material=mat, segs=24, rsegs=4)
-        card.post(x, y, 0.31, G, G + 0.9)
-    N.bm_box(B['wood'], (-6.2, 5.3, 0.25), (0.7, 0.55, 0.5))
-    card.box(-6.55, -5.85, 5.02, 5.58, G, 0.5, floor=True)
-    card.spot('box_top', -6.2, 5.3, 0.5, 20)
+    """The yard and the back: wooden box, air conditioner; shade net over the patio, lean-to, pallet (zero fake barrels)."""
+    N.bm_box(B['wood'], (-6.2, 5.3, G + 0.25), (0.7, 0.55, 0.5))
+    card.box(-6.55, -5.85, 5.02, 5.58, G - 0.3, G + 0.5, floor=True)
+    card.spot('box_top', -6.2, 5.3, G + 0.5, 20)
     ax, ay = X0 - 0.32, -1.6
     N.bm_box(B['paint_b'], (ax, ay, F + 0.3), (0.5, 0.8, 0.6))
     P.cyl('ac_fan', 0.22, 0.02, loc=(ax - 0.255, ay, F + 0.3), material='trim', axis='X', segs=20)
@@ -277,23 +279,23 @@ def outside(P, B, card):
     # the patio behind under its shade net, on four posts
     px0, px1, py0, py1 = -6.4, -1.4, -7.3, -3.7
     for (x, y) in ((px0, py0), (px1, py0), (px0, py1 - 0.1), (px1, py1 - 0.1)):
-        C.post(P, 'net_post', (x, y, G), (x, y, 2.5), 0.05, 'steel', segs=8)
-        card.post(x, y, 0.06, G, 2.5)
+        C.post(P, 'net_post', (x, y, G), (x, y, G + 2.5), 0.05, 'steel', segs=8)
+        card.post(x, y, 0.06, G, G + 2.5)
     bm = bmesh.new()
     nx, ny = 8, 6
-    vs = [[bm.verts.new((px0 + (px1 - px0) * i / nx, py0 + (py1 - 0.1 - py0) * j / ny, 2.48 - 0.18 * math.sin(math.pi * i / nx) * math.sin(math.pi * j / ny)))
+    vs = [[bm.verts.new((px0 + (px1 - px0) * i / nx, py0 + (py1 - 0.1 - py0) * j / ny, G + 2.48 - 0.18 * math.sin(math.pi * i / nx) * math.sin(math.pi * j / ny)))
            for j in range(ny + 1)] for i in range(nx + 1)]
     for i in range(nx):
         for j in range(ny):
             bm.faces.new((vs[i][j], vs[i + 1][j], vs[i + 1][j + 1], vs[i][j + 1]))
     bmesh.ops.solidify(bm, geom=bm.faces[:], thickness=0.01)
     P.mesh('shade_net', bm, 'fabric', sharp=40.0)
-    N.bm_box(B['wood'], ((px0 + px1) / 2, (py0 + py1) / 2, 0.74), (1.6, 0.9, 0.05))
-    card.box((px0 + px1) / 2 - 0.8, (px0 + px1) / 2 + 0.8, (py0 + py1) / 2 - 0.45, (py0 + py1) / 2 + 0.45, G, 0.765, floor=True)
+    N.bm_box(B['wood'], ((px0 + px1) / 2, (py0 + py1) / 2, G + 0.74), (1.6, 0.9, 0.05))
+    card.box((px0 + px1) / 2 - 0.8, (px0 + px1) / 2 + 0.8, (py0 + py1) / 2 - 0.45, (py0 + py1) / 2 + 0.45, G - 0.3, G + 0.765, floor=True)
     for x in ((px0 + px1) / 2 - 0.7, (px0 + px1) / 2 + 0.7):
         for y in ((py0 + py1) / 2 - 0.35, (py0 + py1) / 2 + 0.35):
-            N.bm_box(B['wood'], (x, y, 0.36), (0.06, 0.06, 0.72))
-    card.spot('pt_table', (px0 + px1) / 2 + 0.3, (py0 + py1) / 2, 0.765, 60)
+            N.bm_box(B['wood'], (x, y, G + 0.36), (0.06, 0.06, 0.72))
+    card.spot('pt_table', (px0 + px1) / 2 + 0.3, (py0 + py1) / 2, G + 0.765, 60)
     # the lean-to for firewood at the back west, a pallet by it
     Hs.lean_to(P, B, card, X0, -7.4, -7.0, -3.8, 2.3, 1.8, falls='s', walls='sw', ground=G, z0=0.05)
     for rw in range(3):
@@ -304,14 +306,15 @@ def outside(P, B, card):
             P.mesh('split_log', bm, 'wood', sharp=50.0)
     card.box(-8.6, -7.2, -7.1, -5.9, 0.05, 0.5)
     for j in range(2):
-        z = j * 0.145
+        z = G + j * 0.145
         for y in (-0.36, 0.0, 0.36):
             N.bm_box(B['wood'], (1.2, -6.2 + y, z + 0.05), (1.2, 0.1, 0.1))
         for x in (-0.55, -0.3, -0.05, 0.2, 0.45):
             N.bm_box(B['wood'], (1.25 + x, -6.2, z + 0.125), (0.1, 0.8, 0.022))
-    card.box(0.6, 1.8, -6.6, -5.8, G, 0.29, floor=True)
-    card.spot('pal_a', 1.2, -6.2, 0.29, 15)
-    for k, (x, y, f) in enumerate(((-4.6, 5.6, 30), (-0.2, 6.6, 120), (3.6, 6.2, 240), (7.6, 5.6, 300), (-8.4, -2.4, 90), (3.0, -5.6, 200))):
+    card.box(0.6, 1.8, -6.6, -5.8, G - 0.3, G + 0.29, floor=True)
+    card.spot('pal_a', 1.2, -6.2, G + 0.29, 15)
+    # yd_e moved cleanly outside west wall to (-9.4, -2.4)
+    for k, (x, y, f) in enumerate(((-4.6, 5.6, 30), (-0.2, 6.6, 120), (3.6, 6.2, 240), (7.6, 5.6, 300), (-9.4, -2.4, 90), (3.0, -5.6, 200))):
         card.spot(f'yd_{"abcdef"[k]}', x, y, G, f)
     for k, (x, y, f) in enumerate(((-5.4, -6.4, 10), (-2.2, -5.0, 110), (-7.6, -4.4, 190), (6.6, -5.6, 280))):
         card.spot(f'bk_{"abcd"[k]}', x, y, G if x > -7 else 0.05, f)
@@ -325,7 +328,7 @@ def starter(P):
     outside(P, B, card)
     N.finish_bms(P, B)
     P.views = [('a', -55, 22), ('b', 35, 25), ('c', 150, 25)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
     return card, (18.2, 15.74, 10.9), movers
 

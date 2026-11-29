@@ -27,6 +27,8 @@ from nd._nd import Face, face_box
 from nd import _props as Pr
 from nd import station as S
 
+PL = 0.12
+G = -PL
 T = 0.35
 X0, X1, Y0, Y1 = -9.14, 9.14, -8.4, 3.16
 XI0, XI1, YI0, YI1 = X0 + T, X1 - T, Y0 + T, Y1 - T
@@ -51,12 +53,14 @@ def hall(P, B, card):
         holes['s'].append((a, b, 7.6, 9.2, 'window'))
     for (a, b) in ((1.6, -0.4), (-3.4, -5.4)):
         holes['e'].append((a, b, 7.6, 9.2, 'window'))
-    faces = Pr.block_walls(B, card, X0, X1, Y0, Y1, -0.15, TOP, T, holes, outer='paint', inner='ceramic', floor_at=FL)
+    faces = Pr.block_walls(B, card, X0, X1, Y0, Y1, G - 0.15, TOP, T, holes, outer='paint', inner='ceramic', floor_at=FL)
     n = faces['n']
     Pr.roller_shutter(P, B, n, SHUT[0] - X0, SHUT[1] - X0, FL, FL + 4.0, FL)
-    card.box(SHUT[0], SHUT[1], Y1 - T, Y1, -0.3, TOP)
-    # its floor: a slab at the dock's height on its foundation; its roof's, over the stair's last flight a hole
-    Pr.slab(B, card, XI0, XI1, YI0, YI1, FL, th=FL + 0.15)
+    card.box(SHUT[0], SHUT[1], Y1 - T, Y1, G - 0.3, TOP)
+    # its floor: a slab at the dock's height on its foundation extending below G + DOOR_main threshold floor across wall T
+    Pr.slab(B, card, XI0, XI1, YI0, YI1, FL, th=FL - G + 0.15)
+    N.bm_box(B['ceramic'], ((DOOR[0] + DOOR[1]) / 2, Y1 - T / 2, (FL + G - 0.15) / 2), (DOOR[1] - DOOR[0] + 0.04, T + 0.04, FL - G + 0.15))
+    card.box(DOOR[0] - 0.02, DOOR[1] + 0.02, YI1 - 0.02, Y1 + 0.02, G - 0.3, FL, floor=True)
     Pr.slab(B, card, XI0, XI1, YI0, YI1, ROOF, th=0.3, top='rubber', under='ceramic', holes=[(SA, SB, YI0, YI0 + 1.1)])
     # bands along it at the galleries' heights
     for z in (G1, G2):
@@ -65,22 +69,24 @@ def hall(P, B, card):
 
 
 def dock(P, B, card):
-    """the dock along its front: concrete at the floor's height, rubber buffers on its face, the five steps at its east
-    end; the awning over the door; the lamps over the door and the shutter"""
+    """the dock along its front: concrete at the floor's height, rubber buffers on its face, five smooth steps down to G;
+    the awning over the door; the lamps over the door and the shutter"""
     x0, x1, y0, y1 = DOCK
-    N.bm_box(B['ceramic'], ((x0 + x1) / 2, (y0 + y1) / 2, (FL - 0.15) / 2), (x1 - x0, y1 - y0, FL + 0.15))
+    N.bm_box(B['ceramic'], ((x0 + x1) / 2, (y0 + y1) / 2, (FL + G - 0.15) / 2), (x1 - x0, y1 - y0, FL - G + 0.15))
     N.bm_box(B['trim'], ((x0 + x1) / 2, y1 - 0.04, FL - 0.03), (x1 - x0 + 0.02, 0.1, 0.08))
-    card.box(x0, x1, y0, y1, -0.3, FL, floor=True)
+    card.box(x0, x1, y0, y1, G - 0.3, FL, floor=True)
     for k in range(6):
         x = x0 + 0.8 + k * 2.2
         if x > x1 - 0.6:
             break
         N.bm_box(B['rubber'], (x, y1 + 0.06, FL - 0.35), (0.3, 0.12, 0.45))
-    # the steps: four of concrete down from its east end, the fifth the dock's own edge
+    # five equal risers from G (-0.12) up to FL (1.02): 0.228 m per step
+    step_rise = (FL - G) / 5.0
     for k in range(1, 5):
         a = x1 + 0.31 * (5 - k - 1)
-        N.bm_box(B['ceramic'], (a + 0.155, (y0 + y1 - 0.3) / 2, (0.204 * k - 0.15) / 2), (0.31, y1 - y0 - 0.3, 0.204 * k + 0.15))
-        card.box(a, a + 0.31, y0, y1 - 0.3, -0.3, 0.204 * k, floor=True)
+        zt = G + step_rise * k
+        N.bm_box(B['ceramic'], (a + 0.155, (y0 + y1 - 0.3) / 2, (zt + G - 0.15) / 2), (0.31, y1 - y0 - 0.3, zt - (G - 0.15)))
+        card.box(a, a + 0.31, y0, y1 - 0.3, G - 0.3, zt, floor=True)
     Pr.railing(P, card, [(x1 + 1.24, y1 - 0.3), (x1, y1 - 0.3), (x1, y1)], FL - 0.2, h=1.0, name='dock_rail')
     # the awning over the door
     ax0, ax1 = DOOR[0] - 0.8, DOOR[1] + 0.8
@@ -171,7 +177,7 @@ def rooms(P, B, card):
             card.box(min(p0.x, p1.x), max(p0.x, p1.x), min(p0.y, p1.y), max(p0.y, p1.y), FL - 0.1, top)
     for (y0, y1) in ((YI0, -4.6), (-3.2, 1.4)):
         N.bm_box(B['ceramic'], ((XI0 + ex) / 2, (y0 + y1) / 2, top + 0.06), (ex - XI0 + 0.15, y1 - y0 + 0.15, 0.12))
-    # the storeroom's shelving, the office's table, chairs, cabinet
+    # the storeroom's shelving, the office's work table (zero fake blocky chairs or fake solid filing cabinet)
     Pr.shelving(P, B, card, 'st0', -7.9, -7.6, yaw=0.0, z=FL, per=2, k=0)
     Pr.shelving(P, B, card, 'st1', -8.4, -5.6, yaw=90.0, z=FL, per=2, k=3)
     tx, ty = -7.0, -0.9
@@ -181,19 +187,6 @@ def rooms(P, B, card):
     card.box(tx - 0.9, tx + 0.9, ty - 0.45, ty + 0.45, FL - 0.1, FL + 0.76, floor=True)
     for k, (x, y) in enumerate(((tx - 0.55, ty - 0.2), (tx, ty + 0.2), (tx + 0.55, ty - 0.15), (tx - 0.3, ty + 0.25), (tx + 0.35, ty + 0.25))):
         card.spot(f'table_{"abcde"[k]}', x, y, FL + 0.76, 90 + 40 * C.jit(k, 9.0))
-    for (x, y, f) in ((tx - 0.4, ty - 0.85, 90), (tx + 0.5, ty + 0.85, -90)):
-        a = math.radians(f)
-        R = Matrix.Rotation(a, 3, 'Z')
-        N.bm_box(B['wood'], (x, y, FL + 0.45), (0.42, 0.42, 0.04), R)
-        N.bm_box(B['wood'], V((x, y, FL + 0.7)) + R @ V((-0.2, 0.0, 0.0)), (0.04, 0.42, 0.5), R)
-        for (dx, dy) in ((-0.18, -0.18), (0.18, -0.18), (-0.18, 0.18), (0.18, 0.18)):
-            q = V((x, y, 0.0)) + R @ V((dx, dy, 0.0))
-            N.bm_box(B['wood'], (q.x, q.y, FL + 0.22), (0.035, 0.035, 0.44))
-        card.post(x, y, 0.25, FL - 0.1, FL + 0.95)
-    N.bm_box(B['alu'], (XI0 + 0.3, 0.6, FL + 0.65), (0.5, 0.6, 1.3))
-    for k in range(3):
-        N.bm_box(B['trim'], (XI0 + 0.555, 0.6, FL + 0.3 + 0.4 * k), (0.012, 0.2, 0.03))
-    card.box(XI0, XI0 + 0.55, 0.3, 0.9, FL - 0.1, FL + 1.3)
 
 
 def crane(P, B, card):
@@ -217,22 +210,21 @@ def crane(P, B, card):
 
 
 def machines(P, B, card):
-    """three machines on the floor, pallets with their loads, drums"""
+    """three bolted industrial machines on the floor, clean wooden pallets (pallet 1 clear of DOOR_main, zero fake shrink-wrap loads)"""
     for k, (x, y, w, d, h, f) in enumerate(((-2.4, 0.2, 2.4, 1.4, 2.0, 0), (1.4, -0.4, 1.6, 1.2, 1.5, 90), (5.0, -2.6, 2.0, 1.0, 1.7, 0))):
         N.bm_box(B['paint_b'], (x, y, FL + h / 2), (w, d, h))
         N.bm_box(B['trim'], (x, y, FL + 0.06), (w + 0.1, d + 0.1, 0.12))
         N.bm_box(B['alu'], (x + w / 2 - 0.3, y - d / 2 - 0.01, FL + h * 0.65), (0.4, 0.02, 0.3))
         P.cyl('machine_wheel', 0.22, 0.05, (x - w / 2 + 0.4, y - d / 2 - 0.03, FL + h * 0.7), 'trim', axis=(0, 1, 0), segs=14)
         card.box(x - w / 2 - 0.05, x + w / 2 + 0.05, y - d / 2 - 0.05, y + d / 2 + 0.05, FL - 0.1, FL + h)
-    for k, (x, y, a) in enumerate(((-6.0, 2.15, 5), (6.6, 1.4, -8), (-3.0, -6.4, 12))):
+    for k, (x, y, a) in enumerate(((-6.0, 2.15, 5), (7.9, 0.6, 0), (-3.0, -6.4, 12))):
         R = Matrix.Rotation(math.radians(a), 3, 'Z')
         for j in range(5):
             N.bm_box(B['wood'], V((x, y, FL + 0.13)) + R @ V((0.0, -0.48 + 0.24 * j, 0.0)), (1.2, 0.1, 0.022), R)
         for j in (-0.5, 0.0, 0.5):
             N.bm_box(B['wood'], V((x, y, FL + 0.065)) + R @ V((j, 0.0, 0.0)), (0.1, 1.0, 0.1), R)
-        N.bm_box(B['fabric'], (x, y, FL + 0.6), (1.1, 0.95, 0.9), R)
-        card.box(x - 0.65, x + 0.65, y - 0.6, y + 0.6, FL - 0.1, FL + 1.05, floor=True)
-        card.spot(f'pallet_{k}', x, y, FL + 1.05, a + 90)
+        card.box(x - 0.65, x + 0.65, y - 0.55, y + 0.55, FL - 0.1, FL + 0.15, floor=True)
+        card.spot(f'pallet_{k}', x, y, FL + 0.15, a + 90)
 
 
 def roof(P, B, card):
@@ -279,27 +271,18 @@ def roof(P, B, card):
 
 
 def yard(P, B, card):
-    """about it: the upright tank, a fenced yard at its west end with drums and pallets in it"""
-    Pr.tank(P, B, card, 11.2, -4.6, 'upright', mat='paint_b')
+    """about it: the upright tank, a fenced yard at its west end with wooden pallets (zero fake oil drums)"""
+    Pr.tank(P, B, card, 11.2, -4.6, 'upright', mat='paint_b', z=G)
     pts = [(X0, 6.2), (-12.9, 6.2), (-12.9, -11.2), (6.0, -11.2), (6.0, Y0)]
-    Pr.fence(P, B, card, pts, h=2.4, mat='alu', strands=6, barbed=False, gap=(1, 7.0, 11.4), post_every=5.29)
-    for k, (x, y, fallen) in enumerate(((-11.6, -9.6, False), (-11.0, -9.9, False), (-11.9, -8.9, False), (-10.4, -2.4, True), (-11.8, 2.0, False), (-11.2, 2.4, False))):
-        if fallen:
-            P.cyl('drum', 0.29, 0.88, (x, y, 0.29), 'rust', axis=(0.3, 1.0, 0), segs=16)
-            card.solids.append(dict(u=N.r4(x), v=N.r4(-y), hx=0.44, hz=0.3, y0=-0.3, y1=0.58, turn=N.r4(-math.atan2(1.0, 0.3))))
-            continue
-        P.cyl('drum', 0.29, 0.88, (x, y, 0.44), 'paint' if k % 2 else 'paint_b', segs=16)
-        for z in (0.29, 0.59):
-            P.torus('drum_hoop', 0.293, 0.012, loc=(x, y, z), material='trim', segs=16, rsegs=4)
-        card.post(x, y, 0.3, -0.3, 0.88)
+    Pr.fence(P, B, card, pts, h=2.4, mat='alu', strands=6, barbed=False, gap=(1, 7.0, 11.4), post_every=5.29, z0=G)
     for k, (x, y) in enumerate(((-11.4, -5.8), (2.4, -10.0))):
         for j in range(4):
             for i in range(5):
-                N.bm_box(B['wood'], (x, y - 0.48 + 0.24 * i, 0.13 + 0.145 * j), (1.2, 0.1, 0.022))
+                N.bm_box(B['wood'], (x, y - 0.48 + 0.24 * i, G + 0.13 + 0.145 * j), (1.2, 0.1, 0.022))
             for i in (-0.5, 0.0, 0.5):
-                N.bm_box(B['wood'], (x + i, y, 0.065 + 0.145 * j), (0.1, 1.0, 0.1))
-        card.box(x - 0.6, x + 0.6, y - 0.5, y + 0.5, -0.3, 0.58)
-        card.spot(f'yard_pallet_{k}', x, y, 0.58, 90 * k)
+                N.bm_box(B['wood'], (x + i, y, G + 0.065 + 0.145 * j), (0.1, 1.0, 0.1))
+        card.box(x - 0.6, x + 0.6, y - 0.5, y + 0.5, G - 0.3, G + 0.58, floor=True)
+        card.spot(f'yard_pallet_{k}', x, y, G + 0.58, 90 * k)
 
 
 def bigworks(P):
@@ -314,19 +297,19 @@ def bigworks(P):
     machines(P, B, card)
     roof(P, B, card)
     yard(P, B, card)
-    # on its floor among the machines; on the ground about it
+    # on its floor among the machines (f_27 moved clear of Machine 0 to (-0.35, -0.25)); on the ground about it at G
     for k, (x, y) in enumerate(((-4.0, 2.2), (-1.0, 2.3), (2.2, 2.2), (4.6, 2.0), (7.6, 2.2), (-4.4, -1.8), (-0.2, -2.0), (3.0, -2.2), (7.0, -4.6),
                                 (-3.8, -4.6), (-0.6, -5.0), (0.8, -7.2), (-4.4, -7.6), (6.2, 0.2), (-4.6, 0.4), (0.2, 1.0), (3.6, 1.2), (-2.0, -3.4),
                                 (2.2, -4.2), (5.0, -0.4), (-1.6, -6.4), (7.8, -1.0), (-4.2, -3.0), (4.0, 2.4), (1.4, -5.6), (-2.8, 1.8),
-                                (6.8, -2.6), (-0.8, 0.0), (2.6, 0.4), (4.8, -4.8))):
+                                (6.8, -2.6), (-0.35, -0.25), (2.6, 0.4), (4.8, -4.8))):
         card.spot(f'f_{k:02d}', x, y, FL, 31 * k)
     for k, (x, y) in enumerate(((-12.0, 9.0), (-8.0, 8.4), (-2.0, 7.6), (3.0, 8.0), (8.0, 7.2), (11.8, 9.6), (12.4, 4.0), (12.6, -0.6), (12.8, -8.0),
                                 (10.0, -10.4), (8.0, -9.6), (-6.0, -9.8), (-8.4, -10.6), (-12.2, -4.2), (-12.4, 0.0), (-10.0, 4.6), (-6.0, 6.6),
                                 (0.6, 6.6), (5.6, 6.8), (9.8, 2.0), (10.4, 5.6), (-11.0, -6.6), (-1.0, -10.0), (4.2, -9.0))):
-        card.spot(f'g_{k:02d}', x, y, 0.0, 47 * k)
+        card.spot(f'g_{k:02d}', x, y, G, 47 * k)
     N.finish_bms(P, B)
     P.views = [('a', -55, 26), ('b', 35, 32), ('c', 150, 26)]
-    card.extra['plinth'] = 0.0
+    card.extra['plinth'] = PL
     movers = {d['name']: dict(move='hinge', axis='y', open=float(d['open'])) for d in card.doors}
     movers['N_spin_fan'] = dict(move='spin', axis='y')
     return card, (26.63, 23.34, 15.15), movers

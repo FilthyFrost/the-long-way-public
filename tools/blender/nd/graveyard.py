@@ -42,14 +42,23 @@ def tomb(P, B, card, i, kind, x, y):
     head's stone of the first kind; moss in its joints; the place in it and, on a flat lid, on it"""
     w, L, h, slide, head = KINDS[kind]
     t = 0.08
-    # the plinth and the chest's four walls (its inside open under the lid), the floor in it
+    # the plinth and the chest's four walls (its inside genuinely hollow under the sliding lid), the floor in it
     N.bm_box(B['paint'], (x, y, 0.06), (w + 0.16, L + 0.16, 0.12))
     for (cx, cy, sx, sy) in ((x, y - L / 2 + t / 2, w, t), (x, y + L / 2 - t / 2, w, t), (x - w / 2 + t / 2, y, t, L - 2 * t), (x + w / 2 - t / 2, y, t, L - 2 * t)):
         N.bm_box(B['paint'], (cx, cy, 0.12 + (h - 0.2) / 2), (sx, sy, h - 0.2))
     N.bm_box(B['trim'], (x, y, 0.16), (w - 2 * t, L - 2 * t, 0.04))
-    for z in (0.14, h - 0.09):
-        N.bm_box(B['trim'], (x, y, z), (w + 0.01, L + 0.01, 0.025))
-    card.box(x - w / 2 - 0.08, x + w / 2 + 0.08, y - L / 2 - 0.08, y + L / 2 + 0.08, -0.3, h - 0.08)
+    # lower base moulding only; upper rim moulding is 4 perimeter strips so the hollow tomb opens cleanly under the lid
+    N.bm_box(B['trim'], (x, y, 0.14), (w + 0.01, L + 0.01, 0.025))
+    rim_t = t + 0.01
+    for (cx, cy, sx, sy) in ((x, y - L / 2 + t / 2, w + 0.02, rim_t), (x, y + L / 2 - t / 2, w + 0.02, rim_t),
+                             (x - w / 2 + t / 2, y, rim_t, L - 2 * t), (x + w / 2 - t / 2, y, rim_t, L - 2 * t)):
+        N.bm_box(B['trim'], (cx, cy, h - 0.09), (sx, sy, 0.025))
+    # hollow collision solids: plinth/floor + 4 stone walls (never burying interior spot in{i}!)
+    card.box(x - w / 2 - 0.08, x + w / 2 + 0.08, y - L / 2 - 0.08, y + L / 2 + 0.08, -0.3, 0.18, floor=True)
+    card.box(x - w / 2, x + w / 2, y - L / 2, y - L / 2 + t, 0.18, h - 0.08)
+    card.box(x - w / 2, x + w / 2, y + L / 2 - t, y + L / 2, 0.18, h - 0.08)
+    card.box(x - w / 2, x - w / 2 + t, y - L / 2 + t, y + L / 2 - t, 0.18, h - 0.08)
+    card.box(x + w / 2 - t, x + w / 2, y - L / 2 + t, y + L / 2 - t, 0.18, h - 0.08)
     card.spot(f'in{i}', x, y + 0.2 * jit(i, 1.0), 0.18, 90 + 40 * jit(i, 2.0))
     # the lid: a slab over it (kind 3 flat, the others with a raised middle), sliding aside towards +X
     since = len(P.statics)

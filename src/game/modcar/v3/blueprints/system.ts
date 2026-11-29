@@ -52,9 +52,12 @@ export class Blueprints implements System<GameContext> {
       ctx.player.flashWhy(`已经会做${r.name.zh}了`);
       return;
     }
+    // detach held sheet into its 0.38 s fold-and-flash vanish animation before clearing the slot synchronously
+    ctx.heldThing?.playBlueprintLearn?.();
     // the sheet is used up
     ctx.player.slots[ctx.player.sel] = null;
     ctx.sound('book_page', 0.8);
+    ctx.ui.showBanner?.('已解锁蓝图', r.name.zh, 'bp', 1.25);
     ctx.ui.say(`学会了：${r.name.zh}。在工作台上就能做`, 3);
   }
 

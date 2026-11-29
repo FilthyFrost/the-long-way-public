@@ -161,29 +161,33 @@ describe('F6: the motel, a sort of place of its own', () => {
       all += insideFound('nd_nightstand', 'motel', seed, 60_000, LOOT_V7, 1)!.filter((f) => 'item' in f && itemDef(f.item).cat === 'food').length;
     }
     expect(less).toBeLessThan(all * 0.5);
-    // a house's nightstand, any piece in a world made before, any other piece: nothing of its own inside
-    expect(insideFound('nd_nightstand', 'house', 7, 60_000, LOOT_V7, 1)).toBeNull();
+    // Pillar 3: v7 populates carryable storage furniture across residential sites (house/motel/etc.), while v6 stays empty
     expect(insideFound('nd_nightstand', 'motel', 7, 60_000, LOOT_V6, 1)).toBeNull();
-    expect(insideFound('nd_cabinet', 'motel', 7, 60_000, LOOT_V7, 1)).toBeNull();
+    expect(insideFound('nd_nightstand', 'house', 7, 60_000, LOOT_V7, 1)).not.toBeNull();
+    expect(insideFound('nd_fridge', 'house', 7, 60_000, LOOT_V7, 1)).not.toBeNull();
+    expect(insideFound('nd_cabinet', 'motel', 7, 60_000, LOOT_V7, 1)).not.toBeNull();
   });
 
   it('down 300 km: the drawers of the motels\' nightstands give a little — a medicine here, a battery there', () => {
     const got = new Map<string, number>();
     let motels = 0;
+    let residentialInside = 0;
     for (const j of journeys()) {
       for (const stop of j.stops) {
-        if (stop.kind !== 'motel') continue;
-        motels++;
-        for (const k of stop.inside) got.set(k, (got.get(k) ?? 0) + 1);
-        // (eight rooms, a nightstand in most: never a hoard)
-        expect(stop.inside.length, `seed ${j.seed}: the motel at ${(stop.s / 1000).toFixed(1)} km`).toBeLessThanOrEqual(16);
+        if (stop.kind === 'motel') {
+          motels++;
+          for (const k of stop.inside) got.set(k, (got.get(k) ?? 0) + 1);
+          // (eight rooms, nightstands + fridges + cabinets: never a hoard)
+          expect(stop.inside.length, `seed ${j.seed}: the motel at ${(stop.s / 1000).toFixed(1)} km`).toBeLessThanOrEqual(48);
+        } else {
+          residentialInside += stop.inside.length;
+        }
       }
-      // (nothing inside any other place's furniture)
-      for (const stop of j.stops) if (stop.kind !== 'motel') expect(stop.inside).toEqual([]);
     }
     const n = [...got.values()].reduce((a, b) => a + b, 0);
-    console.info(`[F6 motel] in the nightstands of ${motels} motels: ${n} things (${(n / Math.max(1, motels)).toFixed(1)} a motel) — ${[...got].sort((a, b) => b[1] - a[1]).map(([k, c]) => `${k} ${c}`).join(', ')}`);
+    console.info(`[F6 motel] in the furniture of ${motels} motels: ${n} things (${(n / Math.max(1, motels)).toFixed(1)} a motel), other residential: ${residentialInside}`);
     expect(n).toBeGreaterThan(0);
+    expect(residentialInside).toBeGreaterThan(0);
   });
 
   it('the junk about a motel is its rooms\': pillows, a lamp, a clock radio — not a household\'s', () => {

@@ -1,10 +1,10 @@
 /**
  * The workshop's machines as states and rules (docs/MODCAR.md §14), on Arctic Drive's numbers:
  *
- *   the diesel generator  its own tank (10 L); it burns the same whatever it powers (the garage's old one 0.001 L/s,
+ *   the petrol generator  its own tank (10 L); it burns the same whatever it powers (the garage's old one 0.001 L/s,
  *                         3 L for 50 minutes; the ones met down the road 0.005 L/s); pulled into life with its rope
- *                         (a cold engine may need a second pull, never more than three); petrol in it does what it
- *                         does in our diesels — from a 30 % share it coughs and dies, a little burns more
+ *                         (a cold engine may need a second pull, never more than three); diesel in it does what it
+ *                         does in a petrol engine — from a 30 % share it coughs and dies, a little burns more
  *   the recycler          each thing glides over the hopper for the first 30 % of 2.4 s and is ground down 0.3 m for
  *                         the rest, shrinking away; several at once; its materials counted up as it goes; with the
  *                         power off what is in the hopper waits
@@ -41,16 +41,16 @@ export interface GeneratorState {
   pulls: number;
 }
 
-export function newGenerator(spec: GeneratorSpec, litres = 0, fuel: FuelType = 'diesel'): GeneratorState {
+export function newGenerator(spec: GeneratorSpec, litres = 0, fuel: FuelType = 'petrol'): GeneratorState {
   return { tank: { capacity: spec.tankL, fuel: litres > 0 ? { [fuel]: litres } : {} }, on: false, cold: 1, pulls: 0 };
 }
 
 /** how it gets on with what is in its tank: the wrong fuel's share, whether it runs at all, how much more it burns */
 export function generatorFuel(g: GeneratorState): { empty: boolean; runs: boolean; wrong: number; burnK: number; why?: Text } {
   const total = tankLitres(g.tank);
-  if (total <= 0.005) return { empty: true, runs: false, wrong: 0, burnK: 1, why: { zh: '没油了', en: 'The tank is empty: bring the diesel can' } };
-  const wrong = ((g.tank.fuel.petrol ?? 0) + (g.tank.fuel.mix2t ?? 0)) / total;
-  if (wrong >= 0.3) return { empty: false, runs: false, wrong, burnK: 1, why: { zh: '油不对', en: 'Petrol in a diesel: it coughs twice and dies' } };
+  if (total <= 0.005) return { empty: true, runs: false, wrong: 0, burnK: 1, why: { zh: '没油了', en: 'The tank is empty: bring the petrol can' } };
+  const wrong = ((g.tank.fuel.diesel ?? 0) + (g.tank.fuel.mix2t ?? 0)) / total;
+  if (wrong >= 0.3) return { empty: false, runs: false, wrong, burnK: 1, why: { zh: '请加汽油', en: 'Wrong fuel: use petrol' } };
   // (Arctic Drive's mixtures: a little of the wrong one, a quarter more; more of it, half as much again)
   const burnK = wrong <= 0.1 ? 1 : wrong <= 0.2 ? 1.25 : 1.5;
   return { empty: false, runs: true, wrong, burnK };

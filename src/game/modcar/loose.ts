@@ -156,6 +156,8 @@ export interface Riding {
 }
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const LIE_Z = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+const LIE_X = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
 const LAMP_OFF = new THREE.Color(0, 0, 0);
 
 const toolMats = new Map<string, THREE.MeshStandardMaterial>();
@@ -342,7 +344,20 @@ export class LooseThings {
    */
   weightChanged: ((on: Carrier) => void) | null = null;
   private readonly qa = new THREE.Quaternion();
+  private readonly qLie = new THREE.Quaternion();
   private readonly va = new THREE.Vector3();
+
+  /** Place a non-riding loose item's object at (x, y, z) with its upright yaw or static side-lie quaternion (zero alloc). */
+  private poseStatic(l: Loose): void {
+    l.obj.position.set(l.x, l.y, l.z);
+    if (l.lie) {
+      this.qLie.setFromAxisAngle(Y_AXIS, -l.yaw);
+      this.qLie.multiply(l.lie === 'z' ? LIE_Z : LIE_X);
+      l.obj.quaternion.copy(this.qLie);
+    } else {
+      l.obj.rotation.set(0, -l.yaw, 0);
+    }
+  }
 
   constructor(
     private readonly core: RenderCore,
@@ -707,6 +722,8 @@ export class LooseThings {
       if (l.riding || this.grimeHeld.has(l.uid) || this.paintHeld.has(l.uid) || this.apart.has(l.uid)) continue;
       // (a thing with a look of its own — a fish — is drawn by itself)
       if (l.obj.userData.ownLook) continue;
+      // Ensure static pose (including side-lying shelf items) is stamped on l.obj before MergedCar snapshots matrices
+      this.poseStatic(l);
       const look: LookOf = l.part ? partLook(l.part) : l.item ? itemPaint(l.item) : toolLook(l.tool!);
       // (a gloss of its own: with the others of that gloss)
       if (look.matte !== undefined) {
@@ -843,6 +860,7 @@ export class LooseThings {
   }
 
   remove(l: Loose): void {
+    l.lie = undefined;
     this.placementAnimating.delete(l);
     this.shapeStamp?.forget(l.obj);
     if (!this.jobsOn || !this.removeFromMerge(l)) this.unmerge();
@@ -888,6 +906,7 @@ export class LooseThings {
     l.resting = false;
     l.vy = 0;
     l.riding = null;
+    l.lie = undefined;
     l.landing = undefined;
     l.fly = null;
     this.unseat(l);
@@ -1270,6 +1289,7 @@ export class LooseThings {
 
   /** a thing let fall, a step: down onto the surface under it */
   private fallStep(l: Loose, dt: number): void {
+    if (l.lie) l.lie = undefined;
     const box = this.snugBoxOf(l) ?? POINT;
     const sup = this.supportFor(box, l.x, l.z, l.yaw, l.y + box.minY + 0.05, l);
     l.vy -= 9.81 * dt;
@@ -1401,8 +1421,7 @@ export class LooseThings {
         }
       }
       if (!l.riding) {
-        l.obj.position.set(l.x, l.y, l.z);
-        l.obj.rotation.set(0, -l.yaw, 0);
+        this.poseStatic(l);
       }
       // a part's wear follows it (the sponge works on things lying about too); its dirt rises from its base
       if (l.part) {
@@ -1677,8 +1696,14 @@ export class LooseThings {
     for (const l of this.list) {
       // (one a system works as a device: its device is what the mark finds; one shut in a container: not reached)
       if (l.device || l.shut || (filter && !filter(l))) continue;
-      // (the sphere round it first, a little larger than it)
-      this.sphere.center.set(l.x, l.y + l.mid, l.z);
+      // (the sphere round it first, a little larger than it; horizontally-laid items use their transformed centre)
+      if (l.lie && !l.riding) {
+        l.obj.updateMatrixWorld();
+        this.va.set(0, l.mid, 0).applyMatrix4(l.obj.matrixWorld);
+        this.sphere.center.set(this.va.x + o.x, this.va.y + o.y, this.va.z + o.z);
+      } else {
+        this.sphere.center.set(l.x, l.y + l.mid, l.z);
+      }
       this.sphere.radius = l.radius * 1.3 + 0.08;
       if (!this.ray.intersectsSphere(this.sphere)) continue;
       const box = this.hitBoxOf(l);

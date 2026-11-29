@@ -45,8 +45,9 @@ const R = (y: number, clear: number, x: [number, number], z: [number, number], o
 const TOP_CLEAR = 0.9;
 
 export const ROOMS: Readonly<Record<string, readonly Room[]>> = {
-  // (its lowest board is its own row of books; three boards free, and its top)
+  // (four open shelves — bottom board freed after stripping baked books — and its top)
   [ND_BOOKSHELF]: [
+    R(0.096, 0.33, [-0.14, 0.15], [-0.37, 0.37]),
     R(0.451, 0.33, [-0.14, 0.15], [-0.37, 0.37]),
     R(0.811, 0.33, [-0.14, 0.15], [-0.37, 0.37]),
     R(1.171, 0.32, [-0.14, 0.15], [-0.37, 0.37]),

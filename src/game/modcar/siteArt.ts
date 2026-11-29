@@ -323,21 +323,21 @@ export interface ContainerSlot {
  * under a lid. A marker in a drawer has the drawer's own room (its box). A marker not here is no place for things.
  */
 const ROOM: Readonly<Record<string, Readonly<Record<string, { w: number; d: number; h: number; shut?: boolean; back?: boolean }>>>> = {
-  cupboard: { M_inside: { w: 1.7, d: 0.4, h: 0.28, shut: true }, M_top: { w: 1.7, d: 0.2, h: 0.3 } },
-  cupboard_s: { M_inside: { w: 1.5, d: 0.4, h: 0.28, shut: true }, M_top: { w: 1.5, d: 0.2, h: 0.3 } },
-  wardrobe: { M_inside: { w: 0.58, d: 0.5, h: 0.42, shut: true } },
-  counter: { M_top: { w: 2.3, d: 0.5, h: 0.45 }, M_inside: { w: 1.0, d: 0.35, h: 0.35, back: true } },
+  cupboard: { M_inside: { w: 1.7, d: 0.4, h: 0.34, shut: true }, M_top: { w: 1.7, d: 0.22, h: 0.36 } },
+  cupboard_s: { M_inside: { w: 1.5, d: 0.4, h: 0.34, shut: true }, M_top: { w: 1.5, d: 0.22, h: 0.36 } },
+  wardrobe: { M_inside: { w: 0.58, d: 0.5, h: 0.43, shut: true } },
+  counter: { M_top: { w: 1.85, d: 0.5, h: 0.45 }, M_inside: { w: 1.0, d: 0.35, h: 0.38, back: true } },
   shelf: { M_inside: { w: 2.1, d: 0.42, h: 0.52 } },
   shelf_shop: { M_inside: { w: 2.3, d: 0.42, h: 0.5 } },
-  shelf_mid: { M_inside: { w: 2.5, d: 0.22, h: 0.6 } },
-  shelf_garage: { M_inside: { w: 2.3, d: 0.42, h: 0.5 } },
-  shelf_garage_s: { M_inside: { w: 2.1, d: 0.42, h: 0.5 } },
+  shelf_mid: { M_inside: { w: 2.5, d: 0.24, h: 0.6 } },
+  shelf_garage: { M_inside: { w: 2.3, d: 0.42, h: 0.55 } },
+  shelf_garage_s: { M_inside: { w: 2.1, d: 0.42, h: 0.55 } },
   toolbox: { M_inside: { w: 0.7, d: 0.36, h: 0.1, shut: true } },
   toolbox_top: { M_inside: { w: 0.7, d: 0.36, h: 0.1, shut: true } },
   crate: { M_inside: { w: 0.8, d: 0.6, h: 0.5, shut: true } },
   barrel: { M_inside: { w: 0.5, d: 0.5, h: 0.8, shut: true } },
   desk: { M_top: { w: 0.9, d: 0.45, h: 0.45 } },
-  icebox: { M_inside: { w: 0.8, d: 0.5, h: 0.5, shut: true } },
+  icebox: { M_inside: { w: 0.78, d: 0.52, h: 0.34, shut: true } },
   tacklebox: { M_inside: { w: 0.45, d: 0.25, h: 0.12, shut: true } },
 };
 
@@ -757,7 +757,9 @@ export class SiteArt {
     const one = new THREE.Box3();
     const inv = new THREE.Matrix4();
     const rel = new THREE.Matrix4();
+    const localYs = new WeakMap<ContainerSlot, number>();
     for (const mk of markers) {
+      const localY = mk.obj.position.y;
       mk.obj.matrixWorld.decompose(pos, q, s);
       let room: { w: number; d: number; h: number; shut: boolean; back: boolean } | null = null;
       if (mk.mover) {
@@ -777,7 +779,8 @@ export class SiteArt {
           room = { w: bb.max.z - bb.min.z - 0.06, d: bb.max.x - bb.min.x - 0.06, h: bb.max.y - floorY - 0.02, shut: true, back: false };
         }
       } else {
-        const r = ROOM[mk.model]?.[mk.obj.name];
+        const table = ROOM[mk.model];
+        const r = table?.[mk.obj.name] ?? table?.[mk.obj.name.replace(/_\d+$/, '')];
         if (r) room = { w: r.w, d: r.d, h: r.h, shut: !!r.shut, back: !!r.back };
       }
       if (!room || room.w <= 0 || room.d <= 0 || room.h <= 0) continue;
@@ -785,12 +788,22 @@ export class SiteArt {
       if (!mk.mover) root.attach(mk.obj);
       // (model axes: x into it, y up, z along it; the scale the model was put at)
       const slot: ContainerSlot = { frame: mk.obj, moves: !!mk.mover, shut: room.shut, back: room.back, width: room.w * s.z, depth: room.d * s.x, clear: room.h * s.y };
+      localYs.set(slot, localY * s.y);
       let list = out.get(mk.id);
       if (!list) out.set(mk.id, (list = []));
       list.push(slot);
     }
-    // (in each container the drawers last: a thing is laid on a shelf or a top before it goes into a drawer)
-    for (const list of out.values()) list.sort((a, b) => Number(a.moves) - Number(b.moves));
+    // (in each container: fixed before drawers, front before keeper-side back, behind-door interior before open top,
+    // and eye-level shelves first so stocked bottles/goods sit naturally at chest-to-eye height before filling lower/upper decks)
+    for (const list of out.values()) {
+      list.sort(
+        (a, b) =>
+          Number(a.moves) - Number(b.moves) ||
+          Number(a.back) - Number(b.back) ||
+          Number(!a.shut) - Number(!b.shut) ||
+          Math.abs((localYs.get(a) ?? 0) - 0.95) - Math.abs((localYs.get(b) ?? 0) - 0.95),
+      );
+    }
   }
 
   /** a building as the kit's pieces (buildingKit.ts), in the place's frame: its walls its colours, its sign the place's */

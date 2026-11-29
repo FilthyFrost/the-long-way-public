@@ -1,6 +1,6 @@
 /**
  * The workshop's power and its machines (docs/MODCAR.md §14), as Arctic Drive has them, in our own models
- * (tools/blender/machines): an old diesel generator outside by the door — pulled into life with its starter
+ * (tools/blender/machines): a petrol generator outside by the door — pulled into life with its starter
  * rope, filled from a jerrycan the way a vehicle is (and drawn back from the same way) — powers the workshop's
  * lamps, the battery charger, the recycler and the crafting bench through a cable one can see, along the wall
  * and over the door. A thing held up to the recycler goes into its hopper with E (or is put down into it): it
@@ -13,7 +13,7 @@
  */
 import * as THREE from 'three';
 import { fitSub, newInstance } from '../../core/modcar/build';
-import { canAfford, costTotal, hits, itemSalvage, partSalvage, recipeDef, RECIPES, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../core/modcar/crafting';
+import { addTo, canAfford, costTotal, hits, itemSalvage, partSalvage, recipeDef, RECIPES, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../core/modcar/crafting';
 import { isFoodOrConsumableDef, itemDef, itemPaint, MATERIAL_IDS, MATERIALS, newItem } from '../../core/modcar/items';
 import { partDef } from '../../core/modcar/parts';
 import { newTool, SCRAPERS, tankLitres, toolName } from '../../core/modcar/tools';
@@ -45,6 +45,10 @@ export interface WorkshopPlan {
   recycler: MachineSpot;
   bench: MachineSpot;
   spec: GeneratorSpec;
+  /** initial petrol litres in the generator tank when no save is loaded (default 3 L) */
+  initLitres?: number;
+  /** optional hex colour for the power cable (e.g. 0xe2b714 safety yellow for roadside garages; default dark rubber) */
+  cableColor?: number;
   /** the cable's way (world): from the generator's socket along these to the lamps' switch box, from there on to each machine's socket */
   cable: { toBox: [number, number, number][]; box: [number, number, number]; toRecycler: [number, number, number][]; toBench: [number, number, number][] };
 }
@@ -121,6 +125,8 @@ export interface WorkshopHost {
   keep?(h: NonNullable<Held>): Text | null;
   /** why, or what happened, in a few words over the hotbar for a moment (the player's flashWhy: docs/V3/plan/prompts.md §五) */
   flash(words: string): void;
+  /** true when (x, z) (world) is inside this workshop's building shell (culls outdoor generator exhaust through walls) */
+  insideBuilding?(x: number, z: number): boolean;
 }
 
 /** what is kept of the workshop in the save */
@@ -221,7 +227,7 @@ function standIn(size: [number, number, number], marks: Record<string, [number, 
 }
 
 /** a heap of tube along the points, sagging a little between them (a cable on clips) */
-function cableMesh(points: THREE.Vector3[], radius = 0.011): THREE.Mesh {
+function cableMesh(points: THREE.Vector3[], radius = 0.011, painted = false): THREE.Mesh {
   const pts: THREE.Vector3[] = [];
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
@@ -242,7 +248,7 @@ function cableMesh(points: THREE.Vector3[], radius = 0.011): THREE.Mesh {
   const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
   const geo = new THREE.TubeGeometry(curve, Math.max(8, pts.length * 2), radius, 6, false);
   const mat = new THREE.MeshStandardMaterial();
-  mat.name = 'rubber';
+  mat.name = painted ? 'paint' : 'rubber';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'ws:cable';
   return mesh;
@@ -384,8 +390,15 @@ export class Workshop {
     save?: WorkshopSave,
   ) {
     this.spec = plan.spec;
-    // (a new game: the power is off, with a little diesel in the tank)
-    this.gen = save?.gen ? { ...newGenerator(plan.spec), ...save.gen, tank: { capacity: plan.spec.tankL, fuel: { ...(save.gen.tank?.fuel ?? {}) } } } : newGenerator(plan.spec, 3, 'diesel');
+    // (a new game: the power is off, with a little petrol in the tank; legacy diesel saves migrate losslessly to petrol)
+    const gState: GeneratorState = save?.gen
+      ? { ...newGenerator(plan.spec), ...save.gen, tank: { capacity: plan.spec.tankL, fuel: { ...(save.gen.tank?.fuel ?? {}) } } }
+      : newGenerator(plan.spec, plan.initLitres ?? 3, 'petrol');
+    if (save?.gen && gState.tank.fuel.diesel && gState.tank.fuel.diesel > 0 && !(gState.tank.fuel.petrol && gState.tank.fuel.petrol > 0)) {
+      gState.tank.fuel.petrol = gState.tank.fuel.diesel;
+      gState.tank.fuel.diesel = 0;
+    }
+    this.gen = gState;
     const ground = (s: MachineSpot): number => host.groundAt(s.x, s.z);
     const g = plan.generator;
     const r = plan.recycler;
@@ -395,7 +408,7 @@ export class Workshop {
     this.bm = new Machine('bench', b, ground(b), host.root, this.mats, standIn([0.75, 0.92, 1.6], { M_craft: [0.05, 0.92, 0], M_eye: [0.67, 1.47, 0], M_socket: [-0.3, 1.6, -0.6] }));
     // the walker keeps out of them; the bench's top and the hopper's rotors take what is put on them
     host.addSolid(g.x, g.z, 0.3, 0.41, -g.heading, 0, 0.66);
-    host.addSolid(r.x, r.z, 0.45, 0.5, -r.heading, 0, 1.15);
+    host.addSolid(r.x, r.z, 0.4, 0.5, -r.heading, 0, 1.15);
     host.addSolid(b.x, b.z, 0.4, 0.82, -b.heading, 0, 0.92);
     this.surfaces();
     this.smoke = buildSmoke({ x: 0, y: 0, z: 0 }, { puffs: 16, life: 2.2, rise: 1.1, size: 0.16, dark: 0.8 });
@@ -491,9 +504,11 @@ export class Workshop {
       [P(c.box), ...c.toRecycler.map(P), rs],
       [P(c.box), ...c.toBench.map(P), bs],
     ];
-    const look = this.mats.look('ws:cable', { paint: 0x222222, paint2: 0x222222 });
+    const col = this.plan.cableColor ?? 0x222222;
+    const painted = this.plan.cableColor !== undefined;
+    const look = this.mats.look('ws:cable', { paint: col, paint2: col, ...(painted ? { matte: 0.2 } : {}) });
     for (const pts of runs) {
-      const m = cableMesh(pts);
+      const m = cableMesh(pts, painted ? 0.014 : 0.011, painted);
       applyMaterials(m, look);
       this.host.root.add(m);
       this.cable.push(m);
@@ -708,6 +723,7 @@ export class Workshop {
 
   private stop(): void {
     stopGenerator(this.gen);
+    if (this.open) this.closeBench(true);
     this.host.sound('gen_switch');
     this.host.sound('power_off');
     this.host.ui.say('停电了', 2);
@@ -721,10 +737,10 @@ export class Workshop {
       key: 'ws:generator',
       icon: 'device',
       cat: '车库设备',
-      name: '旧发电机',
+      name: '发电机',
       stars: 1,
       badges: [],
-      blurb: '门外的老柴油发电机，给车库供电。',
+      blurb: '烧汽油供电。油快见底时往油箱里加汽油。',
       rows: [
         { value: g.on ? '在转' : '停着', label: '现在', tone: g.on ? 'good' : undefined },
         ...(f.runs ? [{ value: left >= 3600 ? `${(left / 3600).toFixed(1)} 小时` : `${Math.round(left / 60)} 分钟`, label: g.on ? '还能转' : '油够转' }] : []),
@@ -735,7 +751,7 @@ export class Workshop {
       foot: {},
     };
     if (f.why && !g.on) card.notes.push({ text: f.why.zh, tone: 'warn' });
-    if (f.runs && f.burnK > 1) card.notes.push({ text: '油里混了汽油：费油', tone: 'warn' });
+    if (f.runs && f.burnK > 1) card.notes.push({ text: '油里混了柴油：费油', tone: 'warn' });
     if (this.capOpen) card.notes.push({ text: '油箱盖开着', tone: 'info' });
     return card;
   }
@@ -975,8 +991,23 @@ export class Workshop {
     this.host.sound('craft_start', 0.6);
   }
 
-  closeBench(): void {
-    if (!this.open || this.job) return;
+  closeBench(force = false): void {
+    if (!this.open) return;
+    if (this.job && !force) return;
+    if (this.job) {
+      const j = this.job;
+      if (!j.given) {
+        addTo(this.host.stock, j.recipe.cost);
+        const refund: Cost = {};
+        for (const m of MATERIAL_IDS) if (j.recipe.cost[m]) refund[m] = j.recipe.cost[m];
+        this.host.stockChanged(refund);
+      }
+      for (const b of j.bubbles) b.el.remove();
+      j.ghost?.removeFromParent();
+      j.ghost = null;
+      this.job = null;
+      if (this.hammer) this.hammer.visible = false;
+    }
     this.open = false;
     this.ui.hide();
     this.host.benchMode(false);
@@ -991,6 +1022,11 @@ export class Workshop {
 
   /** "make it": the whole cost taken now, then the blows */
   private craft(id: string): void {
+    if (!this.power) {
+      this.closeBench(true);
+      this.host.ui.say('没电了，去门外启动发电机', 2.4);
+      return;
+    }
     if (this.job) return;
     const r = recipeDef(id);
     if (!recipeOpen(r, this.host.learned)) return;
@@ -1216,10 +1252,15 @@ export class Workshop {
     if (ev === 'dry') {
       this.host.sound('gen_cough');
       this.host.sound('power_off');
-      this.host.ui.say('发电机没油了，车库停电了。', 3);
+      if (this.open) this.closeBench(true);
+      this.host.ui.say('发电机没油了，工坊已断电', 3);
     } else if (ev === 'choked') {
       this.host.sound('gen_cough');
+      this.host.sound('power_off');
+      if (this.open) this.closeBench(true);
       this.host.ui.say('发电机熄火了', 2.4);
+    } else if (this.open && !this.power) {
+      this.closeBench(true);
     }
     void was;
     this.stepGenerator(dt, eye);
@@ -1282,7 +1323,7 @@ export class Workshop {
     }
     // (from inside the workshop the generator is round the corner of the wall: its smoke is not drawn
     // through the wall)
-    const inside = eye.x < this.plan.generator.x - 0.45 && Math.abs(eye.z) < 5.1;
+    const inside = this.host.insideBuilding ? this.host.insideBuilding(eye.x, eye.z) : (eye.x < this.plan.generator.x - 0.45 && Math.abs(eye.z) < 5.1);
     const sm = (this.smoke.material as THREE.ShaderMaterial).uniforms.uAlpha;
     sm.value += ((on && !inside ? 1 : 0) - sm.value) * Math.min(1, dt * (on && !inside ? 2 : inside ? 20 : 0.8));
     this.smoke.visible = sm.value > 0.01;
@@ -1352,8 +1393,15 @@ export class Workshop {
   }
 
   dispose(): void {
+    if (this.open) this.closeBench(true);
+    for (const g of this.going) g.obj?.removeFromParent();
+    this.going.length = 0;
     for (const m of [this.gm, this.rm, this.bm]) m.root.removeFromParent();
-    for (const c of this.cable) c.removeFromParent();
+    for (const c of this.cable) {
+      c.removeFromParent();
+      c.geometry.dispose();
+    }
+    this.cable.length = 0;
     this.smoke.removeFromParent();
     this.hammer?.removeFromParent();
     this.hud.remove();

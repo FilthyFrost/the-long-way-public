@@ -26,6 +26,7 @@ import { smoothstep } from '../math/util';
 import { BIOMES, regionRow, type RegionDef } from './biomes';
 import { LAND_SLOT } from './landform';
 import { PREFAB_DICE, prefabCard, type PrefabCard, type PrefabThing } from './prefabs';
+import { aabb2, doorZoneHelper, RoomPlanner, type WallSide } from './roomLayout';
 import { COAST_FADE, type CoastRun } from './sea';
 import { Solid, solidWithin, type SolidSource } from './solids';
 import { BiomeBlend, SpineSample } from './spine';
@@ -306,8 +307,8 @@ const LORD_LATE_M = 5_000;
 const FRIDGE: readonly [number, number, number] = [0.75, 0.65, 1.65];
 /** a prefab building's own refrigerator, the thing its card names (core/v3/nd/items.ts ND_FRIDGE) */
 const FRIDGE_ITEM = 'nd_fridge';
-/** how the ice box's model is turned against a prefab card's thing at the same spot (rad): its door the way the thing's front was — into the room */
-const FRIDGE_TURN = Math.PI;
+/** how the ice box's model is turned against a prefab card's thing at the same spot (rad): +PI/2 maps Loose (+X front) to SiteObject (-v front) */
+const FRIDGE_TURN = Math.PI / 2;
 /** how high above its base an ice box's things lie (the scene has its shelf: siteArt.ts) */
 const ICEBOX_SHELF = 0.6;
 /** a camp's cool box (m): the tackle box's model, a size up */
@@ -357,6 +358,8 @@ const ODDS: Record<string, readonly number[]> = {
   maple: [0.12, 0.1, 0.1, 0.28, 0.14, 0.16, 0.1],
 };
 const PICKS: readonly SiteKind[] = ['station', 'garage', 'shop', 'house', 'camp', 'hide', 'lookout'];
+/** (world version 7) regular site pool with procedural `works` folded in so it never starves across seeds */
+const PICKS_V7: readonly SiteKind[] = ['station', 'garage', 'shop', 'house', 'camp', 'hide', 'lookout', 'works'];
 
 /** the odds of each kind of place in a region, in the order of PICKS: the row under its id, else its kin's */
 export function placeOddsOf(region: RegionDef): readonly number[] {
@@ -396,9 +399,10 @@ export class SitePlan implements SolidSource {
   private readonly byId = new Map<string, Site>();
   private readonly seed: number;
   private growing = false;
-  /** slots since the last place, and since the last filling station */
+  /** slots since the last place, since the last filling station, and (v7) since the last roadside garage */
   private sincePlace = 1;
   private sinceStation = 3;
+  private sinceGarage = 3;
   private lastKind: SiteKind = 'roadside';
   private readonly br: { river: River | null; mask: number } = { river: null, mask: 0 };
   private stations = 0;
@@ -417,6 +421,9 @@ export class SitePlan implements SolidSource {
    */
   private readonly cold: boolean;
   private readonly ndAt = new Map<string, number>();
+  /** (world version 7) retry queue for oversized major ND prefabs that failed fit(), plus per-card spawn counts for bag-weighted fairness */
+  private readonly pendingMajor: string[] = [];
+  private readonly ndCount = new Map<string, number>();
 
   /**
    * @param tp a point of the caller's to write into (the plan asks the land about itself while
@@ -609,10 +616,12 @@ export class SitePlan implements SolidSource {
       this.lastKind = place.kind;
       this.sincePlace = 0;
       this.sinceStation = place.kind === 'station' ? 0 : this.sinceStation + 1;
+      this.sinceGarage = place.kind === 'garage' ? 0 : this.sinceGarage + 1;
       if (place.kind === 'station') this.stations++;
     } else {
       this.sincePlace++;
       this.sinceStation++;
+      this.sinceGarage++;
     }
     // Now and then, where the dice left a stretch empty, an old waterworks stands by the road. It is
     // outside the count: the rhythm of the other places (and every place there was before it existed)
@@ -622,7 +631,10 @@ export class SitePlan implements SolidSource {
     // (ModCar: a second place in a stretch that has one, well away from it — dice of their own, so that the
     // first place and the verges are what they would be without it)
     const second = place && !prefab && this.world.secondPlace > 0 ? this.makeSecond(k, place, new Rng(hash2(k, 0x51e2, this.seed))) : null;
-    if (second) here.push(second);
+    if (second) {
+      here.push(second);
+      if (this.cold && second.kind === 'garage') this.sinceGarage = 0;
+    }
     for (const v of this.makeVerge(k, place ?? extra, new Rng(hash2(k, 0x51e1, this.seed)), second)) here.push(v);
     for (const site of here) this.byId.set(site.id, site);
   }
@@ -677,18 +689,15 @@ export class SitePlan implements SolidSource {
     o.y = flat + card.plinth;
     site.flat = flat;
     // its things where its card puts them (in the building's frame, heights from its floor)
+    // (Pillar 3: nd_fridge stays a real carryable loose item instead of being swapped to a fixed icebox)
+    void FRIDGE_ITEM;
+    void FRIDGE_TURN;
     const boxes = dice ? (card.boxes ?? []) : [];
     const th = this.things;
     th.length = 0;
-    card.furnish?.(site.seed, site.s, th, boxes.length ? new Set(boxes.map((b) => b.spot)) : undefined);
-    const fridges: PrefabThing[] = [];
+    card.furnish?.(site.seed, this.cold ? site.s : Infinity, th, boxes.length ? new Set(boxes.map((b) => b.spot)) : undefined);
     for (let i = 0; i < th.length; i++) {
       const t = th[i];
-      // (version 7: its refrigerator is the place's own box, laid after the plan's — the others' ids as they were)
-      if (this.cold && t.item === FRIDGE_ITEM) {
-        fridges.push({ ...t });
-        continue;
-      }
       site.loose.push({ id: `${site.id}/n${i}`, item: t.item, n: t.n ?? 1, x: o.x + c * t.u - s * t.v, y: o.y + t.y, z: o.z + s * t.u + c * t.v, yaw: o.yaw + t.yaw });
     }
     // (laid by the dice: its boxes the plan's finds go in — loot.ts planBoxes — nothing of their own in them)
@@ -696,7 +705,6 @@ export class SitePlan implements SolidSource {
       const i = site.containers.length;
       site.containers.push({ id: `${site.id}/c${i}`, kind: b.kind, x: o.x + c * b.u - s * b.v, y: o.y + b.y0, z: o.z + s * b.u + c * b.v, yaw: o.yaw + b.turn, hx: b.hx, h: b.h, hz: b.hz, shelf: b.shelf, solid: b.solid, obj: -1, seed: hash2(site.seed, i, 0xc0a7), plan: true });
     }
-    for (const t of fridges) this.container(site, 'fridge', this.putIn(site, o, 'icebox', t.u, t.v, t.yaw + FRIDGE_TURN, FRIDGE[0], FRIDGE[1], FRIDGE[2], 0, t.y), ICEBOX_SHELF);
     // the wrecks its card lays: the road's own, settled on its ground, what is under their dash and in their boot
     for (const wk of card.wrecks ?? []) {
       const [w, d, h] = WRECK_SIZE[wk.type & 3];
@@ -713,9 +721,25 @@ export class SitePlan implements SolidSource {
    */
   private diceMajor(k: number, kind: SiteKind): Site | null {
     const r = new Rng(hash2(k, 0x9d06, this.seed));
-    const share = ND_SHARE[kind] ?? 0;
+    const majorGap = this.cold ? 5 : ND_MAJOR_GAP;
+    if (this.cold && k >= 2 && this.pendingMajor.length) {
+      for (let pi = 0; pi < this.pendingMajor.length; pi++) {
+        const pid = this.pendingMajor[pi];
+        const entry = PREFAB_DICE.find((d) => d.id === pid);
+        if (!entry || entry.for !== kind) continue;
+        if (k - (this.ndAt.get(pid) ?? -1e9) < majorGap || prefabCard(pid)!.siteKind === this.lastKind) continue;
+        const site = this.layDice(k, prefabCard(pid)!, r, null);
+        if (site) {
+          this.pendingMajor.splice(pi, 1);
+          this.ndAt.set(pid, k);
+          this.ndCount.set(pid, (this.ndCount.get(pid) ?? 0) + 1);
+          return site;
+        }
+      }
+    }
+    const share = this.cold && kind === 'house' ? 0.55 : (ND_SHARE[kind] ?? 0);
     if (k < 2 || r.next() >= share) return null;
-    const list = PREFAB_DICE.filter((d) => d.for === kind && k - (this.ndAt.get(d.id) ?? -1e9) >= ND_MAJOR_GAP && prefabCard(d.id)!.siteKind !== this.lastKind);
+    const list = PREFAB_DICE.filter((d) => d.for === kind && k - (this.ndAt.get(d.id) ?? -1e9) >= majorGap && prefabCard(d.id)!.siteKind !== this.lastKind);
     return this.diceTry(k, list, r, null);
   }
 
@@ -734,15 +758,27 @@ export class SitePlan implements SolidSource {
     return this.diceTry(k, list, r, first);
   }
 
-  /** a card of the list picked by its weight, laid in slot k if it fits (else another, five tries in all) */
+  /** a card of the list picked by its weight (v7: bag-weighted fairness + pendingMajor retry queue), laid in slot k if it fits (else another, five tries in all) */
   private diceTry(k: number, list: (typeof PREFAB_DICE)[number][], r: Rng, avoid: Site | null): Site | null {
     const left = list.slice();
     for (let tries = 0; tries < 5 && left.length; tries++) {
-      const i = r.weighted(left.map((d) => d.weight));
-      const site = this.layDice(k, prefabCard(left[i].id)!, r, avoid);
+      const weights = this.cold
+        ? left.map((d) => d.weight / (1 + (this.ndCount.get(d.id) ?? 0) * 1.5))
+        : left.map((d) => d.weight);
+      const i = r.weighted(weights);
+      const id = left[i].id;
+      const site = this.layDice(k, prefabCard(id)!, r, avoid);
       if (site) {
-        this.ndAt.set(left[i].id, k);
+        this.ndAt.set(id, k);
+        if (this.cold) {
+          this.ndCount.set(id, (this.ndCount.get(id) ?? 0) + 1);
+          const qi = this.pendingMajor.indexOf(id);
+          if (qi >= 0) this.pendingMajor.splice(qi, 1);
+        }
         return site;
+      }
+      if (this.cold && !avoid && tries === 0 && !this.pendingMajor.includes(id) && this.pendingMajor.length < 4) {
+        this.pendingMajor.push(id);
       }
       left.splice(i, 1);
     }
@@ -792,10 +828,12 @@ export class SitePlan implements SolidSource {
     const lake = water && water.kind === 'lake' ? water : null;
     // a filling station is never more than a tank away: one in the first few stretches, then every 22 km at the latest
     const needStation = this.sinceStation >= (world.rules.version >= 2 ? 16 : 18) || (this.stations === 0 && k >= 5);
+    // (world version 7, Pillar 1) roadside workshop pity: at least one garage every 14–16 stretches (~17.5–20 km, max gap <= 25 km)
+    const needGarage = this.cold && this.sinceGarage >= 14;
     // every stretch of coast road has its lighthouse, about the middle of it
     const light = this.lightRun(k);
-    // a quiet stretch is left alone (quiet.ts) — unless the tank needs it: a filling station comes first
-    if (!needStation && !light && world.quiet(k)) return null;
+    // a quiet stretch is left alone (quiet.ts) — unless the tank or workshop pity needs it
+    if (!needStation && !needGarage && !light && world.quiet(k)) return null;
     // between canyon walls there is no room for more than a lay-by, where the walls stand back
     if (land === 'canyon') {
       if (r.next() >= (this.sincePlace === 0 ? 0.2 : this.sincePlace === 1 ? 0.45 : 0.8)) return null;
@@ -811,6 +849,7 @@ export class SitePlan implements SolidSource {
     const lordLake = lake !== null && lake.frozen <= 0.5 && this.shoreGap(lake) < 60 && this.lordDue(k);
     if (view) kind = 'lookout';
     else if (needStation && !lordLake) kind = 'station';
+    else if (needGarage && !lordLake && !light) kind = 'garage';
     else if (light) kind = 'lighthouse';
     else if (k === 1) kind = 'camp';
     // (not every lake has its jetty: two in five; the others keep their shores to themselves — but, world version 7,
@@ -821,10 +860,13 @@ export class SitePlan implements SolidSource {
       const p = this.sincePlace === 0 ? po[0] : this.sincePlace === 1 ? po[1] : po[2];
       if (r.next() >= p) return null;
       kind = 'camp';
+      const picks = this.cold ? PICKS_V7 : PICKS;
+      const pickOdds = this.cold ? [...odds, 0.06] : odds;
       for (let tries = 0; tries < 4; tries++) {
-        const pick = PICKS[r.weighted(odds)];
+        const pick = picks[r.weighted(pickOdds)];
         // two filling stations are never neighbours, and a lookout wants something to look out over
         if (pick === 'station' && this.sinceStation < 8) continue;
+        if (pick === 'works' && k < 4) continue;
         if (pick === 'lookout' && land !== 'ridge' && land !== 'hillside' && land !== 'shelf' && land !== 'rim') continue;
         // (and the same kind of place twice running is dull)
         if (pick === this.lastKind && tries < 3) continue;
@@ -835,8 +877,8 @@ export class SitePlan implements SolidSource {
       const nd = this.nd && !(water && water.kind === 'river') ? this.diceMajor(k, kind) : null;
       if (nd) return nd;
     }
-    // a river's bridge takes the middle of its stretch: only small places fit beside it
-    if (water && water.kind === 'river' && kind !== 'station') kind = kind === 'house' || kind === 'camp' ? kind : 'camp';
+    // a river's bridge takes the middle of its stretch: only small places fit beside it (except overdue station / v7 garage pity)
+    if (water && water.kind === 'river' && kind !== 'station' && !(this.cold && needGarage && kind === 'garage')) kind = kind === 'house' || kind === 'camp' ? kind : 'camp';
     const site = this.tryPlace(k, kind, lake, r, kind === 'lighthouse' ? light : null);
     // (a jetty — or a lighthouse, with its pier out over the sea — laid where a water with a lord was due: it is that
     // water's, if the jetty one fishes it from is there: the water was found below the yard)
@@ -1142,7 +1184,22 @@ export class SitePlan implements SolidSource {
     site.loose.push({ id: `${site.id}/l${site.loose.length}`, item, n, x, y, z, yaw: r.next() * 6.2832 });
   }
 
-  /** odds and ends on the open ground of a place: n things from a list, never inside a building or on top of anything */
+  /** Place a carryable Loose item inside building `host` at RoomPlanner (u, v, poseYaw), converting -v front to +X front. */
+  private looseIn(site: Site, host: SiteObject, item: string, u: number, v: number, poseYaw: number, up = 0): void {
+    const c = Math.cos(host.yaw);
+    const s = Math.sin(host.yaw);
+    site.loose.push({
+      id: `${site.id}/l${site.loose.length}`,
+      item,
+      n: 1,
+      x: host.x + c * u - s * v,
+      y: host.y + up,
+      z: host.z + s * u + c * v,
+      yaw: host.yaw + poseYaw - Math.PI / 2,
+    });
+  }
+
+  /** odds and ends on the open ground of a place: n things from a list, never inside a building, on its front ramp/porch, or on top of anything */
   private litter(site: Site, n: number, list: readonly string[], r: Rng): void {
     for (let i = 0; i < n; i++) {
       for (let tries = 0; tries < 6; tries++) {
@@ -1157,6 +1214,13 @@ export class SitePlan implements SolidSource {
           const u = (x - o.x) * c + (z - o.z) * s;
           const v = -(x - o.x) * s + (z - o.z) * c;
           if (Math.abs(u) < o.w / 2 + 0.5 && Math.abs(v) < o.d / 2 + 0.5) free = false;
+          // (v7: exclude concrete garage front ramp, porch decks & front door steps from ground litter)
+          if (this.cold && free && o.kind === 'building' && o.b) {
+            const spec = o.b;
+            if (spec.gate && Math.abs(u - spec.doorAt) < spec.doorW / 2 + 0.45 && v < -o.d / 2 + 0.5 && v > -o.d / 2 - 2.0) free = false;
+            else if (spec.porch > 0 && Math.abs(u) < o.w / 2 + 0.5 && v < -o.d / 2 + 0.5 && v > -o.d / 2 - spec.porch - 0.8) free = false;
+            else if (Math.abs(u - spec.doorAt) < spec.doorW / 2 + 0.5 && v < -o.d / 2 + 0.5 && v > -o.d / 2 - 1.0) free = false;
+          }
         }
         if (!free) continue;
         this.lie(site, list[r.int(list.length)], 1, a, b, r);
@@ -1224,11 +1288,28 @@ export class SitePlan implements SolidSource {
         this.put(site, 'pump', -0.5 * f, cb, 0, 0.9, 0.55, 1.5, paint);
         const lid = this.put(site, 'lid', 4.4 * f, cb - 2.3, 0, 0.9, 0.9, 0.04);
         this.petrol(site, lid, 15 + 15 * r.next(), 'tank', 0.1);
-        const kiosk = this.building(site, -2 * f, kb, 0, big ? 10 : 9, kd, 3.1, { roof: r.next() < 0.5 ? 'flat' : 'mono', doorAt: -2.6 * f, doorW: 1.1, windows: [1.6 * f], windowW: 3.4, sign: SIGN.fuel }, paint);
-        const counter = this.putIn(site, kiosk, 'counter', 2.4 * f, 0.5, 0, 2.6, 0.7, 1.05);
-        this.container(site, 'counter', counter);
-        this.container(site, 'shelf', this.putIn(site, kiosk, 'shelf', -3.3 * f, kd / 2 - 0.6, 0, 2.2, 0.5, 1.9));
-        if (r.next() < 0.6) this.container(site, 'shelf', this.putIn(site, kiosk, 'shelf', -0.4 * f, kd / 2 - 0.6, 0, 2.2, 0.5, 1.9));
+        const kw = big ? 10 : 9;
+        const kiosk = this.building(site, -2 * f, kb, 0, kw, kd, 3.1, { roof: r.next() < 0.5 ? 'flat' : 'mono', doorAt: -2.6 * f, doorW: 1.1, windows: [1.6 * f], windowW: 3.4, sign: SIGN.fuel }, paint);
+        let counter: SiteObject;
+        if (this.cold) {
+          const pl = new RoomPlanner(kw, kd, {
+            doors: [doorZoneHelper({ wall: 'front', pos: -2.6 * f, width: 1.1, roomW: kw, roomD: kd, hinge: 1 })],
+          });
+          const cp = pl.placeFree(2.4 * f, 0.5, 0, 2.6, 0.7) ?? pl.placeWall('back', 2.4 * f, 2.6, 0.7) ?? { u: 2.4 * f, v: 0.5, yaw: 0 };
+          counter = this.putIn(site, kiosk, 'counter', cp.u, cp.v, cp.yaw, 2.6, 0.7, 1.05);
+          this.container(site, 'counter', counter);
+          const s1 = pl.placeWall('back', -3.0 * f, 2.2, 0.5);
+          if (s1) this.container(site, 'shelf', this.putIn(site, kiosk, 'shelf', s1.u, s1.v, s1.yaw, 2.2, 0.5, 1.9));
+          if (r.next() < 0.6) {
+            const s2 = pl.placeWall('back', -0.4 * f, 2.2, 0.5);
+            if (s2) this.container(site, 'shelf', this.putIn(site, kiosk, 'shelf', s2.u, s2.v, s2.yaw, 2.2, 0.5, 1.9));
+          }
+        } else {
+          counter = this.putIn(site, kiosk, 'counter', 2.4 * f, 0.5, 0, 2.6, 0.7, 1.05);
+          this.container(site, 'counter', counter);
+          this.container(site, 'shelf', this.putIn(site, kiosk, 'shelf', -3.3 * f, kd / 2 - 0.6, 0, 2.2, 0.5, 1.9));
+          if (r.next() < 0.6) this.container(site, 'shelf', this.putIn(site, kiosk, 'shelf', -0.4 * f, kd / 2 - 0.6, 0, 2.2, 0.5, 1.9));
+        }
         this.container(site, 'toolbox', this.put(site, 'toolbox', (big ? 3.7 : 3.2) * f, kb - 1.0, Math.PI / 2, 0.8, 0.45, 0.5));
         if (r.next() < 0.65) this.container(site, 'crate', this.put(site, 'crate', 4.6 * f, kb + 2.0, 0.3, 0.9, 0.7, 0.7));
         this.put(site, 'drum', -8.3 * f, kb - 1.2, 0, 0.6, 0.6, 0.88, 1);
@@ -1262,11 +1343,26 @@ export class SitePlan implements SolidSource {
             this.containerBy(site, 'glovebox', car, car.w * 0.1, -car.d / 2 - 0.28, 0.45, 0.24);
           }
         }
-        const bench = this.putIn(site, shop, 'workbench', 3.9 * f, 3.4, 0, 2.6, 0.7, 0.9);
-        this.container(site, 'toolbox', this.putIn(site, shop, 'toolbox', 3.5 * f, 3.4, 0, 0.8, 0.45, 0.42, 0, 0.9));
-        this.container(site, 'toolbox', this.putIn(site, shop, 'toolbox', 5.0 * f, -2.6, quarter(-f), 0.8, 0.45, 0.5));
-        // the big parts are on the workshop's own shelves (loot kind 'garage': engines, radiators, tyres by tier)
-        this.container(site, 'garage', this.putIn(site, shop, 'shelf', -5.2 * f, 1.2, quarter(f), 2.4, 0.5, 2.0));
+        let bench: SiteObject;
+        if (this.cold) {
+          const pl = new RoomPlanner(11.6, 8.2, {
+            doors: [doorZoneHelper({ wall: 'front', pos: -2.3 * f, width: 4.4, roomW: 11.6, roomD: 8.2, openRad: 0 })],
+          });
+          pl.reserve(aabb2(-2.3 * f, 0.6, 1.85, 2.5));
+          const bp = pl.placeWall('back', 3.9 * f, 2.6, 0.7) ?? { u: 3.9 * f, v: 3.4, yaw: 0 };
+          bench = this.putIn(site, shop, 'workbench', bp.u, bp.v, bp.yaw, 2.6, 0.7, 0.9);
+          // (v7: remove overlapping toolbox_top that clipped into the working roadside bench pegboard)
+          const tb = pl.placeWall(f > 0 ? 'right' : 'left', -2.6, 0.8, 0.45);
+          if (tb) this.container(site, 'toolbox', this.putIn(site, shop, 'toolbox', tb.u, tb.v, tb.yaw, 0.8, 0.45, 0.5));
+          const sh = pl.placeWall(f > 0 ? 'left' : 'right', 1.2, 2.4, 0.5);
+          if (sh) this.container(site, 'garage', this.putIn(site, shop, 'shelf', sh.u, sh.v, sh.yaw, 2.4, 0.5, 2.0));
+        } else {
+          bench = this.putIn(site, shop, 'workbench', 3.9 * f, 3.4, 0, 2.6, 0.7, 0.9);
+          this.container(site, 'toolbox', this.putIn(site, shop, 'toolbox', 3.5 * f, 3.4, 0, 0.8, 0.45, 0.42, 0, 0.9));
+          this.container(site, 'toolbox', this.putIn(site, shop, 'toolbox', 5.0 * f, -2.6, quarter(-f), 0.8, 0.45, 0.5));
+          // the big parts are on the workshop's own shelves (loot kind 'garage': engines, radiators, tyres by tier)
+          this.container(site, 'garage', this.putIn(site, shop, 'shelf', -5.2 * f, 1.2, quarter(f), 2.4, 0.5, 2.0));
+        }
         if (r.next() < 0.7) {
           const [t, w, d, h] = this.wreckSize(r);
           if (t !== 3) this.wreck(site, this.put(site, 'wreck', 7.6 * f, Math.min(13.2, gb - 2), 0.5 * f + (r.next() - 0.5) * 0.3, w, d, h, t), r);
@@ -1292,12 +1388,30 @@ export class SitePlan implements SolidSource {
         const sb = W - 7.6;
         const b = this.building(site, 0, sb, 0, 12, 7, 3.3, { roof: r.next() < 0.55 ? 'flat' : 'gable', doorAt: 0, doorW: 1.5, windows: [-3.7, 3.7], windowW: 2.8, porch: 2.2, sign: SIGN.shop }, paint);
         const floor: SiteObject = { ...b, h: 0 };
-        this.container(site, 'shelf', this.putIn(site, b, 'shelf', -4.2 * f, 2.9, 0, 2.4, 0.5, 1.8));
-        this.container(site, 'shelf', this.putIn(site, b, 'shelf', -1.2 * f, 2.9, 0, 2.4, 0.5, 1.8));
-        const mid = this.putIn(site, b, 'shelf', -2.8 * f, 0.3, 0, 2.6, 0.55, 1.5);
-        this.container(site, 'shelf', mid);
-        const counter = this.putIn(site, b, 'counter', 3.9 * f, 0.6, quarter(-f), 2.6, 0.7, 1.05);
-        this.container(site, 'counter', counter);
+        let mid: SiteObject;
+        let counter: SiteObject;
+        if (this.cold) {
+          const pl = new RoomPlanner(12, 7, {
+            doors: [doorZoneHelper({ wall: 'front', pos: 0, width: 1.5, roomW: 12, roomD: 7, hinge: 'double' })],
+          });
+          const s1 = pl.placeWall('back', -4.2 * f, 2.4, 0.5);
+          if (s1) this.container(site, 'shelf', this.putIn(site, b, 'shelf', s1.u, s1.v, s1.yaw, 2.4, 0.5, 1.8));
+          const s2 = pl.placeWall('back', -1.2 * f, 2.4, 0.5);
+          if (s2) this.container(site, 'shelf', this.putIn(site, b, 'shelf', s2.u, s2.v, s2.yaw, 2.4, 0.5, 1.8));
+          const mp = pl.placeFree(-2.8 * f, 0.3, 0, 2.6, 0.55) ?? pl.placeWall('back', 1.8 * f, 2.6, 0.55) ?? { u: -2.8 * f, v: 0.3, yaw: 0 };
+          mid = this.putIn(site, b, 'shelf', mp.u, mp.v, mp.yaw, 2.6, 0.55, 1.5);
+          this.container(site, 'shelf', mid);
+          const cp = pl.placeFree(3.9 * f, 0.6, quarter(-f), 2.6, 0.7) ?? pl.placeWall(f > 0 ? 'right' : 'left', 0.6, 2.6, 0.7) ?? { u: 3.9 * f, v: 0.6, yaw: quarter(-f) };
+          counter = this.putIn(site, b, 'counter', cp.u, cp.v, cp.yaw, 2.6, 0.7, 1.05);
+          this.container(site, 'counter', counter);
+        } else {
+          this.container(site, 'shelf', this.putIn(site, b, 'shelf', -4.2 * f, 2.9, 0, 2.4, 0.5, 1.8));
+          this.container(site, 'shelf', this.putIn(site, b, 'shelf', -1.2 * f, 2.9, 0, 2.4, 0.5, 1.8));
+          mid = this.putIn(site, b, 'shelf', -2.8 * f, 0.3, 0, 2.6, 0.55, 1.5);
+          this.container(site, 'shelf', mid);
+          counter = this.putIn(site, b, 'counter', 3.9 * f, 0.6, quarter(-f), 2.6, 0.7, 1.05);
+          this.container(site, 'counter', counter);
+        }
         this.container(site, 'crate', this.put(site, 'crate', -7.2 * f, sb - 2.2, 0.2, 0.9, 0.7, 0.7));
         if (r.next() < 0.6) this.container(site, 'crate', this.put(site, 'crate', 7.3 * f, sb + 1.4, -0.4, 0.9, 0.7, 0.7));
         this.put(site, 'trolley', 5.2 * f, sb - 6.6, 0.7, 1.0, 0.6, 1.0);
@@ -1320,12 +1434,67 @@ export class SitePlan implements SolidSource {
         const hb = W - 9;
         const b = this.building(site, -3 * f, hb, 0, 8.6, 6.6, 2.9, { roof: 'gable', doorAt: -1.7 * f, doorW: 1.0, windows: [1.9 * f], windowW: 1.3, sideWindows: true, porch: 1.7, porchPosts: true, chimney: r.next() < 0.8, sign: 0 }, paint);
         const floor: SiteObject = { ...b, h: 0 };
-        this.container(site, 'cupboard', this.putIn(site, b, 'cupboard', 3.2 * f, 2.75, 0, 1.8, 0.5, 1.9));
-        this.container(site, 'wardrobe', this.putIn(site, b, 'wardrobe', -3.7 * f, 1.4, quarter(f), 1.4, 0.6, 2.0));
-        // (version 7: three houses in four have a refrigerator, against the back wall beside the kitchen cupboard — its own dice: the rest of the house as it was)
-        if (this.cold && (hash2(site.seed, 0xf21d, 7) & 0xff) < 192) this.container(site, 'fridge', this.putIn(site, b, 'icebox', 1.75 * f, 2.68, 0, FRIDGE[0], FRIDGE[1], FRIDGE[2]), ICEBOX_SHELF);
-        const table = this.putIn(site, b, 'ktable', 1.0 * f, 0.2, 0, 1.4, 0.9, 0.76);
-        const bed = this.putIn(site, b, 'bed', -2.3 * f, -1.9, 0, 2.0, 1.0, 0.5);
+        let table: SiteObject;
+        let bed: SiteObject;
+        if (this.cold) {
+          const pl = new RoomPlanner(8.6, 6.6, {
+            doors: [doorZoneHelper({ wall: 'front', pos: -1.7 * f, width: 1.0, roomW: 8.6, roomD: 6.6, hinge: 1 })],
+          });
+          const nearWall: WallSide = f > 0 ? 'left' : 'right';
+          const farWall: WallSide = f > 0 ? 'right' : 'left';
+          const cp = pl.placeWall('back', 3.0 * f, 1.8, 0.5);
+          if (cp) this.container(site, 'cupboard', this.putIn(site, b, 'cupboard', cp.u, cp.v, cp.yaw, 1.8, 0.5, 1.9));
+          const wp = pl.placeWall(nearWall, 1.5, 1.4, 0.6);
+          if (wp) this.container(site, 'wardrobe', this.putIn(site, b, 'wardrobe', wp.u, wp.v, wp.yaw, 1.4, 0.6, 2.0));
+          // Move bed well clear of front doorAt (-1.7*f) and its full swing arc onto the opposite front corner
+          const bp = pl.placeWall('front', 2.6 * f, 2.0, 1.0) ?? pl.placeWall(farWall, -1.2, 2.0, 1.0) ?? { u: 2.6 * f, v: -2.5, yaw: Math.PI };
+          bed = this.putIn(site, b, 'bed', bp.u, bp.v, bp.yaw, 2.0, 1.0, 0.5);
+          // Carryable nd_fridge (3 in 4 houses) against the back wall beside the kitchen cupboard
+          if ((hash2(site.seed, 0xf21d, 7) & 0xff) < 192) {
+            const fp = pl.placeWall('back', 1.3 * f, 0.72, 0.66);
+            if (fp) this.looseIn(site, b, 'nd_fridge', fp.u, fp.v, fp.yaw);
+          }
+          // Kitchen table kept clear of doorway corridor and wall furniture (reserve extra depth for tucked chairs)
+          const tp = pl.placeFree(0.2 * f, 0.5, 0, 1.5, 1.3) ?? pl.placeFree(0.2 * f, 0.8, 0, 1.4, 0.9) ?? { u: 0.2 * f, v: 0.5, yaw: 0 };
+          table = this.putIn(site, b, 'ktable', tp.u, tp.v, tp.yaw, 1.4, 0.9, 0.76);
+          // Curated carryable ND furniture placed cleanly via RoomPlanner (zero door block / zero wall clip)
+          const hr = new Rng(hash2(site.seed, 0xf21d, 21));
+          if (hr.next() < 0.7) {
+            const np = pl.placeWall('front', 1.1 * f, 0.48, 0.44) ?? pl.placeWall(farWall, -1.6, 0.48, 0.44);
+            if (np) this.looseIn(site, b, 'nd_nightstand', np.u, np.v, np.yaw);
+          }
+          const backRoll = hr.next();
+          if (backRoll < 0.5) {
+            const cab = pl.placeWall('back', -1.4 * f, 0.8, 0.62);
+            if (cab) {
+              this.looseIn(site, b, 'nd_cabinet', cab.u, cab.v, cab.yaw);
+              if (hr.next() < 0.55) this.looseIn(site, b, 'junk_tv', cab.u, cab.v, cab.yaw, 0.72);
+            }
+          } else {
+            const bs = pl.placeWall('back', -1.4 * f, 0.82, 0.34);
+            if (bs) this.looseIn(site, b, 'nd_bookshelf', bs.u, bs.v, bs.yaw);
+          }
+          const sideRoll = hr.next();
+          if (sideRoll < 0.5) {
+            const sf = pl.placeWall(farWall, 0.3, 1.6, 0.84);
+            if (sf) this.looseIn(site, b, 'nd_sofa', sf.u, sf.v, sf.yaw);
+          } else if (sideRoll < 0.75) {
+            const tb = pl.placeWall(farWall, 0.2, 1.16, 0.74);
+            if (tb) {
+              this.looseIn(site, b, 'nd_table', tb.u, tb.v, tb.yaw);
+              const ch = pl.placeWall(farWall, 1.3, 0.46, 0.46);
+              if (ch) this.looseIn(site, b, 'nd_chair', ch.u, ch.v, ch.yaw);
+            }
+          } else {
+            const ct = pl.placeWall(farWall, 0.3, 1.92, 0.72);
+            if (ct) this.looseIn(site, b, 'nd_cot', ct.u, ct.v, ct.yaw);
+          }
+        } else {
+          this.container(site, 'cupboard', this.putIn(site, b, 'cupboard', 3.2 * f, 2.75, 0, 1.8, 0.5, 1.9));
+          this.container(site, 'wardrobe', this.putIn(site, b, 'wardrobe', -3.7 * f, 1.4, quarter(f), 1.4, 0.6, 2.0));
+          table = this.putIn(site, b, 'ktable', 1.0 * f, 0.2, 0, 1.4, 0.9, 0.76);
+          bed = this.putIn(site, b, 'bed', -2.3 * f, -1.9, 0, 2.0, 1.0, 0.5);
+        }
         const shed = this.building(site, 8.2 * f, hb + 3.6, 0, 3.4, 2.8, 2.2, { roof: 'mono', doorAt: 0, doorW: 1.8, gate: true }, paint + 1);
         this.container(site, r.next() < 0.3 ? 'toolbox' : 'crate', this.putIn(site, shed, 'crate', -0.8 * f, 0.6, 0.2, 0.9, 0.7, 0.7));
         if (r.next() < 0.6) this.container(site, 'barrel', this.putIn(site, shed, 'barrel', 0.9 * f, 0.7, 0, 0.62, 0.62, 0.9));
@@ -1417,9 +1586,23 @@ export class SitePlan implements SolidSource {
         const hb = wb - 5.6;
         const house = this.building(site, -9.5 * f, hb, 0, 6.4, 5.2, 3.3, { roof: 'flat', doorAt: 1.3 * f, doorW: 1.1, windows: [-1.5 * f], windowW: 1.3, sideWindows: true, sign: SIGN.works }, 0);
         const floor: SiteObject = { ...house, h: 0 };
-        const bench = this.putIn(site, house, 'workbench', -1.6 * f, 2.05, 0, 2.2, 0.7, 0.9);
-        this.container(site, 'toolbox', this.putIn(site, house, 'toolbox', -1.9 * f, 2.05, 0, 0.8, 0.45, 0.42, 0, 0.9));
-        this.container(site, 'garage', this.putIn(site, house, 'shelf', 2.6 * f, 0.4, quarter(-f), 2.2, 0.5, 2.0));
+        let bench: SiteObject;
+        if (this.cold) {
+          const pl = new RoomPlanner(6.4, 5.2, {
+            doors: [doorZoneHelper({ wall: 'front', pos: 1.3 * f, width: 1.1, roomW: 6.4, roomD: 5.2, hinge: 1 })],
+          });
+          const bp = pl.placeWall('back', -1.5 * f, 2.2, 0.7) ?? { u: -1.5 * f, v: 1.97, yaw: 0 };
+          bench = this.putIn(site, house, 'workbench', bp.u, bp.v, bp.yaw, 2.2, 0.7, 0.9);
+          // Floor roller toolbox clear of workbench & walls (eliminates works workbench/toolbox_top clip)
+          const tb = pl.placeWall(f > 0 ? 'left' : 'right', -0.5, 0.8, 0.45);
+          if (tb) this.container(site, 'toolbox', this.putIn(site, house, 'toolbox', tb.u, tb.v, tb.yaw, 0.8, 0.45, 0.5));
+          const sh = pl.placeWall(f > 0 ? 'right' : 'left', 0.5, 2.2, 0.5);
+          if (sh) this.container(site, 'garage', this.putIn(site, house, 'shelf', sh.u, sh.v, sh.yaw, 2.2, 0.5, 2.0));
+        } else {
+          bench = this.putIn(site, house, 'workbench', -1.6 * f, 2.05, 0, 2.2, 0.7, 0.9);
+          this.container(site, 'toolbox', this.putIn(site, house, 'toolbox', -1.9 * f, 2.05, 0, 0.8, 0.45, 0.42, 0, 0.9));
+          this.container(site, 'garage', this.putIn(site, house, 'shelf', 2.6 * f, 0.4, quarter(-f), 2.2, 0.5, 2.0));
+        }
         this.lie(site, pick(['tool.wrench', 'mat.wire', 'mat.tape', 'fluid.coolant']), 1, 0.6, -0.05, r, bench);
         this.lie(site, pick(['mat.scrap', 'mat.rubber', 'fuel.oil']), 1, 0.4 * f, -1.2, r, floor);
         const silo = this.put(site, 'silo', (small ? 7.5 : 9.5) * f, wb - (small ? 6.4 : 7.6), 0, 5.6, 5.6, 5.2 + 1.2 * r.next(), paint);
@@ -1445,10 +1628,25 @@ export class SitePlan implements SolidSource {
         const hb = W - 4.6;
         const b = this.building(site, -5 * f, hb, 0, 6.6, 5.0, 2.7, { roof: 'gable', doorAt: 1.5 * f, doorW: 0.95, windows: [-1.5 * f], windowW: 1.1, sideWindows: true, porch: 0, porchPosts: false, chimney: true, sign: 0 }, paint);
         const floor: SiteObject = { ...b, h: 0 };
-        this.container(site, 'cupboard', this.putIn(site, b, 'cupboard', -2.3 * f, 1.95, 0, 1.6, 0.5, 1.9));
-        const desk = this.putIn(site, b, 'desk', 2.2 * f, 1.9, 0, 1.3, 0.6, 0.76);
-        this.container(site, 'desk', desk);
-        const bed = this.putIn(site, b, 'bed', -1.9 * f, -1.3, 0, 2.0, 1.0, 0.5);
+        let desk: SiteObject;
+        let bed: SiteObject;
+        if (this.cold) {
+          const pl = new RoomPlanner(6.6, 5.0, {
+            doors: [doorZoneHelper({ wall: 'front', pos: 1.5 * f, width: 0.95, roomW: 6.6, roomD: 5.0, hinge: 1 })],
+          });
+          const cp = pl.placeWall('back', -2.1 * f, 1.6, 0.5);
+          if (cp) this.container(site, 'cupboard', this.putIn(site, b, 'cupboard', cp.u, cp.v, cp.yaw, 1.6, 0.5, 1.9));
+          const dp = pl.placeWall('back', 2.2 * f, 1.3, 0.6) ?? { u: 2.2 * f, v: 1.9, yaw: 0 };
+          desk = this.putIn(site, b, 'desk', dp.u, dp.v, dp.yaw, 1.3, 0.6, 0.76);
+          this.container(site, 'desk', desk);
+          const bp = pl.placeWall('front', -1.9 * f, 2.0, 1.0) ?? { u: -1.9 * f, v: -1.7, yaw: Math.PI };
+          bed = this.putIn(site, b, 'bed', bp.u, bp.v, bp.yaw, 2.0, 1.0, 0.5);
+        } else {
+          this.container(site, 'cupboard', this.putIn(site, b, 'cupboard', -2.3 * f, 1.95, 0, 1.6, 0.5, 1.9));
+          desk = this.putIn(site, b, 'desk', 2.2 * f, 1.9, 0, 1.3, 0.6, 0.76);
+          this.container(site, 'desk', desk);
+          bed = this.putIn(site, b, 'bed', -1.9 * f, -1.3, 0, 2.0, 1.0, 0.5);
+        }
         this.lie(site, pick(['keep.book', 'keep.map', 'tool.binoculars', 'drink.tea']), 1, 0.2, 0, r, desk);
         this.lie(site, pick(['mat.cloth', 'keep.book', 'mat.yarn']), 1, 0.3, 0.1, r, bed);
         this.lie(site, pick(['mat.bottle', 'mat.cells', 'food.can.beans']), 1, 1.2 * f, -0.6, r, floor);
@@ -1513,7 +1711,20 @@ export class SitePlan implements SolidSource {
       hut.y = level + 0.02;
       hut.b = { roof: 'mono', doorAt: 0, doorW: 0.8, gate: false, windows: [], windowW: 0.6, sideWindows: true, porch: 0, porchPosts: false, chimney: true, sign: 0 };
       const hole = this.putIn(site, hut, 'icehole', 0, 0.2, 0, 0.6, 0.6, 0.02);
-      this.container(site, 'tacklebox', this.putIn(site, hut, 'tacklebox', 0.7, 0.75, 0.3, 0.5, 0.3, 0.3));
+      if (this.cold) {
+        const pl = new RoomPlanner(2.3, 2.3, {
+          wallT: 0.24,
+          wallPad: 0.04,
+          minGap: 0.08,
+          walkwayW: 0.6,
+          doors: [doorZoneHelper({ wall: 'front', pos: 0, width: 0.8, roomW: 2.3, roomD: 2.3, hinge: 1 })],
+        });
+        pl.reserve(aabb2(0, 0.2, 0.32, 0.32));
+        const tp = pl.placeWall('back', 0.55, 0.5, 0.3) ?? { u: 0.55, v: 0.7, yaw: 0 };
+        this.container(site, 'tacklebox', this.putIn(site, hut, 'tacklebox', tp.u, tp.v, tp.yaw, 0.5, 0.3, 0.3));
+      } else {
+        this.container(site, 'tacklebox', this.putIn(site, hut, 'tacklebox', 0.7, 0.75, 0.3, 0.5, 0.3, 0.3));
+      }
       site.zoneX = hole.x;
       site.zoneZ = hole.z;
       site.zoneR = 6;
@@ -1858,9 +2069,13 @@ export class SitePlan implements SolidSource {
           this.solid(site, o, -o.w / 2 + 0.05, 0, 0.05, o.d / 2, deck, deck + 1.0);
           this.solid(site, o, o.w / 2 - 0.05, 0, 0.05, o.d / 2, deck, deck + 1.0);
           const steps = Math.ceil(o.h / 0.24);
-          for (let i = 1; i < steps; i++) {
+          // (v7, Pillar 2: fix mirrored stair solid sign so steps align with stand.glb's +u stairs instead of floating on -u,
+          // and extend 3 downward apron steps so FootWalker mounts cleanly even when meadow terrain dips under the base)
+          const stairU = this.cold ? o.w / 2 - 0.5 : -o.w / 2 + 0.5;
+          const iStart = this.cold ? -2 : 1;
+          for (let i = iStart; i < steps; i++) {
             const top = y + (o.h * i) / steps;
-            this.solid(site, o, -o.w / 2 + 0.5, -o.d / 2 - (steps - i) * 0.28 + 0.14, 0.5, 0.14, top - 0.12, top, true);
+            this.solid(site, o, stairU, -o.d / 2 - (steps - i) * 0.28 + 0.14, 0.5, 0.14, top - 0.12, top, true);
           }
           for (const su of [-1, 1]) for (const sv of [-1, 1]) post(su * (o.w / 2 - 0.12), sv * (o.d / 2 - 0.12), 0.07, o.h);
           break;

@@ -39,8 +39,8 @@ type Pick =
   /** junk of the place's own sort (a kitchen's mug, a garage's paint bucket) */
   | { junk: true }
   | { tool: ToolKind }
-  /** a part of one of these categories (graded) */
-  | { part: readonly string[] }
+  /** a part of one of these categories (graded); optional ids excluded from narrow shelves */
+  | { part: readonly string[]; exclude?: readonly string[] }
   /** something to cook with, of a shelf of the larder (addLarder: what the kitchen has registered), no better than the road allows this far */
   | { larder: LarderShelf };
 
@@ -120,11 +120,11 @@ export const LOOT_TABLES: Record<ContainerKind, Table> = {
     ],
   },
   // (a world of version 7 on: docs/V3/plan/finish.md §二 4, §八 1)
-  // a place's refrigerator, long without power but shut: what keeps — eggs, a cabbage, a cheese, a joint; drinks
-  fridge: { picks: [2, 4], empty: 0.12, entries: [E({ larder: 'fresh' }, 4.5), E({ larder: 'meat' }, 2), E({ cat: 'drink' }, 1.6), E({ cat: 'food' }, 1)] },
+  // a place's refrigerator, long without power but shut: what keeps — eggs, a cabbage, a cheese, a joint (from 35 km); drinks & snacks from day one
+  fridge: { picks: [2, 4], empty: 0.12, entries: [E({ larder: 'fresh' }, 4.5, 35_000), E({ larder: 'meat' }, 2, 35_000), E({ cat: 'drink' }, 2.0), E({ cat: 'food' }, 1.2)] },
   // a camp's cool box
   // (by the water — on a jetty, under a lighthouse — from the fishing's chapter on: what the shore gives, on ice)
-  coolbox: { picks: [1, 3], empty: 0.18, entries: [E({ cat: 'drink' }, 2.2), E({ larder: 'fresh' }, 2.4), E({ larder: 'meat' }, 1), E({ cat: 'food' }, 1.2), E({ larder: 'sea' }, 4.5, 75_000, ['jetty', 'lighthouse']), E({ one: ['bait_shrimp'] }, 1.6, 110_000, ['jetty', 'lighthouse']), E({ one: ['bait_squid_strip'] }, 1, 150_000, ['jetty', 'lighthouse'])] },
+  coolbox: { picks: [1, 3], empty: 0.18, entries: [E({ cat: 'drink' }, 2.4), E({ larder: 'fresh' }, 2.4, 35_000), E({ larder: 'meat' }, 1, 35_000), E({ cat: 'food' }, 1.2), E({ larder: 'sea' }, 4.5, 75_000, ['jetty', 'lighthouse']), E({ one: ['bait_shrimp'] }, 1.6, 110_000, ['jetty', 'lighthouse']), E({ one: ['bait_squid_strip'] }, 1, 150_000, ['jetty', 'lighthouse'])] },
 };
 
 /**
@@ -161,6 +161,11 @@ const LOOT_TABLES_V7: Partial<Record<ContainerKind, Table>> = {
   desk: { ...LOOT_TABLES.desk, also: [{ pick: { one: SEEDS }, chance: 0.16, from: 50_000 }] },
   // a hunter's bag at his stand: as it was, and from the garden's chapter on a joint of what he shot (docs/V3/plan/finish.md §八 1: 鹿肉在猎人小屋)
   gamebag: { picks: [1, 2], empty: 0.1, entries: [E({ cat: 'food' }, 2), E({ cat: 'wear' }, 1.5), E({ one: ['drink_spirit', 'drink_water'] }, 1), E({ cat: 'lamp' }, 0.5), E({ one: ['flare_gun'] }, 0.08), E({ larder: 'game' }, 1.6, 50_000)] },
+  // narrow garage shelves: keep oversized meme seat_toilet off shelves (it belongs on open ground/wrecks)
+  garage: {
+    ...LOOT_TABLES.garage,
+    entries: LOOT_TABLES.garage.entries.map((e) => ('part' in e.pick && e.pick.part.includes('seat') ? { ...e, pick: { part: e.pick.part, exclude: ['seat_toilet'] } } : e)),
+  },
 };
 
 /** from where a garden gone wild behind a house still has something in its bed (m: the garden's chapter, crafting.ts CHAPTER_KM[4]) */
@@ -350,9 +355,9 @@ function tyreFor(rim: string): string | null {
 }
 
 /** a part of one of the categories, of a grade by the distance, used but not wrecked */
-export function foundPart(r: Rng, cats: readonly string[], s: number, rules: LootRules = LOOT_V6): PartInstance | null {
+export function foundPart(r: Rng, cats: readonly string[], s: number, rules: LootRules = LOOT_V6, exclude?: readonly string[]): PartInstance | null {
   const g = Math.max(1, gradeRoll(r, s, rules));
-  const cands = PARTS.filter((p) => cats.includes(p.cat));
+  const cands = PARTS.filter((p) => cats.includes(p.cat) && (!exclude || !exclude.includes(p.id)));
   if (!cands.length) return null;
   // the grade rolled, else the nearest below, else above
   let pick: PartDef | null = null;
@@ -511,29 +516,151 @@ export function ownFound(c: { readonly kind: ContainerKind; readonly seed: numbe
 }
 
 /**
- * What a piece of a place's furniture holds inside as one finds it (a world of version 7; docs/V3/plan/finish.md §二 6:
- * 床头柜里的小东西), by the piece and the sort of place: a motel's nightstand — in its drawer none, one or two small
- * things a traveller left (a medicine, a battery, a torch, a pack of film, a tape, a key, something sweet, a compass,
- * an odd or end).
+ * What a piece of a place's furniture holds inside as one finds it (world version >= 7):
+ * covers carryable storage furniture across residential, motel, and utility/prefab sites
+ * (`nd_fridge`, `nd_cabinet`, `nd_kitchen_stand`, `nd_top_cabinet`, `nd_table`, `nd_nightstand`, `nd_bookshelf`).
  */
+const INSIDE_MOTEL_NIGHTSTAND: Table = {
+  picks: [1, 2],
+  empty: 0.3,
+  entries: [
+    E({ one: ['med_bandage', 'med_pain_2', 'nd_pills'] }, 2.2),
+    E({ one: ['nd_battery'] }, 1.1),
+    E({ one: ['nd_flashlight'] }, 0.6),
+    E({ one: ['nd_film_pack'] }, 0.8),
+    E({ one: ['nd_tape_01'] }, 0.6),
+    E({ one: ['nd_key_1'] }, 0.5),
+    E({ one: ['nd_chocolate_1', 'food_licorice', 'food_nuts_old'] }, 1.4),
+    E({ one: ['nd_compass'] }, 0.5),
+    E({ one: ['junk_clockradio', 'junk_mug', 'nd_vinyl_01', 'nd_vinyl_05', 'nd_vinyl_08', 'nd_vinyl_11'] }, 1.5),
+  ],
+};
+
+const INSIDE_FRIDGE: Table = {
+  picks: [2, 4],
+  empty: 0.25,
+  entries: [
+    E({ larder: 'fresh' }, 4.0, 35_000),
+    E({ larder: 'meat' }, 1.8, 35_000),
+    E({ cat: 'drink' }, 2.6),
+    E({ one: ['drink_soda', 'drink_cola', 'drink_water', 'drink_beer', 'drink_energy'] }, 1.8),
+    E({ one: ['food_nuggets', 'food_dumplings', 'nd_tomato_soup', 'nd_tuna', 'nd_chocolate_1'] }, 1.6),
+  ],
+};
+
+const INSIDE_CABINET: Table = {
+  picks: [1, 3],
+  empty: 0.4,
+  entries: [
+    E({ one: ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'nd_cereal', 'food_chips', 'food_biscuits', 'food_fish_can'] }, 3.2),
+    E({ one: ['drink_water', 'drink_soda', 'drink_cola', 'drink_beer'] }, 2.2),
+    E({ one: ['nd_mug', 'junk_mug', 'junk_plate', 'nd_peanut_butter', 'nd_coffee_pack'] }, 1.8),
+    E({ one: ['med_bandage', 'med_pain_2', 'med_warm_2', 'nd_pills'] }, 1.0),
+    E({ one: ['nd_battery', 'nd_flashlight', 'junk_bag_s'] }, 0.9),
+  ],
+};
+
+const INSIDE_KITCHEN_STAND: Table = {
+  picks: [1, 3],
+  empty: 0.4,
+  entries: [
+    E({ one: ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'nd_peanut_butter', 'nd_cereal', 'food_biscuits', 'food_chips'] }, 3.4),
+    E({ one: ['drink_water', 'drink_soda', 'drink_cola'] }, 2.0),
+    E({ one: ['nd_mug', 'junk_mug', 'junk_plate', 'nd_coffee_pack'] }, 2.2),
+    E({ one: ['med_warm_2', 'nd_pills', 'nd_battery'] }, 0.9),
+  ],
+};
+
+const INSIDE_TOP_CABINET: Table = {
+  picks: [1, 2],
+  empty: 0.4,
+  entries: [
+    E({ one: ['nd_mug', 'junk_mug', 'junk_plate', 'nd_coffee_pack'] }, 2.6),
+    E({ one: ['nd_baked_beans', 'nd_tomato_soup', 'nd_cereal', 'food_biscuits', 'nd_chocolate_1'] }, 2.4),
+    E({ one: ['drink_water', 'drink_soda', 'drink_spirit'] }, 1.6),
+    E({ one: ['med_bandage', 'med_pain_2', 'nd_pills'] }, 0.9),
+  ],
+};
+
+const INSIDE_TABLE: Table = {
+  picks: [1, 2],
+  empty: 0.45,
+  entries: [
+    E({ one: ['med_bandage', 'med_pain_2', 'med_warm_2', 'nd_pills'] }, 1.6),
+    E({ one: ['nd_battery', 'nd_compass', 'nd_key_1', 'nd_film_pack', 'nd_tape_01'] }, 1.8),
+    E({ one: ['nd_chocolate_1', 'food_licorice', 'food_nuts_old', 'food_biscuits'] }, 1.6),
+    E({ one: ['nd_mug', 'junk_mug', 'junk_clockradio'] }, 1.4),
+  ],
+};
+
+const INSIDE_NIGHTSTAND_HOME: Table = {
+  picks: [1, 2],
+  empty: 0.45,
+  entries: [
+    E({ one: ['med_bandage', 'med_pain_2', 'nd_pills', 'med_warm_2'] }, 2.0),
+    E({ one: ['nd_battery', 'nd_flashlight', 'nd_compass', 'nd_key_1'] }, 1.6),
+    E({ one: ['nd_film_pack', 'nd_tape_01', 'nd_chocolate_1', 'food_licorice'] }, 1.6),
+    E({ one: ['junk_clockradio', 'junk_mug'] }, 1.2),
+  ],
+};
+
+const INSIDE_BOOKSHELF: Table = {
+  picks: [1, 3],
+  empty: 0.45,
+  entries: [
+    E({ one: ['nd_vinyl_01', 'nd_vinyl_05', 'nd_vinyl_08', 'nd_vinyl_11', 'nd_tape_01'] }, 2.4),
+    E({ one: ['junk_clockradio', 'junk_mug', 'junk_candle', 'nd_mug', 'nd_compass'] }, 2.0),
+    E({ one: ['nd_battery', 'nd_film_pack', 'nd_flashlight', 'med_pain_2'] }, 1.4),
+    E({ one: ['nd_chocolate_1', 'food_biscuits', 'drink_water', 'drink_soda'] }, 1.6),
+  ],
+};
+
+const INSIDE_UTILITY_CABINET: Table = {
+  picks: [1, 3],
+  empty: 0.4,
+  entries: [
+    E({ one: ['nd_battery', 'nd_flashlight', 'nd_compass', 'nd_key_1'] }, 2.0),
+    E({ one: ['med_bandage', 'med_pain_2', 'med_warm_2', 'nd_pills'] }, 1.6),
+    E({ one: ['drink_water', 'drink_energy', 'nd_baked_beans', 'nd_tuna', 'food_chips'] }, 2.2),
+    E({ one: ['junk_mug', 'junk_bag_s', 'crate_parts_s'] }, 1.4),
+  ],
+};
+
+const INSIDE_HOME: Readonly<Record<string, Table>> = {
+  nd_fridge: INSIDE_FRIDGE,
+  nd_cabinet: INSIDE_CABINET,
+  nd_kitchen_stand: INSIDE_KITCHEN_STAND,
+  nd_top_cabinet: INSIDE_TOP_CABINET,
+  nd_table: INSIDE_TABLE,
+  nd_nightstand: INSIDE_NIGHTSTAND_HOME,
+  nd_bookshelf: INSIDE_BOOKSHELF,
+};
+
+const INSIDE_UTILITY: Readonly<Record<string, Table>> = {
+  nd_fridge: INSIDE_FRIDGE,
+  nd_cabinet: INSIDE_UTILITY_CABINET,
+  nd_kitchen_stand: INSIDE_KITCHEN_STAND,
+  nd_top_cabinet: INSIDE_TOP_CABINET,
+  nd_table: INSIDE_TABLE,
+  nd_nightstand: INSIDE_NIGHTSTAND_HOME,
+  nd_bookshelf: INSIDE_BOOKSHELF,
+};
+
 const INSIDE: Readonly<Record<string, Readonly<Record<string, Table>>>> = {
+  house: INSIDE_HOME,
+  commune: INSIDE_HOME,
+  starter: INSIDE_HOME,
+  cabin: INSIDE_HOME,
   motel: {
-    nd_nightstand: {
-      picks: [1, 2],
-      empty: 0.3,
-      entries: [
-        E({ one: ['med_bandage', 'med_pain_2', 'nd_pills'] }, 2.2),
-        E({ one: ['nd_battery'] }, 1.1),
-        E({ one: ['nd_flashlight'] }, 0.6),
-        E({ one: ['nd_film_pack'] }, 0.8),
-        E({ one: ['nd_tape_01'] }, 0.6),
-        E({ one: ['nd_key_1'] }, 0.5),
-        E({ one: ['nd_chocolate_1', 'food_licorice', 'food_nuts_old'] }, 1.4),
-        E({ one: ['nd_compass'] }, 0.5),
-        E({ one: ['junk_clockradio', 'junk_mug', 'nd_vinyl_01', 'nd_vinyl_05', 'nd_vinyl_08', 'nd_vinyl_11'] }, 1.5),
-      ],
-    },
+    ...INSIDE_HOME,
+    nd_nightstand: INSIDE_MOTEL_NIGHTSTAND,
   },
+  containeryard: INSIDE_UTILITY,
+  works: INSIDE_UTILITY,
+  garage: INSIDE_UTILITY,
+  camp: INSIDE_UTILITY,
+  station: INSIDE_UTILITY,
+  shop: INSIDE_UTILITY,
 };
 
 /**
@@ -550,12 +677,14 @@ export function insideFound(item: string, sort: string, seed: number, s: number,
   if (r.chance(t.empty)) return [];
   const n = t.picks[0] + r.int(t.picks[1] - t.picks[0] + 1);
   const w = t.entries.map((x) => (x.from !== undefined && s < x.from ? 0 : x.w));
+  const shelf: LarderShelf = item === 'nd_fridge' ? 'fresh' : 'dry';
   const all: Found[] = [];
   for (let i = 0; i < n; i++) {
-    const f = foundOf(r, t.entries[r.weighted(w)].pick, s, sort, rules);
+    const f = foundOf(r, t.entries[r.weighted(w)].pick, s, sort, rules, 'mild', shelf);
     if (f && 'item' in f && hasItem(f.item) && !all.some((x) => 'item' in x && x.item === f.item)) all.push(f);
   }
-  const left = thinOut(all, seed, keep, factors);
+  const effKeep = item === 'nd_fridge' ? keepOf('fridge', keep) : keep;
+  const left = thinOut(all, seed, effKeep, factors);
   return withheld ? left.filter((f) => !withheld(foundKey(f))) : left;
 }
 
@@ -678,7 +807,7 @@ function foundOf(r: Rng, p: Pick, s: number, siteKind: string, rules: LootRules 
   }
   if ('junk' in p) return { item: r.pick(junkOf(siteKind)) };
   if ('tool' in p) return { tool: foundTool(r, p.tool, s, rules) };
-  const part = foundPart(r, p.part, s, rules);
+  const part = foundPart(r, p.part, s, rules, p.exclude);
   return part ? { part } : null;
 }
 

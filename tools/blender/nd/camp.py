@@ -19,6 +19,7 @@ from parts import _kit as K
 from parts._kit import V, mat4
 from places import _common as C
 from nd import _nd as N
+from nd import _props as Pr
 
 TAU = math.tau
 FIRE = (-0.25, 0.33)
@@ -83,9 +84,17 @@ def tent(P, B, card, i, cx, cy):
     bm = bmesh.new()
     K.bm_cube(bm, (TL + 0.12, TW + 0.1, 0.012), matrix=T @ Matrix.Translation((0.0, 0.0, 0.006)))
     P.mesh('groundsheet', bm, 'fabric', sharp=40.0)
-    # what one cannot walk through: the tent as a box; its floor's things
+    # 3-wall open-front solids (back + left/right sides; front +x open toward fire so t0_a/b..t3_a/b are unobstructed)
     c, s = math.cos(face), math.sin(face)
-    card.solids.append(dict(u=N.r4(cx), v=N.r4(-cy), hx=N.r4(TL / 2 + 0.1), hz=N.r4(hw), y0=0.0, y1=N.r4(TH), turn=N.r4(-face)))
+    wt = 0.06
+    for (lx, ly, hx, hz) in (
+        (-TL / 2 - 0.02, 0.0, wt / 2, hw),
+        (0.0, hw - wt / 2, TL / 2 + 0.05, wt / 2),
+        (0.0, -hw + wt / 2, TL / 2 + 0.05, wt / 2),
+    ):
+        wx = cx + c * lx - s * ly
+        wy = cy + s * lx + c * ly
+        Pr.tsolid(card, wx, wy, hx, hz, 0.0, TH, face)
     for k, (lx, ly) in enumerate(((0.25, 0.4), (-0.35, -0.35))):
         x = cx + c * lx - s * ly
         y = cy + s * lx + c * ly
@@ -176,12 +185,14 @@ def camp(P):
         bm = bmesh.new()
         K.bm_cube(bm, (w, 0.012, h), matrix=Matrix.Translation(p) @ Matrix.Rotation(math.atan2(d.y, d.x), 4, 'Z'))
         P.mesh('laundry', bm, m, sharp=40.0)
-    # the bare patches of ground about it (Nomad Drive's eight, where things are left)
+    # the bare patches of ground about it (Nomad Drive's eight, paired spots spaced >= 1.05 m to prevent folding-chair overlap)
     patches = [(3.6, 3.9, 20), (5.3, 0.8, -30), (4.2, -3.6, 70), (-1.6, -4.5, 120), (-4.5, 1.2, 180), (-2.2, 5.4, 210), (1.5, 6.1, 260), (-5.6, -3.0, 140)]
+    pair_pos = {0: (3.24, 4.89, 80), 2: (3.21, -3.24, 130), 4: (-5.55, 1.45, 240)}
     for k, (x, y, f) in enumerate(patches):
         card.spot(f'ground_{"abcdefgh"[k]}', x, y, 0.0, f)
-        if k in (0, 2, 4):
-            card.spot(f'ground_{"abcdefgh"[k]}2', x + 0.6 * math.cos(math.radians(f + 90)), y + 0.6 * math.sin(math.radians(f + 90)), 0.0, f + 60)
+        if k in pair_pos:
+            px2, py2, f2 = pair_pos[k]
+            card.spot(f'ground_{"abcdefgh"[k]}2', px2, py2, 0.0, f2)
     N.finish_bms(P, B)
     P.views = [('a', -130, 25), ('b', 40, 30)]
     card.extra['plinth'] = 0.0

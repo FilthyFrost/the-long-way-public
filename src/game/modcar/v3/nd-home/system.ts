@@ -20,14 +20,14 @@ import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import { itemDef, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
-import { ND_BOOKSHELF, ND_CABINET, ND_CHAIR, ND_CHAIR_FOLD, ND_DINNER_CHAIR, ND_DINNER_TABLE, ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_PEGBOARD, ND_ROD_RACK, ND_SOFA, ND_SOFA_2, ND_STOOL, ND_TABLE, ND_TOP_CABINET, ND_WALL_SHELF, ND_WC, ND_WORKBENCH } from '../../../../core/v3/nd/items';
+import { ND_BOOKSHELF, ND_CABINET, ND_CHAIR, ND_CHAIR_FOLD, ND_COT, ND_DINNER_CHAIR, ND_DINNER_TABLE, ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_PEGBOARD, ND_ROD_RACK, ND_SOFA, ND_SOFA_2, ND_STOOL, ND_TABLE, ND_TOP_CABINET, ND_WALL_SHELF, ND_WC, ND_WORKBENCH } from '../../../../core/v3/nd/items';
 import { fitSub, newInstance } from '../../../../core/modcar/build';
 import { RECIPES, recipeOpen, shortOf, spend, type Makes, type Recipe, type Stock } from '../../../../core/modcar/crafting';
 import { MATERIAL_IDS, MATERIALS, newItem } from '../../../../core/modcar/items';
 import { newTool } from '../../../../core/modcar/tools';
 import { intoHands, type ListSource } from '../../listSources';
 import type { GarageDevice } from '../../garageStub';
-import type { GameContext } from '../../kernel/context';
+import type { BedPose, GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import { itemCardKept, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
@@ -39,6 +39,7 @@ import { massOf } from '../../cargo';
 import type { PartInstance } from '../../../../core/modcar/types';
 import type { Tool } from '../../../../core/modcar/tools';
 import { boardsOf } from '../../../../core/v3/nd/store';
+import { BedRest } from './bedRest';
 import { HANGS, LEDGE_Y, PEGS, pegFor, RACK, RACK_OUT, roomAt, roomShut, roomsOf, spotIn, type Room, type Standing } from './rooms';
 import { SEATS, SIT_WORD, Sitting } from './sit';
 
@@ -86,12 +87,12 @@ export const CARRY_WITH_KG = 12;
 
 const T = (zh: string, en: string): Text => ({ zh, en });
 
-const FURNITURE = new Set([ND_TABLE, ND_CHAIR, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_NIGHTSTAND, ND_CHAIR_FOLD, ND_DINNER_TABLE, ND_DINNER_CHAIR, ND_STOOL, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH]);
+const FURNITURE = new Set([ND_TABLE, ND_CHAIR, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_COT, ND_NIGHTSTAND, ND_CHAIR_FOLD, ND_DINNER_TABLE, ND_DINNER_CHAIR, ND_STOOL, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH]);
 /** the van workbench: what a thing made on it draws on the vehicle's power (kW for so many seconds) */
 const BENCH_KW = 0.5;
 const BENCH_S = 180;
 /** the big pieces: taken from where they stand in a vehicle with E held this long (Nomad Drive: on a placement surface, 0.5 s) */
-const BIG = new Set([ND_TABLE, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_NIGHTSTAND, ND_DINNER_TABLE, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH]);
+const BIG = new Set([ND_TABLE, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_COT, ND_NIGHTSTAND, ND_DINNER_TABLE, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH]);
 const TAKE_HOLD_S = 0.5;
 /** a door swings this far (rad), a drawer comes out this much of its depth; how quickly (s) */
 const DOOR_OPEN = 1.85;
@@ -111,6 +112,7 @@ const SURFACES: Readonly<Record<string, readonly number[]>> = {
   [ND_FRIDGE]: [1.36],
   [ND_KITCHEN_STAND]: [0.722],
   [ND_TOP_CABINET]: [0.63],
+  [ND_COT]: [0.38],
   [ND_NIGHTSTAND]: [0.31, 0.59],
   [ND_CHAIR_FOLD]: [0.44],
   [ND_DINNER_TABLE]: [0.664],
@@ -170,6 +172,7 @@ class Piece {
       },
       get word(): Text {
         const id = l.item!.item;
+        if (id === ND_COT) return T('躺下', 'Lie down');
         if ((id === ND_PEGBOARD || id === ND_ROD_RACK) && l.riding && self.sys.heldNow()) {
           return id === ND_PEGBOARD ? T('挂到 <b>工具挂板</b> 上', 'Hang on the tool board') : T('搁到 <b>鱼竿架</b> 上', 'Rest on the rod rack');
         }
@@ -179,15 +182,20 @@ class Piece {
         return itemCardKept(l.item!, itemNow(), self.sys.time);
       },
       alt: null,
-      // (a big piece standing in a vehicle: hold to pick up; wall pegboard/rod rack takes LMB tap when holding a tool/rod)
+      // (nd_cot: tap lies down, hold E 0.5 s grabs via player.grabDevice; other big pieces in vehicles hold primary to pick up)
       get holdS() {
         const id = l.item!.item;
+        if (id === ND_COT) return undefined;
         if ((id === ND_PEGBOARD || id === ND_ROD_RACK) && l.riding && self.sys.heldNow()) return undefined;
         return BIG.has(id) && l.riding ? TAKE_HOLD_S : undefined;
       },
       holding: () => {},
       use: () => {
         const id = l.item!.item;
+        if (id === ND_COT) {
+          self.sys.lieOnCot(self);
+          return;
+        }
         const held = self.sys.heldNow();
         if ((id === ND_PEGBOARD || id === ND_ROD_RACK) && l.riding && held) {
           self.sys.hangOn(self, held);
@@ -195,6 +203,7 @@ class Piece {
         }
         self.sys.pickUp(self);
       },
+      ...(l.item!.item === ND_COT ? { grab: () => self.sys.pickUp(self) } : {}),
       hit: (ray, reach) => {
         const b = self.box ?? self.sys.boxOf(l);
         if (!b) return null;
@@ -260,10 +269,21 @@ export class NdHome implements System<GameContext>, InteractSource {
   private readonly inv = new THREE.Matrix4();
   /** sitting on a chair or a sofa (sit.ts) */
   sit: Sitting | null = null;
+  /** Minecraft-style sleep & daytime rapid-heal on nd_cot and building beds (bedRest.ts) */
+  bedRest: BedRest | null = null;
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
     this.sit = new Sitting(ctx);
+    this.bedRest = new BedRest(
+      ctx,
+      () => {
+        if (this.sit?.on) this.sit.stand(true);
+      },
+      (id) => FURNITURE.has(id),
+    );
+    ctx.lieInBed = (pose) => void this.bedRest?.lieAt(pose);
+    ctx.isResting = () => !!this.bedRest?.active;
     // (old Q-to-stow into furniture removed 2026-11-27: all stowing uses R placement mode)
     ctx.loose.keeper = (l) => this.keeperOf(l);
     ctx.loose.boards = (eye, dir, box, yaw, grid, reach) => this.boardAim(eye, dir, box, yaw, grid, reach);
@@ -461,6 +481,15 @@ export class NdHome implements System<GameContext>, InteractSource {
     this.doorRev++;
     ctx.loose.touch(p.l);
     ctx.sound(mv.door ? (now ? 'door_open' : 'door_house_close') : 'container_open', 0.4);
+    // Unstash deferred site-spawned closed-cupboard contents on first door open (zero-leak ownership protocol)
+    if (
+      now &&
+      st.carried?.length &&
+      (p.l.resting || p.l.riding) &&
+      Math.abs(p.l.obj.position.x - p.l.x) + Math.abs(p.l.obj.position.y - p.l.y) + Math.abs(p.l.obj.position.z - p.l.z) < 0.01
+    ) {
+      this.unstash(p);
+    }
     // (a piece that holds things opened — a fridge's door, a nightstand's drawer: what is in it stands in it, v3/nd-store)
   }
 
@@ -506,13 +535,24 @@ export class NdHome implements System<GameContext>, InteractSource {
     return !!w && Math.hypot(l.x - w.x, l.z - w.z) < 2.6;
   }
 
-  pickUp(p: Piece): void {
+  pickUp(p: Piece): boolean {
     const ctx = this.ctx!;
-    if (this.sit?.on) return void ctx.player.flashWhy('先起身');
-    // what stands in it goes with it — when that is light enough to carry in it
+    if (this.sit?.on || this.bedRest?.active) {
+      ctx.player.flashWhy('先起身');
+      return true;
+    }
+    // what stands in it goes with it — when that is light enough to carry in it (preserving any deferred closed-door carried loot)
+    const deferred = p.item.state?.carried;
+    const deferredKg = (deferred ?? []).reduce(
+      (a, c) => a + massOf(c.part ? { kind: 'part', inst: c.part } : c.tool ? { kind: 'tool', tool: c.tool } : { kind: 'item', item: c.item! }),
+      0,
+    );
     const inIt = this.contentsOf(p);
-    const kg = inIt.reduce((a, t) => a + massOf(heldOf(t.l)), 0);
-    if (kg > CARRY_WITH_KG) return void ctx.player.flashWhy('先拿走里面的东西');
+    const kg = deferredKg + inIt.reduce((a, t) => a + massOf(heldOf(t.l)), 0);
+    if (kg > CARRY_WITH_KG) {
+      ctx.player.flashWhy('先拿走里面的东西');
+      return true;
+    }
     p.l.obj.updateMatrixWorld(true);
     const pq = p.l.obj.getWorldQuaternion(new THREE.Quaternion()).invert();
     const carried: Carried[] = inIt.map((t) => {
@@ -525,11 +565,14 @@ export class NdHome implements System<GameContext>, InteractSource {
         ...(q ? { q: [q.x, q.y, q.z, q.w] as [number, number, number, number] } : {}),
       };
     });
+    const merged = deferred?.length ? (carried.length ? [...deferred, ...carried] : deferred) : carried;
     const st = (p.item.state ??= {});
-    if (carried.length) st.carried = carried;
+    if (merged.length) st.carried = merged;
     if (!ctx.player.takeLoose(p.l)) {
-      delete st.carried;
-      return void ctx.player.flashWhy('手满了');
+      if (deferred?.length) st.carried = deferred;
+      else delete st.carried;
+      ctx.player.flashWhy('手满了');
+      return false;
     }
     for (const t of inIt) {
       this.hidden.delete(t.l);
@@ -537,6 +580,7 @@ export class NdHome implements System<GameContext>, InteractSource {
       ctx.loose.keepApart(t.l.uid, false);
       ctx.loose.remove(t.l);
     }
+    return true;
   }
 
   // ------------------------------------------------------------------ what stands in a piece (rooms.ts)
@@ -1015,6 +1059,33 @@ export class NdHome implements System<GameContext>, InteractSource {
     return this.kept.get(l) ?? null;
   }
 
+  /**
+   * True when a site-owned, untouched piece holds `state.carried` items strictly behind closed non-glass doors
+   * (e.g. places.ts fillInside on nd_cabinet / nd_kitchen_stand): defer unstash until a door is opened or the
+   * piece is touched so driving past a site never touches or leaks site-owned loose items.
+   */
+  private shouldDeferUnstash(p: Piece): boolean {
+    const list = p.item.state?.carried;
+    if (!list?.length || p.l.touched) return false;
+    const open = p.item.state?.open;
+    if (open?.length) return false;
+    const rooms = roomsOf(p.item.item);
+    if (!rooms.length) return false;
+    for (let i = 0; i < list.length; i++) {
+      const at = list[i].at;
+      const ri = roomAt(p.item.item, at[0], at[1], at[2]);
+      if (ri < 0) return false;
+      const r = rooms[ri];
+      if (!r.behind || r.glass || !roomShut(r, open)) return false;
+    }
+    return true;
+  }
+
+  /** E/LMB on a placed nd_cot: lie down for Minecraft-style night sleep or daytime rapid-heal */
+  lieOnCot(p: Piece): void {
+    this.bedRest?.lieOnCot(p.l);
+  }
+
   /** what E on a seat would do: sit down, unless a piece of furniture is in the hands */
   seatWord(): Text {
     const h = this.ctx?.player.held;
@@ -1024,6 +1095,7 @@ export class NdHome implements System<GameContext>, InteractSource {
   /** E on a seat: sit down on it (or move over to it from the one sat on) */
   sitOn(p: Piece, i: number): void {
     const ctx = this.ctx!;
+    if (this.bedRest?.active) return void ctx.player.flashWhy('先起身');
     const h = ctx.player.held;
     if (h?.kind === 'item' && FURNITURE.has(h.item.item)) return void ctx.player.flashWhy('先放下家具');
     this.sit?.sit(p.l, i);
@@ -1031,14 +1103,18 @@ export class NdHome implements System<GameContext>, InteractSource {
 
   preStep(dt: number): void {
     this.sit?.preStep(dt);
+    this.bedRest?.preStep(dt);
   }
 
   dispose(): void {
     this.sit?.dispose();
+    this.bedRest?.dispose();
     const ctx = this.ctx;
     if (ctx) {
       ctx.loose.keeper = null;
       ctx.loose.boards = null;
+      ctx.lieInBed = undefined;
+      ctx.isResting = undefined;
     }
   }
 
@@ -1052,8 +1128,16 @@ export class NdHome implements System<GameContext>, InteractSource {
       const model = modelOf(p.l);
       if (model && p.dressedFor !== model) this.dress(p, model);
       // (put down again with what it carried: its things stand in it once it stands — and once it is drawn where it
-      // stands: a thing just made stands at the world's middle until the things lying about are next placed)
-      if (p.item.state?.carried && (p.l.resting || p.l.riding) && Math.abs(p.l.obj.position.x - p.l.x) + Math.abs(p.l.obj.position.y - p.l.y) + Math.abs(p.l.obj.position.z - p.l.z) < 0.01) this.unstash(p);
+      // stands: a thing just made stands at the world's middle until the things lying about are next placed;
+      // site-owned untouched closed-door cupboards defer unstash until opened so driving past leaks 0 loose items)
+      if (
+        p.item.state?.carried &&
+        !this.shouldDeferUnstash(p) &&
+        (p.l.resting || p.l.riding) &&
+        Math.abs(p.l.obj.position.x - p.l.x) + Math.abs(p.l.obj.position.y - p.l.y) + Math.abs(p.l.obj.position.z - p.l.z) < 0.01
+      ) {
+        this.unstash(p);
+      }
       const open = p.item.state?.open;
       for (const mv of p.movers) {
         const want = open?.includes(mv.name) ? 1 : 0;
@@ -1070,6 +1154,8 @@ export class NdHome implements System<GameContext>, InteractSource {
       const dz = p.l.z - at.z;
       const rr = r + p.l.radius + 0.3;
       if (dx * dx + dz * dz > rr * rr) continue;
+      // (the cot one lies on is not offered meanwhile)
+      if (this.bedRest?.liesOn(p.l)) continue;
       // (the piece one sits on: only its other seat, to move over to)
       const on = this.sit?.on;
       if (on && on.l === p.l) {
@@ -1085,7 +1171,11 @@ export class NdHome implements System<GameContext>, InteractSource {
 
   telemetry(): Record<string, unknown> {
     const on = this.sit?.on;
-    return { pieces: [...this.pieces.values()].map((p) => ({ item: p.item.item, movers: p.movers.map((m) => `${m.name}:${m.t.toFixed(2)}`) })), sitting: on ? { item: on.l.item?.item, seat: on.i } : null };
+    return {
+      pieces: [...this.pieces.values()].map((p) => ({ item: p.item.item, movers: p.movers.map((m) => `${m.name}:${m.t.toFixed(2)}`) })),
+      sitting: on ? { item: on.l.item?.item, seat: on.i } : null,
+      resting: this.bedRest?.telemetry() ?? null,
+    };
   }
 
   readonly harness = {
@@ -1101,6 +1191,15 @@ export class NdHome implements System<GameContext>, InteractSource {
     },
     stand: (force = false): boolean => this.sit?.stand(force) ?? true,
     sitting: (): { uid: string; seat: number } | null => (this.sit?.on ? { uid: this.sit.on.l.uid, seat: this.sit.on.i } : null),
+    /** lie down on a placed nd_cot by uid, or at a building BedPose; stand up; inspect live rest state */
+    lieCot: (uid: string): boolean => {
+      const p = [...this.pieces.values()].find((x) => x.l.uid === uid);
+      if (!p) return false;
+      return this.bedRest?.lieOnCot(p.l) ?? false;
+    },
+    lieAt: (pose: BedPose): boolean => this.bedRest?.lieAt(pose) ?? false,
+    standBed: (force = false): boolean => this.bedRest?.stand(force) ?? true,
+    resting: (): ReturnType<BedRest['telemetry']> => this.bedRest?.telemetry() ?? null,
     /** a door or drawer of a piece opened or shut, at once */
     open: (uid: string, name: string, on: boolean): boolean => {
       const p = [...this.pieces.values()].find((x) => x.l.uid === uid);

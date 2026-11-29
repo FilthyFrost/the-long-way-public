@@ -119,7 +119,7 @@ describe('F5: what the bench makes', () => {
     expect(RECIPES.filter((r) => recipeOpen(r)).map((r) => r.id)).toEqual(['scraper_1']);
     expect(recipeDef('scraper_1').cost).toEqual({ scrap: 50 });
     const table: Record<string, [number, number, number]> = {
-      crowbar: [2, 40, 0], jerrycan: [2, 60, 0], tire_kit: [2, 35, 0], roof_rack: [2, 70, 0], flashlight: [2, 30, 2],
+      crowbar: [1, 40, 0], jerrycan: [1, 60, 0], tire_kit: [1, 35, 0], roof_rack: [2, 70, 0], flashlight: [2, 30, 2],
       engine_kit: [3, 60, 3], charger: [3, 40, 4], ladder: [3, 45, 0], moto_rack: [3, 80, 0], wheel_road: [3, 80, 0], bat_std: [3, 40, 0], rad_std: [3, 60, 0],
       cot: [4, 70, 0], battery: [4, 20, 2], rain_bucket: [4, 50, 2],
       shovel: [5, 50, 0], creel: [5, 30, 0], spoon: [5, 15, 0], hitch_ball: [5, 40, 0],
@@ -235,7 +235,8 @@ describe('F5: the sheets down the road', () => {
 
   it('the next sheet: the first not learnt, of a chapter one has come to; never the one a lake\'s master has', () => {
     const none = new Set<string>();
-    expect(nextBlueprint(1, none)).toBeNull();
+    expect(nextBlueprint(1, none)?.id).toBe('crowbar');
+    expect(nextBlueprint(1, new Set(['crowbar', 'jerrycan', 'tire_kit']))).toBeNull();
     expect(nextBlueprint(2, none)?.id).toBe('crowbar');
     expect(nextBlueprint(2, new Set(['crowbar']))?.id).toBe('jerrycan');
     expect(nextBlueprint(2, new Set(['crowbar', 'jerrycan', 'tire_kit', 'roof_rack', 'flashlight']))).toBeNull();

@@ -212,10 +212,11 @@ const part = (id: string): Makes => ({ kind: 'part', part: id });
 export const RECIPES: readonly Recipe[] = [
   // known from the start
   R('scraper_1', '塑料铲', 'Plastic scraper', 0, { kind: 'tool', tool: 'scraper', tier: 1 }, { scrap: 50 }, { open: true }),
+  // 1 — first steps on the road, 0–12 km: three practical starter blueprints
+  R('crowbar', '撬棍', 'Crowbar', 1, item('nd_crowbar'), { scrap: 40 }),
+  R('jerrycan', '油桶', 'Jerrycan', 1, { kind: 'tool', tool: 'jerrycan', fuel: 'petrol' }, { scrap: 60 }),
+  R('tire_kit', '轮胎修理包', 'Tyre repair kit', 1, item('nd_tire_kit'), { scrap: 35 }),
   // 2 — a bigger vehicle, 12–30 km: the recycler and the bench come into their own
-  R('crowbar', '撬棍', 'Crowbar', 2, item('nd_crowbar'), { scrap: 40 }),
-  R('jerrycan', '油桶', 'Jerrycan', 2, { kind: 'tool', tool: 'jerrycan', fuel: 'petrol' }, { scrap: 60 }),
-  R('tire_kit', '轮胎修理包', 'Tyre repair kit', 2, item('nd_tire_kit'), { scrap: 35 }),
   R('roof_rack', '车顶行李架', 'Roof rack', 2, part('roof_rack'), { scrap: 70 }),
   R('flashlight', '手电筒', 'Flashlight', 2, item('nd_flashlight'), { scrap: 30, components: 2 }),
   // 3 — coffee and the first meal, 30–50 km

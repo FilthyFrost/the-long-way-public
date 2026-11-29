@@ -1016,17 +1016,20 @@ export function fitCard(v: ModVehicle, mountLabel: string, inst: PartInstance, l
 export function deviceCard(dv: GarageDevice): ItemCard {
   if (dv.card) return dv.card;
   const info = DEVICE_BLURB[dv.id];
+  const rawName = info?.name ?? dv.word.zh;
+  const name = rawName.replace(/<[^>]+>/g, '');
+  const cat = info ? '车库设备' : dv.id.startsWith('door:') || dv.id.startsWith('nd-build:') ? '建筑' : '设施';
   return {
     key: `device:${dv.id}`,
     icon: 'device',
-    cat: '车库设备',
-    name: info?.name ?? dv.word.zh,
+    cat,
+    name,
     stars: 0,
     badges: [],
     blurb: info?.zh ?? '',
     rows: [],
     bars: [],
-    notes: dv.state ? [{ text: dv.state.zh, tone: 'info' }] : [],
+    notes: dv.state ? [{ text: dv.state.zh.replace(/<[^>]+>/g, ''), tone: 'info' }] : [],
     foot: {},
   };
 }

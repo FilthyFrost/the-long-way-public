@@ -265,17 +265,18 @@ describe('F6: the places of a world of version 7 keep food cold', () => {
     return out;
   };
 
-  it('a house has its refrigerator, a camp its cool box, a filling station\'s ice box is one; a world made before has none', () => {
+  it('a house has its carryable refrigerator, a camp its cool box, a filling station\'s ice box is one; a world made before has none', () => {
     const count = { house: 0, houseFridge: 0, camp: 0, campBox: 0, station: 0, stationFridge: 0, prefabFridge: 0, looseFridge: 0 };
     for (const seed of [7, 1000, 8919, 16838, 24757]) {
       for (const s of sitesOf(seed, 7)) {
         const fridge = s.containers.some((c) => c.kind === 'fridge');
+        const hasLooseFridge = s.loose.some((l) => l.item === 'nd_fridge');
         if (s.prefab) {
           if (fridge) count.prefabFridge++;
           count.looseFridge += s.loose.filter((l) => l.item === 'nd_fridge').length;
         } else if (s.kind === 'house') {
           count.house++;
-          if (fridge) count.houseFridge++;
+          if (fridge || hasLooseFridge) count.houseFridge++;
         } else if (s.kind === 'camp') {
           count.camp++;
           if (s.containers.some((c) => c.kind === 'coolbox')) count.campBox++;
@@ -283,7 +284,7 @@ describe('F6: the places of a world of version 7 keep food cold', () => {
           count.station++;
           if (fridge) count.stationFridge++;
         }
-        // (a refrigerator is a thing that stands there: the ice box it is drawn as)
+        // (commercial fridges are static iceboxes; residential fridges are carryable nd_fridge)
         for (const c of s.containers) if (c.kind === 'fridge') expect(s.objects[c.obj]?.kind).toBe('icebox');
       }
       for (const s of sitesOf(seed, 6)) expect(s.containers.some((c) => c.kind === 'fridge' || c.kind === 'coolbox')).toBe(false);
@@ -293,8 +294,7 @@ describe('F6: the places of a world of version 7 keep food cold', () => {
     expect(count.houseFridge / count.house).toBeLessThan(0.95);
     expect(count.campBox).toBeGreaterThan(0);
     expect(count.stationFridge).toBe(count.station);
-    // (a prefab building's own refrigerator is the place's box, not a thing to carry off)
-    expect(count.prefabFridge).toBeGreaterThan(0);
-    expect(count.looseFridge).toBe(0);
+    // (Pillar 3: ND prefab residences restore carryable nd_fridge instead of substituting static iceboxes)
+    expect(count.looseFridge).toBeGreaterThan(0);
   }, 300_000);
 });
