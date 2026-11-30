@@ -21,6 +21,7 @@ from parts._kit import V, mat4
 from items import junk as J
 from items import nd_home as H
 from items import nd_things as N
+from items import nd_tools as T
 
 OUT = 'public/models/modcar/items'
 TAU = math.tau
@@ -28,7 +29,7 @@ TAU = math.tau
 COLORS = {
     'nd_tin_beans': (0xd8673a, 0x3e7f96), 'nd_tin_soup': (0xc8372f, 0xf1e6c8), 'nd_tin_tuna': (0x3e6f8f, 0xf0c23c), 'nd_banana': (0xf0cf4a, 0x6b4a2f),
     'nd_cereal': (0xe8a23a, 0x3e7f96), 'nd_chocolate': (0x7a3b2e, 0xe8c25a), 'nd_mushroom': (0xb8573a, 0xefe4cc), 'nd_orange': (0xec8a2a, 0x5d8a34),
-    'nd_peanut_jar': (0xb8783a, 0xc8372f), 'nd_milk': (0xf3efe6, 0x3e7fb0), 'nd_pills': (0xd88a3a, 0xf3efe6), 'nd_first_aid': (0xc8372f, 0xf3efe6),
+    'nd_peanut_jar': (0xb8783a, 0xc8372f), 'nd_milk': (0xf3efe6, 0x3e7fb0), 'nd_pills': (0xd88a3a, 0xf3efe6), 'nd_first_aid': (0xb82628, 0xf7f5f0),
 }
 
 
@@ -203,20 +204,51 @@ def nd_pills(P):
 
 
 def nd_first_aid(P):
-    """A first-aid kit (Nomad Drive's first aid kit): a rounded hard case (paint) with a white cross on its lid
-    (paint_b), its two catches, a carrying handle on top."""
-    P.ao_distance = 0.05
-    D, W, Hh = 0.13, 0.26, 0.2
-    N.soft(P, 'case', (D, W, Hh), (0, 0, Hh / 2), 'paint', r=0.02)
-    P.box('seam', (D + 0.002, W + 0.002, 0.006), (0, 0, Hh * 0.62), 'trim', bev=0.002)
-    for (sx, sz) in ((0.022, 0.07), (0.07, 0.022)):
-        P.box('cross', (0.004, sx * 1.0 if sx > sz else 0.022, sz if sz > sx else 0.022), (D / 2 + 0.001, 0.0, Hh * 0.42), 'paint_b', bev=None)
-    for s in (-1, 1):
-        P.box('catch', (0.012, 0.03, 0.03), (D / 2 + 0.004, s * 0.08, Hh * 0.62), 'alu', bev=0.003)
-    J.bar(P, 'handle', (0.0, -0.06, Hh + 0.025), (0.0, 0.06, Hh + 0.025), 0.02, 0.018, 'trim', x_hint=(0, 0, 1), bev=0.007)
-    for y in (-0.06, 0.06):
-        P.box('handle_foot', (0.02, 0.016, 0.03), (0.0, y, Hh + 0.01), 'trim', bev=0.004)
-    P.views = [('a', 35, 25), ('b', 215, 30)]
+    """Deep crimson rounded zippered tactical medical pouch (~0.14 x 0.24 x 0.22 m):
+    large, thick, razor-sharp raised pure-white (paint_b) cross (+) centered on the front face,
+    metallic perimeter zipper teeth, red/white paracord zipper pulls, side compression buckle straps,
+    and reinforced top carry handle."""
+    P.ao_distance = 0.045
+    D, W, Hh = 0.138, 0.238, 0.222
+    fx = T.tactical_pouch(P, D, W, Hh, piping_mat='trim', handle_mat='trim', handle_grip_mat='paint_b',
+                          zip_x_frac=0.14, pull_style='paracord', pull_t=(0.24, 0.76), d_rings=False)
+
+    # ---- Subtle stitched Velcro / patch frame & LARGE razor-sharp raised pure-white (+) cross ----
+    cz = Hh * 0.505
+    # Subtle raised crimson stitched field patch behind cross for crisp depth
+    N.soft(P, 'cross_field', (0.004, 0.152, 0.146), (fx + 0.001, 0.0, cz), 'paint', r=0.010)
+    # Thick, razor-sharp pure-white (+) medical cross (11.6 cm span, 3.6 cm arm width, 8 mm proud)
+    a, b = 0.058, 0.018
+    plus_poly = [
+        (a, -b), (a, b), (b, b), (b, a), (-b, a), (-b, b),
+        (-a, b), (-a, -b), (-b, -b), (-b, -a), (b, -a), (b, -b),
+    ]
+    bm_cross = bmesh.new()
+    K.bm_prism(bm_cross, plus_poly, 0.0085, matrix=J.on_x(fx + 0.0055, 0.0, cz))
+    bmesh.ops.recalc_face_normals(bm_cross, faces=bm_cross.faces[:])
+    P.mesh('cross', bm_cross, 'paint_b', bev=0.0018, segs=2, sharp=35.0)
+
+    # ---- Side compression buckle straps on both -Y and +Y flanks ----
+    bz = Hh * 0.50
+    for sy in (-1, 1):
+        # Horizontal webbing strap wrapping across the side gusset
+        N.soft(P, 'side_strap', (D * 0.68, 0.007, 0.024), (-0.004, sy * (W / 2.0 + 0.0028), bz), 'trim', r=0.002)
+        # Molded quick-release side buckle body & crisp white release prongs
+        N.soft(P, 'side_buckle', (0.036, 0.011, 0.030), (-0.004, sy * (W / 2.0 + 0.0055), bz), 'trim', r=0.003)
+        P.box('buckle_clip', (0.014, 0.0125, 0.016), (0.010, sy * (W / 2.0 + 0.0055), bz), 'paint_b', bev=0.0015, segs=1)
+        P.cyl('strap_loop_d', 0.009, 0.0024, loc=(-0.004, sy * (W / 2.0 + 0.0055), bz + 0.052),
+              material='steel', axis='X', segs=14, bev=None)
+        P.box('strap_loop_tab', (0.022, 0.007, 0.016), (-0.004, sy * (W / 2.0 + 0.0015), bz + 0.062),
+              'trim', bev=0.0015, segs=1)
+
+    # ---- Rear MOLLE webbing bands so the back reads cleanly from 360 deg ----
+    for rz in (0.072, 0.142):
+        P.box('molle_band', (0.0045, W * 0.66, 0.020), (-D / 2.0 - 0.0015, 0.0, rz), 'trim', bev=0.0015, segs=1)
+    for ry in (-0.044, 0.0, 0.044):
+        P.box('molle_stitch', (0.0055, 0.004, 0.022), (-D / 2.0 - 0.0018, ry, 0.072), 'paint_b', bev=None)
+        P.box('molle_stitch', (0.0055, 0.004, 0.022), (-D / 2.0 - 0.0018, ry, 0.142), 'paint_b', bev=None)
+
+    P.views = [('a', 35, 22), ('b', 215, 28)]
 
 
 MODELS = {

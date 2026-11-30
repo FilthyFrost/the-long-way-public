@@ -151,11 +151,17 @@ export class HeldThing {
   private readonly t1 = new THREE.Vector3();
   private readonly t2 = new THREE.Vector3();
   /** eating, drinking, a pill: how it goes up to the mouth (null: in the hands as usual) */
-  private use: { kind: 'eat' | 'pill' | 'drink'; t: number } | null = null;
+  private use: { kind: 'eat' | 'pill' | 'drink'; t: number; dur?: number } | null = null;
   /** 0 in the hands … 1 at the mouth, eased; the drink's tilt; what it went up for (the way down) */
   private mouthB = 0;
   private tiltB = 0;
   private mouthKind: 'eat' | 'pill' | 'drink' = 'eat';
+  /** repair-kit / charger active tactile working state (driven while holding LMB on a part) */
+  private kitWork = { active: false, progress: 0, kind: 'engine' as 'tire' | 'engine' | 'charger' };
+  private kitWorkB = 0;
+  private kitWorkT = 0;
+  private readonly kitPos = new THREE.Vector3();
+  private readonly kitQ = new THREE.Quaternion();
   /** its size (its own frame, m) and its largest side: how it is held, how far out */
   private readonly sizeV = new THREE.Vector3(0.1, 0.1, 0.1);
   private big = 0.1;
@@ -232,8 +238,15 @@ export class HeldThing {
   private hung: THREE.Object3D | null = null;
 
   /** what is being done with it (the player's use), every frame */
-  setUse(u: { kind: 'eat' | 'pill' | 'drink'; t: number } | null): void {
+  setUse(u: { kind: 'eat' | 'pill' | 'drink'; t: number; dur?: number } | null): void {
     this.use = u;
+  }
+
+  /** drive tactile forward-leaning two-hand working pose for repair kits and battery charger */
+  setKitWork(active: boolean, progress: number, kind?: 'tire' | 'engine' | 'charger'): void {
+    this.kitWork.active = active;
+    this.kitWork.progress = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+    if (kind) this.kitWork.kind = kind;
   }
 
   /** sync cabin lamp light onto held items and R-mode placement previews so they never render black indoors */
@@ -283,6 +296,10 @@ export class HeldThing {
     this.shakeT = 0;
     this.dockB = 0;
     this.pourB = 0;
+    this.kitWork.active = false;
+    this.kitWork.progress = 0;
+    this.kitWorkB = 0;
+    this.kitWorkT = 0;
     this.clearLitClones();
     this.inner.clear();
     this.mats.drop(OWNER);
@@ -543,6 +560,7 @@ export class HeldThing {
     if (!this.root.visible) {
       this.lagInit = false;
       this.dockB = 0;
+      this.kitWorkB = 0;
       // (not drawn: whole again at once, as Nomad Drive's is when the view is not its own)
       this.seeK = 0;
       this.seeWant = 0;
@@ -661,16 +679,35 @@ export class HeldThing {
     this.qHand.setFromEuler(this.e);
     this.updateLiquid();
     // eating and drinking (Arctic Drive's timing): up to the mouth in 0.7 s, bites, down again; a drink's
-    // neck at the lips with the bottle rising away in front, tipping further while it flows; a pill tips once
+    // neck at the lips with the bottle rising away in front, tipping further while it flows; a pill tips once,
+    // while a bandage or first-aid kit runs a continuous chest-level two-hand tending motion across its full dur
     const u = this.use;
     let toMouth = 0;
     let tilt = 0;
     let bite = 0;
+    const isBandage = this.itemId === 'med_bandage';
+    const isMedkit = this.itemId === 'nd_first_aid';
+    const isKitMed = isBandage || isMedkit;
+    let tendT = -1;
+    let tendEnv = 0;
     if (u) {
       this.mouthKind = u.kind;
       if (u.kind === 'eat') {
         toMouth = u.t < 3.63 ? Math.min(1, u.t / 0.7) : Math.max(0, 1 - (u.t - 3.63) / 0.27);
         if (u.t > 1.07 && u.t < 3.63) bite = Math.max(0, Math.sin(((u.t - 1.07) / 0.45) * Math.PI * 2));
+      } else if (u.kind === 'pill' && isKitMed) {
+        const dur = Math.max(0.8, u.dur ?? (isMedkit ? 4.5 : 2.2));
+        const workStart = 0.4;
+        const workEnd = Math.max(workStart + 0.05, dur - 0.35);
+        if (u.t < workStart) {
+          toMouth = Math.max(0, Math.min(1, u.t / workStart));
+        } else if (u.t < workEnd) {
+          toMouth = 1;
+          tendT = u.t - workStart;
+          tendEnv = Math.max(0, Math.min(1, tendT / 0.16, (workEnd - u.t) / 0.16));
+        } else {
+          toMouth = Math.max(0, Math.min(1, (dur - u.t) / 0.35));
+        }
       } else if (u.kind === 'pill') {
         toMouth = u.t < 1.4 ? Math.min(1, u.t / 0.7) : Math.max(0, 1 - (u.t - 1.4) / 0.8);
         tilt = u.t > 0.7 && u.t < 1.4 ? 1 : 0;
@@ -704,6 +741,28 @@ export class HeldThing {
         this.e.set((this.fitFlat ? 1.05 : 0.35) + 0.25 * bite, -0.25, 0.08);
         this.qMouth.setFromEuler(this.e);
         m.set(0.03, -0.12 + 0.04 * bite, -0.36 + 0.09 * bite);
+      } else if (isKitMed) {
+        // chest-level two-hand bandaging / first-aid kit tending motion spanning full duration
+        if (tendT >= 0 && tendEnv > 0) {
+          if (isBandage) {
+            const w = tendT * 8.5;
+            const s = Math.sin(w) * tendEnv;
+            const c = Math.cos(w) * tendEnv;
+            this.e.set(0.42 + 0.16 * c, -0.18 + 0.18 * s, 0.06 + 0.32 * s);
+            m.set(0.01 + 0.052 * s, -0.165 + 0.026 * c, -0.34 + 0.02 * Math.sin(tendT * 4.25) * tendEnv);
+          } else {
+            const w = tendT * 5.2;
+            const s = Math.sin(w) * tendEnv;
+            const c = Math.cos(w) * tendEnv;
+            const p2 = Math.sin(w * 2) * tendEnv;
+            this.e.set(0.36 + 0.08 * p2, -0.12 + 0.14 * s, 0.04 + 0.11 * c);
+            m.set(0.005 + 0.032 * s, -0.175 + 0.016 * p2 + 0.01 * Math.cos(tendT * 2.6) * tendEnv, -0.36 + 0.018 * Math.sin(w + 0.8) * tendEnv);
+          }
+        } else {
+          this.e.set(isBandage ? 0.42 : 0.36, isBandage ? -0.18 : -0.12, isBandage ? 0.06 : 0.04);
+          m.set(isBandage ? 0.01 : 0.005, isBandage ? -0.165 : -0.175, isBandage ? -0.34 : -0.36);
+        }
+        this.qMouth.setFromEuler(this.e);
       } else {
         // the medicine box up in clear view, tipped once
         this.e.set((this.fitFlat ? 1.05 : 0.4) + 0.75 * this.tiltB, -0.25, 0.08);
@@ -712,6 +771,39 @@ export class HeldThing {
       }
       this.off.lerp(m, mb);
       this.q.slerp(this.qMouth, mb);
+    }
+    // repair-kit / charger tactile two-hand working pose: lean/lift forward with gentle plug/wrench/clamp rhythm
+    const kw = this.kitWork.active ? 1 : 0;
+    this.kitWorkB += (kw - this.kitWorkB) * (1 - Math.exp(-dt * (kw ? 16 : 12)));
+    if (kw === 0 && this.kitWorkB < 0.002) {
+      this.kitWorkB = 0;
+      this.kitWorkT = 0;
+    } else if (kw) {
+      this.kitWorkT += Math.max(0, dt);
+    }
+    if (this.kitWorkB > 0.001) {
+      const kb = this.kitWorkB * this.kitWorkB * (3 - 2 * this.kitWorkB);
+      const p = this.kitWork.progress;
+      const wt = this.kitWorkT;
+      if (this.kitWork.kind === 'tire') {
+        const pulse = Math.sin(wt * 14 + p * Math.PI * 2);
+        const push = Math.max(0, pulse);
+        this.kitPos.set(0.02 + Math.sin(wt * 7) * 0.008, -0.15 - push * 0.012, -0.44 - push * 0.032 - p * 0.025);
+        this.e.set(0.32 + push * 0.14, -0.22 + Math.sin(wt * 7) * 0.06, 0.05 + pulse * 0.09);
+      } else if (this.kitWork.kind === 'charger') {
+        const clamp = Math.sin(wt * 12) * Math.exp(-Math.max(0, p - 0.15) * 1.4);
+        const hum = Math.sin(wt * 26) * 0.0025;
+        this.kitPos.set(0.01 + clamp * 0.014, -0.14 + Math.abs(clamp) * 0.01 + hum, -0.45 - p * 0.035);
+        this.e.set(0.26 + Math.abs(clamp) * 0.08, -0.16 + clamp * 0.12, clamp * 0.14);
+      } else {
+        const turn = Math.sin(wt * 15);
+        const ratchet = turn * turn * Math.sign(turn);
+        this.kitPos.set(0.015 + ratchet * 0.018, -0.155 + Math.cos(wt * 15) * 0.012, -0.46 - p * 0.028);
+        this.e.set(0.34 + Math.cos(wt * 15) * 0.07, -0.2 + ratchet * 0.11, 0.06 + ratchet * 0.18);
+      }
+      this.kitQ.setFromEuler(this.e);
+      this.off.lerp(this.kitPos, kb);
+      this.q.slerp(this.kitQ, kb);
     }
     // anchor all held items directly to cam.position so small food/meds/fish/tools never sink behind the lens
     this.off.applyQuaternion(this.lagQ).add(cam.position);
@@ -872,7 +964,7 @@ export class HeldThing {
   private seeThrough(dt: number, cam: THREE.Camera): void {
     let cover = 0;
     const placing = this.pinSee && !this.pinned;
-    const busy = this.dockB > 0.05 || (this.pinB > 0.05 && !placing) || this.liftB > 0.05 || this.mouthB > 0.05 || this.sprayB > 0.05;
+    const busy = this.dockB > 0.05 || (this.pinB > 0.05 && !placing) || this.liftB > 0.05 || this.mouthB > 0.05 || this.sprayB > 0.05 || this.kitWorkB > 0.05;
     if (this.piecesStale) this.measurePieces();
     if (!busy && this.pieces.length && this.seeScale > 0) cover = this.blocked(cam) * this.seeScale;
     this.covered = cover;
@@ -1075,7 +1167,12 @@ export class HeldThing {
   }
 
   get twoHanded(): boolean {
-    return this.large || this.big > 0.42;
+    return (
+      this.large ||
+      this.big > 0.42 ||
+      this.kitWorkB > 0.15 ||
+      (this.mouthB > 0.15 && this.mouthKind === 'pill' && (this.itemId === 'nd_first_aid' || this.itemId === 'med_bandage'))
+    );
   }
 
   get shown(): boolean {

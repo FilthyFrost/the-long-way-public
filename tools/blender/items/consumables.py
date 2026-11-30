@@ -33,6 +33,7 @@ COLORS = {
     'drink_soda': (0xe07b39, 0xf4efe2), 'drink_water': (0x7fb3d5, 0xf7f7f2), 'drink_beer': (0x557a46, 0xf0c23c),
     'drink_spirit': (0xf4efe2, 0xc8323a), 'drink_energy': (0x2e4a6b, 0xa9d3b5),
     'med_pain': (0xd8c29a, 0xc8323a), 'med_warm': (0xe07b39, 0xede3c8), 'med_kit': (0xc8323a, 0xf7f7f2),
+    'med_bandage': (0xf2eee4, 0xc8372f),
     'pack_old': (0x7a7f45, 0x5a3a2b), 'pack_std': (0xb85c3e, 0x5a3a2b), 'pack_hike': (0x3e8e87, 0x2f3236),
     'lamp_old': (0x2f3236, 0xd4a53b),
     'crate_parts': (0xb9915f, 0x6f7a82), 'crate_parts_heavy': (0x9e7a4f, 0x6f7a82),
@@ -952,6 +953,170 @@ def med_kit(P):
         P.box('hinge_leaf', (0.06, 0.004, 0.02), (sx * 0.09, W / 2 + 0.0005, zp - 0.009), 'steel', bev=0.001,
               segs=1)
     P.views = [('a', 35, 30), ('b', 215, 30)]
+
+
+def med_bandage(P):
+    """A tightly rolled sterile white cloth gauze bandage cylinder (~0.09 x 0.09 x 0.085 m) lying on its side:
+    tight-wound inner cloth center spiral (no cardboard tube), dense concentric/spiral gauze layer ridges
+    on both open ends, subtle woven outer cloth bands, a neatly tucked loose gauze tail flap hugging the
+    front curve, and a bold crimson serrated adhesive medical tape strip (paint_b) pinning the loose
+    gauze tail shut across the wrap. Grounded strictly at z = 0."""
+    P.ao_distance = 0.024
+    R = 0.042           # outer gauze radius (axis at z = R so roll rests cleanly on z = 0.000)
+    r_pin = 0.0055      # tight-wound cloth center pinhole (reads unmistakably as cloth gauze, not cardboard)
+    W = 0.088           # classic sterile medical bandage width along Y
+    hw = W / 2.0
+    zc = R
+
+    # ---- 1. Tightly wound cloth gauze cylinder with deep 3D spiral/concentric ridges on both open ends ----
+    end_layers = [
+        (r_pin, -0.0022),
+        (0.0082, 0.0012), (0.0102, -0.0015),
+        (0.0132, 0.0015), (0.0154, -0.0016),
+        (0.0186, 0.0016), (0.0208, -0.0017),
+        (0.0242, 0.0017), (0.0264, -0.0017),
+        (0.0298, 0.0017), (0.0320, -0.0017),
+        (0.0352, 0.0017), (0.0374, -0.0015),
+        (0.0400, 0.0013), (0.0414, 0.0002),
+    ]
+    prof = []
+    # Right (-Y) end face from tight cloth center out to outer rim
+    for (r_i, dy) in end_layers:
+        prof.append((r_i, -hw - dy))
+    # Outer cloth cylindrical wall from -hw to +hw with subtle soft gauze weave ripples
+    n_wall = 14
+    for i in range(n_wall + 1):
+        u = i / n_wall
+        y = -hw + 0.0018 + (W - 0.0036) * u
+        rr = R - 0.0006 * (1.0 - math.sin(math.pi * u) ** 0.45) + 0.00045 * math.sin(u * math.tau * 5.0)
+        prof.append((rr, y))
+    # Left (+Y) end face from outer rim back in to tight cloth center
+    for (r_i, dy) in reversed(end_layers):
+        prof.append((r_i, hw + dy))
+    bm_roll = bmesh.new()
+    K.bm_lathe(bm_roll, prof, segs=40, loop=True,
+               matrix=Matrix.Translation((0.0, 0.0, zc)) @ K.axis_matrix('Y'))
+    for v in bm_roll.verts:
+        dx = v.co.x
+        dz = v.co.z - zc
+        rr = math.hypot(dx, dz)
+        if rr > r_pin + 0.001:
+            ang = math.atan2(dz, dx)
+            if abs(v.co.y) > hw - 0.003:
+                sp = 0.0008 * math.sin(7.0 * (rr / R) * math.tau + ang)
+                v.co.y += math.copysign(sp, v.co.y)
+            if v.co.z < 0.0:
+                v.co.z = 0.0
+    outward(bm_roll)
+    P.mesh('gauze_roll', bm_roll, 'paint', bev=None, sharp=48.0, wn=False)
+
+    # Raised spiral winding ridge on each open end face so the rolled spiral reads crisply under cel ink
+    for sy in (-1, 1):
+        sp_pts = []
+        n_sp = 54
+        for i in range(n_sp):
+            t = i / (n_sp - 1)
+            th = math.radians(16.0) + t * math.tau * 4.2
+            rr = r_pin + 0.0015 + (R - r_pin - 0.0032) * t
+            sp_pts.append((rr * math.cos(th), sy * (hw + 0.0014), zc + rr * math.sin(th)))
+        P.tube('spiral_seam', sp_pts, 0.0011, 'paint', segs=5, bend=0.0, sharp=55.0)
+
+    # ---- 2. Compact neatly tucked loose gauze tail hugging the front curve (pinned by the red tape!) ----
+    # Wraps closely from 64 deg down the front to -28 deg, lifting just 4 mm off the roll like a folded gauze end
+    tail_angles = [64.0, 48.0, 32.0, 16.0, 2.0, -10.0, -22.0, -32.0]
+    tail_lifts = [0.0004, 0.0012, 0.0020, 0.0028, 0.0038, 0.0052, 0.0068, 0.0076]
+    pts_v = []
+    for deg, lift in zip(tail_angles, tail_lifts):
+        a = math.radians(deg)
+        rr = R + lift
+        pts_v.append(V((rr * math.cos(a), 0.0, max(0.005, zc + rr * math.sin(a)))))
+    bm_tail = bmesh.new()
+    ny_t = 12
+    th_t = 0.0034
+    rows_top, rows_bot = [], []
+    for i, p in enumerate(pts_v):
+        u = i / (len(pts_v) - 1)
+        nrm = V((p.x, 0.0, p.z - zc)).normalized()
+        rt, rb = [], []
+        for j in range(ny_t + 1):
+            vf = -1.0 + 2.0 * j / ny_t
+            yy = vf * (hw - 0.0022)
+            # Gentle cloth softness at the tucked free lip
+            wave = 0.0010 * (u ** 1.8) * math.sin(vf * math.pi * 1.5 + 0.3)
+            # Slight folded taper at the very tucked lip
+            pt_mid = p + V((0.0, yy, 0.0)) + nrm * wave
+            p_top = pt_mid + nrm * (th_t * 0.5)
+            p_bot = pt_mid - nrm * (th_t * 0.5)
+            p_top.z = max(0.0020, p_top.z)
+            p_bot.z = max(0.0004, p_bot.z)
+            rt.append(bm_tail.verts.new(p_top))
+            rb.append(bm_tail.verts.new(p_bot))
+        rows_top.append(rt)
+        rows_bot.append(rb)
+    nu_t = len(pts_v)
+    for i in range(nu_t - 1):
+        for j in range(ny_t):
+            bm_tail.faces.new((rows_top[i][j], rows_top[i + 1][j], rows_top[i + 1][j + 1], rows_top[i][j + 1]))
+            bm_tail.faces.new((rows_bot[i][j], rows_bot[i][j + 1], rows_bot[i + 1][j + 1], rows_bot[i + 1][j]))
+    for j in range(ny_t):
+        bm_tail.faces.new((rows_top[0][j], rows_top[0][j + 1], rows_bot[0][j + 1], rows_bot[0][j]))
+        bm_tail.faces.new((rows_top[-1][j], rows_bot[-1][j], rows_bot[-1][j + 1], rows_top[-1][j + 1]))
+    for i in range(nu_t - 1):
+        bm_tail.faces.new((rows_top[i][0], rows_bot[i][0], rows_bot[i + 1][0], rows_top[i + 1][0]))
+        bm_tail.faces.new((rows_top[i][-1], rows_top[i + 1][-1], rows_bot[i + 1][-1], rows_bot[i][-1]))
+    outward(bm_tail)
+    P.mesh('gauze_tail', bm_tail, 'paint', bev=None, sharp=55.0, wn=False)
+
+    # ---- 3. Bold crimson serrated adhesive medical tape strip (paint_b) pinning the tucked tail shut ----
+    # Wraps ~148 deg across the roll from top-back (116 deg) over the top, across the tucked gauze end (-32 deg)
+    tw = 0.032
+    htw = tw / 2.0
+    n_arc = 22
+    n_ser = 9
+    bm_tape = bmesh.new()
+    t_top, t_bot = [], []
+    a_start, a_end = math.radians(116.0), math.radians(-38.0)
+    for i in range(n_arc + 1):
+        u = i / n_arc
+        a = a_start + (a_end - a_start) * u
+        deg = math.degrees(a)
+        # Step smoothly over the tucked gauze tail thickness where deg is between 64 and -32
+        if -33.0 <= deg <= 64.0:
+            t_f = (64.0 - deg) / 96.0
+            tail_off = 0.0022 + 0.0068 * min(1.0, max(0.0, t_f))
+        else:
+            tail_off = 0.0
+        rr_in = R + tail_off - 0.0005
+        rr_out = R + tail_off + 0.0022
+        row_t, row_b = [], []
+        for j in range(n_ser):
+            vf = -1.0 + 2.0 * j / (n_ser - 1)
+            yy = vf * htw
+            ser_a = 0.0
+            if i == 0:
+                ser_a = math.radians(-3.4 if (j % 2 == 1) else 0.0)
+            elif i == n_arc:
+                ser_a = math.radians(3.4 if (j % 2 == 1) else 0.0)
+            aa = a + ser_a
+            ca, sa = math.cos(aa), math.sin(aa)
+            row_t.append(bm_tape.verts.new((rr_out * ca, yy, max(0.0025, zc + rr_out * sa))))
+            row_b.append(bm_tape.verts.new((rr_in * ca, yy, max(0.0008, zc + rr_in * sa))))
+        t_top.append(row_t)
+        t_bot.append(row_b)
+    for i in range(n_arc):
+        for j in range(n_ser - 1):
+            bm_tape.faces.new((t_top[i][j], t_top[i + 1][j], t_top[i + 1][j + 1], t_top[i][j + 1]))
+            bm_tape.faces.new((t_bot[i][j], t_bot[i][j + 1], t_bot[i + 1][j + 1], t_bot[i + 1][j]))
+    for j in range(n_ser - 1):
+        bm_tape.faces.new((t_top[0][j], t_top[0][j + 1], t_bot[0][j + 1], t_bot[0][j]))
+        bm_tape.faces.new((t_top[-1][j], t_bot[-1][j], t_bot[-1][j + 1], t_top[-1][j + 1]))
+    for i in range(n_arc):
+        bm_tape.faces.new((t_top[i][0], t_bot[i][0], t_bot[i + 1][0], t_top[i + 1][0]))
+        bm_tape.faces.new((t_top[i][-1], t_top[i + 1][-1], t_bot[i + 1][-1], t_bot[i][-1]))
+    outward(bm_tape)
+    P.mesh('med_tape', bm_tape, 'paint_b', bev=None, sharp=40.0, wn=False)
+
+    P.views = [('a', 35, 30), ('b', 215, 28)]
 
 
 # ------------------------------------------------------------------------------------------------ head lamp
@@ -1903,6 +2068,7 @@ MODELS = {
     'med_pain': med_pain,
     'med_warm': med_warm,
     'med_kit': med_kit,
+    'med_bandage': med_bandage,
     'lamp_old': lamp_old,
     'pack_old': pack_old,
     'pack_std': pack_std,

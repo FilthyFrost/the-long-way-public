@@ -86,6 +86,7 @@ const STRIP_FRAGMENT = /* glsl */ `
   uniform float uSoft;
   uniform float uDepth;
   uniform float uTake;
+  uniform float uRound;
   varying vec3 vW;
   varying vec3 vN;
   void main() {
@@ -95,12 +96,21 @@ const STRIP_FRAGMENT = /* glsl */ `
     vec3 ab = uB - uA;
     float len = length(ab);
     vec3 dir = len > 1e-6 ? ab / len : vec3(0.0);
-    float s = dot(d, dir);
-    float t = dot(d, uS);
-    float k = 2.0 * uSoft;
-    float along = clamp((s + uSoft) / k, 0.0, 1.0) - clamp((s - len + uSoft) / k, 0.0, 1.0);
-    float across = 1.0 - smoothstep(uHalf - uSoft, uHalf + uSoft, abs(t));
-    float w = along * across * uTake;
+    float soft = max(uSoft, 1e-5);
+    float w;
+    if (uRound > 0.5) {
+      float proj = len > 1e-6 ? clamp(dot(d, dir), 0.0, len) : 0.0;
+      float dist = length(d - dir * proj);
+      w = 1.0 - smoothstep(uHalf - soft, uHalf + soft, dist);
+    } else {
+      float s = dot(d, dir);
+      float t = dot(d, uS);
+      float k = 2.0 * soft;
+      float along = clamp((s + soft) / k, 0.0, 1.0) - clamp((s - len + soft) / k, 0.0, 1.0);
+      float across = 1.0 - smoothstep(uHalf - soft, uHalf + soft, abs(t));
+      w = along * across;
+    }
+    w *= uTake;
     if (w <= 0.0) discard;
     gl_FragColor = vec4(0.0, 0.0, 0.0, w);
   }
@@ -197,7 +207,7 @@ export class Coats {
   private readonly cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly uSpray = { uC: { value: new THREE.Vector3() }, uN: { value: new THREE.Vector3() }, uR: { value: 0.1 }, uDepth: { value: 0.06 }, uColor: { value: new THREE.Color() }, uK: { value: 0.3 } };
   private readonly mSpray = uvMaterial(SPRAY_FRAGMENT, this.uSpray, 'over');
-  private readonly uStrip = { uA: { value: new THREE.Vector3() }, uB: { value: new THREE.Vector3() }, uN: { value: new THREE.Vector3() }, uS: { value: new THREE.Vector3() }, uHalf: { value: 0.05 }, uSoft: { value: 0.006 }, uDepth: { value: 0.05 }, uTake: { value: 0.3 } };
+  private readonly uStrip = { uA: { value: new THREE.Vector3() }, uB: { value: new THREE.Vector3() }, uN: { value: new THREE.Vector3() }, uS: { value: new THREE.Vector3() }, uHalf: { value: 0.05 }, uSoft: { value: 0.006 }, uDepth: { value: 0.05 }, uTake: { value: 0.3 }, uRound: { value: 0 } };
   private readonly mStrip = uvMaterial(STRIP_FRAGMENT, this.uStrip, 'strip');
   private readonly mSurface = uvMaterial(SURFACE_FRAGMENT, {}, 'none');
   private readonly mNone = (() => {
@@ -214,6 +224,15 @@ export class Coats {
   /** the measure's small targets: a quarter, then 32 across */
   private readonly small = new THREE.WebGLRenderTarget(32, 32, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false, generateMipmaps: false });
   private readonly smallPx = new Uint8Array(32 * 32 * 4);
+  private readonly tmpClearColor = new THREE.Color();
+  private readonly tmpSetClear = new THREE.Color();
+  private readonly zeroClear = new THREE.Vector4(0, 0, 0, 0);
+  private readonly emptyGeo = new THREE.BufferGeometry();
+  private readonly proxyPool: THREE.Mesh[] = [];
+  private readonly matListPool: THREE.Material[][] = [];
+  private readonly pickSurface = (name: CarMaterialName | null): THREE.Material | null => (PAINTED(name) ? this.mSurface : null);
+  private readonly pickSpray = (name: CarMaterialName | null): THREE.Material | null => (PAINTED(name) ? this.mSpray : null);
+  private readonly pickStrip = (name: CarMaterialName | null): THREE.Material | null => (PAINTED(name) ? this.mStrip : null);
 
   constructor(private readonly renderer: THREE.WebGLRenderer) {
     this.quad.frustumCulled = false;
@@ -239,7 +258,7 @@ export class Coats {
     c = new Coat(o.key, side);
     this.coats.set(o.key, c);
     // (how much of the square is its surface, for the measure: the islands drawn whole once, then cleared)
-    this.draw(c.dry, o.meshes, (name) => (PAINTED(name) ? this.mSurface : null), new THREE.Vector4(0, 0, 0, 0));
+    this.draw(c.dry, o.meshes, this.pickSurface, this.zeroClear);
     c.surface = Math.max(1e-3, this.shrink(c.dry.texture, c.dry.texture).a);
     this.clear(c.dry);
     this.clear(c.wet);
@@ -266,14 +285,14 @@ export class Coats {
     u.uDepth.value = Math.max(0.05, r * 0.5);
     u.uColor.value.copy(srgb);
     u.uK.value = Math.min(1, Math.max(0, k));
-    this.draw(c.wet, o.meshes, (name) => (PAINTED(name) ? this.mSpray : null));
+    this.draw(c.wet, o.meshes, this.pickSpray);
     c.sprayedAt = now;
     c.wetNow = true;
     c.changed = true;
   }
 
   /** a stroke of a tool over it takes off so much of the coat: of what has set (dry), of what is still wet */
-  strip(c: Coat, o: GrimeOwner, s: Pick<Stroke, 'a' | 'b' | 'normal' | 'side' | 'half' | 'soft' | 'depth'>, dry: number, wet: number): void {
+  strip(c: Coat, o: GrimeOwner, s: Pick<Stroke, 'a' | 'b' | 'normal' | 'side' | 'half' | 'soft' | 'depth' | 'round'>, dry: number, wet: number): void {
     const u = this.uStrip;
     u.uA.value.copy(s.a);
     u.uB.value.copy(s.b);
@@ -282,14 +301,15 @@ export class Coats {
     u.uHalf.value = s.half;
     u.uSoft.value = s.soft;
     u.uDepth.value = s.depth;
+    u.uRound.value = s.round ? 1 : 0;
     if (dry > 0) {
       u.uTake.value = Math.min(1, dry);
-      this.draw(c.dry, o.meshes, (name) => (PAINTED(name) ? this.mStrip : null));
+      this.draw(c.dry, o.meshes, this.pickStrip);
       c.changed = true;
     }
     if (wet > 0 && c.wetNow) {
       u.uTake.value = Math.min(1, wet);
-      this.draw(c.wet, o.meshes, (name) => (PAINTED(name) ? this.mStrip : null));
+      this.draw(c.wet, o.meshes, this.pickStrip);
     }
   }
 
@@ -338,6 +358,7 @@ export class Coats {
     for (const c of this.coats.values()) c.dispose();
     this.coats.clear();
     this.small.dispose();
+    this.emptyGeo.dispose();
   }
 
   // ------------------------------------------------------------------ the passes' plumbing
@@ -407,33 +428,65 @@ export class Coats {
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
     const prevAuto = r.autoClear;
-    const prevColor = r.getClearColor(new THREE.Color());
+    const prevColor = r.getClearColor(this.tmpClearColor);
     const prevAlpha = r.getClearAlpha();
-    const proxies: THREE.Mesh[] = [];
-    for (const src of meshes) {
+    let proxyCount = 0;
+    for (let mi = 0; mi < meshes.length; mi++) {
+      const src = meshes[mi];
       if (!src.geometry.hasAttribute('aMaskUv')) continue;
-      const n = Array.isArray(src.material) ? src.material.length : 1;
-      const names = Array.from({ length: n }, (_, i) => meshCarMaterialName(src, i));
-      const mats = names.map((nm) => pick(nm));
-      if (mats.every((m) => !m)) continue;
-      const list = mats.map((m) => m ?? this.mNone);
-      const p = new THREE.Mesh(src.geometry, Array.isArray(src.material) ? list : list[0]);
-      p.matrixAutoUpdate = false;
+      let mat: THREE.Material | THREE.Material[];
+      if (Array.isArray(src.material)) {
+        const n = src.material.length;
+        let list = this.matListPool[proxyCount];
+        if (!list) this.matListPool[proxyCount] = list = [];
+        list.length = n;
+        let any = false;
+        for (let i = 0; i < n; i++) {
+          const picked = pick(meshCarMaterialName(src, i));
+          if (picked) {
+            list[i] = picked;
+            any = true;
+          } else {
+            list[i] = this.mNone;
+          }
+        }
+        if (!any) continue;
+        mat = list;
+      } else {
+        const picked = pick(meshCarMaterialName(src, 0));
+        if (!picked) continue;
+        mat = picked;
+      }
+      let p = this.proxyPool[proxyCount];
+      if (!p) {
+        p = new THREE.Mesh(src.geometry, mat);
+        p.matrixAutoUpdate = false;
+        p.frustumCulled = false;
+        this.proxyPool[proxyCount] = p;
+      } else {
+        p.geometry = src.geometry;
+        p.material = mat;
+      }
       src.updateWorldMatrix(true, false);
       p.matrix.copy(src.matrixWorld);
       p.matrixWorld.copy(src.matrixWorld);
-      p.frustumCulled = false;
-      proxies.push(p);
       this.scene.add(p);
+      proxyCount++;
     }
     r.setRenderTarget(rt);
     r.autoClear = false;
     if (clear) {
-      r.setClearColor(new THREE.Color(clear.x, clear.y, clear.z), clear.w);
+      this.tmpSetClear.setRGB(clear.x, clear.y, clear.z);
+      r.setClearColor(this.tmpSetClear, clear.w);
       r.clear(true, false, false);
     }
-    if (proxies.length) r.render(this.scene, this.cam);
-    for (const p of proxies) this.scene.remove(p);
+    if (proxyCount > 0) r.render(this.scene, this.cam);
+    for (let i = 0; i < proxyCount; i++) {
+      const p = this.proxyPool[i];
+      this.scene.remove(p);
+      p.geometry = this.emptyGeo;
+      p.material = this.mNone;
+    }
     r.setRenderTarget(prevTarget);
     r.autoClear = prevAuto;
     r.setClearColor(prevColor, prevAlpha);

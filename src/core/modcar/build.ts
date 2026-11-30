@@ -82,13 +82,27 @@ export function newInstance(partId: string, o: InstanceOpts = {}): PartInstance 
 /** what a tyre repair kit gives back of the tread (docs/V3/plan/growth.md §五: unified single truth with cond) */
 export const TYRE_KIT_TREAD = 0.5;
 
+/** categories mended by an engine repair kit (powertrain & cooling) */
+export const ENGINE_KIT_CATS: ReadonlySet<Category> = new Set(['engine', 'radiator', 'turbo', 'gearbox']);
+
+/** restore a repaired mechanical part's visual finish to clean, refurbished condition */
+export function refreshPartVisual(inst: PartInstance): void {
+  inst.dirt = 0;
+  inst.rust = 0;
+  inst.crust = 0;
+  inst.polish = 1;
+  inst.grime = false;
+}
+
 /**
  * A one-use mending kit on what it mends (Nomad Drive's engine repair kit, tyre repair kit and battery charger:
- * v3/nd-kit; docs/V3/plan/growth.md §五): an engine's condition up by the amount, a battery's charge, a tyre's
- * tread (+TYRE_KIT_TREAD, clearing flat & flatKm and syncing cond = tread). False: not what it mends.
+ * v3/nd-kit; docs/V3/plan/growth.md §五): powertrain/cooling condition up by the amount, a battery's charge, a tyre's
+ * tread (+TYRE_KIT_TREAD, clearing flat & flatKm and syncing cond = tread), refreshing visual finish on success.
+ * False: not what it mends.
  */
 export function mendPart(inst: PartInstance, cat: 'engine' | 'tire' | 'battery', amount: number): boolean {
-  if (partDef(inst.part).cat !== cat) return false;
+  const partCat = partDef(inst.part).cat;
+  if (cat === 'engine' ? !ENGINE_KIT_CATS.has(partCat) : partCat !== cat) return false;
   if (cat === 'battery') {
     inst.fluids.charge = Math.min(1, (inst.fluids.charge ?? 0) + amount);
   } else if (cat === 'tire') {
@@ -100,6 +114,7 @@ export function mendPart(inst: PartInstance, cat: 'engine' | 'tire' | 'battery',
   } else {
     inst.cond = Math.min(1, inst.cond + amount);
   }
+  refreshPartVisual(inst);
   return true;
 }
 

@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three';
 import { itemDef, itemModelOf, itemPaint, settleItem, stampFresh, type ItemInstance } from '../../core/modcar/items';
-import { keepInsideClean, partDef } from '../../core/modcar/parts';
+import { isManuallyCleanable, keepInsideClean, partDef } from '../../core/modcar/parts';
 import { paintHex } from '../../core/modcar/palette';
 import { paintNow, sprayTier } from '../../core/modcar/paint';
 import { toolModelId, type Tool } from '../../core/modcar/tools';
@@ -265,23 +265,69 @@ export function paintBaseOf(inst: PartInstance): number {
 }
 
 /** what an engine block, a seat frame or a lamp housing is painted at the factory (as on a vehicle; a panel by its style) */
-export function partLook(inst: PartInstance): LookOf {
+export function partLook(inst: PartInstance, out?: LookOf): LookOf {
   keepInsideClean(inst);
   const own = inst.paint >= 0;
   const base = own ? paintNow(inst, 0x8f3a2c) : 0x8f3a2c;
   const style = partDef(inst.part).panel?.style;
+  const paint = style ? panelPaint(style, base, own) : base;
+  const rust = style === 'rusty' ? Math.max(0.85, inst.rust) : inst.rust;
+  const wear = Math.max(0, Math.min(1, (0.7 - inst.cond) / 0.6)) * (1 - (inst.polish ?? 0));
+  const crust = inst.crust ?? 0;
+  const cleanable = isManuallyCleanable(inst.part);
+  const sheen = Math.max(0, inst.polish ?? 0);
+  if (out) {
+    out.paint = paint;
+    out.paint2 = 0xd8d4c8;
+    out.dirt = inst.dirt;
+    out.rust = rust;
+    out.wear = wear;
+    out.crust = crust;
+    out.cleanable = cleanable;
+    out.sheen = sheen;
+    return out;
+  }
   return {
-    paint: style ? panelPaint(style, base, own) : base,
+    paint,
     paint2: 0xd8d4c8,
     dirt: inst.dirt,
-    rust: style === 'rusty' ? Math.max(0.85, inst.rust) : inst.rust,
-    wear: Math.max(0, Math.min(1, (0.7 - inst.cond) / 0.6)),
-    crust: inst.crust ?? 0,
+    rust,
+    wear,
+    crust,
+    cleanable,
+    sheen,
   };
 }
 
+/** a mounted loose tyre's look: tread wear, direct dirt/crust, never manually cleanable */
+function looseTireLook(t: PartInstance, out?: LookOf): LookOf {
+  const wear = 1 - (t.tread ?? 1);
+  const crust = t.crust ?? 0;
+  const sheen = Math.max(0, t.polish ?? 0);
+  if (out) {
+    out.paint = 0x222222;
+    out.paint2 = 0xeeeeee;
+    out.dirt = t.dirt;
+    out.rust = 0;
+    out.wear = wear;
+    out.crust = crust;
+    out.cleanable = false;
+    out.sheen = sheen;
+    return out;
+  }
+  return { paint: 0x222222, paint2: 0xeeeeee, dirt: t.dirt, rust: 0, wear, crust, cleanable: false, sheen };
+}
+
+/** initial look for a loose thing when merging (items and tools never show manual grime highlight) */
+function looseMergeLook(l: Loose): LookOf {
+  if (l.part) return partLook(l.part);
+  const base: LookOf = l.item ? itemPaint(l.item) : toolLook(l.tool!);
+  base.cleanable = false;
+  return base;
+}
+
 /** the movers inside a part stay out of a merge (render/carMerge default rule plus the parts' movers) */
-const MOVES = /^(P_|PG_|pivot_|N_|WIPER_|FUEL_CAP|M_|LEVER|KEY|BUTTON|COVER|TAPE_DOOR|KNOB_|LID|FLAP_)/;
+const MOVES = /^(P_|PG_|pivot_|N_|WIPER_|FUEL_CAP|M_|LEVER|KEY|BUTTON|COVER|TAPE_DOOR|KNOB_|LID|BEANS|FLAP_)/;
 
 /** a place on a board of a piece of furniture for a thing held out: where its origin goes (world), what the piece rides, how far along the line of sight the board's space begins */
 export interface BoardAim {
@@ -330,7 +376,10 @@ export class LooseThings {
   private highlighted: Loose | null = null;
   private highlightedOwner = '';
   private readonly mergeIds = new Map<string, number>();
-  private readonly mergedAs = new Map<number, { dirt: number; rust: number; paint: number }>();
+  private readonly mergedAs = new Map<number, { dirt: number; rust: number; crust: number; wear: number; polish: number; paint: number; cleanable: boolean }>();
+  private readonly lookBuf: LookOf = { paint: 0, paint2: 0xd8d4c8, dirt: 0, rust: 0, wear: 0, crust: 0, cleanable: true, sheen: 0 };
+  private readonly tireBuf: LookOf = { paint: 0x222222, paint2: 0xeeeeee, dirt: 0, rust: 0, wear: 0, crust: 0, cleanable: false, sheen: 0 };
+  private readonly mergePatch: { paint?: number; dirt?: number; rust?: number; wear?: number; crust?: number; cleanable?: boolean } = {};
   private litId = -1;
   /**
    * The things whose paint is no car's (items with a gloss of their own, items.ts `matte`: a tomato, a loaf of bread):
@@ -414,7 +463,7 @@ export class LooseThings {
       this.mergeDirty = true;
       const t = inst.sub.tire;
       if (t && def.cat === 'rim') {
-        const tl = this.mats.look(`${ownerOf(l)}+tire`, { paint: 0x222222, paint2: 0xeeeeee, dirt: t.dirt, wear: 1 - (t.tread ?? 1), crust: t.crust ?? 0 });
+        const tl = this.mats.look(`${ownerOf(l)}+tire`, looseTireLook(t));
         void this.track(partModel(t.part, inst.part)).then((tmodel) => {
           if (!this.list.includes(l)) return;
           const to = seatTyres(model, tmodel, def.rim!, partDef(t.part).tire!.sidewall, !!t.flat);
@@ -740,17 +789,18 @@ export class LooseThings {
     this.mergeDirty = false;
     if (this.merged || this.matteMerges.size) this.unmerge();
     this.mergeDirty = false;
-    type Entry = { id: number; uid: string; object: THREE.Object3D; readLook?:()=>LookOf; look: { paint: number; paint2: number; dirt?: number; rust?: number; wear?: number } };
+    type Entry = { id: number; uid: string; object: THREE.Object3D; readLook?: () => LookOf; look: LookOf };
     const entries: Entry[] = [];
     const matte = new Map<number, Entry[]>();
     for (const l of this.list) {
-      // (what rides on a vehicle moves with it: not merged; what is being cleaned has its mask)
-      if (l.riding || this.grimeHeld.has(l.uid) || this.paintHeld.has(l.uid) || this.apart.has(l.uid)) continue;
+      // (what rides on a vehicle moves with it: not merged; what is being cleaned has its mask;
+      //  a rim with a mounted tyre carries two independent looks — rim and +tire — so keep it unmerged)
+      if (l.riding || this.grimeHeld.has(l.uid) || this.paintHeld.has(l.uid) || this.apart.has(l.uid) || l.part?.sub.tire) continue;
       // (a thing with a look of its own — a fish — is drawn by itself)
       if (l.obj.userData.ownLook) continue;
       // Ensure static pose (including side-lying shelf items) is stamped on l.obj before MergedCar snapshots matrices
       this.poseStatic(l);
-      const look: LookOf = l.part ? partLook(l.part) : l.item ? itemPaint(l.item) : toolLook(l.tool!);
+      const look: LookOf = looseMergeLook(l);
       // (a gloss of its own: with the others of that gloss)
       if (look.matte !== undefined) {
         let lot = matte.get(look.matte);
@@ -760,7 +810,15 @@ export class LooseThings {
       }
       const id = entries.length + 1;
       this.mergeIds.set(l.uid, id);
-      this.mergedAs.set(id, { dirt: look.dirt ?? 0, rust: look.rust ?? 0, paint: look.paint });
+      this.mergedAs.set(id, {
+        dirt: look.dirt ?? 0,
+        rust: look.rust ?? 0,
+        crust: look.crust ?? 0,
+        wear: look.wear ?? 0,
+        polish: look.sheen ?? 0,
+        paint: look.paint,
+        cleanable: look.cleanable !== false,
+      });
       entries.push({ id, uid: l.uid, object: l.obj, look });
     }
     if (!entries.length && !matte.size) return;
@@ -772,7 +830,7 @@ export class LooseThings {
       const queue = (lot: Entry[], gloss?: number): void => {
         for (const e of lot) {
           const l = this.list.find(l => l.uid === e.uid)!;
-          e.readLook = () => l.part ? partLook(l.part) : l.item ? itemPaint(l.item) : toolLook(l.tool!);
+          e.readLook = () => looseMergeLook(l);
         }
         const at = performance.now();
         const snapshot = new MergeSnapshot(this.root, lot, moves, this.leasesOn && this.captureOn);
@@ -850,7 +908,15 @@ export class LooseThings {
     if (matte === undefined) {
       for (const e of entries) {
         this.mergeIds.set(e.uid, e.id);
-        this.mergedAs.set(e.id, { dirt: e.look.dirt ?? 0, rust: e.look.rust ?? 0, paint: e.look.paint });
+        this.mergedAs.set(e.id, {
+          dirt: e.look.dirt ?? 0,
+          rust: e.look.rust ?? 0,
+          crust: e.look.crust ?? 0,
+          wear: e.look.wear ?? 0,
+          polish: e.look.sheen ?? 0,
+          paint: e.look.paint,
+          cleanable: e.look.cleanable !== false,
+        });
       }
       this.merged = merged;
       this.mergedLook = look;
@@ -1593,15 +1659,51 @@ export class LooseThings {
       if (!l.riding) {
         this.poseStatic(l);
       }
-      // a part's wear follows it (the sponge works on things lying about too); its dirt rises from its base
+      // a part's wear follows it (polishing, cleaning and repair kits work on things lying about too); its dirt rises from its base
       if (l.part) {
-        const look = partLook(l.part);
-        this.mats.set(ownerOf(l), look);
+        const own = ownerOf(l);
+        const look = partLook(l.part, this.lookBuf);
+        this.mats.set(own, look);
+        const tire = l.part.sub.tire;
+        if (tire) this.mats.set(`${own}+tire`, looseTireLook(tire, this.tireBuf));
         const id = this.mergeIds.get(l.uid);
         const was = id !== undefined ? this.mergedAs.get(id) : undefined;
-        if (this.merged && id !== undefined && was && (Math.abs(was.dirt - (look.dirt ?? 0)) > 0.02 || Math.abs(was.rust - (look.rust ?? 0)) > 0.02 || was.paint !== look.paint)) {
-          this.merged.updatePart(id, { paint: look.paint, dirt: look.dirt, rust: look.rust, crust: look.crust });
-          this.mergedAs.set(id, { dirt: look.dirt ?? 0, rust: look.rust ?? 0, paint: look.paint });
+        if (this.merged && id !== undefined && was) {
+          const dirt = look.dirt ?? 0;
+          const rust = look.rust ?? 0;
+          const crust = look.crust ?? 0;
+          const wear = look.wear ?? 0;
+          const polish = look.sheen ?? 0;
+          const cleanable = look.cleanable !== false;
+          if (
+            Math.abs(was.dirt - dirt) > 0.02 ||
+            Math.abs(was.rust - rust) > 0.02 ||
+            Math.abs(was.crust - crust) > 0.02 ||
+            Math.abs(was.wear - wear) > 0.02 ||
+            Math.abs(was.polish - polish) > 0.02 ||
+            (dirt === 0 && was.dirt > 0) ||
+            (rust === 0 && was.rust > 0) ||
+            (crust === 0 && was.crust > 0) ||
+            (wear === 0 && was.wear > 0) ||
+            was.paint !== look.paint ||
+            was.cleanable !== cleanable
+          ) {
+            const patch = this.mergePatch;
+            patch.paint = look.paint;
+            patch.dirt = dirt;
+            patch.rust = rust;
+            patch.wear = wear;
+            patch.crust = crust;
+            patch.cleanable = cleanable;
+            this.merged.updatePart(id, patch);
+            was.dirt = dirt;
+            was.rust = rust;
+            was.crust = crust;
+            was.wear = wear;
+            was.polish = polish;
+            was.paint = look.paint;
+            was.cleanable = cleanable;
+          }
         }
       }
       if (!l.riding) {
@@ -1631,33 +1733,24 @@ export class LooseThings {
 
   // ------------------------------------------------------------------ grime (grime.ts)
 
-  /** what of a part lying about can be cleaned: the part's meshes with MASK UVs, and its tyre's */
+  /** what of a part lying about can be cleaned: exterior bodywork/glass meshes with MASK UVs (never mechanical parts or tyres) */
   grimeParts(l: Loose): LooseGrime[] {
-    if (!l.part) return [];
-    const out: LooseGrime[] = [];
+    if (!l.part || !isManuallyCleanable(l.part.part)) return [];
     const own = this.mats.lookOf(ownerOf(l));
-    const tire = this.mats.lookOf(`${ownerOf(l)}+tire`);
+    if (!own) return [];
     const mine: THREE.Mesh[] = [];
-    const tires: THREE.Mesh[] = [];
     let size = 0;
-    let tsize = 0;
     l.obj.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh || !m.geometry.hasAttribute('aMaskUv') || !m.userData.mask_px) return;
       const mat = Array.isArray(m.material) ? m.material[0] : m.material;
-      if (tire && tire.materials.includes(mat as never)) {
-        tires.push(m);
-        tsize = Math.max(tsize, m.userData.mask_px as number);
-      } else if (own && own.materials.includes(mat as never)) {
+      if (own.materials.includes(mat as never)) {
         mine.push(m);
         size = Math.max(size, m.userData.mask_px as number);
       }
     });
-    const name = partDef(l.part.part).name.zh;
-    if (mine.length) out.push({ loose: l, owner: ownerOf(l), inst: l.part, meshes: mine, size, label: name });
-    const t = l.part.sub.tire;
-    if (t && tires.length) out.push({ loose: l, owner: `${ownerOf(l)}+tire`, inst: t, meshes: tires, size: tsize, label: partDef(t.part).name.zh });
-    return out;
+    if (!mine.length) return [];
+    return [{ loose: l, owner: ownerOf(l), inst: l.part, meshes: mine, size, label: partDef(l.part.part).name.zh }];
   }
 
   /** the point of a part lying about that can be cleaned a ray (render space) meets first, within far */
@@ -1667,7 +1760,7 @@ export class LooseThings {
     this.ray.origin.copy(origin);
     this.ray.direction.copy(dir);
     for (const l of this.list) {
-      if (!l.part) continue;
+      if (!l.part || !isManuallyCleanable(l.part.part)) continue;
       // (the sphere round it first: render space)
       this.sphere.center.set(l.x - o.x, l.y + l.mid - o.y, l.z - o.z);
       this.sphere.radius = l.radius * 1.3 + 0.05;

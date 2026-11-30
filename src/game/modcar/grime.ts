@@ -40,6 +40,8 @@ export interface Stroke {
   take: [number, number, number];
   /** how wet it leaves the surface (the sponge) */
   wet: number;
+  /** true = circular capsule SDF along a -> b; false/omitted = rectangular blade */
+  round?: boolean;
 }
 
 /** a part as the masks see it */
@@ -197,6 +199,7 @@ const STROKE_FRAGMENT = /* glsl */ `
   uniform float uFacing;
   uniform vec3 uTake;
   uniform float uWet;
+  uniform float uRound;
   varying vec3 vW;
   varying vec3 vN;
   void main() {
@@ -207,12 +210,20 @@ const STROKE_FRAGMENT = /* glsl */ `
     vec3 ab = uB - uA;
     float len = length(ab);
     vec3 dir = len > 1e-6 ? ab / len : vec3(0.0);
-    float s = dot(d, dir);
-    float t = dot(d, uS);
-    float k = 2.0 * uSoft;
-    float along = clamp((s + uSoft) / k, 0.0, 1.0) - clamp((s - len + uSoft) / k, 0.0, 1.0);
-    float across = 1.0 - smoothstep(uHalf - uSoft, uHalf + uSoft, abs(t));
-    float w = along * across;
+    float soft = max(uSoft, 1e-5);
+    float w;
+    if (uRound > 0.5) {
+      float proj = len > 1e-6 ? clamp(dot(d, dir), 0.0, len) : 0.0;
+      float dist = length(d - dir * proj);
+      w = 1.0 - smoothstep(uHalf - soft, uHalf + soft, dist);
+    } else {
+      float s = dot(d, dir);
+      float t = dot(d, uS);
+      float k = 2.0 * soft;
+      float along = clamp((s + soft) / k, 0.0, 1.0) - clamp((s - len + soft) / k, 0.0, 1.0);
+      float across = 1.0 - smoothstep(uHalf - soft, uHalf + soft, abs(t));
+      w = along * across;
+    }
     if (w <= 0.0) discard;
     gl_FragColor = vec4(uTake * w, (1.0 + 254.0 * uWet * w) / 255.0);
   }
@@ -325,6 +336,17 @@ export class Grime {
   private readonly v1 = new THREE.Vector3();
   private readonly v2 = new THREE.Vector3();
   private readonly box = new THREE.Box3();
+  private readonly tmpClearColor = new THREE.Color();
+  private readonly tmpSetClear = new THREE.Color();
+  private readonly zeroClear = new THREE.Vector4(0, 0, 0, 0);
+  private readonly emptyGeo = new THREE.BufferGeometry();
+  private readonly proxyPool: THREE.Mesh[] = [];
+  private readonly matListPool: THREE.Material[][] = [];
+  private readonly pickStroke: (name: CarMaterialName | null) => THREE.Material;
+  private readonly pickFill: () => THREE.Material;
+  private readonly pickGrow: () => THREE.Material;
+  private readonly pickDry: () => THREE.Material;
+  private readonly pickSnap: (name: CarMaterialName | null) => THREE.Material;
 
   constructor(private readonly renderer: THREE.WebGLRenderer) {
     const stroke = (facing: number): Record<string, THREE.IUniform> => ({
@@ -338,6 +360,7 @@ export class Grime {
       uFacing: { value: facing },
       uTake: { value: new THREE.Vector3() },
       uWet: { value: 0 },
+      uRound: { value: 0 },
     });
     this.mStroke = uvPass(STROKE_FRAGMENT, stroke(1), 'sub');
     // (the glass: both its faces, as a window is dirty through)
@@ -359,6 +382,11 @@ export class Grime {
     this.measureRt = new THREE.WebGLRenderTarget(MEASURE_PX, MEASURE_PX, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: true, generateMipmaps: false });
     this.cam.position.set(0, 0, 0.5);
     this.cam.updateMatrixWorld();
+    this.pickStroke = (n) => (isGlass(n) ? this.mStrokeGlass : this.mStroke);
+    this.pickFill = () => this.mFill;
+    this.pickGrow = () => this.mGrow;
+    this.pickDry = () => this.mDry;
+    this.pickSnap = (n) => (isGlass(n) ? this.mSnapGlass : this.mSnap);
   }
 
   get(key: string): GrimeMask | undefined {
@@ -418,35 +446,67 @@ export class Grime {
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
     const prevAuto = r.autoClear;
-    const prevColor = r.getClearColor(new THREE.Color());
+    const prevColor = r.getClearColor(this.tmpClearColor);
     const prevAlpha = r.getClearAlpha();
-    const proxies: THREE.Mesh[] = [];
-    for (const src of meshes) {
+    let proxyCount = 0;
+    for (let mi = 0; mi < meshes.length; mi++) {
+      const src = meshes[mi];
       if (!src.geometry.hasAttribute('aMaskUv')) continue;
-      const names = namesOf(src);
-      // (a window's opaque twin is the same faces again: one pass over them)
-      const twin = Array.isArray(src.material) ? src.material.map((m) => !!m.userData.crustCut) : [false];
-      const mats = names.map((n, i) => (twin[i] ? null : pick(n)));
-      if (mats.every((m) => !m)) continue;
-      // (a slot that takes no part in this pass draws nothing)
-      const list = mats.map((m) => m ?? this.mNone);
-      const p = new THREE.Mesh(src.geometry, Array.isArray(src.material) ? list : list[0]);
-      p.matrixAutoUpdate = false;
+      let mat: THREE.Material | THREE.Material[];
+      if (Array.isArray(src.material)) {
+        const n = src.material.length;
+        let list = this.matListPool[proxyCount];
+        if (!list) this.matListPool[proxyCount] = list = [];
+        list.length = n;
+        let any = false;
+        for (let i = 0; i < n; i++) {
+          // (a window's opaque twin is the same faces again: one pass over them)
+          const picked = src.material[i].userData.crustCut ? null : pick(meshCarMaterialName(src, i));
+          if (picked) {
+            list[i] = picked;
+            any = true;
+          } else {
+            // (a slot that takes no part in this pass draws nothing)
+            list[i] = this.mNone;
+          }
+        }
+        if (!any) continue;
+        mat = list;
+      } else {
+        const picked = pick(meshCarMaterialName(src, 0));
+        if (!picked) continue;
+        mat = picked;
+      }
+      let p = this.proxyPool[proxyCount];
+      if (!p) {
+        p = new THREE.Mesh(src.geometry, mat);
+        p.matrixAutoUpdate = false;
+        p.frustumCulled = false;
+        this.proxyPool[proxyCount] = p;
+      } else {
+        p.geometry = src.geometry;
+        p.material = mat;
+      }
       src.updateWorldMatrix(true, false);
       p.matrix.copy(src.matrixWorld);
       p.matrixWorld.copy(src.matrixWorld);
-      p.frustumCulled = false;
-      proxies.push(p);
       this.scene.add(p);
+      proxyCount++;
     }
     r.setRenderTarget(rt);
     r.autoClear = false;
     if (clear) {
-      r.setClearColor(new THREE.Color(clear.x, clear.y, clear.z), clear.w);
+      this.tmpSetClear.setRGB(clear.x, clear.y, clear.z);
+      r.setClearColor(this.tmpSetClear, clear.w);
       r.clear(true, false, false);
     }
-    if (proxies.length) r.render(this.scene, this.cam);
-    for (const p of proxies) this.scene.remove(p);
+    if (proxyCount > 0) r.render(this.scene, this.cam);
+    for (let i = 0; i < proxyCount; i++) {
+      const p = this.proxyPool[i];
+      this.scene.remove(p);
+      p.geometry = this.emptyGeo;
+      p.material = this.mNone;
+    }
     r.setRenderTarget(prevTarget);
     r.autoClear = prevAuto;
     r.setClearColor(prevColor, prevAlpha);
@@ -466,7 +526,7 @@ export class Grime {
     m.rust = o.amounts.rust;
     m.wet = 0;
     this.mFill.uniforms.uFill.value.set(m.dirt, m.crust, m.rust, 1 / 255);
-    this.draw(m.rt, o.meshes, () => this.mFill, new THREE.Vector4(0, 0, 0, 0));
+    this.draw(m.rt, o.meshes, this.pickFill, this.zeroClear);
     m.changed = true;
   }
 
@@ -482,7 +542,8 @@ export class Grime {
     u.uDepth.value = s.depth;
     u.uTake.value.set(s.take[0], s.take[1], s.take[2]);
     u.uWet.value = s.wet;
-    this.draw(m.rt, o.meshes, (n) => (isGlass(n) ? this.mStrokeGlass : this.mStroke));
+    u.uRound.value = s.round ? 1 : 0;
+    this.draw(m.rt, o.meshes, this.pickStroke);
     if (s.wet > 0) m.wet = 1;
     m.changed = true;
   }
@@ -499,7 +560,7 @@ export class Grime {
       u.uLoose.value = o.loose ? 1 : 0;
       u.uTake.value.set(take[0], take[1], take[2]);
     }
-    this.draw(m.rt, o.meshes, (n) => (isGlass(n) ? this.mSnapGlass : this.mSnap));
+    this.draw(m.rt, o.meshes, this.pickSnap);
     m.changed = true;
   }
 
@@ -516,7 +577,7 @@ export class Grime {
     const b = q(dc);
     const c = q(dr);
     this.mGrow.uniforms.uFill.value.set(a, b, c, 0);
-    this.draw(m.rt, o.meshes, () => this.mGrow);
+    this.draw(m.rt, o.meshes, this.pickGrow);
     m.dirt += a;
     m.crust += b;
     m.rust += c;
@@ -529,7 +590,7 @@ export class Grime {
     m.wet = Math.max(0, m.wet - dt / WET_S);
     o.look.setGrimeWet(m.wet);
     if (m.wet <= 0) {
-      this.draw(m.rt, o.meshes, () => this.mDry);
+      this.draw(m.rt, o.meshes, this.pickDry);
       o.look.setGrimeWet(1);
     }
   }
@@ -738,6 +799,7 @@ export class Grime {
     for (const m of this.masks.values()) m.dispose();
     this.masks.clear();
     this.measureRt.dispose();
+    this.emptyGeo.dispose();
   }
 }
 

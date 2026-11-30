@@ -134,13 +134,13 @@ const CSS = `
 .mc-assist span.on, .mc-assist span.off { min-width: 30px; padding: 0 8px; border-radius: 999px; font-size: 13px; font-weight: 700; line-height: 21px; text-align: center; }
 .mc-assist span.on { background: #f2efe8; color: var(--ink); }
 .mc-assist span.off { background: rgba(255,255,255,0.09); color: var(--tx-3); }
-.mc-load { position: fixed; z-index: 20; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-family: "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; background: var(--grain), var(--smoke) 0 0 / 1600px 1600px, #181716; transition: opacity 0.6s ease; }
-.mc-load .box { width: min(400px, calc(100% - 48px)); text-align: center; }
-.mc-load h2 { margin: 0 0 6px; font-size: 34px; font-weight: 700; letter-spacing: 0.08em; }
-.mc-load .sub { color: #c9c6c0; font-size: 15px; margin-bottom: 22px; }
-.mc-load .bar { height: 14px; padding: 0; border-radius: 999px; overflow: hidden; }
-.mc-load .bar i { display: block; height: 100%; width: 0; border-radius: 999px; background: #f2efe8; transition: width 0.2s; }
-.mc-load .what { margin-top: 12px; color: #8d8a85; font-size: 13px; }
+.mc-load { --u: clamp(0.7px, min(100vw / 1280, 100vh / 720), 3px); position: fixed; z-index: 20; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-family: "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; background: ${GRAIN}, ${SMOKE} 0 0 / 1600px 1600px, #181716; opacity: 1; transition: opacity 0.6s ease; user-select: none; }
+.mc-load .box { width: min(calc(440 * var(--u)), calc(100vw - 48px)); text-align: center; }
+.mc-load h2 { margin: 0 0 calc(8 * var(--u)); font-size: calc(38 * var(--u)); font-weight: 700; letter-spacing: calc(3 * var(--u)); color: #fff; }
+.mc-load .sub { color: #c9c6c0; font-size: calc(16 * var(--u)); margin-bottom: calc(24 * var(--u)); }
+.mc-load .bar { box-sizing: border-box; height: calc(18 * var(--u)); padding: 0; border-radius: calc(999 * var(--u)); overflow: hidden; background: linear-gradient(180deg, rgba(22, 21, 20, 0.9), rgba(30, 29, 28, 0.86)); border: calc(3 * var(--u)) solid #efe6d3; box-shadow: 0 0 0 calc(2.5 * var(--u)) #17120f, 0 calc(6 * var(--u)) 0 calc(1 * var(--u)) rgba(10, 8, 6, 0.55); }
+.mc-load .bar i { display: block; height: 100%; width: 4%; border-radius: calc(999 * var(--u)); background: #f2efe8; transition: width 0.2s ease-out; }
+.mc-load .what { margin-top: calc(14 * var(--u)); color: #8d8a85; font-size: calc(14 * var(--u)); }
 .mc-pause { position: absolute; z-index: 4; left: 50%; top: 64%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 999px; white-space: nowrap; font-size: 16px; font-weight: 700; }
 .mc-pause b { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; height: 23px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 13px/1 var(--key-font); }
 .mc-pause i { font-style: normal; color: var(--tx-3); font-weight: 400; }

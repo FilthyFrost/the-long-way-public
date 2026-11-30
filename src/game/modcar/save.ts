@@ -38,7 +38,7 @@ import type { PlannedFind } from '../../core/modcar/schedule';
 import type { WorkshopSave } from './workshop';
 import type { WrecksSave } from './wrecks';
 import type { PlacesSave } from './places';
-import { keepInsideClean, normalizePartId, partDef } from '../../core/modcar/parts';
+import { isManuallyCleanable, keepInsideClean, normalizePartId, partDef } from '../../core/modcar/parts';
 import { TOOL_INFO, newTool, reserveToolUids, retireTool, type Tool } from '../../core/modcar/tools';
 import type { Build, PartInstance, Text } from '../../core/modcar/types';
 import { WorldClock, type ClockSave } from '../../core/kernel/clock';
@@ -417,6 +417,8 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
     const def = partDef(i.part);
     // (what goes inside a car is clean now: docs/V3/plan/hands.md §五)
     keepInsideClean(i);
+    // strip stale grime-mask flags on legacy mechanical / interior parts that are never manually cleaned
+    if (i.grime && !isManuallyCleanable(def)) i.grime = false;
     if (def.engine) {
       if (i.heat !== undefined || i.tempC !== undefined) {
         i.heat = engineHeatOf(i);
@@ -608,19 +610,48 @@ export function backInTheWorld(inst: ItemInstance): ItemInstance {
 /** a stack used up (its count reads 0): whoever held it should have let go of it; it is never written */
 const usedUp = (x: ItemInstance): boolean => (x.n ?? 1) <= 0;
 
+/** every part instance a save holds (vehicle builds, kept wrecks, loose/hands/places, and their sub-parts) */
+function forEachSavedPart(s: SaveV1, fn: (p: PartInstance) => void): void {
+  const walkPart = (p: PartInstance | undefined): void => {
+    if (!p || typeof p !== 'object') return;
+    fn(p);
+    if (p.sub && typeof p.sub === 'object') for (const sub of Object.values(p.sub)) walkPart(sub);
+  };
+  if (Array.isArray(s.vehicles)) {
+    for (const v of s.vehicles) if (v?.build?.parts && typeof v.build.parts === 'object') for (const p of Object.values(v.build.parts)) walkPart(p);
+  }
+  const kept = s.wrecks?.kept;
+  if (kept && typeof kept === 'object') {
+    for (const w of Object.values(kept)) if (w?.build?.parts && typeof w.build.parts === 'object') for (const p of Object.values(w.build.parts)) walkPart(p);
+  }
+  for (const { list } of thingLists(s)) {
+    for (const slot of list) {
+      if (!slot || typeof slot !== 'object') continue;
+      if (slot.part) walkPart(slot.part);
+    }
+  }
+}
+
 /**
- * The save as it may be written: itself when nothing in it is a stack used up — the usual case, and nothing
- * is copied — otherwise a copy without them. The game's own things are never changed by being saved.
+ * The save as it may be written: itself when nothing in it is a stack used up or a non-cleanable grime flag —
+ * the usual case, and nothing is copied — otherwise a copy without them. The game's own things are never changed
+ * by being saved.
  */
 export function writableSave(s: SaveV1): SaveV1 {
   let bad = false;
   forEachSavedItem(s, (x) => {
     if (usedUp(x)) bad = true;
   });
+  if (!bad) {
+    forEachSavedPart(s, (p) => {
+      if (p.grime && typeof p.part === 'string' && !isManuallyCleanable(p.part)) bad = true;
+    });
+  }
   if (!bad) return s;
   const copy = JSON.parse(JSON.stringify(s)) as SaveV1;
   const cleanPart = (p: PartInstance | undefined): void => {
     if (!p || typeof p !== 'object') return;
+    if (p.grime && typeof p.part === 'string' && !isManuallyCleanable(p.part)) p.grime = false;
     if (p.tape && typeof p.tape === 'object' && usedUp(p.tape)) {
       delete p.tape;
       delete p.tapeAt;

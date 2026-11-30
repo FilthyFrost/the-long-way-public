@@ -14,7 +14,7 @@ import { frameDef } from './frames';
 import { derive, SURFACE_N, tankFuel, type Derived } from './derive';
 import { burstPerKm, SLIDE_WEAR, wearPerMetre, wetGrip } from './tyres';
 import { Surface } from '../world/ground';
-import { partDef, staysClean } from './parts';
+import { isManuallyCleanable, isMechanicalPart, mechanicalWearVisual, partDef } from './parts';
 import { batteryCharge, crankProblems, driveProblems, fuelQuality, runProblems, type Problem } from './rules';
 import { applyToSim, applyWheelMods } from './simlink';
 import type { Build, PartInstance, Text } from './types';
@@ -124,6 +124,37 @@ export function coolLooseEngine(inst: PartInstance, dt: number, wet = false, mod
 /** what is still in the tank when the gauge's needle is at the bottom (L): two litres, an eighth of a small tank */
 export function fuelReserve(tankL: number): number {
   return Math.min(2, tankL * 0.125);
+}
+
+/**
+ * Monotonically advance a mechanical part's visual wear channels (dirt, rust, crust) when damage rises
+ * (`nextDmg > prevDmg`). Applies incremental deltas bounded by `mechanicalWearVisual(cat, nextDmg)` so
+ * freshly repaired parts never pop back to worn visuals and cyclic discharge cannot inflate past depth.
+ * Never overwrites downward or modifies non-mechanical parts.
+ */
+export function advanceMechanicalWear(inst: PartInstance, prevDmg: number, nextDmg: number): void {
+  const p0 = Number.isFinite(prevDmg) ? Math.max(0, Math.min(1, prevDmg)) : 0;
+  const p1 = Number.isFinite(nextDmg) ? Math.max(0, Math.min(1, nextDmg)) : 0;
+  if (p1 <= p0) return;
+  const cat = partDef(inst.part).cat;
+  if (!isMechanicalPart(cat)) return;
+  const v0 = mechanicalWearVisual(cat, p0);
+  const v1 = mechanicalWearVisual(cat, p1);
+  const dDirt = Math.max(0, v1.dirt - v0.dirt);
+  const dRust = Math.max(0, v1.rust - v0.rust);
+  const dCrust = Math.max(0, v1.crust - v0.crust);
+  const curDirt = Number.isFinite(inst.dirt) ? inst.dirt : 0;
+  const curRust = Number.isFinite(inst.rust) ? inst.rust : 0;
+  const curCrust = Number.isFinite(inst.crust) ? inst.crust! : 0;
+  const nextDirt = Math.max(curDirt, Math.min(v1.dirt, curDirt + dDirt));
+  const nextRust = Math.max(curRust, Math.min(v1.rust, curRust + dRust));
+  const nextCrust = Math.max(curCrust, Math.min(v1.crust, curCrust + dCrust));
+  if (nextDirt > curDirt) inst.dirt = nextDirt;
+  if (nextRust > curRust) inst.rust = nextRust;
+  if (nextCrust > curCrust) inst.crust = nextCrust;
+  if (inst.polish !== undefined && inst.polish > 0) {
+    inst.polish = Math.max(0, inst.polish - (p1 - p0));
+  }
 }
 
 export type LightSwitch = 'off' | 'low' | 'high';
@@ -458,6 +489,7 @@ export class ModSystems {
    */
   private heatBrakes(sim: VehicleSim, dt: number): void {
     const cmd = sim.hold ? 0 : sim.brake;
+    const share = this.derived.frame.balance ? 0.5 : 1;
     let worst = 1;
     for (let i = 0; i < 4; i++) {
       const k = this.brakeKind[i];
@@ -472,6 +504,15 @@ export class ModSystems {
       this.brakeHeat[i] = stepBrakeHeat(this.brakeHeat[i], s, kw, sim.speed, dt);
       const bite = brakeBite(s, this.brakeHeat[i]);
       sim.mods.brake[i] = bite;
+      if (kw > 0.01 && dt > 0) {
+        const bInst = this.build.parts[i < 2 ? 'brakes_F' : 'brakes_R'];
+        if (bInst) {
+          const prev = bInst.cond;
+          const hotMul = bite < 0.9 ? 2.5 : 1;
+          bInst.cond = Math.max(0, bInst.cond - share * kw * dt * 1.5e-6 * hotMul * this.wearK);
+          if (bInst.cond < prev) advanceMechanicalWear(bInst, 1 - prev, 1 - bInst.cond);
+        }
+      }
       worst = Math.min(worst, bite);
     }
     if (worst < 0.85 && !this.brakesSaid) {
@@ -643,12 +684,21 @@ export class ModSystems {
         }
       } else torqueMul *= q.power;
       const ei = this.instOf('engine');
+      const prevEngCond = ei ? ei.cond : 1;
       if (ei && q.wear > 0) ei.cond = Math.max(0, ei.cond - q.wear * dt * GAME / 3600);
       // running wears it (v8: time + distance hybrid wear); short of oil wears rapidly (x wearK); worn out limps
       if (ei) ei.cond = Math.max(0, ei.cond - (ENGINE_WEAR_H / 3600) * dt * this.wearK);
       if (ei && eng.engine!.oilL > 0 && (ei.fluids.oilL ?? 0) < eng.engine!.oilL * 0.15) {
         ei.cond = Math.max(0, ei.cond - 0.004 * dt * this.wearK);
         if (this.messageT <= 0) this.sayText('no_oil', { zh: '机油快没了！', en: 'Nearly out of oil!' });
+      }
+      if (ei && ei.cond < prevEngCond) advanceMechanicalWear(ei, 1 - prevEngCond, 1 - ei.cond);
+      // exhaust heat-cycling & moisture corrosion while running
+      const exh = this.instOf('exhaust');
+      if (exh && dt > 0) {
+        const prevExh = exh.cond;
+        exh.cond = Math.max(0, exh.cond - ((0.025 + 0.02 * env.rain) / 3600) * dt * this.wearK);
+        if (exh.cond < prevExh) advanceMechanicalWear(exh, 1 - prevExh, 1 - exh.cond);
       }
       // the oil it burns: 0.08 L/h sound, up to 1.0 L/h worn out (x wearK)
       if (ei && ei.fluids.oilL !== undefined) ei.fluids.oilL = Math.max(0, ei.fluids.oilL - ((OIL_SOUND + (OIL_WORN - OIL_SOUND) * (1 - ei.cond)) / 3600) * dt * this.wearK);
@@ -693,8 +743,10 @@ export class ModSystems {
           if (this.running) {
             ri.fluids.coolantL = Math.max(0, coolantL - ((WATER_H * (1 - mix) + COOLANT_H * mix) / 3600) * engScale * ambEvap * stepDt * this.wearK);
             // non-boiling radiator aging: pure water ages 2.5x faster than coolant
+            const prevRad = ri.cond;
             const radAge = ((0.05 * (1 - mix) + 0.02 * mix) / 3600) * stepDt * this.wearK;
             ri.cond = Math.max(0, ri.cond - radAge);
+            if (ri.cond < prevRad) advanceMechanicalWear(ri, 1 - prevRad, 1 - ri.cond);
           }
           // corroded radiator (<= 0.35 cond) slowly leaks coolant
           if (ri.cond <= 0.35 && (ri.fluids.coolantL ?? 0) > 0) {
@@ -744,7 +796,11 @@ export class ModSystems {
     }
     if (this.heat > HEAT_HOT) torqueMul *= Math.max(0.45, 1 - (this.heat - HEAT_HOT) / 22);
     if (this.heat >= HEAT_HOT && this.running) {
-      if (eiNow && this.heat > HEAT_HOT) eiNow.cond = Math.max(0, eiNow.cond - (this.heat - HEAT_HOT) * 0.00045 * stepDt * this.wearK);
+      if (eiNow && this.heat > HEAT_HOT) {
+        const prevHot = eiNow.cond;
+        eiNow.cond = Math.max(0, eiNow.cond - (this.heat - HEAT_HOT) * 0.00045 * stepDt * this.wearK);
+        if (eiNow.cond < prevHot) advanceMechanicalWear(eiNow, 1 - prevHot, 1 - eiNow.cond);
+      }
       if (this.heat >= HEAT_SHUTDOWN) {
         this.overheatLock = true;
         this.lockedUid = eiNow?.uid ?? '';
@@ -768,6 +824,12 @@ export class ModSystems {
       // the derived curve already has full boost in it: take back what is not built yet
       const full = 1 + (t.boost - 1) * smooth(t.spoolRpm, t.spoolRpm + 1200, sim.rpm);
       torqueMul *= (1 + (t.boost - 1) * this.boost * smooth(t.spoolRpm, t.spoolRpm + 1200, sim.rpm)) / full;
+      if (this.running && stepDt > 0) {
+        const prevTurbo = ti.cond;
+        const turboWear = ((0.03 + 0.05 * this.boost) / 3600) * stepDt * this.wearK;
+        ti.cond = Math.max(0, ti.cond - turboWear);
+        if (ti.cond < prevTurbo) advanceMechanicalWear(ti, 1 - prevTurbo, 1 - ti.cond);
+      }
     } else this.boost = 0;
 
     // electricity (unified single-authority net power ledger):
@@ -833,6 +895,7 @@ export class ModSystems {
       if (!inst || amount <= 0) return;
       const was = inst.cond;
       inst.cond = Math.max(0, inst.cond - amount);
+      if (inst.cond < was && isMechanicalPart(inst.part)) advanceMechanicalWear(inst, 1 - was, 1 - inst.cond);
       if (was > 0.35 && inst.cond <= 0.35) broke.push(partDef(inst.part).name.zh);
     };
     hurt(bumperId, k * 1.2);
@@ -870,14 +933,19 @@ export class ModSystems {
       const tireDmg = Math.min(0.35, (v - 5) * 0.018 * (1 - 0.5 * ram));
       let tyreChanged = false;
       const hitWheel = (wheelIdx: number, hubId: string): void => {
-        const tyre = b.parts[hubId]?.sub.tire;
+        const hub = b.parts[hubId];
+        const tyre = hub?.sub.tire;
         if (!tyre) return;
-        tyre.tread = Math.max(0, (tyre.tread ?? 1) - tireDmg);
+        const prevTread = tyre.tread ?? 1;
+        tyre.tread = Math.max(0, prevTread - tireDmg);
         syncTireCond(tyre);
+        if (tyre.tread < prevTread) advanceMechanicalWear(tyre, 1 - prevTread, 1 - tyre.tread);
         tyreChanged = true;
         if (!tyre.flat && (tyre.tread <= 0 || (tyre.tread < 0.25 && this.rand() < Math.min(0.85, 0.25 + (v - 6) * 0.06)))) {
           tyre.flat = true;
           syncTireCond(tyre);
+          advanceMechanicalWear(tyre, 0, 1);
+          if (hub) advanceMechanicalWear(hub, 0, 0.3);
           this.bursts++;
           this.burstWheel = wheelIdx;
           broke.push(`${WHEEL_ZH[wheelIdx]}（爆胎）`);
@@ -965,6 +1033,8 @@ export class ModSystems {
       return false;
     }
 
+    const startCharge = bat.fluids.charge ?? 0;
+
     // Cold self-discharge (< 0°C while engine off) drains battery down to 0%
     if (!this.running && amb < 0 && (bat.fluids.charge ?? 0) > 0 && stepDt > 0) {
       bat.fluids.charge = Math.max(0, (bat.fluids.charge ?? 0) - (((0 - amb) * 0.0018 * this.wearK) / 3600) * stepDt);
@@ -990,6 +1060,7 @@ export class ModSystems {
     if (appW <= 0) {
       const cNext = Math.min(1, Math.max(0, c + dChassis));
       bat.fluids.charge = cNext;
+      if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
       this.applianceW = 0;
       if (cNext >= STARTER_KEEP + 0.005 || (cNext >= STARTER_KEEP - 1e-9 && netChassisW > 0)) {
         this.applianceCut = false;
@@ -1005,6 +1076,7 @@ export class ModSystems {
     if (ok) {
       const cNext = Math.min(1, Math.max(STARTER_KEEP, cNextAll));
       bat.fluids.charge = cNext;
+      if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
       this.applianceCut = false;
       this.applianceW = appW;
       this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netAllW >= 0));
@@ -1016,6 +1088,7 @@ export class ModSystems {
     this.applianceW = 0;
     const cNext = Math.min(1, Math.max(0, c + dChassis));
     bat.fluids.charge = cNext;
+    if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
     this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
     this.dash.battery = cNext;
     return false;
@@ -1115,7 +1188,9 @@ export class ModSystems {
     const cap = partDef(bi.part).battery!.kWh;
     const need = (kw * GAME * dt) / 3600 / cap;
     if (charge - STARTER_KEEP < need - 1e-9) return false;
-    bi.fluids.charge = Math.max(STARTER_KEEP, charge - need);
+    const nextCharge = Math.max(STARTER_KEEP, charge - need);
+    bi.fluids.charge = nextCharge;
+    if (nextCharge < charge) advanceMechanicalWear(bi, 1 - charge, 1 - nextCharge);
     this.dash.battery = bi.fluids.charge;
     return true;
   }
@@ -1124,8 +1199,11 @@ export class ModSystems {
   private drain(kWh: number): void {
     const bi = this.instOf('battery');
     if (!bi) return;
+    const prevCharge = bi.fluids.charge ?? 0;
     const cap = partDef(bi.part).battery!.kWh;
-    bi.fluids.charge = Math.min(1, Math.max(0, (bi.fluids.charge ?? 0) - kWh / 3600 / cap));
+    const nextCharge = Math.min(1, Math.max(0, prevCharge - kWh / 3600 / cap));
+    bi.fluids.charge = nextCharge;
+    if (nextCharge < prevCharge) advanceMechanicalWear(bi, 1 - prevCharge, 1 - nextCharge);
   }
 
   private burn(litres: number): void {
@@ -1202,14 +1280,40 @@ export class ModSystems {
   private wear(metres: number, env: ModEnv): void {
     const sim = this.sim!;
     if (metres <= 0) return;
+    // Ignore sub-0.1 mm numerical suspension/tire settling jitter on a stationary parked car
+    if (metres < 1e-4 && Math.abs(sim.kmh) < 0.02) {
+      for (let i = 0; i < 4; i++) {
+        this.rolled[i] = sim.wheels[i].rolled;
+        this.slid[i] = sim.wheels[i].slid;
+      }
+      return;
+    }
     // tyres (tyres.ts): tread per distance rolled on the ground it rolls on, six times as fast sliding,
     // scaled by overload (loadK) and hot weather; 0% tread guarantees blowout; driving 3.5 km flat shreds to bare rim
     const eiDrive = this.instOf('engine');
     if (this.running && eiDrive && metres > 0) {
+      const prevDrive = eiDrive.cond;
       eiDrive.cond = Math.max(0, eiDrive.cond - ENGINE_WEAR_KM * (metres / 1000) * this.wearK);
+      if (eiDrive.cond < prevDrive) advanceMechanicalWear(eiDrive, 1 - prevDrive, 1 - eiDrive.cond);
     }
     const hotTyreK = env.ambientC > 32 ? 1.15 : 1.0;
     const loadK = Math.max(1.0, Math.min(1.6, this.derived.mass / Math.max(1, this.derived.stockMass)));
+    const gb = this.instOf('gearbox');
+    if (gb) {
+      const prevGb = gb.cond;
+      gb.cond = Math.max(0, gb.cond - 0.0012 * (metres / 1000) * this.wearK);
+      if (gb.cond < prevGb) advanceMechanicalWear(gb, 1 - prevGb, 1 - gb.cond);
+    }
+    const softWearK = env.surface === undefined ? 1 : env.surface >= 1 && env.surface <= 4 ? 1.8 : env.surface === 5 ? 1.3 : 1;
+    const suspDmg = 0.001 * (metres / 1000) * softWearK * loadK * this.wearK;
+    if (suspDmg > 0) {
+      for (const inst of Object.values(this.build.parts)) {
+        if (partDef(inst.part).cat !== 'suspension') continue;
+        const prevSusp = inst.cond;
+        inst.cond = Math.max(0, inst.cond - suspDmg);
+        if (inst.cond < prevSusp) advanceMechanicalWear(inst, 1 - prevSusp, 1 - inst.cond);
+      }
+    }
     const hubs = this.derived.wheels;
     const share = this.derived.frame.balance ? 0.5 : 1;
     let regrip = false;
@@ -1228,13 +1332,20 @@ export class ModSystems {
       const surface = w.contact ? w.surface : Surface.Asphalt;
       const moved = dr + ds;
       if (!tyre.flat) {
+        const prevTread = tyre.tread;
         tyre.tread = Math.max(0, tyre.tread - share * wearPerMetre(def, surface) * (dr + ds * SLIDE_WEAR) * loadK * hotTyreK * this.wearK);
         syncTireCond(tyre);
+        if (tyre.tread < prevTread) {
+          advanceMechanicalWear(tyre, 1 - prevTread, 1 - tyre.tread);
+          if (hub) advanceMechanicalWear(hub, (1 - prevTread) * 0.45, (1 - tyre.tread) * 0.45);
+        }
         if (Math.abs(tyre.tread - this.gripTread[i]) > GRIP_TREAD_STEP) regrip = true;
         if (moved > 0) {
           if (tyre.tread <= 0) {
             tyre.flat = true;
             syncTireCond(tyre);
+            advanceMechanicalWear(tyre, 0, 1);
+            if (hub) advanceMechanicalWear(hub, 0, 0.3);
             this.bursts++;
             this.burstWheel = i;
             regrip = true;
@@ -1244,6 +1355,8 @@ export class ModSystems {
             if (this.rand() < p) {
               tyre.flat = true;
               syncTireCond(tyre);
+              advanceMechanicalWear(tyre, 0, 1);
+              if (hub) advanceMechanicalWear(hub, 0, 0.3);
               this.bursts++;
               this.burstWheel = i;
               regrip = true;
@@ -1253,7 +1366,10 @@ export class ModSystems {
         }
       } else if (moved > 0) {
         syncTireCond(tyre);
+        const prevFlat = Math.min(1, (tyre.flatKm ?? 0) / FLAT_SHRED_KM);
         tyre.flatKm = (tyre.flatKm ?? 0) + (moved / 1000) * share * (Math.abs(sim.kmh) > 50 ? 2 : 1);
+        const nextFlat = Math.min(1, tyre.flatKm / FLAT_SHRED_KM);
+        if (hub && nextFlat > prevFlat) advanceMechanicalWear(hub, 0.3 + prevFlat * 0.5, 0.3 + nextFlat * 0.5);
         if (tyre.flatKm >= FLAT_SHRED_KM) {
           delete hub.sub.tire;
           this.shreds++;
@@ -1286,7 +1402,7 @@ export class ModSystems {
     const rate = (0.024 + (0.15 - 0.024) * soft) * (1 + 0.5 * env.rain * soft) / 1000;
     const add = rate * metres;
     this.build.dirt = Math.min(1, this.build.dirt + add);
-    for (const inst of Object.values(this.build.parts)) if (!staysClean(inst.part)) inst.dirt = Math.min(1, inst.dirt + add * 0.8);
+    for (const inst of Object.values(this.build.parts)) if (isManuallyCleanable(inst.part)) inst.dirt = Math.min(1, inst.dirt + add * 0.8);
   }
 
   /** the rain washes some of the dirt off (docs/V3/plan/growth.md §五): heavy rain a dirty car clean in half an hour */
@@ -1294,7 +1410,7 @@ export class ModSystems {
     if (env.rain < 0.2) return;
     const k = 0.0004 * env.rain * dt;
     this.build.dirt = Math.max(0, this.build.dirt - k);
-    for (const inst of Object.values(this.build.parts)) if (inst.dirt > 0) inst.dirt = Math.max(0, inst.dirt - k);
+    for (const inst of Object.values(this.build.parts)) if (isManuallyCleanable(inst.part) && inst.dirt > 0) inst.dirt = Math.max(0, inst.dirt - k);
   }
 
   private say(p: Problem): void {

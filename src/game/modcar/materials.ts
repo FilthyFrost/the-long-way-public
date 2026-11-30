@@ -26,6 +26,10 @@ export interface LookOf {
   matte?: number;
   /** the vehicle's own colours for its living space's lining and floor covering (CarLookOptions.bases) */
   bases?: Partial<Record<CarMaterialName, number>>;
+  /** whether grime highlight (uGrimeShow / H) applies to this owner (default true) */
+  cleanable?: boolean;
+  /** polish/wax specular sheen boost on paint/paint_b (default 0) */
+  sheen?: number;
 }
 
 interface Owned {
@@ -61,6 +65,8 @@ export class CarMaterials {
         look.setBoot(this.shape.boot ?? null);
       }
       look.setShowHere(this.showHere);
+      look.setCleanable(of.cleanable !== false);
+      look.setSheen(of.sheen ?? 0);
       o = { look, paint: of.paint, paint2: of.paint2 };
       this.owned.set(owner, o);
       return look;
@@ -91,6 +97,8 @@ export class CarMaterials {
       o.paint2 = of.paint2;
     }
     o.look.setWear({ dirt: of.dirt ?? 0, rust: of.rust ?? 0, wear: of.wear ?? 0, crust: of.crust ?? 0 });
+    o.look.setCleanable(of.cleanable !== false);
+    o.look.setSheen(of.sheen ?? 0);
   }
 
   /** the owner is gone (a part taken off, a loose thing picked up): its materials go with it */

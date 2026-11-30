@@ -90,6 +90,8 @@ export function potOf(p: ItemInstance, bed = 0): Readonly<PotState> {
       const mask = (1 << CROPS[mapped].n) - 1;
       (s as PotState).left = s.left & mask || mask;
     }
+  } else if (s.crop && s.crop in CROPS && s.left !== undefined) {
+    (s as PotState).left = s.left & ((1 << CROPS[s.crop].n) - 1);
   }
   return s;
 }
@@ -213,9 +215,13 @@ export function fruitsLeft(p: ItemInstance, bed = 0): number[] {
  */
 export function pick(p: ItemInstance, i: number, bed = 0): string | null {
   const s = st(p, bed);
-  if (!s.crop || s.left === undefined || !(s.left & (1 << i))) return null;
+  if (!s.crop || s.left === undefined) return null;
+  const mask = (1 << CROPS[s.crop].n) - 1;
+  s.left &= mask;
+  if (!(s.left & (1 << i))) return null;
   const kind = ND_FRUIT[s.crop];
   s.left &= ~(1 << i);
+  s.left &= mask;
   if (!s.left) {
     uproot(p, bed);
   }

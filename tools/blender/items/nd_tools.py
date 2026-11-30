@@ -30,8 +30,8 @@ TAU = math.tau
 
 COLORS = {
     'nd_flashlight': (0xc8372f, 0x2f3236), 'nd_polisher': (0x3e7fb0, 0x2f3236), 'nd_shovel': (0x5d8a34, 0x8a5a3c), 'nd_metal_detector': (0xe8a23a, 0x2f3236),
-    'nd_crowbar': (0xc8372f, 0x2f3236), 'nd_compass': (0xc89a46, 0x2f3236), 'nd_engine_kit': (0xc8372f, 0xf0c23c), 'nd_tire_kit': (0x3e6f8f, 0xf0c23c),
-    'nd_charger': (0xe8a23a, 0x2f3236), 'nd_chest_1': (0x8a5a3c, 0x5a5f66), 'nd_chest_2': (0x3e5f8f, 0xd8b04a), 'nd_key_1': (0x6f7a82, 0x5a5f66),
+    'nd_crowbar': (0xc8372f, 0x2f3236), 'nd_compass': (0xc89a46, 0x2f3236), 'nd_engine_kit': (0xc94a24, 0xf0ddb0), 'nd_tire_kit': (0x214266, 0xf4c430),
+    'nd_charger': (0x2d4a34, 0x24282c), 'nd_chest_1': (0x8a5a3c, 0x5a5f66), 'nd_chest_2': (0x3e5f8f, 0xd8b04a), 'nd_key_1': (0x6f7a82, 0x5a5f66),
     'nd_key_2': (0xd8b04a, 0xc8372f),
 }
 
@@ -231,71 +231,509 @@ def nd_compass(P):
     P.views = [('a', 35, 45), ('b', 160, 40)]
 
 
-# ------------------------------------------------------------------------------------------------ the repair kits
+# ------------------------------------------------------------------------------------------------ tactical pouches (repair kits & charger)
 
-def kit_box(P, D, W, Hh):
-    """A steel tool case (paint) with its lid's rim, two catches, a fold-down handle (trim), a label panel (paint_b)."""
-    N.soft(P, 'case', (D, W, Hh), (0.0, 0.0, Hh / 2), 'paint', r=0.012)
-    P.box('rim', (D + 0.004, W + 0.004, 0.008), (0.0, 0.0, Hh * 0.7), 'paint', bev=0.003)
+def _pouch_ring_yz(w, h, r, z_bot, seg=5):
+    """Counter-clockwise 2D rounded rectangle [(y, z)] sitting on z = z_bot (width w in Y, height h in Z)."""
+    zc = z_bot + h / 2.0
+    return [(y, zc + z) for (y, z) in K.rounded_rect(w, h, r, seg=seg)]
+
+
+def _zip_perimeter(W, Hh, rc, z_start_frac=0.22):
+    """Open 2D polyline [(y, z)] tracing the pouch gusset perimeter up the -Y side, across the top, and down +Y."""
+    hw = W / 2.0
+    z0 = Hh * z_start_frac
+    pts = []
+    # Up the -Y side from z0 to Hh - rc
+    n_side = 5
+    for i in range(n_side):
+        pts.append((-hw, z0 + (Hh - rc - z0) * i / n_side))
+    # Top-left (-Y, +Z) corner arc: 180 -> 90 deg
+    for i in range(7):
+        a = math.radians(180.0 - 90.0 * i / 6)
+        pts.append((-hw + rc + rc * math.cos(a), Hh - rc + rc * math.sin(a)))
+    # Top straight from -hw + rc to +hw - rc
+    n_top = 8
+    for i in range(1, n_top):
+        pts.append((-hw + rc + (W - 2.0 * rc) * i / n_top, Hh))
+    # Top-right (+Y, +Z) corner arc: 90 -> 0 deg
+    for i in range(7):
+        a = math.radians(90.0 - 90.0 * i / 6)
+        pts.append((hw - rc + rc * math.cos(a), Hh - rc + rc * math.sin(a)))
+    # Down the +Y side from Hh - rc to z0
+    for i in range(1, n_side + 1):
+        pts.append((hw, Hh - rc - (Hh - rc - z0) * i / n_side))
+    return pts
+
+
+def _sample_polyline(pts, n_samples):
+    """Uniformly resample a 2D polyline into [(p, tangent, outward_normal)] along arc length."""
+    segs = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts[:-1], pts[1:])]
+    cum = [0.0]
+    for s in segs:
+        cum.append(cum[-1] + s)
+    total = cum[-1] or 1.0
+    out = []
+    for k in range(n_samples):
+        u = total * k / max(1, n_samples - 1)
+        idx = 0
+        while idx < len(segs) - 1 and cum[idx + 1] < u:
+            idx += 1
+        frac = (u - cum[idx]) / max(segs[idx], 1e-9)
+        a, b = pts[idx], pts[idx + 1]
+        py = a[0] + (b[0] - a[0]) * frac
+        pz = a[1] + (b[1] - a[1]) * frac
+        ty = (b[0] - a[0]) / max(segs[idx], 1e-9)
+        tz = (b[1] - a[1]) / max(segs[idx], 1e-9)
+        # Polyline goes clockwise (-Y -> top -> +Y), so outward normal in (Y, Z) is (-tz, ty)
+        ny, nz = -tz, ty
+        out.append(((py, pz), (ty, tz), (ny, nz)))
+    return out
+
+
+def tactical_pouch(P, D, W, Hh, piping_mat='trim', handle_mat='trim', handle_grip_mat='paint_b',
+                   zip_x_frac=0.14, pull_style='tab', pull_t=(0.30, 0.70), d_rings=True):
+    """High-detail rounded zippered tactical tool pouch resting cleanly on z = 0.000:
+    soft pillowed multi-station body (paint), stitched perimeter piping seams, raised metallic
+    zipper track with individual sculpted teeth + dual zipper sliders/pulls, top reinforced webbing
+    carry handle, side metallic D-rings, and low-profile rubber base skid strips.
+    Returns front face X coordinate (+D/2)."""
+    rc = min(W, Hh) * 0.18
+    r_edge = min(0.022, D * 0.17)
+    z_skid = 0.003
+
+    # ---- 1. Low-profile rubber bottom skid strips (resting strictly on z = 0.000) ----
+    for sx in (-1, 1):
+        P.box('skid', (0.016, W * 0.62, z_skid), (sx * (D * 0.25), 0.0, z_skid / 2.0), 'rubber', bev=None)
+
+    # ---- 2. Softly pillowed multi-station rounded pouch body (X from -D/2 to +D/2) ----
+    # Each station tapers smoothly around the front & back rounded shoulders (r_edge)
+    stations = [
+        (-1.00, 1.00, 0.0018),
+        (-0.97, 0.72, 0.0000),
+        (-0.91, 0.42, 0.0000),
+        (-0.82, 0.18, 0.0000),
+        (-0.70, 0.04, 0.0000),
+        (-0.42, 0.00, 0.0000),
+        (0.00, -0.02, 0.0000),
+        (0.42, 0.00, 0.0000),
+        (0.70, 0.04, 0.0000),
+        (0.82, 0.18, 0.0000),
+        (0.91, 0.42, 0.0000),
+        (0.97, 0.72, 0.0000),
+        (1.00, 1.00, 0.0018),
+    ]
+    rings = []
+    for xf, inset_k, puff in stations:
+        x = xf * (D / 2.0) + (puff if xf > 0 else (-puff if xf < 0 else 0.0))
+        ins = r_edge * inset_k
+        wi = max(0.02, W - 2.0 * ins)
+        hi = max(0.02, Hh - z_skid - 1.65 * ins)
+        ri = max(0.006, rc - ins * 0.65)
+        zb = z_skid + ins * 0.65
+        pts = _pouch_ring_yz(wi, hi, ri, zb, seg=5)
+        # Subtle plump bag weight sag near lower flanks on central gusset stations
+        sag = 0.0032 * max(0.0, 1.0 - abs(xf) * 1.15)
+        ring = []
+        for (py, pz) in pts:
+            wt = max(0.0, 1.0 - abs((pz - z_skid) / max(Hh, 1e-4) - 0.28) * 1.6)
+            py2 = py * (1.0 + sag / max(W / 2.0, 1e-4) * wt)
+            ring.append((x, py2, max(z_skid, pz)))
+        rings.append(ring)
+    bm_body = bmesh.new()
+    K.bm_loft(bm_body, rings, cap_start=True, cap_end=True)
+    bmesh.ops.recalc_face_normals(bm_body, faces=bm_body.faces[:])
+    P.mesh('pouch_body', bm_body, 'paint', bev=None, sharp=58.0, wn=False)
+
+    # ---- 3. Raised stitched piping seams framing front & back rounded faces ----
+    pip_off = D * 0.39
+    pip_ins = r_edge * 0.24
+    pip_pts = _pouch_ring_yz(W - 2.0 * pip_ins, Hh - z_skid - 1.5 * pip_ins,
+                             max(0.008, rc - pip_ins * 0.5), z_skid + pip_ins * 0.6, seg=5)
+    for sx in (-1, 1):
+        path = [(sx * pip_off, py, pz) for (py, pz) in pip_pts]
+        P.tube('piping', path, 0.0036, piping_mat, segs=6, closed=True, sharp=60.0)
+
+    # ---- 4. Perimeter recessed zipper tape + sculpted metallic zipper teeth + dual pulls ----
+    zip_x = D * zip_x_frac
+    zpoly = _zip_perimeter(W + 0.001, Hh + 0.0005, rc, z_start_frac=0.20)
+    zsamples = _sample_polyline(zpoly, 56)
+    # Dark fabric zipper tape band hugging the gusset
+    tape_path = [(zip_x, py + ny * 0.0014, pz + nz * 0.0014) for (py, pz), _, (ny, nz) in zsamples]
+    P.tube('zip_tape', tape_path, 1.0, 'trim',
+           profile=[(-0.0095, -0.0018), (0.0095, -0.0018), (0.0095, 0.0022), (-0.0095, 0.0022)],
+           bend=0.0, caps=True, sharp=40.0)
+    # Interlocking sculpted metallic zipper teeth batched into one clean bmesh
+    bm_teeth = bmesh.new()
+    for i, ((py, pz), (ty, tz), (ny, nz)) in enumerate(zsamples[1:-1]):
+        stag = 0.0016 if (i % 2 == 0) else -0.0016
+        c = V((zip_x + stag, py + ny * 0.0030, pz + nz * 0.0030))
+        # Frame: local Z along outward normal (0, ny, nz), local X along +X
+        fr = K.frame_from_z((0.0, ny, nz), (1.0, 0.0, 0.0))
+        K.bm_cube(bm_teeth, (0.0046, 0.0034, 0.0032), Matrix.Translation(c) @ fr)
+    bmesh.ops.recalc_face_normals(bm_teeth, faces=bm_teeth.faces[:])
+    P.mesh('zip_teeth', bm_teeth, 'alu', bev=None, sharp=35.0)
+    # Dual sculpted zipper sliders & pulls perched along upper perimeter
+    for pt in pull_t:
+        idx = max(2, min(len(zsamples) - 3, int(round(pt * (len(zsamples) - 1)))))
+        (py, pz), (ty, tz), (ny, nz) = zsamples[idx]
+        c = V((zip_x, py + ny * 0.0045, pz + nz * 0.0045))
+        fr = K.frame_from_z((0.0, ny, nz), (1.0, 0.0, 0.0))
+        bm_sl = bmesh.new()
+        K.bm_cube(bm_sl, (0.012, 0.016, 0.0065), Matrix.Translation(c) @ fr)
+        P.mesh('zip_slider', bm_sl, 'steel', bev=0.0015, segs=1)
+        # Pull tab / paracord loop hanging cleanly outward/downward from the slider
+        out_dir = V((0.22, ny * 0.7, nz * 0.7 - 0.55)).normalized()
+        p0 = c + V((0.0, ny * 0.003, nz * 0.003))
+        if pull_style == 'paracord':
+            p1 = p0 + out_dir * 0.022
+            p2 = p1 + V((0.008, 0.0, -0.012))
+            P.tube('zip_cord_r', [p0, p1 + V((0.0, 0.003, 0.0)), p2], 0.0022, 'lens_tail', segs=6, bend=0.006)
+            P.tube('zip_cord_w', [p0, p1 + V((0.0, -0.003, 0.0)), p2], 0.0022, 'paint_b', segs=6, bend=0.006)
+            P.cyl('zip_toggle', 0.0052, 0.012, loc=tuple(p2), material='trim', axis=out_dir, segs=10, bev=0.0015)
+        else:
+            p1 = p0 + out_dir * 0.020
+            J.bar(P, 'zip_pull', p0, p1, 0.009, 0.0038, 'trim', x_hint=(1, 0, 0), bev=0.0012)
+            P.sphere('zip_pull_tip', 0.0045, loc=tuple(p1), material=handle_grip_mat, u=8, v=5, scale=(0.7, 1.1, 1.0))
+
+    # ---- 5. Top reinforced webbing carry handle (behind zipper line) ----
+    hx = -D * 0.14
+    hy = min(W * 0.25, 0.072)
+    for sy in (-1, 1):
+        P.box('handle_patch', (0.028, 0.024, 0.005), (hx, sy * hy, Hh + 0.0015), handle_mat, bev=0.0015, segs=1)
+        P.cyl('handle_rivet', 0.0032, 0.0025, loc=(hx, sy * hy, Hh + 0.0045), material='alu', segs=10, bev=None)
+    h_pts = [
+        (hx, -hy, Hh + 0.002),
+        (hx, -hy * 0.92, Hh + 0.026),
+        (hx, -hy * 0.45, Hh + 0.034),
+        (hx, 0.0, Hh + 0.035),
+        (hx, hy * 0.45, Hh + 0.034),
+        (hx, hy * 0.92, Hh + 0.026),
+        (hx, hy, Hh + 0.002),
+    ]
+    P.tube('carry_handle', h_pts, 1.0, handle_mat,
+           profile=[(-0.012, -0.0032), (0.012, -0.0032), (0.012, 0.0032), (-0.012, 0.0032)],
+           bend=0.014, caps=True, sharp=45.0)
+    # Padded center grip wrap on carry handle
+    N.soft(P, 'handle_grip', (0.028, hy * 0.95, 0.012), (hx, 0.0, Hh + 0.035), handle_grip_mat, r=0.0045)
+
+    # ---- 6. Side metallic D-rings & stitched anchor tabs ----
+    if d_rings:
+        dz = Hh * 0.72
+        for sy in (-1, 1):
+            P.box('dring_tab', (0.024, 0.008, 0.020), (hx, sy * (W / 2.0 + 0.002), dz), handle_mat, bev=0.002, segs=1)
+            P.torus('dring', 0.011, 0.0026, loc=(hx, sy * (W / 2.0 + 0.011), dz - 0.006),
+                    material='steel', axis='X', segs=16, rsegs=6)
+
+    return D / 2.0 + 0.0018
+
+
+def _alligator_clamp(P, root_pos, yaw_deg, pitch_deg, roll_deg, boot_mat):
+    """Sculpted copper/brass toothed alligator battery clamp (~8.5 cm long) with rubber handle boots,
+    metallic hinge pivot, coil spring, and dual articulated sawtooth jaws held slightly ajar.
+    Returns world position of the rear handle wire entry point so jumper cables mate seamlessly."""
+    m = mat4(root_pos, (roll_deg, pitch_deg, yaw_deg))
+    # Rear insulated rubber grip handles (splaying slightly back toward -Z local, jaws pointing +Z local)
     for s in (-1, 1):
-        P.box('catch', (0.01, 0.03, 0.03), (D / 2 + 0.004, s * W * 0.32, Hh * 0.7), 'alu', bev=0.003)
-    J.bar(P, 'handle', (0.0, -0.07, Hh + 0.012), (0.0, 0.07, Hh + 0.012), 0.018, 0.014, 'trim', x_hint=(0, 0, 1), bev=0.006)
-    for y in (-0.07, 0.07):
-        P.box('handle_foot', (0.02, 0.012, 0.016), (0.0, y, Hh + 0.004), 'trim', bev=0.003)
-    P.box('panel', (0.002, W * 0.5, Hh * 0.36), (D / 2 + 0.001, 0.0, Hh * 0.36), 'paint_b', bev=None)
+        # Rubber boot handle arm
+        bm_h = bmesh.new()
+        K.bm_cube(bm_h, (0.0115, 0.0095, 0.040),
+                  m @ mat4((0.0, s * 0.008, -0.018), (s * 9.0, 0.0, 0.0)))
+        P.mesh('clamp_boot', bm_h, boot_mat, bev=0.0026, segs=2)
+        # Flared finger grip rib on outer handle
+        bm_r = bmesh.new()
+        K.bm_cube(bm_r, (0.0135, 0.0048, 0.013),
+                  m @ mat4((0.0, s * 0.0125, -0.028), (s * 12.0, 0.0, 0.0)))
+        P.mesh('clamp_grip', bm_r, boot_mat, bev=0.0016, segs=1)
+        # Sculpted copper/brass metallic jaw plate (cap_oil warm brass tone) held ajar at +-11 deg
+        bm_j = bmesh.new()
+        jm = m @ mat4((0.0, s * 0.0055, 0.020), (-s * 11.0, 0.0, 0.0))
+        K.bm_cube(bm_j, (0.0105, 0.0042, 0.038), jm)
+        # Side jaw flanges
+        for sx in (-1, 1):
+            K.bm_cube(bm_j, (0.0024, 0.0072, 0.033), jm @ Matrix.Translation((sx * 0.0046, -s * 0.0024, 0.003)))
+        # 5 sharp triangular sawtooth alligator teeth along inner jaw bite (strictly within local z = -0.019..+0.019)
+        for t in range(5):
+            zt = -0.011 + t * 0.0064
+            for sx in (-1, 1):
+                K.bm_prism(bm_j, [(-0.0025, 0.0), (0.0025, 0.0), (0.0, -s * 0.0046)], 0.0020,
+                           matrix=jm @ mat4((sx * 0.0044, -s * 0.0040, zt), (0.0, 90.0, 0.0)))
+        bmesh.ops.recalc_face_normals(bm_j, faces=bm_j.faces[:])
+        P.mesh('clamp_jaw', bm_j, 'cap_oil', bev=None, sharp=35.0)
+    # Central steel pivot rivet & spring drum
+    bm_p = bmesh.new()
+    K.bm_cyl(bm_p, 0.0052, 0.017, segs=12, matrix=m @ Matrix.Translation((0.0, 0.0, 0.002)) @ K.axis_matrix('X'))
+    P.mesh('clamp_pivot', bm_p, 'alu', bev=0.001, segs=1)
+    return tuple(m @ V((0.0, 0.0, -0.034)))
 
 
-def nd_engine_kit(P):
-    """An engine repair kit (Nomad Drive's engine repair kit, 0.39 x 0.26 x 0.16): a red tool case, a spanner and a gear
-    wheel on its label."""
-    P.ao_distance = 0.04
-    D, W, Hh = 0.16, 0.39, 0.25
-    kit_box(P, D, W, Hh)
-    gx = D / 2 + 0.0025
-    for k in range(8):
-        a = k * TAU / 8
-        P.box('tooth', (0.002, 0.012, 0.012), (gx, math.cos(a) * 0.03, Hh * 0.36 + math.sin(a) * 0.03), 'trim', rot=(math.degrees(a), 0, 0), bev=None)
-    P.cyl('gear', 0.026, 0.002, loc=(gx, 0.0, Hh * 0.36), material='trim', axis='X', segs=20, bev=None)
-    P.cyl('gear_hole', 0.009, 0.0025, loc=(gx + 0.0005, 0.0, Hh * 0.36), material='paint_b', axis='X', segs=14, bev=None)
-    P.views = [('a', 35, 25), ('b', 215, 30)]
+def nd_charger(P):
+    """Forest-green rounded zippered tactical battery charger pouch (~0.15 x 0.33 x 0.23 m):
+    dark tactical horizontal front retainer strap, thick coiled bright-red & charcoal-black jumper
+    cables strapped visibly across the front, dual sculpted copper/brass toothed alligator clamps
+    hanging off the front-left corner, recessed front mini voltage meter (gauge) & status LED."""
+    P.ao_distance = 0.045
+    D, W, Hh = 0.148, 0.330, 0.226
+    fx = tactical_pouch(P, D, W, Hh, piping_mat='trim', handle_mat='trim', handle_grip_mat='paint_b',
+                        zip_x_frac=0.14, pull_style='tab', pull_t=(0.24, 0.76))
+
+    # ---- Dark tactical front cable retainer strap & quick-release buckle ----
+    sz = 0.136
+    N.soft(P, 'retainer_strap', (0.008, W * 0.86, 0.030), (fx + 0.0155, 0.0, sz), 'trim', r=0.0025)
+    for sy in (-1, 1):
+        P.box('strap_anchor', (0.018, 0.018, 0.034), (fx + 0.007, sy * (W * 0.43), sz), 'paint_b', bev=0.003, segs=1)
+        P.cyl('strap_rivet', 0.0035, 0.003, loc=(fx + 0.0165, sy * (W * 0.43), sz), material='alu', axis='X', segs=10, bev=None)
+    # Center tactical clasp buckle
+    N.soft(P, 'strap_buckle', (0.012, 0.044, 0.036), (fx + 0.019, 0.0, sz), 'paint_b', r=0.003)
+    P.box('strap_buckle_bar', (0.004, 0.016, 0.026), (fx + 0.0245, 0.0, sz), 'steel', bev=0.001, segs=1)
+
+    # ---- Dual sculpted copper/brass toothed alligator clamps hanging off front-left (-Y) corner ----
+    # Held cleanly off the floor (jaw tips >= 2.2 cm above z = 0), splayed dynamically off the front-left corner
+    red_term = _alligator_clamp(P, (fx + 0.022, -0.106, 0.072), yaw_deg=20.0, pitch_deg=155.0, roll_deg=-24.0, boot_mat='lens_tail')
+    blk_term = _alligator_clamp(P, (fx + 0.026, -0.146, 0.080), yaw_deg=-8.0, pitch_deg=162.0, roll_deg=-12.0, boot_mat='rubber')
+    P.empty('M_clamps', loc=(fx + 0.026, -0.126, 0.068))
+
+    # ---- Thick coiled bright-red (lens_tail) & charcoal-black (rubber) jumper cables across front ----
+    # Red positive cable: loops behind the retainer strap in bold S-coils and plugs directly into red clamp
+    red_pts = [
+        (fx + 0.004, 0.108, 0.174),
+        (fx + 0.011, 0.102, 0.125),
+        (fx + 0.012, 0.088, 0.056),
+        (fx + 0.012, 0.048, 0.048),
+        (fx + 0.011, 0.036, 0.122),
+        (fx + 0.010, 0.018, 0.174),
+        (fx + 0.010, -0.022, 0.174),
+        (fx + 0.011, -0.036, 0.122),
+        (fx + 0.012, -0.052, 0.056),
+        (fx + 0.016, -0.088, 0.070),
+        (red_term[0] - 0.002, red_term[1] + 0.004, red_term[2] + 0.008),
+        red_term,
+    ]
+    P.tube('cable_red', red_pts, 0.0068, 'lens_tail', segs=10, bend=0.022)
+    # Black negative cable: nested companion coil weaving behind retainer strap directly into black clamp
+    blk_pts = [
+        (fx + 0.004, 0.084, 0.176),
+        (fx + 0.008, 0.072, 0.124),
+        (fx + 0.009, 0.062, 0.072),
+        (fx + 0.009, 0.014, 0.068),
+        (fx + 0.008, 0.004, 0.125),
+        (fx + 0.009, -0.012, 0.158),
+        (fx + 0.010, -0.058, 0.156),
+        (fx + 0.011, -0.080, 0.125),
+        (fx + 0.017, -0.118, 0.116),
+        (blk_term[0] - 0.002, blk_term[1] + 0.004, blk_term[2] + 0.008),
+        blk_term,
+    ]
+    P.tube('cable_black', blk_pts, 0.0065, 'rubber', segs=10, bend=0.020)
+
+    # ---- Recessed front mini voltage meter (gauge) & status LED (upper-right front corner) ----
+    mx, my, mz, mr = fx + 0.002, 0.092, 0.184, 0.0165
+    # Housing front face sits at mx + 0.0055, cleanly behind meter_face (mx + 0.0084)
+    N.soft(P, 'meter_housing', (0.010, 0.064, 0.044), (mx + 0.0005, my + 0.008, mz), 'trim', r=0.0032)
+    # Hollow chrome bezel ring framing the bright ivory gauge face
+    P.lathe('meter_bezel', [
+        (0.0, -0.003), (mr + 0.0032, -0.003), (mr + 0.0032, 0.0032),
+        (mr + 0.0014, 0.0046), (mr - 0.0002, 0.0036), (mr - 0.0002, -0.0018), (0.0, -0.0018),
+    ], loc=(mx + 0.0068, my, mz), material='chrome', axis='X', segs=24, sharp=48.0)
+    P.cyl('meter_face', mr - 0.0004, 0.0016, loc=(mx + 0.0076, my, mz), material='gauge', axis='X', segs=24, bev=None)
+    N._inject_gauge_uv(P, (mx + 0.0084, my, mz), mr - 0.0004, dn=(1.0, 0.0, 0.0))
+    # Static voltage needle indicating charged voltage
+    P.box('meter_needle', (0.0016, 0.0020, 0.0135), (mx + 0.0096, my + 0.0032, mz + 0.0045),
+          'lens_tail', rot=(-36, 0, 0), bev=None)
+    P.cyl('meter_cap', 0.0024, 0.0022, loc=(mx + 0.0098, my, mz), material='chrome', axis='X', segs=10, bev=None)
+    # Status LED jewel & chrome collar beside mini meter
+    P.cyl('led_bezel', 0.0068, 0.005, loc=(mx + 0.0068, my + 0.028, mz + 0.008), material='chrome', axis='X', segs=14, bev=0.001)
+    P.sphere('led_core', 0.0046, loc=(mx + 0.0094, my + 0.028, mz + 0.008), material='emit', u=10, v=6)
+    P.sphere('led_lens', 0.0054, loc=(mx + 0.0096, my + 0.028, mz + 0.008), material='lens_amber', u=10, v=6)
+    P.cyl('mode_btn', 0.0052, 0.005, loc=(mx + 0.0072, my + 0.028, mz - 0.009), material='steel', axis='X', segs=12, bev=0.001)
+
+    P.views = [('a', 35, 22), ('b', 215, 28)]
 
 
 def nd_tire_kit(P):
-    """A tyre repair kit (Nomad Drive's tire repair kit, 0.34 x 0.26 x 0.16): a blue case, a tyre on its label, the
-    plug tool clipped to its side."""
-    P.ao_distance = 0.04
-    D, W, Hh = 0.16, 0.34, 0.25
-    kit_box(P, D, W, Hh)
-    P.torus('tyre', 0.028, 0.009, loc=(D / 2 + 0.004, 0.0, Hh * 0.36), material='rubber', axis='X', segs=20, rsegs=6)
-    J.bar(P, 'plug_tool', (0.02, -W / 2 - 0.006, 0.05), (0.02, -W / 2 - 0.006, 0.18), 0.012, 0.012, 'alu', x_hint=(1, 0, 0), bev=0.003)
-    P.views = [('a', 35, 25), ('b', 215, 30)]
+    """Navy-blue rounded zippered hard-soft tire repair kit pouch (~0.16 x 0.33 x 0.24 m):
+    bold raised warm-yellow (paint_b) 3D treaded tire & 5-spoke wheel emblem centered on the front,
+    bold yellow accent stripes, metallic perimeter zipper teeth, and side elastic loops holding a
+    sculpted steel/yellow T-handle tire plug reamer tool & dark rubber vulcanizing plug strips."""
+    P.ao_distance = 0.045
+    D, W, Hh = 0.156, 0.334, 0.236
+    fx = tactical_pouch(P, D, W, Hh, piping_mat='trim', handle_mat='trim', handle_grip_mat='paint_b',
+                        zip_x_frac=0.16, pull_style='tab', pull_t=(0.22, 0.78))
+
+    # ---- Bold raised warm-yellow (paint_b) front accent stripes ----
+    N.soft(P, 'stripe_bot', (0.0045, W * 0.72, 0.016), (fx + 0.0015, 0.0, 0.038), 'paint_b', r=0.002)
+    for sy in (-1, 1):
+        for k in range(3):
+            N.soft(P, 'accent_bar', (0.0042, 0.046 - k * 0.008, 0.012),
+                   (fx + 0.0014, sy * (0.104 + k * 0.003), 0.148 - k * 0.024), 'paint_b', r=0.002)
+
+    # ---- Bold raised warm-yellow (paint_b) 3D treaded tire & 5-spoke wheel emblem ----
+    cy, cz = 0.0, 0.128
+    # Dark high-contrast circular backing medallion inside the tire ring
+    P.cyl('emblem_well', 0.056, 0.004, loc=(fx + 0.002, cy, cz), material='trim', axis='X', segs=32, bev=0.001)
+    # Chunky 3D tire body ring (paint_b) with recessed dark sidewall groove & low-profile chunky tire treads
+    P.torus('emblem_tire', 0.048, 0.0125, loc=(fx + 0.0060, cy, cz), material='paint_b', axis='X', segs=32, rsegs=12)
+    P.torus('emblem_sidewall', 0.0465, 0.0022, loc=(fx + 0.0172, cy, cz), material='trim', axis='X', segs=32, rsegs=6)
+    # 18 wide chunky low-profile tire shoulder tread lugs hugging the tire torus (reads as tire, not gear!)
+    bm_tread = bmesh.new()
+    for k in range(18):
+        a = k * TAU / 18.0
+        ty = cy + math.cos(a) * 0.0565
+        tz = cz + math.sin(a) * 0.0565
+        K.bm_cube(bm_tread, (0.0145, 0.0072, 0.0128),
+                  mat4((fx + 0.0062, ty, tz), (math.degrees(a), 0.0, 0.0)))
+    P.mesh('emblem_treads', bm_tread, 'paint_b', bev=0.0015, segs=1)
+    # Inner rim ring + 5 sculpted wheel spokes + center hub & lug bolts
+    P.torus('emblem_rim', 0.036, 0.0036, loc=(fx + 0.0068, cy, cz), material='paint_b', axis='X', segs=28, rsegs=6)
+    bm_sp = bmesh.new()
+    for k in range(5):
+        a = k * TAU / 5.0 + math.radians(18.0)
+        sy2 = cy + math.cos(a) * 0.021
+        sz2 = cz + math.sin(a) * 0.021
+        K.bm_cube(bm_sp, (0.0055, 0.028, 0.0082),
+                  mat4((fx + 0.0062, sy2, sz2), (math.degrees(a), 0.0, 0.0)))
+    P.mesh('emblem_spokes', bm_sp, 'paint_b', bev=0.0012, segs=1)
+    P.cyl('emblem_hub', 0.0135, 0.0068, loc=(fx + 0.0068, cy, cz), material='paint_b', axis='X', segs=18, bev=0.0015)
+    P.cyl('emblem_hub_cap', 0.0055, 0.0080, loc=(fx + 0.0074, cy, cz), material='trim', axis='X', segs=14, bev=None)
+
+    # ---- Side elastic loops (-Y side) holding sculpted steel/yellow T-handle tire plug reamer tool ----
+    sy_l = -W / 2.0
+    tx = -0.014
+    for lz in (0.072, 0.132):
+        P.box('reamer_loop', (0.028, 0.022, 0.018), (tx, sy_l - 0.011, lz), 'trim', bev=0.003, segs=1)
+    # Ergonomic warm-yellow T-handle grip perched cleanly above the side loops
+    P.cyl('reamer_t_bar', 0.0115, 0.092, loc=(tx, sy_l - 0.017, 0.184), material='paint_b', axis='X', segs=16, bev=0.004)
+    for sx in (-1, 1):
+        P.cyl('reamer_t_grip', 0.0126, 0.022, loc=(tx + sx * 0.027, sy_l - 0.017, 0.184), material='trim', axis='X', segs=14, bev=0.002)
+    P.cyl('reamer_t_stem', 0.010, 0.028, loc=(tx, sy_l - 0.017, 0.168), material='paint_b', segs=14, bev=0.002)
+    P.cyl('reamer_collar', 0.0085, 0.010, loc=(tx, sy_l - 0.017, 0.152), material='alu', segs=14, bev=0.0015)
+    # Steel spiral-fluted reamer probe shaft extending down through both loops
+    P.cyl('reamer_shaft', 0.0046, 0.114, loc=(tx, sy_l - 0.017, 0.092), material='steel', segs=12, bev=0.001)
+    for k in range(9):
+        P.torus('reamer_flute', 0.0052, 0.0013, loc=(tx, sy_l - 0.017, 0.044 + k * 0.0085),
+                material='steel', rot=(16, 0, 0), segs=12, rsegs=4)
+
+    # ---- Opposite side (+Y) elastic loops holding 3 dark rubber vulcanizing plug strips & cement tube ----
+    sy_r = W / 2.0
+    for lz in (0.078, 0.128):
+        P.box('plug_loop', (0.068, 0.014, 0.016), (-0.004, sy_r + 0.007, lz), 'trim', bev=0.0025, segs=1)
+    for k in range(3):
+        px = -0.028 + k * 0.012
+        P.box('plug_strip', (0.0068, 0.0065, 0.106), (px, sy_r + 0.0095, 0.104), 'rubber', bev=0.0018, segs=1)
+    # Small aluminum rubber-cement tube tucked alongside the plugs
+    P.cyl('cement_tube', 0.0095, 0.072, loc=(0.016, sy_r + 0.0105, 0.098), material='alu', segs=14, bev=0.002)
+    P.cyl('cement_cap', 0.0052, 0.014, loc=(0.016, sy_r + 0.0105, 0.141), material='lens_tail', segs=10, bev=0.0015)
+
+    P.views = [('a', 35, 22), ('b', 215, 28)]
 
 
-# ------------------------------------------------------------------------------------------------ the charger
+def nd_engine_kit(P):
+    """Industrial amber-orange heavy zippered mechanic pouch (~0.17 x 0.37 x 0.25 m):
+    charcoal reinforced rubber corner bumpers, charcoal front badge plate carrying a bold raised
+    cream-gold (paint_b) sculpted crossed open-end wrench + precision toothed gear emblem, and a
+    top strapped chrome socket wrench (steel/chrome)."""
+    P.ao_distance = 0.048
+    D, W, Hh = 0.164, 0.372, 0.244
+    fx = tactical_pouch(P, D, W, Hh, piping_mat='trim', handle_mat='trim', handle_grip_mat='paint_b',
+                        zip_x_frac=0.14, pull_style='tab', pull_t=(0.24, 0.76))
 
-def nd_charger(P):
-    """A battery charger (Nomad Drive's battery charger, 0.34 x 0.26 x 0.15): a ventilated case (paint) with a carrying
-    handle, a dial gauge and a selector on its front (paint_b), its two leads coiled on top ending in a red and a
-    black clamp (M_clamps)."""
-    P.ao_distance = 0.04
-    D, W, Hh = 0.15, 0.34, 0.2
-    N.soft(P, 'case', (D, W, Hh), (0.0, 0.0, Hh / 2), 'paint', r=0.014)
-    for k in range(6):
-        P.box('slot', (0.004, 0.06, 0.006), (D / 2 + 0.001, 0.09, 0.04 + k * 0.022), 'trim', bev=None)
-    N.soft(P, 'face', (0.006, W * 0.5, Hh * 0.55), (D / 2 + 0.002, -0.05, Hh * 0.52), 'paint_b', r=0.004)
-    P.cyl('gauge', 0.035, 0.008, loc=(D / 2 + 0.006, -0.05, Hh * 0.6), material='gauge', axis='X', segs=24, bev=0.002)
-    P.box('gauge_needle', (0.002, 0.003, 0.03), (D / 2 + 0.011, -0.05, Hh * 0.6 + 0.01), 'lens_tail', rot=(30, 0, 0), bev=None)
-    P.cyl('selector', 0.012, 0.012, loc=(D / 2 + 0.008, -0.05, Hh * 0.3), material='trim', axis='X', segs=14, bev=0.003)
-    J.bar(P, 'handle', (0.0, -0.1, Hh + 0.035), (0.0, 0.1, Hh + 0.035), 0.022, 0.02, 'trim', x_hint=(0, 0, 1), bev=0.008)
-    for y in (-0.11, 0.11):
-        P.box('handle_post', (0.02, 0.016, 0.04), (0.0, y, Hh + 0.016), 'trim', bev=0.004)
-    # the leads, coiled on its top, the clamps at their ends
-    for (s, mat) in ((-1, 'lens_tail'), (1, 'trim')):
-        coil = [(math.cos(a) * 0.045 - 0.02, s * 0.0 + math.sin(a) * 0.05 + s * 0.05, Hh + 0.006 + 0.003 * a) for a in [k * TAU / 10 for k in range(11)]]
-        P.tube('lead', coil, 0.004, 'rubber', segs=6, bend=0.4)
-        P.box('clamp', (0.05, 0.016, 0.014), (0.03, s * 0.13, Hh + 0.012), mat, rot=(0, 0, s * 20), bev=0.004)
-    P.empty('M_clamps', loc=(0.03, 0.0, Hh + 0.02))
-    P.views = [('a', 35, 25), ('b', 215, 30)]
+    # ---- Charcoal reinforced rubber corner bumpers (4 bottom grounded at z = 0.000 + 2 upper side guards) ----
+    for sy in (-1, 1):
+        # Heavy lower corner wrap bumper (bottom at z = 0.000)
+        N.soft(P, 'bumper_bot', (D * 0.90, 0.044, 0.044), (0.0, sy * (W / 2.0 - 0.016), 0.022), 'rubber', r=0.010)
+        for k in range(3):
+            P.box('bumper_rib', (D * 0.76, 0.005, 0.0055),
+                  (0.0, sy * (W / 2.0 + 0.007), 0.012 + k * 0.010), 'trim', bev=None)
+        # Upper shoulder corner scuff pad
+        N.soft(P, 'bumper_top', (D * 0.72, 0.030, 0.036), (-0.008, sy * (W / 2.0 - 0.010), Hh - 0.038), 'trim', r=0.008)
+
+    # ---- Charcoal front badge plate with corner rivets & bold cream-gold gear + crossed open-end wrench ----
+    cy, cz = 0.0, 0.124
+    pw, ph = 0.228, 0.146
+    N.soft(P, 'badge_plate', (0.008, pw, ph), (fx + 0.003, cy, cz), 'trim', r=0.004)
+    # Recessed inner border pinstripe in cream-gold (paint_b)
+    b_path = [(fx + 0.0068, y, cz + z) for (y, z) in K.rounded_rect(pw - 0.018, ph - 0.018, 0.014, seg=3)]
+    P.tube('badge_border', b_path, 0.0020, 'paint_b', segs=6, closed=True, sharp=45.0)
+    for sy in (-1, 1):
+        for sz in (-1, 1):
+            P.cyl('badge_rivet', 0.0042, 0.003, loc=(fx + 0.0075, sy * (pw / 2.0 - 0.018), cz + sz * (ph / 2.0 - 0.018)),
+                  material='alu', axis='X', segs=10, bev=0.0008)
+
+    # Precision 12-tooth spur gear emblem (paint_b) centered at (cy - 0.012, cz)
+    gy, gz = -0.012, cz
+    gx = fx + 0.0095
+    P.cyl('gear_rim', 0.041, 0.0058, loc=(gx, gy, gz), material='paint_b', axis='X', segs=28, bev=0.0012)
+    bm_gt = bmesh.new()
+    for k in range(12):
+        a = k * TAU / 12.0
+        K.bm_cube(bm_gt, (0.0055, 0.0115, 0.010),
+                  mat4((gx, gy + math.cos(a) * 0.045, gz + math.sin(a) * 0.045), (math.degrees(a), 0.0, 0.0)))
+    P.mesh('gear_teeth', bm_gt, 'paint_b', bev=0.001, segs=1)
+    # Inner dark wheel recess + 4 spokes + cream-gold center hub
+    P.cyl('gear_recess', 0.0285, 0.0064, loc=(gx + 0.0004, gy, gz), material='trim', axis='X', segs=24, bev=None)
+    for k in range(4):
+        a = k * TAU / 4.0 + math.radians(45.0)
+        P.box('gear_spoke', (0.0056, 0.026, 0.0072),
+              (gx + 0.0010, gy + math.cos(a) * 0.014, gz + math.sin(a) * 0.014),
+              'paint_b', rot=(math.degrees(a), 0, 0), bev=0.0008, segs=1)
+    P.cyl('gear_hub', 0.0135, 0.0072, loc=(gx + 0.0008, gy, gz), material='paint_b', axis='X', segs=18, bev=0.0012)
+    P.cyl('gear_bore', 0.0062, 0.0082, loc=(gx + 0.0012, gy, gz), material='trim', axis='X', segs=14, bev=None)
+
+    # Bold crossed open-end mechanic's spanner/wrench (paint_b) layered cleanly across the gear!
+    wx = fx + 0.0155
+    wy, wz = 0.010, cz
+    wang = 38.0
+    mw = mat4((wx, wy, wz), (wang, 0.0, 0.0)) @ J.FACE_X
+    # Open-end jaw (+Y local in FACE_X = along wrench axis), shank, and box-end ring (-Y local)
+    # Build wrench silhouette in 2D (u along wrench length, v across width)
+    w_shank = [(-0.044, -0.0075), (0.044, -0.0075), (0.044, 0.0075), (-0.044, 0.0075)]
+    bm_ws = bmesh.new()
+    K.bm_prism(bm_ws, w_shank, 0.0058, matrix=mw)
+    bmesh.ops.recalc_face_normals(bm_ws, faces=bm_ws.faces[:])
+    P.mesh('wrench_shank', bm_ws, 'paint_b', bev=0.0012, segs=1)
+    # Recessed flute along wrench beam for crisp mechanical detail
+    bm_wf = bmesh.new()
+    K.bm_prism(bm_wf, [(-0.032, -0.0028), (0.032, -0.0028), (0.032, 0.0028), (-0.032, 0.0028)],
+               0.0016, matrix=mw @ Matrix.Translation((0.0, 0.0, 0.0030)))
+    bmesh.ops.recalc_face_normals(bm_wf, faces=bm_wf.faces[:])
+    P.mesh('wrench_flute', bm_wf, 'trim', bev=None, sharp=35.0)
+    # C-shaped open-end jaw (+u end)
+    jaw_poly = [
+        (0.038, -0.013), (0.052, -0.021), (0.070, -0.017), (0.073, -0.009),
+        (0.056, -0.009), (0.052, 0.0), (0.056, 0.009), (0.073, 0.009),
+        (0.070, 0.017), (0.052, 0.021), (0.038, 0.013),
+    ]
+    bm_wj = bmesh.new()
+    K.bm_prism(bm_wj, jaw_poly, 0.0064, matrix=mw)
+    bmesh.ops.recalc_face_normals(bm_wj, faces=bm_wj.faces[:])
+    P.mesh('wrench_jaw', bm_wj, 'paint_b', bev=0.0012, segs=1)
+    # Closed ring box-end (-u end) with dark hex bore
+    bm_wr = bmesh.new()
+    K.bm_cyl(bm_wr, 0.0175, 0.0064, segs=18, matrix=mw @ Matrix.Translation((-0.054, 0.0, 0.0)))
+    P.mesh('wrench_ring', bm_wr, 'paint_b', bev=0.0012, segs=1)
+    bm_wh = bmesh.new()
+    K.bm_cyl(bm_wh, 0.0088, 0.0074, segs=6, matrix=mw @ Matrix.Translation((-0.054, 0.0, 0.0003)))
+    P.mesh('wrench_hex', bm_wh, 'trim', bev=None, sharp=35.0)
+
+    # ---- Top strapped chrome socket wrench (steel/chrome) secured across top front deck ----
+    rx, rz = D * 0.24, Hh + 0.010
+    # Two dark elastic keeper straps holding the ratchet cleanly on top
+    for sy in (-0.068, 0.038):
+        P.box('ratchet_strap', (0.024, 0.022, 0.022), (rx, sy, rz - 0.002), 'trim', bev=0.003, segs=1)
+        P.cyl('ratchet_snap', 0.0038, 0.0025, loc=(rx, sy, rz + 0.0095), material='alu', segs=10, bev=None)
+    # Knurled steel grip handle (-Y end) + chrome shank + teardrop chrome ratchet head (+Y end) + hex socket
+    P.cyl('ratchet_grip', 0.0095, 0.090, loc=(rx, -0.072, rz), material='steel', axis='Y', segs=16, bev=0.0025)
+    for k in range(3):
+        P.torus('ratchet_band', 0.0098, 0.0016, loc=(rx, -0.100 + k * 0.014, rz), material='rubber', axis='Y', segs=14, rsegs=5)
+    P.cyl('ratchet_shank', 0.0062, 0.105, loc=(rx, 0.018, rz), material='chrome', axis='Y', segs=14, bev=0.001)
+    P.cyl('ratchet_head', 0.0175, 0.014, loc=(rx, 0.082, rz), material='chrome', segs=20, bev=0.003)
+    P.box('ratchet_pawl', (0.010, 0.016, 0.005), (rx, 0.076, rz + 0.0085), 'trim', bev=0.0015, segs=1)
+    # Mounted chrome deep socket sticking neatly forward/upward from ratchet anvil
+    P.cyl('ratchet_socket', 0.0115, 0.026, loc=(rx, 0.082, rz + 0.018), material='chrome', segs=16, bev=0.002)
+    P.torus('socket_knurl', 0.0118, 0.0015, loc=(rx, 0.082, rz + 0.014), material='steel', segs=16, rsegs=5)
+    P.cyl('socket_bore', 0.0068, 0.004, loc=(rx, 0.082, rz + 0.030), material='trim', segs=6, bev=None)
+
+    P.views = [('a', 35, 22), ('b', 215, 28)]
 
 
 # ------------------------------------------------------------------------------------------------ the chests and their keys

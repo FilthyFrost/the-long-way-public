@@ -95,14 +95,18 @@ export function extraOf(l: Loose): THREE.Group {
 // ------------------------------------------------------------------ sounds of their own
 
 let audio: AudioContext | null = null;
-/** the game's sound (GameContext.audio), once an ND system is set up: its context and the master bus */
-let game: { readonly context: AudioContext | null; readonly output: AudioNode | null } | null = null;
+/** the game's sound (GameContext.audio), once an ND system is set up: its context, SFX bus, and master bus */
+let game: GameAudio | null = null;
 
-/** the ND sounds join the game's master bus from now on (its volume, its mute), once it has started */
+/** the ND sounds join the game's audio buses from now on (its volume, its mute), once it has started */
 export function ndAudio(a: GameAudio | undefined): void {
   if (a) game = a;
 }
-type GameAudio = { readonly context: AudioContext | null; readonly output: AudioNode | null };
+type GameAudio = {
+  readonly context: AudioContext | null;
+  readonly output: AudioNode | null;
+  readonly sfxBus?: AudioNode | null;
+};
 
 function ac(): AudioContext | null {
   // (the game's own, once it has one: else one of our own — a page with no game sound yet, a test)
@@ -118,8 +122,10 @@ function ac(): AudioContext | null {
   }
 }
 
-/** where a sound of ours goes: the game's master bus when it is in the same context, else straight out */
+/** where a sound of ours goes: the game's SFX bus (or master bus) when it is in the same context, else straight out */
 function dest(c: BaseAudioContext): AudioNode {
+  const sfx = game?.sfxBus;
+  if (sfx && sfx.context === c) return sfx;
   const o = game?.output;
   return o && o.context === c ? o : c.destination;
 }
@@ -244,73 +250,225 @@ export class Tone {
   }
 }
 
-/** a motor's whine that follows a speed (0 … 1): a grinder's disc */
+/**
+ * Multi-band brushless/geared motor whine following speed (0 … 1) and surface load (0 … 1):
+ * - Grinder (`soft = false`): smooth 420..2,200 Hz dual-oscillator harmonic turbine through a resonant bandpass
+ *   motor-housing filter + low body fundamental + cooling-fan air-rush bed + load-reactive metallic grit & high-band bite.
+ * - Polisher (`soft = true`): lower-pitched warm rotary buffing hum with gentle pad-swish bed.
+ * Zero per-frame allocations after initial node setup; safe try/catch teardown on stop().
+ */
 export class Whine {
-  private o: OscillatorNode | null = null;
+  private out: GainNode | null = null;
+  private o1: OscillatorNode | null = null;
   private o2: OscillatorNode | null = null;
-  private g: GainNode | null = null;
-  private n: AudioBufferSourceNode | null = null;
-  private ng: GainNode | null = null;
+  private oSub: OscillatorNode | null = null;
+  private o1Gain: GainNode | null = null;
+  private o2Gain: GainNode | null = null;
+  private subGain: GainNode | null = null;
+  private housingBp: BiquadFilterNode | null = null;
+  private motorGain: GainNode | null = null;
+  private noiseSrc: AudioBufferSourceNode | null = null;
+  private airBp: BiquadFilterNode | null = null;
+  private airGain: GainNode | null = null;
+  private gritBp: BiquadFilterNode | null = null;
+  private gritGain: GainNode | null = null;
+  private sparkHp: BiquadFilterNode | null = null;
+  private sparkGain: GainNode | null = null;
 
-  set(spin: number, load: number): void {
+  set(spin: number, load: number, soft = false): void {
     const c = ac();
     if (!c) return;
-    if (spin <= 0.002) {
+    const s = Number.isFinite(spin) ? Math.max(0, Math.min(1, spin)) : 0;
+    const ld = Number.isFinite(load) ? Math.max(0, Math.min(1, load)) : 0;
+    if (s <= 0.002) {
       this.stop();
       return;
     }
-    if (!this.o) {
-      this.g = c.createGain();
-      this.g.gain.value = 0;
-      this.g.connect(dest(c));
-      this.o = c.createOscillator();
-      this.o.type = 'sawtooth';
-      this.o2 = c.createOscillator();
-      this.o2.type = 'square';
-      const f = c.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = 3500;
-      this.o.connect(f);
-      this.o2.connect(f);
-      f.connect(this.g);
-      this.o.start();
-      this.o2.start();
-      this.n = c.createBufferSource();
-      this.n.buffer = noise(c);
-      this.n.loop = true;
-      const nf = c.createBiquadFilter();
-      nf.type = 'highpass';
-      nf.frequency.value = 2500;
-      this.ng = c.createGain();
-      this.ng.gain.value = 0;
-      this.n.connect(nf).connect(this.ng).connect(dest(c));
-      this.n.start();
+    if (!this.o1) {
+      const out = c.createGain();
+      out.gain.value = 1;
+      out.connect(dest(c));
+      this.out = out;
+
+      // Brushless/geared harmonic turbine core -> resonant motor-housing bandpass
+      const housingBp = c.createBiquadFilter();
+      housingBp.type = 'bandpass';
+      housingBp.frequency.value = soft ? 480 : 1200;
+      housingBp.Q.value = soft ? 1.4 : 2.2;
+      const motorGain = c.createGain();
+      motorGain.gain.value = 0;
+      housingBp.connect(motorGain).connect(out);
+      this.housingBp = housingBp;
+      this.motorGain = motorGain;
+
+      const o1 = c.createOscillator();
+      o1.type = 'sawtooth';
+      const o1Gain = c.createGain();
+      o1Gain.gain.value = soft ? 0.35 : 0.55;
+      o1.connect(o1Gain).connect(housingBp);
+      this.o1 = o1;
+      this.o1Gain = o1Gain;
+
+      const o2 = c.createOscillator();
+      o2.type = 'triangle';
+      const o2Gain = c.createGain();
+      o2Gain.gain.value = soft ? 0.25 : 0.4;
+      o2.connect(o2Gain).connect(housingBp);
+      this.o2 = o2;
+      this.o2Gain = o2Gain;
+
+      // Warm low body fundamental (tactile chassis mass)
+      const oSub = c.createOscillator();
+      oSub.type = 'sine';
+      const subGain = c.createGain();
+      subGain.gain.value = soft ? 0.36 : 0.2;
+      oSub.connect(subGain).connect(motorGain);
+      this.oSub = oSub;
+      this.subGain = subGain;
+
+      o1.start();
+      o2.start();
+      oSub.start();
+
+      // Shared looped white-noise source split across cooling air-rush, contact grit, and high metallic bite
+      const noiseSrc = c.createBufferSource();
+      noiseSrc.buffer = noise(c);
+      noiseSrc.loop = true;
+      this.noiseSrc = noiseSrc;
+
+      const airBp = c.createBiquadFilter();
+      airBp.type = 'bandpass';
+      airBp.frequency.value = soft ? 1100 : 2200;
+      airBp.Q.value = soft ? 0.9 : 1.1;
+      const airGain = c.createGain();
+      airGain.gain.value = 0;
+      noiseSrc.connect(airBp).connect(airGain).connect(out);
+      this.airBp = airBp;
+      this.airGain = airGain;
+
+      const gritBp = c.createBiquadFilter();
+      gritBp.type = 'bandpass';
+      gritBp.frequency.value = soft ? 1200 : 3400;
+      gritBp.Q.value = soft ? 1.1 : 1.6;
+      const gritGain = c.createGain();
+      gritGain.gain.value = 0;
+      noiseSrc.connect(gritBp).connect(gritGain).connect(out);
+      this.gritBp = gritBp;
+      this.gritGain = gritGain;
+
+      const sparkHp = c.createBiquadFilter();
+      sparkHp.type = 'highpass';
+      sparkHp.frequency.value = 5200;
+      const sparkGain = c.createGain();
+      sparkGain.gain.value = 0;
+      noiseSrc.connect(sparkHp).connect(sparkGain).connect(out);
+      this.sparkHp = sparkHp;
+      this.sparkGain = sparkGain;
+
+      noiseSrc.start();
     }
+
     const t = c.currentTime;
-    const hz = 120 + 520 * spin - 60 * load;
-    this.o.frequency.setTargetAtTime(hz, t, 0.05);
-    this.o2!.frequency.setTargetAtTime(hz * 2.01, t, 0.05);
-    this.g!.gain.setTargetAtTime(0.07 * spin, t, 0.05);
-    this.ng!.gain.setTargetAtTime(0.16 * load * spin, t, 0.04);
+    if (soft) {
+      // Polisher: lower-pitched warm buffing hum + soft pad swish under load
+      const hz1 = 180 + 540 * s - 95 * ld * s;
+      const hz2 = hz1 * 1.504;
+      this.o1.frequency.setTargetAtTime(hz1, t, 0.045);
+      this.o2!.frequency.setTargetAtTime(hz2, t, 0.045);
+      this.oSub!.frequency.setTargetAtTime(hz1 * 0.5, t, 0.05);
+      this.o1Gain!.gain.setTargetAtTime(0.35, t, 0.05);
+      this.o2Gain!.gain.setTargetAtTime(0.25, t, 0.05);
+      this.subGain!.gain.setTargetAtTime(0.36, t, 0.05);
+      this.housingBp!.frequency.setTargetAtTime(320 + 680 * s - 90 * ld * s, t, 0.05);
+      this.housingBp!.Q.setTargetAtTime(1.3 + 0.4 * ld, t, 0.05);
+      this.motorGain!.gain.setTargetAtTime((0.04 + 0.014 * ld) * s, t, 0.045);
+      this.airBp!.frequency.setTargetAtTime(700 + 1100 * s, t, 0.05);
+      this.airGain!.gain.setTargetAtTime(0.015 * s * s, t, 0.05);
+      this.gritBp!.frequency.setTargetAtTime(900 + 700 * s + 250 * ld, t, 0.045);
+      this.gritGain!.gain.setTargetAtTime(0.036 * ld * s, t, 0.04);
+      this.sparkGain!.gain.setTargetAtTime(0, t, 0.04);
+    } else {
+      // Angle grinder: smooth 420..2,200 Hz harmonic turbine whine; pitch bogs & metallic grit bites under load
+      const hz1 = 420 + 1360 * s - 260 * ld * s;
+      const hz2 = hz1 * (1.236 - 0.04 * ld);
+      this.o1.frequency.setTargetAtTime(hz1, t, 0.04);
+      this.o2!.frequency.setTargetAtTime(hz2, t, 0.04);
+      this.oSub!.frequency.setTargetAtTime(hz1 * 0.5, t, 0.05);
+      this.o1Gain!.gain.setTargetAtTime(0.55, t, 0.05);
+      this.o2Gain!.gain.setTargetAtTime(0.4, t, 0.05);
+      this.subGain!.gain.setTargetAtTime(0.2 + 0.1 * ld, t, 0.05);
+      this.housingBp!.frequency.setTargetAtTime(580 + 1520 * s - 240 * ld * s, t, 0.045);
+      this.housingBp!.Q.setTargetAtTime(2.1 + 1.0 * ld, t, 0.05);
+      this.motorGain!.gain.setTargetAtTime((0.055 + 0.022 * ld) * s, t, 0.04);
+      this.airBp!.frequency.setTargetAtTime(1400 + 2400 * s, t, 0.05);
+      this.airGain!.gain.setTargetAtTime(0.028 * s * s, t, 0.045);
+      this.gritBp!.frequency.setTargetAtTime(2800 + 1600 * s + 1100 * ld, t, 0.035);
+      this.gritGain!.gain.setTargetAtTime(0.135 * ld * s, t, 0.03);
+      this.sparkGain!.gain.setTargetAtTime(0.075 * ld * ld * s, t, 0.03);
+    }
   }
 
   stop(): void {
-    if (!this.o) return;
-    const c = this.g!.context;
-    const t = c.currentTime;
-    this.g!.gain.setTargetAtTime(0, t, 0.03);
-    this.ng!.gain.setTargetAtTime(0, t, 0.03);
-    const o = this.o;
-    const o2 = this.o2!;
-    const n = this.n!;
+    if (!this.o1) return;
+    const out = this.out;
+    const o1 = this.o1;
+    const o2 = this.o2;
+    const oSub = this.oSub;
+    const o1Gain = this.o1Gain;
+    const o2Gain = this.o2Gain;
+    const subGain = this.subGain;
+    const housingBp = this.housingBp;
+    const motorGain = this.motorGain;
+    const noiseSrc = this.noiseSrc;
+    const airBp = this.airBp;
+    const airGain = this.airGain;
+    const gritBp = this.gritBp;
+    const gritGain = this.gritGain;
+    const sparkHp = this.sparkHp;
+    const sparkGain = this.sparkGain;
+
+    this.out = null;
+    this.o1 = this.o2 = this.oSub = null;
+    this.o1Gain = this.o2Gain = this.subGain = null;
+    this.housingBp = null;
+    this.motorGain = null;
+    this.noiseSrc = null;
+    this.airBp = this.gritBp = this.sparkHp = null;
+    this.airGain = this.gritGain = this.sparkGain = null;
+
+    try {
+      const t = out!.context.currentTime;
+      out!.gain.setTargetAtTime(0, t, 0.025);
+      motorGain?.gain.setTargetAtTime(0, t, 0.025);
+      airGain?.gain.setTargetAtTime(0, t, 0.025);
+      gritGain?.gain.setTargetAtTime(0, t, 0.025);
+      sparkGain?.gain.setTargetAtTime(0, t, 0.025);
+    } catch {
+      // context may already be closed
+    }
+
     setTimeout(() => {
-      o.stop();
-      o2.stop();
-      n.stop();
-    }, 200);
-    this.o = this.o2 = null;
-    this.n = null;
-    this.g = this.ng = null;
+      try { o1.stop(); } catch { /* noop */ }
+      try { o2?.stop(); } catch { /* noop */ }
+      try { oSub?.stop(); } catch { /* noop */ }
+      try { noiseSrc?.stop(); } catch { /* noop */ }
+      try { o1.disconnect(); } catch { /* noop */ }
+      try { o2?.disconnect(); } catch { /* noop */ }
+      try { oSub?.disconnect(); } catch { /* noop */ }
+      try { o1Gain?.disconnect(); } catch { /* noop */ }
+      try { o2Gain?.disconnect(); } catch { /* noop */ }
+      try { subGain?.disconnect(); } catch { /* noop */ }
+      try { housingBp?.disconnect(); } catch { /* noop */ }
+      try { motorGain?.disconnect(); } catch { /* noop */ }
+      try { noiseSrc?.disconnect(); } catch { /* noop */ }
+      try { airBp?.disconnect(); } catch { /* noop */ }
+      try { airGain?.disconnect(); } catch { /* noop */ }
+      try { gritBp?.disconnect(); } catch { /* noop */ }
+      try { gritGain?.disconnect(); } catch { /* noop */ }
+      try { sparkHp?.disconnect(); } catch { /* noop */ }
+      try { sparkGain?.disconnect(); } catch { /* noop */ }
+      try { out?.disconnect(); } catch { /* noop */ }
+    }, 180);
   }
 }
 

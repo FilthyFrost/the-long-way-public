@@ -13,9 +13,24 @@ import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import { itemDef, itemPaint, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
-import { addCoffeeWater, coffeeLack, coffeeOf, coffeeStep, coffeeWaterOf, coffeeWaterRoom, cupRoom, isCup, ND_COFFEE, pourBag, putCup, startBrew, takeCup, takesBag, working } from '../../../../core/v3/nd/coffee';
+import {
+  coffeeLack,
+  coffeeMissingList,
+  coffeeOf,
+  coffeeStep,
+  cupRoom,
+  isCup,
+  ND_COFFEE,
+  pourBag,
+  putCup,
+  startBrew,
+  takeCup,
+  takesBag,
+  working,
+  type CoffeeMissing,
+} from '../../../../core/v3/nd/coffee';
 import { ND_COFFEE_MACHINE, ND_COFFEE_PACK } from '../../../../core/v3/nd/items';
-import { itemCoolantRatio, nonWaterToolWhy } from '../../../../core/v3/nd/water';
+import { itemCoolantRatio } from '../../../../core/v3/nd/water';
 import { cloneModel, itemGlb, type Model } from '../../assets';
 import type { GarageDevice } from '../../garageStub';
 import { powerOf, type GameContext } from '../../kernel/context';
@@ -27,22 +42,47 @@ import type { Held } from '../../player';
 import { itemCardKept, registerItemCardLines, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import { blenderBox, blip, boxHit, extraOf, FaceTheHand, markerOf, modelOf, type PartBox } from '../../nd/kit';
-import { heldVessel } from '../../nd/vessel';
 import { placeSlots, type SlotAim, type SlotSource } from '../nd-place/slots';
 
 const T = (zh: string, en: string): Text => ({ zh, en });
 
-/** how far its lid opens (rad, about the model's z: its front edge up — Nomad Drive's 100°), how quickly (s) */
+/** pre-allocated Text / take() constants (zero per-frame allocations, Gate P4 compliant) */
+const WORD_BREW: Text = T('煮咖啡', 'Brew');
+const WORD_BREWING: Text = T('正在煮', 'Brewing');
+const WORD_POUR_BEANS: Text = T('倒进咖啡豆', 'Pour beans');
+const WORD_PLACE_CUP_EMPTY: Text = T('放壶或杯子', 'Place cup');
+const WORD_USE_SWITCH: Text = T('请按红开关', 'Use switch');
+const WORD_TAKE_POT: Text = T('拿起 <b>咖啡壶</b>', 'Take pot');
+const WORD_TAKE_MUG: Text = T('拿起 <b>搪瓷杯</b>', 'Take mug');
+const WHY_FULL: Text = T('满了', 'Full');
+const WHY_NEED_BEANS: Text = T('拿着咖啡豆', 'Need beans');
+const WHY_NEED_CUP: Text = T('拿着壶或杯子', 'Need cup');
+const WHY_GRINDING: Text = T('正在磨豆', 'Grinding');
+const WHY_BREWING: Text = T('正在煮', 'Brewing');
+const WHY_POURING: Text = T('正在流', 'Pouring');
+const WHY_USE_SWITCH: Text = T('请按红开关', 'Use switch');
+
+const TAKE_PLACE_POT = { ok: true, word: T('放上咖啡壶', 'Place pot') } as const;
+const TAKE_PLACE_MUG = { ok: true, word: T('放上搪瓷杯', 'Place mug') } as const;
+const TAKE_PLACE_CUP = { ok: true, word: T('放上杯子', 'Place cup') } as const;
+const TAKE_COOLANT = { ok: false, word: T('含冷却液', 'Coolant') } as const;
+const TAKE_OTHER_LIQ = { ok: false, word: T('请先倒空', 'Empty it') } as const;
+
+/** how far its lid opens (rad, about Three.js +Z: front edge up — Nomad Drive's 100°), how quickly (s) */
 const LID_OPEN = (100 * Math.PI) / 180;
 const LID_S = 0.35;
+/** analog temp/pressure gauge sweep clockwise (240° about Three.js -X) */
+const GAUGE_SWEEP = (240 * Math.PI) / 180;
+/** pooled curling steam puff count per active machine */
+const STEAM_COUNT = 16;
 
-/** its parts' boxes in the model's frame (tools/blender/items/nd_things.py nd_coffee_machine) */
-const BOX_HOPPER = blenderBox(-0.04, 0.0, 0.398, 0.15, 0.19, 0.05);
-const BOX_SWITCH = blenderBox(0.024, 0.066, 0.15, 0.04, 0.05, 0.05);
-const BOX_CUP = blenderBox(0.082, 0.0, 0.12, 0.1, 0.08, 0.12);
-const BOX_ALL = blenderBox(0.0, 0.0, 0.21, 0.28, 0.25, 0.42);
+/** its parts' boxes in the rebuilt nd_coffee_machine.glb frame (tools/blender/items/nd_things.py) */
+const BOX_SWITCH = blenderBox(0.134, 0.0, 0.314, 0.08, 0.10, 0.085);
+const BOX_HOPPER = blenderBox(0.018, 0.0, 0.396, 0.18, 0.18, 0.055);
+const BOX_CUP = blenderBox(0.072, 0.0, 0.130, 0.145, 0.145, 0.155);
+const BOX_ALL = blenderBox(0.0, 0.0, 0.20, 0.32, 0.23, 0.41);
 /** generous capture envelope around the machine for R-mode magnetic cup/carafe snapping */
-const BOX_SLOT = blenderBox(0.0, 0.0, 0.21, 0.44, 0.40, 0.56);
+const BOX_SLOT = blenderBox(0.0, 0.0, 0.20, 0.44, 0.40, 0.56);
 const SLOT_REACH = 2.6;
 
 const COFFEE_COLOUR = 0x261208;
@@ -50,6 +90,22 @@ const COFFEE_COLOUR = 0x261208;
 const GRIND_S = 2.2;
 
 type PartKind = 'hopper' | 'switch' | 'cup' | 'body';
+
+/** one pre-allocated steam puff slot */
+interface SteamPuff {
+  readonly mesh: THREE.Mesh;
+  readonly mat: THREE.MeshBasicMaterial;
+  age: number;
+  life: number;
+  phase: number;
+  driftX: number;
+  driftZ: number;
+  ox: number;
+  oy: number;
+  oz: number;
+  riseH: number;
+  peakAlpha: number;
+}
 
 /** the bag of coffee in the hands, if that is what they hold */
 function bagIn(h: Held): ItemInstance | null {
@@ -67,26 +123,50 @@ export function hasPowerOrHeat(ctx: GameContext | null, l: Loose): boolean {
   return false;
 }
 
+/** format all simultaneously missing brew prerequisites into a clear localized toast message */
+function formatMissingBrewMsg(missing: readonly CoffeeMissing[], cup: ItemInstance | undefined, flat: boolean, lang: 'zh' | 'en'): string {
+  const hasCoffee = missing.includes('coffee');
+  const hasCup = missing.includes('cup');
+  const hasFull = missing.includes('full');
+  const hasPower = missing.includes('power');
+  if (lang === 'en') {
+    const cupEn = cup?.item === 'nd_mug' ? 'Mug' : 'Pot';
+    if (missing.length === 1 && hasFull) return `${cupEn} is full`;
+    if (missing.length === 1 && hasPower) return flat ? 'Cannot brew: battery low' : 'Cannot brew: needs power or heat';
+    const segs: string[] = [];
+    const lacks: string[] = [];
+    if (hasCoffee) lacks.push('coffee beans');
+    if (hasCup) lacks.push('pot');
+    if (lacks.length) segs.push(`missing ${lacks.join(', ')}`);
+    if (hasFull) segs.push(`${cupEn.toLowerCase()} is full`);
+    if (hasPower) segs.push(flat ? 'battery low' : 'needs power or heat');
+    return `Cannot brew: ${segs.join('; ')}`;
+  }
+  const cupZh = cup ? itemDef(cup.item).name.zh : '咖啡壶';
+  if (missing.length === 1 && hasFull) return `${cupZh}已满`;
+  if (missing.length === 1 && hasPower) return flat ? '无法煮咖啡：电瓶电量不足' : '无法煮咖啡：需要接通电源或靠近热源';
+  const segs: string[] = [];
+  const lacks: string[] = [];
+  if (hasCoffee) lacks.push('咖啡豆');
+  if (hasCup) lacks.push('咖啡壶');
+  if (lacks.length) segs.push(`缺少${lacks.join('、')}`);
+  if (hasFull) segs.push(`${cupZh}已满`);
+  if (hasPower) segs.push(flat ? '电瓶电量不足' : '需要接通电源或靠近热源');
+  return `无法煮咖啡：${segs.join('，')}`;
+}
+
 /** active NdCoffee instance for live card power/heat status lookup */
 let activeCoffeeSys: NdCoffee | null = null;
 
 registerItemCardLines({ item: ND_COFFEE_MACHINE }, (inst, card) => {
   const s = coffeeOf(inst);
   const fill = Math.max(0, s.fill ?? 0);
-  const water = coffeeWaterOf(inst);
   card.bars.push({
     label: '咖啡豆',
     value: fill,
     max: ND_COFFEE.bag,
     text: fill > 0.005 ? `${fill.toFixed(2)} / ${ND_COFFEE.bag.toFixed(1)} L` : '空的',
     tone: fill > 0.005 ? 'oil' : 'bad',
-  });
-  card.bars.push({
-    label: '清水箱',
-    value: water,
-    max: ND_COFFEE.waterMax,
-    text: water > 0.005 ? `${water.toFixed(2)} / ${ND_COFFEE.waterMax.toFixed(1)} L` : '缺水',
-    tone: water > 0.005 ? 'water' : 'bad',
   });
   if (s.cup) card.rows.push({ value: itemDef(s.cup.item).name.zh, label: '杯座' });
   if (s.brew !== undefined) {
@@ -104,15 +184,34 @@ registerItemCardLines({ item: ND_COFFEE_MACHINE }, (inst, card) => {
 
 class Part implements GarageDevice {
   readonly id: string;
+  readonly secondaryOnly: boolean;
+  readonly secondary: { readonly word: Text; use(): void } | null;
   constructor(
     private readonly m: Machine,
     readonly kind: PartKind,
     private readonly box: PartBox,
   ) {
     this.id = `nd-coffee:${m.l.uid}:${kind}`;
+    this.secondaryOnly = kind === 'switch';
+    if (kind === 'switch') {
+      this.secondary = {
+        get word(): Text {
+          return m.sys.switchWord(m);
+        },
+        use: () => m.sys.pressSwitch(m),
+      };
+    } else {
+      this.secondary = null;
+    }
   }
   get loose(): Loose {
     return this.m.l;
+  }
+  get outline(): THREE.Object3D | undefined {
+    if (this.kind === 'switch') return this.m.rocker ?? undefined;
+    if (this.kind === 'hopper') return this.m.lid ?? undefined;
+    if (this.kind === 'cup') return this.m.cup?.obj ?? undefined;
+    return undefined;
   }
   get x(): number {
     return this.m.l.x;
@@ -134,7 +233,7 @@ class Part implements GarageDevice {
   get card(): ItemCard {
     return itemCardKept(this.m.item, itemNow(), this.m.sys.time);
   }
-  /** the hopper with a bag in the hands: E held a second pours it in */
+  /** the hopper with a bag in the hands: LMB held a second pours it in */
   get holdS(): number | undefined {
     return this.kind === 'hopper' && bagIn(this.m.sys.held()) && takesBag(this.m.item) ? ND_COFFEE.pourS : undefined;
   }
@@ -143,6 +242,14 @@ class Part implements GarageDevice {
     this.m.pourAt = this.m.sys.time;
   }
   readonly alt = null;
+  grabbable(): NonNullable<Held> | null {
+    if (this.kind === 'switch' || working(this.m.item)) return null;
+    return this.m.grabHeld;
+  }
+  grab(): boolean {
+    if (this.kind === 'switch' || working(this.m.item)) return false;
+    return this.m.sys.pickUp(this.m);
+  }
   use(): void {
     this.m.sys.use(this.m, this.kind);
   }
@@ -154,41 +261,52 @@ class Part implements GarageDevice {
   }
   hit(ray: THREE.Ray, reach: number): number | null {
     const d = boxHit(this.m.l.obj, ray, this.box, reach);
-    // (the whole machine only where none of its parts is: a little further than they are)
-    return d === null ? null : this.kind === 'body' ? d + 0.08 : d;
+    if (d === null) return null;
+    if (this.kind === 'switch') return Math.max(0, d - 0.08);
+    return this.kind === 'body' ? d + 0.08 : d;
   }
 }
 
 /** one coffee machine lying about or riding in a vehicle */
 class Machine {
   readonly parts: Part[];
+  readonly grabHeld: NonNullable<Held>;
   lidT = 0;
+  rockT = 0;
+  gaugeT = 0;
   /** the mark is on its hopper (its lid opens); a bag being poured in (the hold's progress, 0 none) */
   looked = false;
   pouring = 0;
   pourAt = -1;
-  /** drawn: its lid and rocker, the cup, the coffee in it, the stream, the lamp */
+  /** drawn: its lid, rocker, bean mound, gauge needle, the cup, the coffee in it, the stream, the lamp, steam pool */
   lid: THREE.Object3D | null = null;
   lidQ0 = new THREE.Quaternion();
   rocker: THREE.Object3D | null = null;
   rockQ0 = new THREE.Quaternion();
+  beans: THREE.Object3D | null = null;
+  needle: THREE.Object3D | null = null;
   cup: { uid: string; kind: string; obj: THREE.Object3D; model: Model | null } | null = null;
   level: THREE.Mesh | null = null;
   levelKind = '';
   stream: THREE.Mesh | null = null;
   glow: THREE.Mesh | null = null;
   bag: THREE.Mesh | null = null;
+  steam: SteamPuff[] | null = null;
+  steamTimer = 0;
+  steamCursor = 0;
+  steamSeed = 0;
   dressedFor: THREE.Object3D | null = null;
-  readonly cupAt = new THREE.Vector3(0.07, 0.063, 0);
-  readonly spoutAt = new THREE.Vector3(0.07, 0.252, 0);
-  readonly lampAt = new THREE.Vector3(0.02, 0.175, -0.06);
-  readonly hopperAt = new THREE.Vector3(-0.04, 0.39, 0);
+  readonly cupAt = new THREE.Vector3(0.068, 0.054, 0);
+  readonly spoutAt = new THREE.Vector3(0.068, 0.212, 0);
+  readonly lampAt = new THREE.Vector3(0.135, 0.3124, -0.064);
+  readonly hopperAt = new THREE.Vector3(0.018, 0.388, 0);
   brewSound = 0;
 
   constructor(
     readonly sys: NdCoffee,
     readonly l: Loose,
   ) {
+    this.grabHeld = { kind: 'item', item: l.item! };
     this.parts = [new Part(this, 'hopper', BOX_HOPPER), new Part(this, 'switch', BOX_SWITCH), new Part(this, 'cup', BOX_CUP), new Part(this, 'body', BOX_ALL)];
   }
 
@@ -197,6 +315,7 @@ class Machine {
   }
 }
 
+const UP_Y = new THREE.Vector3(0, 1, 0);
 const UP_Z = new THREE.Vector3(0, 0, 1);
 
 export class NdCoffee implements System<GameContext>, InteractSource {
@@ -214,6 +333,10 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   private readonly facing = new FaceTheHand();
   private brownMat: THREE.Material | null = null;
   private glowMat: THREE.MeshBasicMaterial | null = null;
+  private streamGeo: THREE.CylinderGeometry | null = null;
+  private bagGeo: THREE.CylinderGeometry | null = null;
+  private glowGeo: THREE.SphereGeometry | null = null;
+  private steamGeo: THREE.IcosahedronGeometry | null = null;
   private readonly cupSlot: SlotSource = { aim: (h, ray, reach) => this.slotAim(h, ray, reach) };
   private readonly slot: SlotAim = { dist: 0, pos: new THREE.Vector3(), q: new THREE.Quaternion(), yaw: 0, word: '放上咖啡机', put: () => this.dockCup() };
   private slotMachine: Machine | null = null;
@@ -263,6 +386,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
       seen.add(l);
       l.device = true;
       if (!this.units.has(l)) {
+        if (!l.resting) this.facing.face(l, this.time);
         const m = new Machine(this, l);
         this.units.set(l, m);
         this.list.push(m);
@@ -275,55 +399,111 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   private forget(m: Machine): void {
     this.ctx?.loose.keepApart(m.l.uid, false);
     m.cup?.obj.removeFromParent();
-    m.level?.removeFromParent();
+    if (m.level) {
+      m.level.removeFromParent();
+      m.level.geometry.dispose();
+      m.level = null;
+    }
     m.stream?.removeFromParent();
     m.glow?.removeFromParent();
     m.bag?.removeFromParent();
+    if (m.steam) {
+      for (let i = 0; i < m.steam.length; i++) {
+        m.steam[i].mesh.removeFromParent();
+        m.steam[i].mat.dispose();
+      }
+      m.steam = null;
+    }
     this.mats.drop(`nd-coffee:cup:${m.l.uid}`);
     this.units.delete(m.l);
-    this.list.splice(this.list.indexOf(m), 1);
+    const idx = this.list.indexOf(m);
+    if (idx >= 0) this.list.splice(idx, 1);
   }
 
-  // ------------------------------------------------------------------ what E does
+  // ------------------------------------------------------------------ what LMB & E do
+
+  switchWord(m: Machine): Text {
+    return working(m.item) ? WORD_BREWING : WORD_BREW;
+  }
+
+  private busyWhy(it: ItemInstance): Text {
+    const s = coffeeOf(it);
+    if (s.pour !== undefined) return WHY_POURING;
+    return (s.brew ?? 0) < GRIND_S ? WHY_GRINDING : WHY_BREWING;
+  }
 
   word(m: Machine, kind: PartKind): Text {
     const s = coffeeOf(m.item);
-    if (kind === 'hopper') return T('倒进咖啡豆', 'Pour the beans in');
-    if (kind === 'cup') return s.cup ? T(`拿起 <b>${itemDef(s.cup.item).name.zh}</b>`, 'Take the cup') : T('放壶或杯子', 'A pot or a cup goes here');
-    return T('煮咖啡', 'Brew coffee');
+    if (kind === 'hopper') return WORD_POUR_BEANS;
+    if (kind === 'cup') {
+      if (!s.cup) return WORD_PLACE_CUP_EMPTY;
+      if (s.cup.item === 'coffee_pot') return WORD_TAKE_POT;
+      if (s.cup.item === 'nd_mug') return WORD_TAKE_MUG;
+      return T(`拿起 <b>${itemDef(s.cup.item).name.zh}</b>`, 'Take cup');
+    }
+    if (kind === 'switch') return this.switchWord(m);
+    return WORD_USE_SWITCH;
   }
 
   /** what a part waits for, pressed now (null: it does something) — docs/V3/plan/prompts.md §五 */
   why(m: Machine, kind: PartKind): Text | null {
-    const s = coffeeOf(m.item);
+    const it = m.item;
+    const s = coffeeOf(it);
+    if (kind === 'switch') return null;
     if (kind === 'hopper') {
-      if (bagIn(this.held())) return takesBag(m.item) ? null : T('满了', 'The hopper is full');
-      return T('拿着咖啡豆', 'Bring a bag of beans');
+      if (working(it)) return this.busyWhy(it);
+      if (bagIn(this.held())) return takesBag(it) ? null : WHY_FULL;
+      return WHY_NEED_BEANS;
     }
     if (kind === 'cup') {
-      if (s.cup) return s.pour !== undefined ? T('正在流', 'The coffee is running') : null;
-      const h = this.held();
-      if (h?.kind === 'item' && isCup(h.item)) return T('按 R 放到咖啡机上', 'Press R to place on the coffee maker');
-      return T('拿着壶或杯子', 'Bring a pot or a cup');
+      if (working(it)) return this.busyWhy(it);
+      if (s.cup) return null;
+      return WHY_NEED_CUP;
     }
-    // (the beans ground first, then brewed: docs/V3/plan/growth.md §一 4)
-    if (s.brew !== undefined) return s.brew < GRIND_S ? T('正在磨豆', 'Grinding') : T('正在煮', 'Brewing');
-    if (s.pour !== undefined) return T('正在流', 'The coffee is running');
-    const powered = hasPowerOrHeat(this.ctx, m.l);
-    switch (coffeeLack(m.item, powered)) {
-      case 'cup':
-        return T('先放壶或杯子', 'No pot or cup under the spout');
-      case 'coffee':
-        return T('没有咖啡豆', 'The hopper is empty');
-      case 'water':
-        return T('缺水', 'Add clean water first');
-      case 'power':
-        return this.ctx && powerOf(this.ctx, m.l) === 'flat' ? T('没电了', 'Battery low') : T('未通电', 'Needs power or heat');
-      case 'full':
-        return T('杯子满了', 'The cup is full');
-      default:
-        return null;
+    // body: never starts brew on LMB; idle body allows pickup or docking held cup via take()
+    return working(it) ? this.busyWhy(it) : WHY_USE_SWITCH;
+  }
+
+  /** Dedicated E-key forehead red switch: always clicks, reports ALL missing prerequisites via toast, or starts brew */
+  pressSwitch(m: Machine): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const it = m.item;
+    const lang = ctx.ui.lang ?? 'zh';
+    blip('click', 0.8);
+    if (working(it)) {
+      const s = coffeeOf(it);
+      const msg =
+        s.pour !== undefined
+          ? lang === 'en'
+            ? 'Pouring coffee, please wait'
+            : '正在出咖啡，请稍候'
+          : (s.brew ?? 0) < GRIND_S
+            ? lang === 'en'
+              ? 'Grinding beans, please wait'
+              : '正在磨豆，请稍候'
+            : lang === 'en'
+              ? 'Brewing coffee, please wait'
+              : '正在煮咖啡，请稍候';
+      ctx.ui.say(msg, 1.8);
+      return;
     }
+    const powered = hasPowerOrHeat(ctx, m.l);
+    const missing = coffeeMissingList(it, powered);
+    if (missing.length > 0) {
+      const flat = powerOf(ctx, m.l) === 'flat';
+      ctx.ui.say(formatMissingBrewMsg(missing, coffeeOf(it).cup, flat, lang), 2.4);
+      return;
+    }
+    if (!startBrew(it, powered)) return;
+    ctx.sound('coffee_grind', 0.9);
+    ctx.loose.touch(m.l);
+  }
+
+  pickUp(m: Machine): boolean {
+    const ctx = this.ctx;
+    if (!ctx || working(m.item)) return false;
+    return ctx.player.takeLoose(m.l);
   }
 
   use(m: Machine, kind: PartKind): void {
@@ -332,7 +512,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     const it = m.item;
     const s = coffeeOf(it);
     if (kind === 'hopper') {
-      // E held a second with a bag in the hands: in it goes, the hopper full, the bag gone
+      // LMB held a second with a bag in the hands: in it goes, the hopper full, the bag gone
       const bag = bagIn(this.held());
       if (!bag || !pourBag(it)) return;
       const p = ctx.player;
@@ -343,8 +523,9 @@ export class NdCoffee implements System<GameContext>, InteractSource {
       return;
     }
     if (kind === 'cup') {
-      if (!s.cup || s.pour !== undefined) return;
-      const cup = takeCup(it)!;
+      if (!s.cup || working(it)) return;
+      const cup = takeCup(it);
+      if (!cup) return;
       const h = { kind: 'item' as const, item: cup };
       const p = ctx.player;
       if (p.receive(h) > 0) {
@@ -357,96 +538,34 @@ export class NdCoffee implements System<GameContext>, InteractSource {
       ctx.loose.touch(m.l);
       return;
     }
-    // the switch (and the machine anywhere else): on, or what it lacks said, and it stays off
-    if (working(it)) return;
-    blip('click', 0.8);
-    const powered = hasPowerOrHeat(ctx, m.l);
-    const lack = coffeeLack(it, powered);
-    if (lack) {
-      const msg =
-        lack === 'cup'
-          ? '先放壶或杯子'
-          : lack === 'coffee'
-            ? '没有咖啡豆'
-            : lack === 'water'
-              ? '缺水'
-              : lack === 'power'
-                ? powerOf(ctx, m.l) === 'flat'
-                  ? '没电了'
-                  : '未通电'
-                : '杯子满了';
-      return void ctx.player.flashWhy(msg);
-    }
-    if (!startBrew(it, powered)) return;
-    // (the beans ground first: the grinder, then the brewing's glugs)
-    ctx.sound('coffee_grind', 0.9);
-    ctx.loose.touch(m.l);
+    // switch (E-only via secondary) and body (pickup/dock only): LMB never starts brewing
   }
 
   take(m: Machine, kind: PartKind, held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
-    // Pour clean water into the coffee maker reservoir via hopper or body; cups/pots dock via R-mode cupSlot.
-    if ((kind !== 'hopper' && kind !== 'body') || working(m.item)) return null;
-    if (held.kind === 'tool') {
-      const toolWhy = nonWaterToolWhy(held.tool);
-      if (toolWhy) {
-        return {
-          ok: false,
-          word: toolWhy.includes('冷却液') ? T('含冷却液不可饮用', 'Contains coolant') : T('需清水', 'Needs clean water'),
-        };
-      }
-    }
-    if (held.kind === 'item' && itemCoolantRatio(held.item) > 1e-4) {
-      return { ok: false, word: T('含冷却液不可饮用', 'Contains coolant') };
-    }
-    const hv = heldVessel(held);
-    if (!hv) return null;
-    if (held.kind === 'item' && held.item.item === 'ing_milk') return null;
-    if (hv.liquid !== null && hv.liquid !== 'water') {
-      if (held.kind === 'item' && isCup(held.item)) return null;
-      return { ok: false, word: T('需清水', 'Needs clean water') };
-    }
-    if (hv.litres < 0.01) {
-      if (held.kind === 'item' && isCup(held.item)) return null;
-      if (coffeeWaterRoom(m.item) <= 0.005) return null;
-      return { ok: false, word: T('缺水', 'Vessel is empty') };
-    }
-    if (coffeeWaterRoom(m.item) <= 0.005) {
-      return { ok: false, word: T('水箱满了', 'Water tank full') };
-    }
-    return { ok: true, word: T('倒水', 'Pour water'), keep: true };
+    // Switch and hopper never dock cups; water pouring into the coffee maker is removed.
+    if (kind !== 'cup' && kind !== 'body') return null;
+    if (working(m.item) || coffeeOf(m.item).cup) return null;
+    if (held.kind !== 'item' || !isCup(held.item)) return null;
+    if (itemCoolantRatio(held.item) > 1e-4) return TAKE_COOLANT;
+    if ((held.item.litres ?? 0) > 1e-4 && held.item.state?.liquid && held.item.state.liquid !== 'coffee') return TAKE_OTHER_LIQ;
+    if (held.item.item === 'coffee_pot') return TAKE_PLACE_POT;
+    if (held.item.item === 'nd_mug') return TAKE_PLACE_MUG;
+    return TAKE_PLACE_CUP;
   }
 
   useWith(m: Machine, held: NonNullable<Held>): void {
     const ctx = this.ctx;
-    if (!ctx || working(m.item)) return;
-    if (held.kind === 'item' && itemCoolantRatio(held.item) > 1e-4) {
-      ctx.player.flashWhy('含冷却液不可饮用');
+    if (!ctx || held.kind !== 'item' || !isCup(held.item) || working(m.item)) return;
+    if (!putCup(m.item, held.item)) {
+      const p = ctx.player;
+      if (!p.slots.includes(held)) p.receive(held);
       return;
     }
-    if (held.kind === 'tool') {
-      const toolWhy = nonWaterToolWhy(held.tool);
-      if (toolWhy) {
-        ctx.player.flashWhy(toolWhy.includes('冷却液') ? '含冷却液不可饮用' : '需清水');
-        return;
-      }
-    }
-    const hv = heldVessel(held);
-    if (!hv || hv.liquid !== 'water' || hv.litres < 0.01) return;
-    const room = coffeeWaterRoom(m.item);
-    if (room <= 0.005) {
-      ctx.player.flashWhy('水箱满了');
-      return;
-    }
-    const moved = addCoffeeWater(m.item, Math.min(room, hv.litres));
-    if (moved <= 0) return;
-    hv.litres = Math.max(0, hv.litres - moved);
-    if (hv.litres <= 0.005) {
-      hv.litres = 0;
-      hv.liquid = null;
-    }
-    ctx.sound('pour_water', 0.8);
+    const p = ctx.player;
+    const idx = p.slots.indexOf(held);
+    if (idx >= 0) p.slots[idx] = null;
+    ctx.sound('putdown', 0.4);
     ctx.loose.touch(m.l);
-    ctx.player.flashWhy(`水箱 ${coffeeWaterOf(m.item).toFixed(2)}/${ND_COFFEE.waterMax.toFixed(1)} L`);
   }
 
   /** R-mode magnetic snap for coffee pots and mugs aiming near an empty, idle coffee maker */
@@ -454,6 +573,8 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     this.slotMachine = null;
     this.slotHeld = null;
     if (!this.ctx || h.kind !== 'item' || !isCup(h.item)) return null;
+    if (itemCoolantRatio(h.item) > 1e-4) return null;
+    if ((h.item.litres ?? 0) > 1e-4 && h.item.state?.liquid && h.item.state.liquid !== 'coffee') return null;
     const far = Math.min(reach, SLOT_REACH);
     let best: Machine | null = null;
     let bestProx = Infinity;
@@ -512,7 +633,8 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   step(dt: number, ctx: GameContext): void {
     this.time += dt;
     this.refresh(ctx);
-    for (const m of this.list) {
+    for (let i = 0; i < this.list.length; i++) {
+      const m = this.list[i];
       const it = m.item;
       if (!working(it)) continue;
       const powered = hasPowerOrHeat(ctx, m.l);
@@ -537,7 +659,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
         const c = coffeeOf(it).cup;
         if (near) {
           ctx.sound('clean_ding', 0.5);
-          if (c) ctx.ui.say('咖啡好了', 2.2);
+          if (c) ctx.ui.say(ctx.ui.lang === 'en' ? 'Coffee is ready' : '咖啡好了', 2.2);
         }
       }
     }
@@ -552,20 +674,121 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   lateUpdate(dt: number, ctx: GameContext): void {
     this.refresh(ctx);
     const hh = ctx.player.held;
-    this.facing.saw(hh?.kind === 'item' && hh.item.item === ND_COFFEE_MACHINE ? hh.item.uid : '', this.time);
+    if (!ctx.player.placer?.placing) {
+      this.facing.saw(hh?.kind === 'item' && hh.item.item === ND_COFFEE_MACHINE ? hh.item.uid : '', this.time);
+    }
     // (the line of sight, render space: a hopper looked at opens its lid, as Nomad Drive's does on hover)
     const p = ctx.player;
     const o = ctx.core.origin;
     this.ray.origin.set(p.eye.x - o.x, p.eye.y - o.y, p.eye.z - o.z);
     this.ray.direction.set(p.dir.x, p.dir.y, p.dir.z).normalize();
     const onFoot = !ctx.seated;
-    for (const m of this.list) {
+    for (let i = 0; i < this.list.length; i++) {
+      const m = this.list[i];
       m.looked = onFoot && (m.l.x - p.eye.x) ** 2 + (m.l.z - p.eye.z) ** 2 < 9 && boxHit(m.l.obj, this.ray, BOX_HOPPER, 2.6) !== null;
       this.draw(m, dt);
     }
   }
 
-  /** its lid and rocker as they are, the cup under its spout and the coffee in it, the stream, its lamp */
+  /** pre-allocate a reusable 16-puff steam pool on an active machine (once, zero per-frame allocations) */
+  private ensureSteam(m: Machine, g: THREE.Group): SteamPuff[] {
+    if (m.steam) return m.steam;
+    this.steamGeo ??= new THREE.IcosahedronGeometry(0.012, 1);
+    const pool: SteamPuff[] = new Array(STEAM_COUNT);
+    for (let i = 0; i < STEAM_COUNT; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfaf7f0,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        fog: true,
+      });
+      const mesh = new THREE.Mesh(this.steamGeo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 2;
+      mesh.userData.noOutline = true;
+      g.add(mesh);
+      pool[i] = { mesh, mat, age: 1, life: 1, phase: 0, driftX: 0, driftZ: 0, ox: 0, oy: 0, oz: 0, riseH: 0.24, peakAlpha: 0.38 };
+    }
+    m.steam = pool;
+    return pool;
+  }
+
+  /** update pooled curling white steam puffs rising from M_spout / docked hot cup mouth (zero allocations) */
+  private stepSteam(m: Machine, g: THREE.Group, dt: number, activeWork: boolean, pouring: boolean, cup: ItemInstance | null): void {
+    const hasHotCup = !!cup && (cup.litres ?? 0) > 0.01 && (!cup.state?.liquid || cup.state.liquid === 'coffee');
+    const near = !this.ctx || this.near2(m) < 144;
+    const emit = !m.l.shut && near && (activeWork || hasHotCup);
+    if (!emit && !m.steam) return;
+    const pool = emit ? this.ensureSteam(m, g) : m.steam!;
+    if (emit) {
+      const interval = activeWork ? 0.09 : 0.18;
+      m.steamTimer += dt;
+      if (m.steamTimer >= interval) {
+        m.steamTimer -= interval;
+        if (m.steamTimer > interval) m.steamTimer = 0;
+        const slot = pool[m.steamCursor];
+        m.steamCursor = (m.steamCursor + 1) % STEAM_COUNT;
+        const seq = ++m.steamSeed;
+        // deterministic low-cost pseudo-random phase & lateral drift
+        const h1 = Math.sin(seq * 12.9898 + 0.7) * 43758.5453;
+        const r1 = h1 - Math.floor(h1);
+        const h2 = Math.sin(seq * 78.233 + 1.9) * 19341.2317;
+        const r2 = h2 - Math.floor(h2);
+        const fromCup = (!activeWork || (pouring && (seq & 1) === 0)) && hasHotCup;
+        // Curl outward in +X from beneath the overhanging brew head (front forehead sits at x ≈ 0.135)
+        // so steam escapes past the spout/carafe rim cleanly instead of rising inside the solid head.
+        if (fromCup) {
+          const mouthY = cup!.item === 'coffee_pot' ? 0.132 : 0.088;
+          slot.ox = m.cupAt.x + 0.05 + (r1 - 0.5) * 0.024;
+          slot.oy = m.cupAt.y + mouthY;
+          slot.oz = m.cupAt.z + (r2 - 0.5) * 0.028;
+          slot.riseH = activeWork ? 0.25 : 0.20;
+          slot.life = activeWork ? 1.35 : 1.55;
+          slot.peakAlpha = activeWork ? 0.40 : 0.26;
+        } else {
+          slot.ox = m.spoutAt.x + 0.055 + (r1 - 0.5) * 0.020;
+          slot.oy = m.spoutAt.y - 0.015;
+          slot.oz = m.spoutAt.z + (r2 - 0.5) * 0.026;
+          slot.riseH = 0.26;
+          slot.life = 1.25;
+          slot.peakAlpha = 0.42;
+        }
+        slot.age = 0;
+        slot.phase = r1 * Math.PI * 2;
+        slot.driftX = 0.065 + r1 * 0.04;
+        slot.driftZ = (r2 - 0.5) * 0.045;
+      }
+    }
+    for (let i = 0; i < STEAM_COUNT; i++) {
+      const p = pool[i];
+      if (p.age >= p.life) {
+        if (p.mesh.visible) p.mesh.visible = false;
+        continue;
+      }
+      p.age += dt;
+      if (p.age >= p.life || !near) {
+        p.age = p.life;
+        p.mesh.visible = false;
+        continue;
+      }
+      const u = p.age / p.life;
+      const out = Math.sqrt(u);
+      const swirl = 0.02 * u * (0.4 + 0.6 * u);
+      p.mesh.position.set(
+        p.ox + Math.sin(p.age * 3.8 + p.phase) * swirl + p.driftX * out,
+        p.oy + u * p.riseH,
+        p.oz + Math.cos(p.age * 3.2 + p.phase * 1.3) * swirl + p.driftZ * u,
+      );
+      const sc = 0.48 + 1.45 * out;
+      p.mesh.scale.set(sc * 1.05, sc * 0.9, sc * 1.05);
+      const fade = u < 0.16 ? u / 0.16 : (1 - u) / 0.84;
+      p.mat.opacity = p.peakAlpha * fade;
+      p.mesh.visible = true;
+    }
+  }
+
+  /** its lid, beans, gauge needle, rocker, docked cup & coffee, stream, lamp, and curling steam */
   private draw(m: Machine, dt: number): void {
     const model = modelOf(m.l);
     if (model && m.dressedFor !== model) {
@@ -574,6 +797,8 @@ export class NdCoffee implements System<GameContext>, InteractSource {
       if (m.lid) m.lidQ0.copy(m.lid.quaternion);
       m.rocker = model.getObjectByName('BUTTON_power') ?? null;
       if (m.rocker) m.rockQ0.copy(m.rocker.quaternion);
+      m.beans = model.getObjectByName('BEANS') ?? null;
+      m.needle = model.getObjectByName('N_gauge') ?? null;
       m.cupAt.copy(markerOf(model, 'M_cup', m.cupAt));
       m.spoutAt.copy(markerOf(model, 'M_spout', m.spoutAt));
       m.lampAt.copy(markerOf(model, 'M_lamp', m.lampAt));
@@ -581,6 +806,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     }
     const it = m.item;
     const s = coffeeOf(it);
+    const activeWork = working(it);
     // the lid: open while the hopper is looked at (and while a bag goes in)
     const bagging = this.time - m.pourAt < 0.12;
     const want = m.looked || bagging ? 1 : 0;
@@ -590,13 +816,42 @@ export class NdCoffee implements System<GameContext>, InteractSource {
       this.q.setFromAxisAngle(UP_Z, LID_OPEN * k);
       m.lid.quaternion.copy(m.lidQ0).multiply(this.q);
     }
+    // the dark-roasted bean mound inside the hopper: scales cleanly from hopper floor with fill
+    if (m.beans) {
+      const fill = Math.max(0, s.fill ?? 0);
+      const frac = Math.min(1, fill / ND_COFFEE.bag);
+      m.beans.visible = fill > 0.001;
+      m.beans.scale.y = 0.25 + 0.75 * frac;
+    }
+    // the analog temp/pressure dial pointer: sweeps clockwise up to 0.85..0.95 during brew/pour and cools smoothly to 0
+    let wantGauge = 0;
+    if (s.pour !== undefined) {
+      wantGauge = 0.92 + 0.025 * Math.sin(this.time * 9);
+    } else if (s.brew !== undefined) {
+      const p = Math.min(1, Math.max(0, s.brew / ND_COFFEE.brewS));
+      wantGauge = 0.16 + 0.74 * p + (p > 0.3 ? 0.02 * Math.sin(this.time * 11) : 0);
+    }
+    if (wantGauge > m.gaugeT) {
+      m.gaugeT = Math.min(wantGauge, m.gaugeT + dt * 0.65);
+    } else if (wantGauge < m.gaugeT) {
+      m.gaugeT = Math.max(wantGauge, m.gaugeT - dt * (activeWork ? 0.65 : 0.18));
+    }
+    if (m.needle) {
+      m.needle.rotation.x = -m.gaugeT * GAUGE_SWEEP;
+    }
+    // the prominent red forehead rocker switch: rocks cleanly between O (off) and I (pressed IN while working)
+    const wantRock = activeWork ? 1 : 0;
+    if (m.rockT !== wantRock) {
+      m.rockT = wantRock > m.rockT ? Math.min(1, m.rockT + dt / 0.08) : Math.max(0, m.rockT - dt / 0.08);
+    }
     if (m.rocker) {
-      this.q.setFromAxisAngle(UP_Z, working(it) ? -0.3 : 0);
+      const ang = 0.09 - 0.31 * m.rockT;
+      this.q.setFromAxisAngle(UP_Y, ang);
       m.rocker.quaternion.copy(m.rockQ0).multiply(this.q);
     }
     const g = extraOf(m.l);
     this.brownMat ??= surfaceMaterial({ color: COFFEE_COLOUR, spec: 0.12, side: THREE.DoubleSide, cabin: true });
-    this.glowMat ??= new THREE.MeshBasicMaterial({ color: 0xffb648, toneMapped: false });
+    this.glowMat ??= new THREE.MeshBasicMaterial({ color: 0xff6e24, toneMapped: false });
     // the cup under the spout
     const cup = s.cup ?? null;
     if (!cup && m.cup) {
@@ -611,13 +866,15 @@ export class NdCoffee implements System<GameContext>, InteractSource {
       const entry = { uid: cup.uid, kind: cup.item, obj: holder as THREE.Object3D, model: null as Model | null };
       m.cup = entry;
       const look = this.mats.look(`nd-coffee:cup:${m.l.uid}`, itemPaint(cup));
-      void itemGlb(itemDef(cup.item).model).then((md) => {
-        if (!md || m.cup !== entry) return;
-        const c = cloneModel(md);
-        applyMaterials(c, look);
-        holder.add(c);
-        entry.model = md;
-      });
+      void itemGlb(itemDef(cup.item).model)
+        .then((md) => {
+          if (!md || m.cup !== entry) return;
+          const c = cloneModel(md);
+          applyMaterials(c, look);
+          holder.add(c);
+          entry.model = md;
+        })
+        .catch(() => {});
     }
     if (m.cup) {
       m.cup.obj.updateMatrixWorld(true);
@@ -655,7 +912,9 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     // the stream while it pours
     const pouring = s.pour !== undefined;
     if (pouring && !m.stream) {
-      m.stream = new THREE.Mesh(new THREE.CylinderGeometry(0.0035, 0.0045, 1, 6, 1, true).translate(0, -0.5, 0), this.brownMat);
+      this.streamGeo ??= new THREE.CylinderGeometry(0.0035, 0.0045, 1, 6, 1, true).translate(0, -0.5, 0);
+      m.stream = new THREE.Mesh(this.streamGeo, this.brownMat);
+      m.stream.userData.noOutline = true;
       g.add(m.stream);
     }
     if (m.stream) {
@@ -669,30 +928,42 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     }
     // the bag poured in: a stream of grounds into the hopper for its second
     if (bagging && !m.bag) {
-      m.bag = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.014, 0.12, 6, 1, true).translate(0, 0.06, 0), this.brownMat);
+      this.bagGeo ??= new THREE.CylinderGeometry(0.008, 0.014, 0.12, 6, 1, true).translate(0, 0.06, 0);
+      m.bag = new THREE.Mesh(this.bagGeo, this.brownMat);
+      m.bag.userData.noOutline = true;
       g.add(m.bag);
     }
     if (m.bag) {
       m.bag.visible = bagging;
       m.bag.position.copy(m.hopperAt);
     }
-    // the lamp while it works
+    // the glowing amber/red LED at M_lamp while it works
     if (!m.glow) {
-      m.glow = new THREE.Mesh(new THREE.SphereGeometry(0.008, 10, 6), this.glowMat);
+      this.glowGeo ??= new THREE.SphereGeometry(0.0075, 10, 6);
+      m.glow = new THREE.Mesh(this.glowGeo, this.glowMat);
+      m.glow.userData.noOutline = true;
       g.add(m.glow);
     }
-    m.glow.visible = working(it);
-    m.glow.position.copy(m.lampAt);
+    m.glow.visible = activeWork;
+    if (activeWork) {
+      m.glow.position.copy(m.lampAt);
+      const pulse = 0.95 + 0.12 * Math.sin(this.time * 8);
+      m.glow.scale.setScalar(pulse);
+    }
+    // curling white steam puffs while working or while a docked pot/mug holds hot coffee
+    this.stepSteam(m, g, dt, activeWork, pouring, cup);
   }
 
   // ------------------------------------------------------------------ what the mark finds
 
   near(at: PlanPoint, r: number, out: GarageDevice[]): void {
-    for (const m of this.list) {
+    for (let i = 0; i < this.list.length; i++) {
+      const m = this.list[i];
+      if (m.l.shut) continue;
       const dx = m.l.x - at.x;
       const dz = m.l.z - at.z;
       if (dx * dx + dz * dz > (r + 0.5) ** 2) continue;
-      for (const p of m.parts) out.push(p);
+      for (let j = 0; j < m.parts.length; j++) out.push(m.parts[j]);
     }
   }
 
@@ -704,7 +975,6 @@ export class NdCoffee implements System<GameContext>, InteractSource {
           uid: m.l.uid,
           looked: m.looked,
           fill: s.fill ?? 0,
-          water: coffeeWaterOf(m.item),
           cup: s.cup ? { item: s.cup.item, litres: s.cup.litres ?? 0, room: cupRoom(s.cup) } : null,
           brew: s.brew ?? null,
           pour: s.pour ?? null,
@@ -747,5 +1017,9 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     this.mats.dispose();
     this.brownMat?.dispose();
     this.glowMat?.dispose();
+    this.streamGeo?.dispose();
+    this.bagGeo?.dispose();
+    this.glowGeo?.dispose();
+    this.steamGeo?.dispose();
   }
 }

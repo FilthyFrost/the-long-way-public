@@ -207,6 +207,7 @@ const GLSL_CAR_VERTEX = /* glsl */ `
   varying vec3 vObjN;   // object-space normal (triplanar patterns)
   varying vec3 vCar;    // position in the car's frame: height above its ground for dirt
   varying float vAO;    // baked ambient occlusion (vertex colour)
+  varying float vShowGrime;
   varying vec2 vUv;
   #ifdef RT_VPAINT
   attribute vec3 aPaint;
@@ -234,6 +235,11 @@ const GLSL_CAR_VERTEX = /* glsl */ `
     vAO = color.r;
     #else
     vAO = 1.0;
+    #endif
+    #if defined(RT_VPART) && defined(USE_COLOR_ALPHA)
+    vShowGrime = color.a;
+    #else
+    vShowGrime = 1.0;
     #endif
     #ifdef RT_VPAINT
     vPaint = aPaint;
@@ -315,6 +321,7 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
   varying vec3 vObjN;
   varying vec3 vCar;
   varying float vAO;
+  varying float vShowGrime;
   varying vec2 vUv;
   #ifdef RT_VPAINT
   varying vec3 vPaint;
@@ -1184,7 +1191,7 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     dirtHere = max(max(crust, rtGlassFilm(wear.w)), smoothstep(0.08, 0.3, wear.x * (1.0 - smoothstep(0.55, 1.15, height))));
     #endif
     float leftHere = max(dirtHere, rust * (1.0 - crust));
-    if (uGrimeShow > 0.0 && uShowHere > 0.5) {
+    if (uGrimeShow > 0.0 && uShowHere > 0.5 && vShowGrime > 0.5) {
       float k = smoothstep(0.04, 0.3, leftHere) * uGrimeShow * (0.7 + 0.3 * sin(uTime * 6.0));
       col = mix(col, vec3(1.0, 0.42, 0.06) * 0.85, k * 0.5);
       #if defined(RT_GLASS) || defined(RT_LENS)
@@ -1415,6 +1422,9 @@ export class CarLook {
 
   /** the paint's share of a car's gloss (CarLookOptions.matte) */
   private readonly gloss: number;
+  private cleanable = true;
+  private wantShowHere = false;
+  private sheen = 0;
 
   constructor(opts: CarLookOptions = {}) {
     this.bases = opts.bases ?? {};
@@ -1505,6 +1515,7 @@ export class CarLook {
     }
     mat.name = `car:${name}`;
     mat.userData.carName = name;
+    if (this.sheen > 0 && (name === 'paint' || name === 'paint_b')) this.applySheen(mat, name);
     if (v.crustCut) mat.userData.crustCut = true;
     if (PATTERN_LITERAL_ENABLED && r.family === 'matte') registerCarPatternLiteral(mat);
     return mat;
@@ -1577,7 +1588,33 @@ export class CarLook {
 
   /** the dirt left lit on this look (the vehicle or the part looked at with a cleaning tool in the hands) */
   setShowHere(on: boolean): void {
-    this.shared.uShowHere.value = on ? 1 : 0;
+    this.wantShowHere = on;
+    this.shared.uShowHere.value = on && this.cleanable ? 1 : 0;
+  }
+
+  /** whether this look may show the grime highlight (uGrimeShow / H); false suppresses it even when setShowHere(true) */
+  setCleanable(on: boolean): void {
+    this.cleanable = on;
+    this.shared.uShowHere.value = this.wantShowHere && on ? 1 : 0;
+  }
+
+  /** boost gloss and rim specular on paint & paint_b materials without altering GLSL or mutating base recipes */
+  setSheen(boost: number): void {
+    const next = Number.isFinite(boost) ? Math.max(0, Math.min(2, boost)) : 0;
+    if (next === this.sheen) return;
+    this.sheen = next;
+    for (const m of this.mats.values()) {
+      const n = m.userData.carName as CarMaterialName | undefined;
+      if (n === 'paint' || n === 'paint_b') this.applySheen(m, n);
+    }
+  }
+
+  private applySheen(m: THREE.ShaderMaterial, n: 'paint' | 'paint_b'): void {
+    const r = RECIPES[n];
+    const u = m.uniforms.uLook.value as THREE.Vector4;
+    const g = r.look[0] * this.gloss;
+    const rim = r.look[2] * this.gloss;
+    u.set(g * (1 + 0.35 * this.sheen), r.look[1], rim * (1 + 0.65 * this.sheen), r.look[3]);
   }
 
   setCabin(box: THREE.Box3 | null | undefined): void {

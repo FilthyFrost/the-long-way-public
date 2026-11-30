@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { itemCatalogueProblems, itemDef, newItem } from '../../src/core/modcar/items';
 import { CAMERA, filmOf, loadFilm, useFilm, zoomAt, ejected, developed } from '../../src/core/v3/nd/camera';
-import { addCoffeeWater, coffeeLack, coffeeOf, coffeeStep, coffeeWaterOf, ND_COFFEE, pourBag, putCup, startBrew, takeCup, takesBag } from '../../src/core/v3/nd/coffee';
+import { coffeeLack, coffeeMissingList, coffeeOf, coffeeStep, ND_COFFEE, pourBag, putCup, startBrew, takeCup, takesBag } from '../../src/core/v3/nd/coffee';
 import { BATTERY, hasBattery, insertBattery } from '../../src/core/v3/nd/battery';
 import { chargeOf, drainGrinder, GRINDER, biteAt, runLeft } from '../../src/core/v3/nd/grinder';
 import { CROP_IDS, CROP_INFO, ND_CAMERA, ND_COFFEE_MACHINE, ND_FRIDGE, ND_FRUIT, ND_GRINDER, ND_MUG, ND_POT, ND_SEEDS, registerNdItems } from '../../src/core/v3/nd/items';
@@ -36,34 +36,44 @@ describe('ND things', () => {
     expect(developed(6)).toBeCloseTo(0.5, 6);
   });
 
-  it('the coffee machine: a bag (no lid to work: it opens as one looks), a mug, the switch; 7.5 s, then it runs in at 0.5 L/s', () => {
+  it('the coffee machine: a bag (no lid to work: it opens as one looks), a mug, the switch (waterless); 7.5 s, then it runs in at 0.5 L/s', () => {
     const m = newItem(ND_COFFEE_MACHINE);
     const mug = newItem(ND_MUG);
-    expect(coffeeLack(m)).toBe('cup');
+    expect(coffeeMissingList(m, false)).toEqual(['coffee', 'cup', 'power']);
+    expect(coffeeLack(m)).toBe('coffee');
     expect(takesBag(m)).toBe(true);
     expect(pourBag(m)).toBe(true);
     expect(pourBag(m)).toBe(false); // (the hopper is full)
+    expect(coffeeMissingList(m)).toEqual(['cup']);
+    expect(coffeeLack(m)).toBe('cup');
     expect(putCup(m, mug)).toBe(true);
-    expect(coffeeLack(m)).toBe('water');
-    expect(addCoffeeWater(m, 1)).toBeCloseTo(1, 6);
+    expect(coffeeMissingList(m)).toEqual([]);
     expect(coffeeLack(m)).toBe('');
     expect(startBrew(m)).toBe(true);
+    // takeCup() is strictly blocked during BOTH brew and pour phases
+    expect(takeCup(m)).toBeNull();
     let t = 0;
     let done = false;
     let ranAt = -1;
+    let checkedPourGuard = false;
     while (!done && t < 20) {
       const r = coffeeStep(m, 0.05);
       t += 0.05;
       if (r.ran > 0 && ranAt < 0) ranAt = t;
+      if (coffeeOf(m).pour !== undefined) {
+        expect(takeCup(m)).toBeNull();
+        checkedPourGuard = true;
+      }
       done = r.done;
     }
+    expect(checkedPourGuard).toBe(true);
     expect(ranAt).toBeGreaterThan(ND_COFFEE.brewS - 0.06);
     expect(ranAt).toBeLessThan(ND_COFFEE.brewS + 0.11);
-    // the mug full (0.35 L), 0.7 s of flow, the hopper & water reservoir still good for 0.65 L
+    // the mug full (0.35 L), 0.7 s of flow, the hopper still good for 0.65 L
     expect(mug.litres).toBeCloseTo(0.35, 4);
     expect(t).toBeCloseTo(ND_COFFEE.brewS + 0.35 / ND_COFFEE.flow, 1);
     expect(coffeeOf(m).fill).toBeCloseTo(0.65, 4);
-    expect(coffeeWaterOf(m)).toBeCloseTo(0.65, 4);
+    expect(coffeeMissingList(m)).toEqual(['full']);
     expect(coffeeLack(m)).toBe('full');
     expect(takeCup(m)).toBe(mug);
     expect(coffeeLack(m)).toBe('cup');

@@ -1,7 +1,7 @@
 /**
  * The grinder's rules (docs/ND/PLAN.md, Nomad Drive's Tool-Grinder as the research measured it): its battery holds
  * 125 and running drains 0.65 a second whether or not it is grinding anything — some 192 s from full; its disc
- * comes up to speed in 0.8 s and runs down in 1.5 s; its stroke is 0.15 m across (0.1 × 1.5) and bites hardest
+ * comes up to speed in 0.32 s and runs down in 1.5 s; its stroke is 0.28 m across and bites hardest
  * held still, less the faster it is swept, a fifth at 1.5 m/s and more. Its charge rides on it (ItemState.charge).
  * Pure: no three, no DOM.
  */
@@ -15,10 +15,10 @@ export const GRINDER = {
   /** what a battery from the shelf puts in */
   battery: 100,
   /** the disc's spin up and down (s) */
-  upS: 0.8,
+  upS: 0.32,
   downS: 1.5,
   /** its stroke's width (m) */
-  width: 0.3,
+  width: 0.28,
   /** how hard it bites, held still and swept fast; the speed it is weakest from (m/s) */
   // (a sweep takes it all, docs/V3/plan/hands.md §五: whole up to a metre a second, a third of it waved at 2.5)
   bite: 1.0,

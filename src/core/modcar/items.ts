@@ -236,7 +236,7 @@ I('drink_energy', 'drink', '能量饮料', 'Energy drink', 3, 0.05, {}, '高能�
 // (five in all — docs/V3/plan/finish.md §三.3: a bandage, painkillers and a warming patch here; the stomach pills and
 // the first-aid box are the ones on the road's shelves, src/core/v3/nd/items.ts. What a save holds of the eight
 // others is read as the nearest of the five.)
-I('med_bandage', 'med', '绷带', 'Bandage', 2, 0.1, {}, '一卷绷带：摔了撞了，包扎好就能止伤不瘸。', { model: 'med_kit', paint: 0xf7f7f2, paint2: 0xc8323a, eat: { food: 0, hp: 0, sec: PILL }, heal: { hp: 20, treat: true } });
+I('med_bandage', 'med', '绷带', 'Bandage', 2, 0.1, {}, '一卷绷带：摔了撞了，包扎好就能止伤不瘸。', { model: 'med_bandage', paint: 0xf2eee4, paint2: 0xc8372f, eat: { food: 0, hp: 0, sec: PILL }, heal: { hp: 20, treat: true } });
 I('med_pain_2', 'med', '止痛片', 'Painkillers', 3, 0.1, {}, '一板止痛片：缓痛回血、压制 5 分钟瘸腿，但不能治好外伤。', { model: 'med_pain', paint: 0xf7f7f2, paint2: 0xc8323a, eat: { food: 0, hp: 0, sec: PILL, effect: 'pain' }, heal: { hp: 15 } });
 I('med_warm_2', 'med', '暖身贴', 'Warming patch', 2, 0.1, {}, '撕开贴在身上，迅速回暖并抵御严寒。', { model: 'med_warm', paint: 0xd4a53b, paint2: 0xede3c8, eat: { food: 0, hp: 0, sec: PILL, buffs: [{ id: 'warm', sec: 180, strength: 1.5, slot: 'other' }] }, heal: { hp: 0, warm: 5 } });
 

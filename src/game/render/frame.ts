@@ -620,7 +620,7 @@ export class Frame {
         while (stack.length > 0) {
           const o = stack.pop()!;
           if (!o.visible) continue;
-          if (o.userData.ghostDepth || o.userData.ghostXray || o.name === 'nd:light-glow') continue;
+          if (o.userData.ghostDepth || o.userData.ghostXray || o.userData.noOutline || o.name === 'nd:light-glow') continue;
           // Never outline shadow-only hulls or far LOD proxies inside a MergedCar group.
           if (o.name === 'merged:shadow-hull' || o.name.startsWith('merged:far')) continue;
           const m = o as THREE.Mesh;

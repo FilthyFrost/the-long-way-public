@@ -65,7 +65,7 @@ import {
   TOSSES,
   type StoveTick,
 } from '../../src/core/v3/kitchen/kit';
-import { addCoffeeWater, coffeeLack, coffeeStep, coffeeWaterOf, ND_COFFEE, pourBag, putCup, startBrew, working as coffeeWorking } from '../../src/core/v3/nd/coffee';
+import { coffeeLack, coffeeMissingList, coffeeOf, coffeeStep, ND_COFFEE, pourBag, putCup, startBrew, working as coffeeWorking } from '../../src/core/v3/nd/coffee';
 import { ND_COFFEE_MACHINE, ND_FRIDGE, ND_MUG, registerNdItems } from '../../src/core/v3/nd/items';
 import {
   flowWhy,
@@ -645,7 +645,6 @@ describe('Milestone 2 · P2-2: Unified Power Ledger, Alternator Realism & Coolan
     record.item.state = { app: { vinyl: newItem('nd_vinyl_01') } };
     const coffee = makeLoose(newItem(ND_COFFEE_MACHINE));
     pourBag(coffee.item);
-    addCoffeeWater(coffee.item, 0.5);
     putCup(coffee.item, newItem(ND_MUG));
     startBrew(coffee.item, true);
     expect(coffeeWorking(coffee.item)).toBe(true);
@@ -1016,31 +1015,29 @@ describe('Milestone 2 · P2-3: Atomic Water Conservation Closure + Honest Water 
     expect(fruitSalad.water).toBeGreaterThan(20);
   });
 
-  it('closes desert dry coffee exploit: requires water + power and aborts on power cut', () => {
+  it('enforces waterless coffee power & bean conservation and aborts cleanly on power cut', () => {
     const m = newItem(ND_COFFEE_MACHINE);
     const mug = newItem(ND_MUG);
+    expect(coffeeMissingList(m, false)).toEqual(['coffee', 'cup', 'power']);
     pourBag(m);
     putCup(m, mug);
-    expect(coffeeLack(m, true)).toBe('water');
-    expect(startBrew(m, true)).toBe(false);
-
-    expect(addCoffeeWater(m, 0.35)).toBeCloseTo(0.35, 5);
     expect(coffeeLack(m, false)).toBe('power');
     expect(startBrew(m, false)).toBe(false);
 
-    // Mid-brew power cut aborts cleanly without creating coffee
+    // Mid-brew power cut aborts cleanly without creating coffee or consuming hopper beans
     expect(startBrew(m, true)).toBe(true);
     coffeeStep(m, 2.0, true);
     const cut = coffeeStep(m, 0.1, false);
     expect(cut.stopped).toBe(true);
     expect(coffeeWorking(m)).toBe(false);
     expect(mug.litres ?? 0).toBe(0);
+    expect(coffeeOf(m).fill).toBeCloseTo(ND_COFFEE.bag, 4);
 
-    // With 0.35 L water + power -> brews <= 0.35 L and consumes s.water 1:1
+    // With beans + cup + power -> brews exact cup capacity (0.35 L) and conserves hopper beans 1:1
     expect(startBrew(m, true)).toBe(true);
     for (let t = 0; t < ND_COFFEE.brewS + 2; t += 0.1) coffeeStep(m, 0.1, true);
     expect(mug.litres).toBeCloseTo(0.35, 3);
-    expect(coffeeWaterOf(m)).toBeCloseTo(0, 4);
+    expect(coffeeOf(m).fill).toBeCloseTo(ND_COFFEE.bag - 0.35, 3);
   });
 
   it('marks crafted empty buckets as found & empty (0 L) so foundFill never spawns magic water/beer', () => {

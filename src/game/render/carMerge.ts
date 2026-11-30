@@ -42,6 +42,8 @@ export interface MergePart {
   crust?: number;
   /** 1… (0 = no id) */
   id?: number;
+  /** whether grime highlight (uGrimeShow / H) applies to this part (default true); stored in vertex color.a */
+  cleanable?: boolean;
 }
 
 export interface MergeOptions {
@@ -59,6 +61,8 @@ export interface PartLook {
   rust?: number;
   wear?: number;
   crust?: number;
+  /** whether grime highlight (uGrimeShow / H) applies to this part (default true); stored in vertex color.a */
+  cleanable?: boolean;
 }
 
 /**
@@ -86,7 +90,7 @@ function ordinal(n: number): THREE.BufferAttribute {
   return new THREE.BufferAttribute(ix, 1);
 }
 
-function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Color | null, wear: THREE.Vector4, id: number): THREE.BufferGeometry {
+function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Color | null, wear: THREE.Vector4, id: number, cleanable = true): THREE.BufferGeometry {
   const g = MERGE_SELECTIVE_COPY_ENABLED ? cloneForPreparedMerge(src, !!paint) : src.clone();
   if (MERGE_PREPARED_BOUNDS_ENABLED) deferPreparedBounds(src, g, m);
   g.applyMatrix4(m);
@@ -106,9 +110,18 @@ function prepared(src: THREE.BufferGeometry, m: THREE.Matrix4, paint: THREE.Colo
   if (!g.hasAttribute('normal')) g.computeVertexNormals();
   if (!g.hasAttribute('uv')) g.setAttribute('uv', ownedFloat32Attribute(new Float32Array(n * 2), 2));
   // baked AO as plain floats (glTF brings normalized shorts, 3 or 4 wide); none = unoccluded
+  // color.a carries the per-part cleanable flag (1 = shows H grime overlay, 0 = suppressed)
   const ao = new Float32Array(n * 4).fill(1);
   const c = g.getAttribute('color') as THREE.BufferAttribute | undefined;
-  if (c) for (let i = 0; i < n; i++) ao[i * 4] = ao[i * 4 + 1] = ao[i * 4 + 2] = c.getX(i);
+  const cleanFlag = cleanable !== false ? 1 : 0;
+  if (c) {
+    for (let i = 0; i < n; i++) {
+      ao[i * 4] = ao[i * 4 + 1] = ao[i * 4 + 2] = c.getX(i);
+      ao[i * 4 + 3] = cleanFlag;
+    }
+  } else if (cleanFlag === 0) {
+    for (let i = 0; i < n; i++) ao[i * 4 + 3] = 0;
+  }
   g.setAttribute('color', ownedFloat32Attribute(ao, 4));
   // (only paint meshes carry a colour: chrome, glass, cloth … are what their name says)
   // (written straight in, corner by corner: a car is some hundred thousand of them, merged in a frame)
@@ -190,7 +203,7 @@ interface Collected {
 }
 
 function collect(
-  parts: { object: THREE.Object3D; id: number; paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4 }[],
+  parts: { object: THREE.Object3D; id: number; paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4; cleanable?: boolean }[],
   toFrame: THREE.Matrix4,
   skip: (o: THREE.Object3D) => boolean,
   boxes?: Map<number, THREE.Box3>,
@@ -209,7 +222,7 @@ export class MergeLeaseInvalidated extends Error { constructor() { super('Merge 
 
 /** collect, a source mesh at a time (a yield after each: MergedCar's merge made over several frames) */
 function* collectSteps(
-  parts: { object: THREE.Object3D; id: number; paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4 }[],
+  parts: { object: THREE.Object3D; id: number; paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4; cleanable?: boolean }[],
   toFrame: THREE.Matrix4,
   skip: (o: THREE.Object3D) => boolean,
   buckets: Map<string, Collected[]>,
@@ -225,7 +238,7 @@ function* collectSteps(
       const m = toFrame.clone().multiply(mesh.matrixWorld);
       for (const piece of pieces(mesh)) {
         const name = meshCarMaterialName(mesh, piece.slot) ?? (Array.isArray(mesh.material) ? mesh.material[piece.slot] : mesh.material)?.name ?? 'plastic_int';
-        const g = prepared(piece.geo, m, name === 'paint_b' ? p.paint2 : name === 'paint' ? p.paint : null, p.wear, p.id);
+        const g = prepared(piece.geo, m, name === 'paint_b' ? p.paint2 : name === 'paint' ? p.paint : null, p.wear, p.id, p.cleanable !== false);
         if (piece.temp) piece.geo.dispose();
         let list = buckets.get(name);
         if (!list) buckets.set(name, (list = []));
@@ -272,6 +285,7 @@ export function mergeCarParts(parts: MergePart[], frame: THREE.Object3D, opts: M
     paint: p.paint !== undefined ? new THREE.Color(p.paint) : defPaint,
     paint2: p.paint2 !== undefined ? new THREE.Color(p.paint2) : defPaint2,
     wear: new THREE.Vector4(p.dirt ?? 0, p.rust ?? 0, p.wear ?? 0, p.crust ?? 0),
+    cleanable: p.cleanable !== false,
   }));
   const group = new THREE.Group();
   group.name = 'merged';
@@ -303,7 +317,7 @@ export class MergedCar {
   readonly group = new THREE.Group();
   private readonly ranges = new Map<number, Range[]>();
   private readonly boxes = new Map<number, THREE.Box3>();
-  private readonly looks = new Map<number, { paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4 }>();
+  private readonly looks = new Map<number, { paint: THREE.Color; paint2: THREE.Color; wear: THREE.Vector4; cleanable: boolean }>();
   private readonly hidden: THREE.Mesh[] = [];
   private readonly sourceOwners = new Map<number, THREE.Mesh[]>();
   /** the same, to ask of one (hides) */
@@ -365,6 +379,7 @@ export class MergedCar {
         paint: new THREE.Color(e.look.paint),
         paint2: new THREE.Color(e.look.paint2 ?? e.look.paint),
         wear: new THREE.Vector4(e.look.dirt ?? 0, e.look.rust ?? 0, e.look.wear ?? 0, e.look.crust ?? 0),
+        cleanable: e.look.cleanable !== false,
       };
       this.looks.set(e.id, look);
       return { object: e.object, id: e.id, ...look };
@@ -465,6 +480,8 @@ export class MergedCar {
     if (look.crust !== undefined) cur.wear.w = look.crust;
     const paintChanged = look.paint !== undefined || look.paint2 !== undefined;
     const wearChanged = look.dirt !== undefined || look.rust !== undefined || look.wear !== undefined || look.crust !== undefined;
+    const cleanChanged = look.cleanable !== undefined && look.cleanable !== cur.cleanable;
+    if (look.cleanable !== undefined) cur.cleanable = look.cleanable;
     for (const r of ranges) {
       const g = r.mesh.geometry;
       if (paintChanged && r.paint) {
@@ -492,6 +509,16 @@ export class MergedCar {
         }
         a.addUpdateRange(r.start * 4, r.count * 4);
         a.needsUpdate = true;
+      }
+      if (cleanChanged) {
+        const a = g.getAttribute('color') as THREE.BufferAttribute | undefined;
+        if (a && a.itemSize === 4) {
+          const arr = a.array as Float32Array;
+          const flag = cur.cleanable ? 1 : 0;
+          for (let i = r.start; i < r.start + r.count; i++) arr[i * 4 + 3] = flag;
+          a.addUpdateRange(r.start * 4, r.count * 4);
+          a.needsUpdate = true;
+        }
       }
     }
     if (remake) {

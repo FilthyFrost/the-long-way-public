@@ -54,7 +54,7 @@ import { Solid, solidWithin, type SolidSource } from '../../../../core/world/sol
 import { surfaceMaterial } from '../../../render/materials';
 import type { GarageDevice } from '../../garageStub';
 import type { Action, TransferView } from '../../hudItems';
-import { itemCardKept, type ItemCard, type Tone } from '../../itemInfo';
+import { drinkTone, itemCardKept, type ItemCard, type Tone } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import type { GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
@@ -97,7 +97,19 @@ const scoopDir = new THREE.Vector3();
 const ACT_SCOOP_FRESH: Action = { keys: ['LMB'], text: '舀水' };
 const ACT_SCOOP_SALT: Action = { keys: ['LMB'], text: '舀水', off: true, why: '海水不能喝' };
 const ACT_SCOOP_FROZEN: Action = { keys: ['LMB'], text: '舀水', off: true, why: '水面结冰了' };
+const ACT_POUR_OUT: Action = { keys: ['LMB'], hold: true, text: '倒入' };
+const ACT_POUR_IN: Action = { keys: ['LMB'], hold: true, text: '接取' };
+const ACT_PUMP_IN: Action = { keys: ['LMB'], hold: true, text: '接水' };
 const ACT_FLIP: Action = { keys: ['Wheel'], text: '切换倒/抽方向' };
+
+function fmtVessel(v: Vessel): string {
+  return `${v.litres.toFixed(v.holds >= 5 ? 1 : 2)} / ${v.holds} L`;
+}
+
+function transferToneOf(liquid: DrinkLiquid | null, src: Vessel, dst: Vessel): Tone {
+  if ((src.coolantRatio ?? 0) > 1e-4 || (dst.coolantRatio ?? 0) > 1e-4) return 'charge';
+  return liquid ? drinkTone(liquid) : 'water';
+}
 
 interface ScoopHit {
   kind: 'fresh' | 'salt' | 'frozen';
@@ -378,6 +390,8 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   private readonly scoopRes: ScoopHit = { kind: 'fresh', target: 'vessel', wx: 0, wy: 0, wz: 0 };
   private readonly scoopActs: Action[] = [];
   private readonly wordActs: Action[] = [];
+  private readonly dumpAct: Action = { keys: ['F'], hold: true, text: '' };
+  private readonly runBuf: Running = { from: { mouth: new THREE.Vector3() }, into: false, at: -1, liquid: null };
   private readonly xferView: TransferView = { from: { name: '', amount: '', fill: 0 }, to: { name: '', amount: '', fill: 0 }, tone: 'water' };
   readonly hands: HandsUse = {
     id: 'nd-water',
@@ -607,7 +621,11 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       // (what lies about and has changed is one's own from now on: places.ts)
       if (dev instanceof VesselThing) this.ctx!.loose.touch(dev.ly.l);
     }
-    this.running = { from: dev, into, at: this.time, liquid: q };
+    this.runBuf.from = dev;
+    this.runBuf.into = into;
+    this.runBuf.at = this.time;
+    this.runBuf.liquid = q;
+    this.running = this.runBuf;
   }
 
   takeAt(dev: WaterThing, held: NonNullable<Held>): { ok: boolean; word: Text } | null {
@@ -996,7 +1014,12 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
 
   private handWords(h: NonNullable<Held>): Action[] {
     this.wordActs.length = 0;
-    if (this.aimedWater(h)) {
+    const dev = this.aimedWater(h);
+    if (dev) {
+      const w = this.wayAt(dev);
+      if (w && flowWhy(w.src, w.dst) === 'ok') {
+        this.wordActs.push(dev instanceof PumpThing ? ACT_PUMP_IN : w.into ? ACT_POUR_IN : ACT_POUR_OUT);
+      }
       if (this.canFlip(h)) this.wordActs.push(ACT_FLIP);
       return this.wordActs;
     }
@@ -1004,12 +1027,27 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     if (sc) this.wordActs.push(this.scoopActionFor(sc.kind));
     const dump = this.dumpInfo(h);
     if (dump) {
-      this.wordActs.push({ keys: ['F'], hold: true, text: `倒空${dump.liquidLabel}` });
+      this.dumpAct.text = `倒空${dump.liquidLabel}`;
+      this.wordActs.push(this.dumpAct);
     }
     return this.wordActs;
   }
 
-  /** Live TransferView ("转移液体") while pumping, transferring between vessels, scooping, or dumping to empty (zero allocations) */
+  private fillTransferView(dev: WaterThing, h: NonNullable<Held>, into: boolean, src: Vessel, dst: Vessel, liquid: DrinkLiquid | null): TransferView {
+    const devName = dev instanceof VesselThing ? nameOf(dev.ly.l) : '手压水泵';
+    const mineName = heldNameOf(h);
+    const xv = this.xferView;
+    xv.from.name = into ? devName : mineName;
+    xv.from.amount = fmtVessel(src);
+    xv.from.fill = src.litres / Math.max(1e-6, src.holds);
+    xv.to.name = into ? mineName : devName;
+    xv.to.amount = fmtVessel(dst);
+    xv.to.fill = dst.litres / Math.max(1e-6, dst.holds);
+    xv.tone = transferToneOf(liquid, src, dst);
+    return xv;
+  }
+
+  /** Live TransferView ("转移液体") while hovering ready to pour, pouring between vessels, pumping, scooping, or dumping (zero allocations) */
   private activeTransfer(h: NonNullable<Held>): TransferView | null {
     if (this.scoopActive && this.time - this.scoopAt < 0.16) {
       const xv = this.xferView;
@@ -1030,7 +1068,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
         xv.from.amount = '充足';
         xv.from.fill = 1;
         xv.to.name = heldNameOf(h);
-        xv.to.amount = `${hv.litres.toFixed(hv.holds >= 5 ? 1 : 2)} / ${hv.holds} L`;
+        xv.to.amount = fmtVessel(hv);
         xv.to.fill = hv.litres / Math.max(1e-6, hv.holds);
         xv.tone = 'water';
         return xv;
@@ -1051,25 +1089,23 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
         return xv;
       }
     }
-    const r = this.running;
-    if (!r || this.time - r.at >= SHOW_S || !(r.from instanceof WaterThing)) return null;
     const hv = this.heldV();
     if (!hv) return null;
-    const ov = r.from.vessel();
-    const src = r.into ? ov : hv;
-    const dst = r.into ? hv : ov;
-    const fmt = (v: Vessel): string => `${v.litres.toFixed(v.holds >= 5 ? 1 : 2)} / ${v.holds} L`;
-    const devName = r.from instanceof VesselThing ? nameOf(r.from.ly.l) : '手压水泵';
-    const mineName = heldNameOf(h);
-    const xv = this.xferView;
-    xv.from.name = r.into ? devName : mineName;
-    xv.from.amount = fmt(src);
-    xv.from.fill = src.litres / Math.max(1e-6, src.holds);
-    xv.to.name = r.into ? mineName : devName;
-    xv.to.amount = fmt(dst);
-    xv.to.fill = dst.litres / Math.max(1e-6, dst.holds);
-    xv.tone = r.liquid === 'water' || !r.liquid ? 'water' : r.liquid === 'coffee' ? 'oil' : 'mid';
-    return xv;
+    const r = this.running;
+    if (r && this.time - r.at < SHOW_S && r.from instanceof WaterThing) {
+      const ov = r.from.vessel();
+      const src = r.into ? ov : hv;
+      const dst = r.into ? hv : ov;
+      return this.fillTransferView(r.from, h, r.into, src, dst, r.liquid ?? src.liquid ?? dst.liquid);
+    }
+    const dev = this.aimedWater(h);
+    if (dev) {
+      const w = this.wayAt(dev);
+      if (w && flowWhy(w.src, w.dst) === 'ok') {
+        return this.fillTransferView(dev, h, w.into, w.src, w.dst, w.src.liquid ?? w.dst.liquid);
+      }
+    }
+    return null;
   }
 
   // ------------------------------------------------------------------ the frame

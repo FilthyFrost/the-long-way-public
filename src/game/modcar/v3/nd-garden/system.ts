@@ -2,10 +2,11 @@
  * The ND plant pot & 3-bed planter system (11 golden crops, 4-stage visual evolution & 4 living animations).
  *
  * Strict 240fps compliance:
- * - Zero per-frame object/vector allocations in step() and lateUpdate().
+ * - Zero per-frame object/vector/string allocations in step(), lateUpdate(), draw(), at(), and hit().
  * - Never calls loose.touch() per frame — only on real state transitions (sow, water, stage advance, ripen, harvest).
- * - All animations (wind + vehicle sway, elastic stage/sow pop, dry wilt & water rebound, harvest recoil, fruit pop-in)
- *   operate in place on pre-created Object3D transforms.
+ * - All animations (wind + vehicle sway, elastic stage/sow pop, dry wilt & water rebound, harvest recoil, fruit pop-in,
+ *   ripe fruit living breath/bob, warm-golden rim sheen, and 24-mote floating pollen pool) operate in place on
+ *   pre-allocated Object3D transforms and typed arrays.
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
@@ -34,12 +35,24 @@ import { buildBloomGroup, buildSproutGroup, CROP_LOOK, drawCrop, type CropDrawn 
 
 const T = (zh: string, en: string): Text => ({ zh, en });
 const CROP_NAME = Object.fromEntries(CROP_IDS.map((id) => [id, CROP_INFO[id].zh])) as Record<CropId, string>;
+/** Pre-allocated zero-GC action labels (Gate P4 compliant: <= 8 chars, no brackets/colons/middle-dots) */
+const WORD_WATER = T('浇水', 'Water it');
+const WORD_PICK_FRUIT = T('摘果实', 'Pick fruit');
+const WORD_RIPE_FIRST = T('先摘熟果', 'Pick ripe');
+const WHY_RIPE_LEFT = T('还有熟果', 'Ripe left');
+const WORD_PICKUP_POT = T('拿起 <b>花盆</b>', 'Pick it up');
+const WORD_PICKUP_PLANTER = T('拿起 <b>种植箱</b>', 'Pick it up');
+const PICK_CROP_WORD = Object.fromEntries(CROP_IDS.map((id) => [id, T(`摘${CROP_INFO[id].zh}`, 'Pick it')])) as Record<CropId, Text>;
+const RESOW_CROP_WORD = Object.fromEntries(CROP_IDS.map((id) => [id, T(`改种 <b>${CROP_INFO[id].zh}</b>`, 'Sow these instead')])) as Record<CropId, Text>;
+
 /** how much of the day's sun a plant under a roof has (a window's worth) */
 const UNDER_ROOF = 0.3;
 /** how often a pot's sun is looked at again (s) */
 const SUN_EVERY = 2;
 /** other seeds over a plant: the left button held this long sows them in its place (s) */
 const RESOW_HOLD_S = 0.9;
+/** pre-allocated floating golden pollen mote pool size */
+const MOTE_COUNT = 24;
 
 const BOX_POT = blenderBox(0, 0, 0.13, 0.32, 0.32, 0.27);
 const BED_DX = 0.25;
@@ -52,6 +65,25 @@ function elasticPop(t: number): number {
   if (t <= 0) return 0.05;
   const s = 1 - t;
   return 1 - Math.exp(-6.5 * t) * Math.cos(t * Math.PI * 2.5) * s;
+}
+
+/** soft radial warm-golden pollen orb texture (32x32, created once lazily in browser) */
+function makePollenTexture(): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15);
+  grad.addColorStop(0, 'rgba(255, 250, 210, 1)');
+  grad.addColorStop(0.42, 'rgba(255, 224, 108, 0.78)');
+  grad.addColorStop(0.78, 'rgba(255, 198, 72, 0.22)');
+  grad.addColorStop(1, 'rgba(255, 188, 56, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 32, 32);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /** water the hands can pour (ANY pure-water vessel: bucket, water can, bottle, mug, coffee pot, radiator bottle, or water-filled jerrycan) */
@@ -80,11 +112,13 @@ function vesselLabel(h: NonNullable<Held>): string {
 
 class PotThing implements GarageDevice {
   readonly id: string;
+  private readonly grabHeld: NonNullable<Held>;
   constructor(
     readonly sys: NdGarden,
     readonly p: Pot,
   ) {
     this.id = p.beds > 1 ? `nd-garden:${p.l.uid}:b${p.bed}` : `nd-garden:${p.l.uid}`;
+    this.grabHeld = { kind: 'item', item: p.item };
   }
   get loose(): Loose {
     return this.p.l;
@@ -101,6 +135,9 @@ class PotThing implements GarageDevice {
   readonly radius = 0.25;
   get word(): Text {
     return this.sys.word(this.p);
+  }
+  get why(): Text | null {
+    return this.sys.potWhy(this.p);
   }
   get card(): ItemCard {
     return itemCardKept(this.p.item, itemNow(), this.sys.time);
@@ -119,9 +156,16 @@ class PotThing implements GarageDevice {
     this.sys.pouring(this.p, k, this.holdS ?? 0);
   }
   readonly alt = null;
+  grabbable(): NonNullable<Held> | null {
+    // Suppress accidental pot/planter pickup while ANY bed on this Loose pot/planter has ripe fruit
+    if (this.sys.looseHasRipe(this.p.l)) return null;
+    return this.grabHeld;
+  }
   use(): void {
     if (this.sys.resowHeld(this.p)) this.sys.resow(this.p);
     else if (this.sys.waterHeld()) this.sys.pouring(this.p, 1, 0);
+    else if (this.sys.bedHasRipe(this.p)) this.sys.pickNearestFruit(this.p);
+    else if (this.sys.looseHasRipe(this.p.l)) this.sys.flashRipeLock();
     else this.sys.pickUp(this.p);
   }
   take(held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
@@ -138,7 +182,6 @@ class PotThing implements GarageDevice {
 
 class FruitThing implements GarageDevice {
   readonly id: string;
-  readonly radius = 0.08;
   private readonly sph = new THREE.Sphere();
   private readonly hp = new THREE.Vector3();
   constructor(
@@ -151,17 +194,41 @@ class FruitThing implements GarageDevice {
   get loose(): Loose {
     return this.p.l;
   }
-  /** where it hangs (world) */
-  private at(): THREE.Vector3 {
-    const d = this.p.drawn;
-    const fp = d?.fruits[this.i];
-    if (fp) this.hp.copy(fp);
-    else this.hp.set(0, 0, 0);
-    this.hp.add(this.p.soil);
-    this.p.l.obj.updateWorldMatrix(true, false);
-    this.hp.applyMatrix4(this.p.l.obj.matrixWorld);
+  /** Aiming at a single fruit outlines ONLY that exact fruit mesh instead of the whole pot/planter */
+  get outline(): THREE.Object3D | undefined {
+    return this.p.fruitObjs[this.i] ?? undefined;
+  }
+  /** Never allow accidental pot pickup while aiming at a ripe fruit */
+  grabbable(): NonNullable<Held> | null {
+    return null;
+  }
+  get radius(): number {
+    const obj = this.p.fruitObjs[this.i];
+    const sc = obj ? Math.max(obj.scale.x, obj.scale.y, obj.scale.z) : (this.p.drawn?.fruitScale ?? 0.5);
+    const baseR = this.p.fruitRad[this.i] || 0.095;
+    return Math.max(0.1, baseR * sc * 1.25);
+  }
+  /** Animated world-space bounding-box center (captures fruit height, rotation, pot offset, AND wind/RV sway; zero-alloc) */
+  worldCenter(out: THREE.Vector3): THREE.Vector3 {
+    const obj = this.p.fruitObjs[this.i];
+    if (obj) {
+      obj.updateWorldMatrix(true, false);
+      out.set(this.p.fruitCx[this.i] ?? 0, this.p.fruitCy[this.i] ?? 0, this.p.fruitCz[this.i] ?? 0);
+      out.applyMatrix4(obj.matrixWorld);
+    } else {
+      const fp = this.p.drawn?.fruits[this.i];
+      if (fp) out.copy(fp);
+      else out.set(0, 0, 0);
+      out.add(this.p.soil);
+      this.p.l.obj.updateWorldMatrix(true, false);
+      out.applyMatrix4(this.p.l.obj.matrixWorld);
+    }
     const o = this.sys.origin();
-    return this.hp.set(this.hp.x + o.x, this.hp.y + o.y, this.hp.z + o.z);
+    return out.set(out.x + o.x, out.y + o.y, out.z + o.z);
+  }
+  /** where its bounding center hangs (world) */
+  private at(): THREE.Vector3 {
+    return this.worldCenter(this.hp);
   }
   get x(): number {
     return this.at().x;
@@ -174,7 +241,7 @@ class FruitThing implements GarageDevice {
   }
   get word(): Text {
     const crop = potOf(this.p.item, this.p.bed).crop;
-    return T(`摘${crop ? CROP_NAME[crop] : ''}`, 'Pick it');
+    return crop ? PICK_CROP_WORD[crop] : WORD_PICK_FRUIT;
   }
   get card(): ItemCard | undefined {
     const crop = potOf(this.p.item, this.p.bed).crop;
@@ -186,10 +253,21 @@ class FruitThing implements GarageDevice {
     this.sys.pickFruit(this.p, this.i);
   }
   hit(ray: THREE.Ray, reach: number): number | null {
-    const w = this.at();
-    const o = this.sys.origin();
-    this.sph.center.set(w.x - o.x, w.y - o.y, w.z - o.z);
-    this.sph.radius = 0.075 * ((this.p.drawn?.fruitScale ?? 0.5) / 0.5);
+    const obj = this.p.fruitObjs[this.i];
+    if (obj) {
+      obj.updateWorldMatrix(true, false);
+      this.sph.center.set(this.p.fruitCx[this.i] ?? 0, this.p.fruitCy[this.i] ?? 0, this.p.fruitCz[this.i] ?? 0);
+      this.sph.center.applyMatrix4(obj.matrixWorld);
+      const sc = Math.max(obj.scale.x, obj.scale.y, obj.scale.z);
+      const scaledRadius = (this.p.fruitRad[this.i] || 0.08) * sc;
+      this.sph.radius = Math.max(0.1, scaledRadius * 1.25);
+    } else {
+      const w = this.at();
+      const o = this.sys.origin();
+      this.sph.center.set(w.x - o.x, w.y - o.y, w.z - o.z);
+      const sc = this.p.drawn?.fruitScale ?? 0.5;
+      this.sph.radius = Math.max(0.1, 0.095 * sc * 1.25);
+    }
     const p = ray.intersectSphere(this.sph, this.hp);
     if (!p) return null;
     const d = p.distanceTo(ray.origin);
@@ -211,7 +289,9 @@ class Pot {
   readonly thing: PotThing;
   fruits: FruitThing[] = [];
   drawn: CropDrawn | null = null;
-  drawnFor = '';
+  drawnCrop: CropId | '' = '';
+  drawnUid = '';
+  fruitOwner = '';
   /** root pivot positioned at soil center so wind sway, wilt droop & recoil wobble rotate cleanly from base */
   pivot: THREE.Group | null = null;
   sprout: THREE.Group | null = null;
@@ -220,6 +300,11 @@ class Pot {
   cane: THREE.Mesh | null = null;
   fruitObjs: (THREE.Object3D | null)[] = [];
   fruitPop: number[] = [];
+  /** cached local bounding-box center & bounding radius per fruit mesh (zero per-frame alloc) */
+  fruitCx: number[] = [];
+  fruitCy: number[] = [];
+  fruitCz: number[] = [];
+  fruitRad: number[] = [];
   wetMat: THREE.MeshBasicMaterial | null = null;
   wet: THREE.Mesh | null = null;
   readonly soil = new THREE.Vector3(0, 0.236, 0);
@@ -265,14 +350,42 @@ export class NdGarden implements System<GameContext>, InteractSource {
   private readonly mats = new CarMaterials();
   private readonly fruitModels = new Map<string, Model | null>();
   private caneMat: THREE.Material | null = null;
-  private riceSheafGeo: THREE.BufferGeometry | null = null;
-  private riceSheafMat: THREE.Material | null = null;
+  /** shared lush golden drooping rice panicle geometries & materials */
+  private riceGrainGeo: THREE.BufferGeometry | null = null;
+  private riceStemGeo: THREE.BufferGeometry | null = null;
+  private riceGoldMat: THREE.ShaderMaterial | null = null;
+  private riceAmberMat: THREE.ShaderMaterial | null = null;
   /** pooled water-droplet splash particles (zero per-frame allocations) */
   private dropGeo: THREE.BufferGeometry | null = null;
   private dropMat: THREE.Material | null = null;
   private readonly dropPool: THREE.Mesh[] = [];
   private readonly drops: SplashDrop[] = [];
+  /** pre-allocated scratch vectors & box (zero per-frame allocations) */
   private readonly tmpV = new THREE.Vector3();
+  private readonly tmpV2 = new THREE.Vector3();
+  private readonly tmpBox = new THREE.Box3();
+  private readonly tmpCenter = new THREE.Vector3();
+  private readonly tmpSize = new THREE.Vector3();
+  /** pre-allocated pool of 24 soft warm-golden floating pollen motes above nearby ripe pots */
+  private readonly ripePots: Pot[] = [];
+  private readonly motePos = new Float32Array(MOTE_COUNT * 3);
+  private readonly moteCol = new Float32Array(MOTE_COUNT * 3);
+  private readonly moteWx = new Float32Array(MOTE_COUNT);
+  private readonly moteWy = new Float32Array(MOTE_COUNT);
+  private readonly moteWz = new Float32Array(MOTE_COUNT);
+  private readonly moteVy = new Float32Array(MOTE_COUNT);
+  private readonly moteAge = new Float32Array(MOTE_COUNT);
+  private readonly moteMaxAge = new Float32Array(MOTE_COUNT);
+  private readonly motePhase = new Float32Array(MOTE_COUNT);
+  private readonly moteActive = new Uint8Array(MOTE_COUNT);
+  private moteGeo: THREE.BufferGeometry | null = null;
+  private moteMat: THREE.PointsMaterial | null = null;
+  private moteTex: THREE.Texture | null = null;
+  private motePoints: THREE.Points | null = null;
+  private motePosAttr: THREE.BufferAttribute | null = null;
+  private moteColAttr: THREE.BufferAttribute | null = null;
+  private moteSpawnT = 0;
+  private moteCursor = 0;
   private activePourPot: Pot | null = null;
   private activePourAt = -9;
   private activePourMoved = 0;
@@ -383,13 +496,32 @@ export class NdGarden implements System<GameContext>, InteractSource {
     return this.pots.get(p.l) ?? [p];
   }
 
+  /** Zero-alloc check: does this single bed currently have any ripe fruit left to harvest? */
+  bedHasRipe(p: Pot): boolean {
+    const s = potOf(p.item, p.bed);
+    if (!s.crop || !s.left) return false;
+    const mask = (1 << CROP_INFO[s.crop].bears) - 1;
+    return (s.left & mask) !== 0;
+  }
+
+  /** Zero-alloc check: does ANY bed belonging to this Loose pot / 3-bed planter have ripe fruit? */
+  looseHasRipe(l: Loose): boolean {
+    const beds = this.pots.get(l);
+    if (!beds) return false;
+    for (let i = 0; i < beds.length; i++) {
+      if (this.bedHasRipe(beds[i])) return true;
+    }
+    return false;
+  }
+
   room(p: Pot): number {
     let r = 0;
-    for (const m of this.mates(p)) r += POT.holds - (potOf(m.item, m.bed).water ?? 0);
+    const ms = this.mates(p);
+    for (let i = 0; i < ms.length; i++) r += POT.holds - (potOf(ms[i].item, ms[i].bed).water ?? 0);
     return r;
   }
 
-  // ------------------------------------------------------------------ what E does
+  // ------------------------------------------------------------------ what LMB / E does
 
   resowHeld(p: Pot): CropId | null {
     const h = this.ctx?.player.held;
@@ -412,10 +544,28 @@ export class NdGarden implements System<GameContext>, InteractSource {
 
   word(p: Pot): Text {
     const over = this.resowHeld(p);
-    if (over) return T(`改种 <b>${CROP_NAME[over]}</b>`, 'Sow these instead');
+    if (over) return RESOW_CROP_WORD[over];
     const wh = this.waterHeld();
-    if (wh && wh.litres >= 0.01 && this.room(p) >= 0.01) return T('浇水', 'Water it');
-    return T(`拿起 <b>${itemDef(p.item.item).name.zh}</b>`, 'Pick it up');
+    if (wh && wh.litres >= 0.01 && this.room(p) >= 0.01) return WORD_WATER;
+    if (this.bedHasRipe(p)) {
+      const crop = potOf(p.item, p.bed).crop;
+      return crop ? PICK_CROP_WORD[crop] : WORD_PICK_FRUIT;
+    }
+    if (this.looseHasRipe(p.l)) return WORD_RIPE_FIRST;
+    return p.beds > 1 ? WORD_PICKUP_PLANTER : WORD_PICKUP_POT;
+  }
+
+  potWhy(p: Pot): Text | null {
+    if (this.resowHeld(p)) return null;
+    const wh = this.waterHeld();
+    if (wh && wh.litres >= 0.01 && this.room(p) >= 0.01) return null;
+    if (this.bedHasRipe(p)) return null;
+    if (this.looseHasRipe(p.l)) return WHY_RIPE_LEFT;
+    return null;
+  }
+
+  flashRipeLock(): void {
+    this.ctx?.player.flashWhy('先摘熟果');
   }
 
   take(p: Pot, held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
@@ -533,11 +683,63 @@ export class NdGarden implements System<GameContext>, InteractSource {
 
   pickUp(p: Pot): void {
     const ctx = this.ctx!;
+    if (this.looseHasRipe(p.l)) {
+      ctx.player.flashWhy('先摘熟果');
+      return;
+    }
     if (!ctx.player.takeLoose(p.l)) ctx.player.flashWhy('手满了');
+  }
+
+  /** Quick-harvest routing from PotThing: picks the ripe fruit on bed `p` closest to the player's aim ray (zero-alloc). */
+  pickNearestFruit(p: Pot): void {
+    const s = potOf(p.item, p.bed);
+    if (!s.crop || !s.left) return;
+    const n = CROP_INFO[s.crop].bears;
+    const pl = this.ctx?.player;
+    const ex = pl?.eye.x ?? 0;
+    const ey = pl?.eye.y ?? 0;
+    const ez = pl?.eye.z ?? 0;
+    const dx = pl?.dir.x ?? 0;
+    const dy = pl?.dir.y ?? 0;
+    const dz = pl?.dir.z ?? 1;
+    let best = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < n; i++) {
+      if ((s.left & (1 << i)) === 0) continue;
+      if (!pl || !p.fruits[i]) {
+        best = i;
+        break;
+      }
+      const c = p.fruits[i].worldCenter(this.tmpV);
+      const rx = c.x - ex;
+      const ry = c.y - ey;
+      const rz = c.z - ez;
+      const along = Math.max(0, rx * dx + ry * dy + rz * dz);
+      const px = rx - dx * along;
+      const py = ry - dy * along;
+      const pz = rz - dz * along;
+      // Rank primarily by perpendicular distance to aim ray, breaking ties by distance from eye
+      const score = px * px + py * py + pz * pz + along * 0.01;
+      if (score < bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+    if (best >= 0) this.pickFruit(p, best);
   }
 
   pickFruit(p: Pot, i: number): void {
     const ctx = this.ctx!;
+    // Capture animated world fruit center before pick() potentially uproots/clears the bed
+    let dropX = p.l.x;
+    let dropY = p.l.y + 0.3;
+    let dropZ = p.l.z;
+    if (p.fruits[i]) {
+      const c = p.fruits[i].worldCenter(this.tmpV);
+      dropX = c.x;
+      dropY = c.y;
+      dropZ = c.z;
+    }
     const kind = pick(p.item, i, p.bed);
     if (!kind) return;
     p.recoil = 1.0;
@@ -546,12 +748,7 @@ export class NdGarden implements System<GameContext>, InteractSource {
     ctx.sound('pickup', 0.4);
     ctx.loose.touch(p.l);
     if (ctx.player.receive(h) > 0) {
-      const o = this.origin();
-      const fp = p.drawn?.fruits[i];
-      if (fp) this.tmpV.copy(fp);
-      else this.tmpV.set(0, 0, 0);
-      this.tmpV.add(p.soil).applyMatrix4(p.l.obj.matrixWorld);
-      const l = ctx.loose.addItem(fruit, this.tmpV.x + o.x, this.tmpV.y + o.y, this.tmpV.z + o.z, 0);
+      const l = ctx.loose.addItem(fruit, dropX, dropY, dropZ, 0);
       ctx.loose.drop(l);
       ctx.player.flashWhy('手满了');
     } else {
@@ -614,7 +811,8 @@ export class NdGarden implements System<GameContext>, InteractSource {
     this.time += dt;
     this.refresh(ctx);
     const scale = ctx.gardenScale?.() ?? 1;
-    for (const p of this.all) {
+    for (let i = 0; i < this.all.length; i++) {
+      const p = this.all[i];
       if (!growing(p.item, p.bed)) continue;
       const wasStage = stageOf(p.item, p.bed);
       if (potStep(p.item, dt * scale, this.sunOn(p, ctx), p.bed)) {
@@ -697,11 +895,193 @@ export class NdGarden implements System<GameContext>, InteractSource {
     return (p.l.x - w.x) ** 2 + (p.l.z - w.z) ** 2;
   }
 
+  /** Build one lush drooping golden rice grain panicle cluster (3 arching ears, shared geometries & materials). */
+  private buildRicePanicle(): THREE.Group {
+    if (!this.riceGrainGeo) {
+      const g = new THREE.SphereGeometry(0.0115, 7, 5);
+      g.scale(0.68, 1.55, 0.68);
+      this.riceGrainGeo = g;
+    }
+    if (!this.riceStemGeo) {
+      this.riceStemGeo = new THREE.CylinderGeometry(0.0018, 0.003, 0.115, 5).translate(0, -0.0575, 0);
+    }
+    this.riceGoldMat ??= surfaceMaterial({
+      color: 0xf2c63d,
+      emissive: 0xffe066,
+      emissiveIntensity: 0.13,
+      rim: 0.6,
+      spec: 0.22,
+      cabinLift: true,
+    });
+    this.riceAmberMat ??= surfaceMaterial({
+      color: 0xd99e22,
+      emissive: 0xffcf4d,
+      emissiveIntensity: 0.1,
+      rim: 0.52,
+      spec: 0.18,
+      cabinLift: true,
+    });
+
+    const cluster = new THREE.Group();
+    cluster.name = 'nd-garden:rice-panicle';
+    const fanYaws = [-0.36, 0, 0.36];
+    const fanPitches = [0.68, 0.56, 0.72];
+    for (let e = 0; e < 3; e++) {
+      const ear = new THREE.Group();
+      ear.rotation.set(fanPitches[e], fanYaws[e], (e - 1) * 0.16);
+      const rachis = new THREE.Mesh(this.riceStemGeo, this.riceAmberMat);
+      ear.add(rachis);
+      for (let k = 0; k < 7; k++) {
+        const t = k / 6;
+        const side = k % 2 === 0 ? 1 : -1;
+        const grain = new THREE.Mesh(this.riceGrainGeo, (k + e) % 2 === 0 ? this.riceGoldMat : this.riceAmberMat);
+        // Arch gracefully downward and slightly outward along +Z
+        grain.position.set(side * (0.01 - 0.003 * t), -0.012 - k * 0.0165, 0.006 + k * 0.011);
+        grain.rotation.set(0.35 + t * 0.25, 0, side * -0.42);
+        grain.scale.setScalar(1.08 - t * 0.24);
+        ear.add(grain);
+      }
+      cluster.add(ear);
+    }
+    return cluster;
+  }
+
+  /** Lazily initialize the single pre-allocated 24-mote golden pollen Points mesh in ctx.core.scene. */
+  private ensurePollenPoints(ctx: GameContext): THREE.Points | null {
+    if (this.motePoints) return this.motePoints;
+    const scene = ctx.core?.scene;
+    if (!scene) return null;
+    this.moteGeo = new THREE.BufferGeometry();
+    this.motePosAttr = new THREE.BufferAttribute(this.motePos, 3);
+    this.moteColAttr = new THREE.BufferAttribute(this.moteCol, 3);
+    this.motePosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.moteColAttr.setUsage(THREE.DynamicDrawUsage);
+    this.moteGeo.setAttribute('position', this.motePosAttr);
+    this.moteGeo.setAttribute('color', this.moteColAttr);
+    this.moteTex = makePollenTexture();
+    const mat = new THREE.PointsMaterial({
+      size: 0.032,
+      sizeAttenuation: true,
+      vertexColors: true,
+      map: this.moteTex,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.SrcAlphaFactor,
+      blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
+    });
+    this.moteMat = mat;
+    const pts = new THREE.Points(this.moteGeo, mat);
+    pts.name = 'nd-garden:ripe-pollen';
+    pts.frustumCulled = false;
+    pts.renderOrder = 14;
+    pts.visible = false;
+    scene.add(pts);
+    this.motePoints = pts;
+    return pts;
+  }
+
+  /** Step the 24-mote pre-allocated warm-golden pollen pool above nearby ripe pots (strictly zero per-frame allocations). */
+  private stepPollenMotes(dt: number, ctx: GameContext): void {
+    const ripe = this.ripePots;
+    const count = ripe.length;
+    let anyActive = false;
+    for (let i = 0; i < MOTE_COUNT; i++) {
+      if (this.moteActive[i]) {
+        anyActive = true;
+        break;
+      }
+    }
+    if (count === 0 && !anyActive) {
+      if (this.motePoints) this.motePoints.visible = false;
+      return;
+    }
+    const pts = this.ensurePollenPoints(ctx);
+    if (!pts) return;
+
+    const o = this.origin();
+    const t = this.time;
+    this.moteSpawnT -= dt;
+
+    let live = 0;
+    for (let i = 0; i < MOTE_COUNT; i++) {
+      const i3 = i * 3;
+      if (this.moteActive[i]) {
+        const age = this.moteAge[i] + dt;
+        const maxAge = this.moteMaxAge[i];
+        if (age >= maxAge) {
+          this.moteActive[i] = 0;
+          this.moteCol[i3] = 0;
+          this.moteCol[i3 + 1] = 0;
+          this.moteCol[i3 + 2] = 0;
+          this.motePos[i3 + 1] = -9999;
+        } else {
+          this.moteAge[i] = age;
+          const u = age / maxAge;
+          const ph = this.motePhase[i];
+          const wx = this.moteWx[i] + Math.sin(t * 2.1 + ph) * 0.042;
+          const wy = this.moteWy[i] + age * this.moteVy[i];
+          const wz = this.moteWz[i] + Math.cos(t * 1.7 + ph * 1.3) * 0.042;
+          this.motePos[i3] = wx - o.x;
+          this.motePos[i3 + 1] = wy - o.y;
+          this.motePos[i3 + 2] = wz - o.z;
+          const glow = Math.sin(u * Math.PI) * 0.82;
+          this.moteCol[i3] = glow;
+          this.moteCol[i3 + 1] = glow * 0.86;
+          this.moteCol[i3 + 2] = glow * 0.36;
+          live++;
+          continue;
+        }
+      }
+      if (count > 0 && this.moteSpawnT <= 0) {
+        const p = ripe[this.moteCursor % count];
+        this.moteCursor = (this.moteCursor + 1) % 4096;
+        p.l.obj.updateWorldMatrix(true, false);
+        this.tmpV.copy(p.soil).applyMatrix4(p.l.obj.matrixWorld);
+        // Deterministic pseudo-random scatter from moteCursor + time (zero allocation)
+        const a = (this.moteCursor * 2.39996 + t * 1.37) % (Math.PI * 2);
+        const rad = 0.04 + ((this.moteCursor * 0.618034) % 1) * 0.12;
+        const h0 = 0.08 + ((this.moteCursor * 0.381966) % 1) * 0.26;
+        this.moteWx[i] = this.tmpV.x + o.x + Math.cos(a) * rad;
+        this.moteWy[i] = this.tmpV.y + o.y + h0;
+        this.moteWz[i] = this.tmpV.z + o.z + Math.sin(a) * rad;
+        this.moteVy[i] = 0.12 + ((this.moteCursor * 0.754877) % 1) * 0.09;
+        this.moteAge[i] = 0;
+        this.moteMaxAge[i] = 1.6 + ((this.moteCursor * 0.56984) % 1) * 1.1;
+        this.motePhase[i] = a;
+        this.moteActive[i] = 1;
+        this.motePos[i3] = this.moteWx[i] - o.x;
+        this.motePos[i3 + 1] = this.moteWy[i] - o.y;
+        this.motePos[i3 + 2] = this.moteWz[i] - o.z;
+        this.moteCol[i3] = 0;
+        this.moteCol[i3 + 1] = 0;
+        this.moteCol[i3 + 2] = 0;
+        this.moteSpawnT = Math.max(0.06, 0.2 / Math.min(4, count));
+        live++;
+      }
+    }
+
+    pts.visible = live > 0;
+    if (live > 0) {
+      this.motePosAttr!.needsUpdate = true;
+      this.moteColAttr!.needsUpdate = true;
+    }
+  }
+
   lateUpdate(dt: number, ctx: GameContext): void {
     this.refresh(ctx);
     if (this.activePourPot && this.time - this.activePourAt > 0.18) this.finishPourNote();
     const rain = (ctx.env.state as { rain?: number } | undefined)?.rain ?? 0;
     const windAmp = 0.028 + Math.min(0.06, rain * 0.08);
+    // Gently pulse shared ripe rice panicle warm-golden emissive in place (zero allocations)
+    if (this.riceGoldMat && this.riceAmberMat) {
+      const pulse = 0.11 + 0.055 * (0.5 + 0.5 * Math.sin(this.time * 2.8));
+      (this.riceGoldMat.uniforms.uEmissive.value as THREE.Color).setRGB(pulse * 1.0, pulse * 0.88, pulse * 0.36);
+      (this.riceAmberMat.uniforms.uEmissive.value as THREE.Color).setRGB(pulse * 0.9, pulse * 0.72, pulse * 0.25);
+    }
     // Step pooled water droplets in place and return expired meshes to dropPool
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i];
@@ -718,7 +1098,13 @@ export class NdGarden implements System<GameContext>, InteractSource {
       d.mesh.position.z += d.vz * dt;
       d.mesh.scale.setScalar(Math.max(0.1, d.life / 0.32));
     }
-    for (let i = 0; i < this.all.length; i++) this.draw(this.all[i], dt, windAmp);
+    this.ripePots.length = 0;
+    for (let i = 0; i < this.all.length; i++) {
+      const p = this.all[i];
+      this.draw(p, dt, windAmp);
+      if (this.bedHasRipe(p) && this.near2(p) < 144) this.ripePots.push(p);
+    }
+    this.stepPollenMotes(dt, ctx);
   }
 
   private clearPlant(p: Pot, dropWet = false): void {
@@ -733,6 +1119,10 @@ export class NdGarden implements System<GameContext>, InteractSource {
       p.cane.geometry.dispose();
       p.cane = null;
     }
+    if (p.fruitOwner) {
+      this.mats.drop(p.fruitOwner);
+      p.fruitOwner = '';
+    }
     if (dropWet && p.wet) {
       p.wet.removeFromParent();
       p.wet.geometry.dispose();
@@ -740,15 +1130,20 @@ export class NdGarden implements System<GameContext>, InteractSource {
       p.wet = null;
       p.wetMat = null;
     }
-    p.fruitObjs = [];
-    p.fruitPop = [];
-    p.fruits = [];
+    p.fruitObjs.length = 0;
+    p.fruitPop.length = 0;
+    p.fruitCx.length = 0;
+    p.fruitCy.length = 0;
+    p.fruitCz.length = 0;
+    p.fruitRad.length = 0;
+    p.fruits.length = 0;
     p.drawn = null;
-    p.drawnFor = '';
+    p.drawnCrop = '';
+    p.drawnUid = '';
     p.lastStage = -1;
   }
 
-  /** Four-stage plant evolution + living wind sway, wilt droop, pop-in, and harvest recoil (zero per-frame allocs) */
+  /** Four-stage plant evolution + living wind sway, wilt droop, pop-in, harvest recoil, and ripe fruit cues (zero per-frame allocs) */
   private draw(p: Pot, dt: number, windAmp: number): void {
     const model = modelOf(p.l);
     if (model && p.dressedFor !== model) {
@@ -772,11 +1167,12 @@ export class NdGarden implements System<GameContext>, InteractSource {
       return;
     }
 
-    // Build plant meshes once per crop+bed
-    const key = `${s.crop}:${p.item.uid}:${p.bed}`;
-    if (p.drawnFor !== key) {
+    // Build plant meshes once per crop+bed (zero string allocations on steady-state frames)
+    if (p.drawnCrop !== s.crop || p.drawnUid !== p.item.uid) {
       this.clearPlant(p);
-      p.drawnFor = key;
+      p.drawnCrop = s.crop;
+      p.drawnUid = p.item.uid;
+      p.fruitOwner = `nd-garden:fruit:${p.l.uid}:b${p.bed}:${ND_FRUIT[s.crop]}`;
       let seed = 0;
       for (let i = 0; i < p.item.uid.length; i++) seed = (seed * 31 + p.item.uid.charCodeAt(i)) | 0;
       seed = (seed + p.bed * 7919) | 0;
@@ -808,7 +1204,7 @@ export class NdGarden implements System<GameContext>, InteractSource {
       pivot.add(mesh);
       p.plant = mesh;
 
-      // Stage 2-3 crop-specific 3D flower cluster (or rice grain panicles)
+      // Stage 2-3 crop-specific 3D flower cluster (rice hides pre-ripe blooms at Stage 4 via keepRipe: false)
       if (d.blooms.length) {
         const bloom = buildBloomGroup(d.blooms, d.bloomStyle);
         pivot.add(bloom);
@@ -826,6 +1222,10 @@ export class NdGarden implements System<GameContext>, InteractSource {
       p.fruits = d.fruits.map((_, i) => new FruitThing(this, p, i));
       p.fruitObjs = d.fruits.map(() => null);
       p.fruitPop = d.fruits.map(() => 0);
+      p.fruitCx = d.fruits.map(() => 0);
+      p.fruitCy = d.fruits.map(() => 0);
+      p.fruitCz = d.fruits.map(() => 0);
+      p.fruitRad = d.fruits.map(() => 0.095);
       p.popT = 0;
     }
 
@@ -883,7 +1283,7 @@ export class NdGarden implements System<GameContext>, InteractSource {
       if (p.cane.visible) p.cane.scale.y = Math.min(1, 0.35 + 0.65 * ((frac - 0.25) / 0.55));
     }
 
-    // 3. Stage 2-3 crop-specific 3D flower blossoms (rice keeps golden panicles through Stage 4)
+    // 3. Stage 2-3 crop-specific 3D flower blossoms (Stage 4 hides them cleanly, including rice!)
     if (p.bloom) {
       const showBloom = frac >= 0.48 && (st < 4 || !!d.bloomStyle.keepRipe);
       p.bloom.visible = showBloom;
@@ -894,29 +1294,30 @@ export class NdGarden implements System<GameContext>, InteractSource {
       }
     }
 
-    // 4. Stage-4 ripe 3D fruits with elastic pop-in (unique CarMaterials owner per bed, natural crop-specific poses & rice golden sheaves!)
+    // 4. Stage-4 ripe 3D fruits: elastic pop-in, living breath/bob, warm-golden rim sheen, cached local bounding centers
     const mask = s.left ?? 0;
     const lamp = this.ctx ? this.ctx.loose.cabinLampOf(p.l.riding?.on ?? null) : null;
+    const owner = p.fruitOwner;
+    const kind = ND_FRUIT[s.crop];
+    let hasRipeObj = false;
     for (let i = 0; i < d.fruits.length; i++) {
       const want = (mask & (1 << i)) !== 0;
       let o = p.fruitObjs[i];
-      const kind = ND_FRUIT[s.crop];
-      const owner = `nd-garden:fruit:${p.l.uid}:b${p.bed}:${kind}`;
+      const fp = d.fruits[i];
       if (want && !o) {
         if (s.crop === 'rice') {
-          // Render authentic golden drooping rice grain bundle instead of giant white burlap sacks
-          this.riceSheafGeo ??= new THREE.ConeGeometry(0.024, 0.11, 7).translate(0, 0.055, 0);
-          this.riceSheafMat ??= surfaceMaterial({ color: 0xe6ba42, brush: 0.5, cabinLift: true });
-          const bundle = new THREE.Group();
-          for (let g0 = 0; g0 < 3; g0++) {
-            const ear = new THREE.Mesh(this.riceSheafGeo, this.riceSheafMat);
-            ear.rotation.set(0.28 + g0 * 0.08, g0 * 2.1, 0.18);
-            bundle.add(ear);
-          }
-          o = bundle;
-          o.position.copy(d.fruits[i]);
-          o.position.y += 0.06;
-          o.rotation.y = i * 2.1;
+          // Real harvestable drooping golden grain panicle cluster directly at d.fruits[i] (y = 0.34..0.48 m, zero +0.06 hack!)
+          o = this.buildRicePanicle();
+          // Cache local bounding-box center & bounding radius at identity transform before posing
+          this.tmpBox.setFromObject(o);
+          this.tmpBox.getCenter(this.tmpCenter);
+          this.tmpBox.getSize(this.tmpSize);
+          p.fruitCx[i] = this.tmpCenter.x;
+          p.fruitCy[i] = this.tmpCenter.y;
+          p.fruitCz[i] = this.tmpCenter.z;
+          p.fruitRad[i] = Math.hypot(this.tmpSize.x, this.tmpSize.y, this.tmpSize.z) * 0.32;
+          o.position.copy(fp);
+          o.rotation.set(0, Math.atan2(fp.x, fp.z), 0);
           p.fruitPop[i] = 0;
           o.scale.setScalar(0.15);
           pivot.add(o);
@@ -925,13 +1326,37 @@ export class NdGarden implements System<GameContext>, InteractSource {
           const m = this.fruitModel(kind);
           if (m) {
             o = cloneModel(m);
-            const look = this.mats.look(owner, itemPaint(newItemOf(kind)));
+            const dockedPaint = CROP_LOOK[s.crop].fruitPaint;
+            const paintOf = dockedPaint ? dockedPaint : itemPaint(newItemOf(kind));
+            const look = this.mats.look(owner, paintOf);
             if (lamp) look.setCabinLamp(lamp);
             applyMaterials(o, look);
-            o.position.copy(d.fruits[i]);
-            if (s.crop === 'onion' || s.crop === 'garlic') o.position.y -= 0.012;
-            o.rotation.y = i * 1.7;
-            if (s.crop === 'chili') o.rotation.z = Math.PI * 0.45;
+            // Cache local bounding-box center & radius directly from baked Model.box (zero alloc)
+            m.box.getCenter(this.tmpCenter);
+            m.box.getSize(this.tmpSize);
+            p.fruitCx[i] = this.tmpCenter.x;
+            p.fruitCy[i] = this.tmpCenter.y;
+            p.fruitCz[i] = this.tmpCenter.z;
+            p.fruitRad[i] = Math.hypot(this.tmpSize.x, this.tmpSize.y, this.tmpSize.z) * 0.32;
+            // Direct height placement (no root-burying -0.012 hack for onion/garlic!)
+            o.position.copy(fp);
+            if (s.crop === 'chili') {
+              // food_chili.glb has green calyx/stem at local -X and pointed red tip at local +X: negative Z pitches the pepper outward & downward (~48-52 deg below horizontal)
+              const a = Math.atan2(fp.z, fp.x);
+              o.rotation.set(0, -a, -Math.PI * (0.27 + 0.02 * (i % 2)));
+            } else if (s.crop === 'lemon') {
+              const a = Math.atan2(fp.z, fp.x);
+              o.rotation.set(0, -a + Math.PI * 0.5, 0.22);
+            } else if (s.crop === 'potato') {
+              const a = Math.atan2(fp.z, fp.x);
+              o.rotation.set(0.06, -a + Math.PI * 0.5, 0.08);
+            } else if (s.crop === 'cabbage' || s.crop === 'watermelon') {
+              o.rotation.set(0, p.phase * 0.5, 0);
+            } else if (s.crop === 'lettuce') {
+              o.rotation.set(0, i * 1.9 + 0.4, 0);
+            } else {
+              o.rotation.set(0, i * 2.1, 0);
+            }
             p.fruitPop[i] = 0;
             o.scale.setScalar(d.fruitScale * 0.15);
             pivot.add(o);
@@ -944,18 +1369,26 @@ export class NdGarden implements System<GameContext>, InteractSource {
         p.fruitPop[i] = 0;
       }
       if (o) {
+        hasRipeObj = true;
         const targetSc = s.crop === 'rice' ? 1.0 : d.fruitScale;
-        if (p.fruitPop[i] < 1) {
-          p.fruitPop[i] = Math.min(1, p.fruitPop[i] + dt * 2.6);
-          const fsc = targetSc * (0.15 + 0.85 * elasticPop(p.fruitPop[i]));
-          o.scale.setScalar(fsc);
-        }
+        if (p.fruitPop[i] < 1) p.fruitPop[i] = Math.min(1, p.fruitPop[i] + dt * 2.6);
+        const popScale = p.fruitPop[i] < 1 ? 0.15 + 0.85 * elasticPop(p.fruitPop[i]) : 1;
+        // Ripe-only living breath (1 + 0.035 * sin(t * 2.8 + phase)) & subtle 5 mm vertical bob
+        const wave = Math.sin(t * 2.8 + p.phase + i * 1.9);
+        const breath = 1 + 0.035 * wave;
+        o.scale.setScalar(targetSc * popScale * breath);
+        o.position.y = fp.y + 0.005 * wave;
         if (lamp && s.crop !== 'rice') {
           o.updateMatrixWorld(true);
           this.mats.setFrameOf(owner, o.matrixWorld);
           this.mats.lookOf(owner)?.setCabinLamp(lamp);
         }
       }
+    }
+    // Subtle warm-golden rim/emissive sheen on docked ripe fruit CarLook only (isolated in this.mats; never leaks to loose/held items)
+    if (s.crop !== 'rice' && owner) {
+      const fl = this.mats.lookOf(owner);
+      if (fl) fl.setGrimeFlash(hasRipeObj ? 0.075 + 0.055 * (0.5 + 0.5 * Math.sin(t * 2.8 + p.phase)) : 0, -1);
     }
   }
 
@@ -969,11 +1402,12 @@ export class NdGarden implements System<GameContext>, InteractSource {
   // ------------------------------------------------------------------ what the mark finds
 
   near(at: PlanPoint, r: number, out: GarageDevice[]): void {
+    const r2 = (r + 0.6) * (r + 0.6);
     for (let k = 0; k < this.all.length; k++) {
       const p = this.all[k];
       const dx = p.l.x - at.x;
       const dz = p.l.z - at.z;
-      if (dx * dx + dz * dz > (r + 0.6) ** 2) continue;
+      if (dx * dx + dz * dz > r2) continue;
       const mask = potOf(p.item, p.bed).left ?? 0;
       for (let i = 0; i < p.fruits.length; i++) if (mask & (1 << i)) out.push(p.fruits[i]);
       out.push(p.thing);
@@ -1014,9 +1448,36 @@ export class NdGarden implements System<GameContext>, InteractSource {
       const i = this.ctx.onTimeSkip.indexOf(this.timeSkip);
       if (i >= 0) this.ctx.onTimeSkip.splice(i, 1);
     }
-    for (const p of this.all) this.clearPlant(p);
+    for (const p of this.all) this.clearPlant(p, true);
     for (const d of this.drops) d.mesh.removeFromParent();
     this.drops.length = 0;
+    this.dropPool.length = 0;
+    this.dropGeo?.dispose();
+    this.dropGeo = null;
+    this.dropMat?.dispose();
+    this.dropMat = null;
+    this.caneMat?.dispose();
+    this.caneMat = null;
+    this.riceGrainGeo?.dispose();
+    this.riceGrainGeo = null;
+    this.riceStemGeo?.dispose();
+    this.riceStemGeo = null;
+    this.riceGoldMat?.dispose();
+    this.riceGoldMat = null;
+    this.riceAmberMat?.dispose();
+    this.riceAmberMat = null;
+    if (this.motePoints) {
+      this.motePoints.removeFromParent();
+      this.motePoints = null;
+    }
+    this.moteGeo?.dispose();
+    this.moteGeo = null;
+    this.moteMat?.dispose();
+    this.moteMat = null;
+    this.moteTex?.dispose();
+    this.moteTex = null;
+    this.motePosAttr = null;
+    this.moteColAttr = null;
     this.mats.dispose();
   }
 }

@@ -44,6 +44,7 @@ import { Push, pushOut, SolidSet, type SolidSource } from '../../core/world/soli
 import { GhostLayer, type GhostSpec } from './ghosts';
 import type { Action, SlotView, TransferView } from './hudItems';
 import { boxFullness, deviceCard, drinkTone, fitCard, FUEL_ZH, hexCss, itemCardKept, itemLabel, itemLabelPlain, partCard, toolCard, vehicleCard, type ItemCard, type Tone } from './itemInfo';
+import { drinkLabel, medUseLabel } from './i18n';
 import { itemNow } from './itemTime';
 import { DROP_BLOCKED, type Loose, type LooseThings } from './loose';
 import type { ModUI } from './ui';
@@ -749,10 +750,13 @@ export class ModPlayer {
   private lastWhy = '';
   private lastWhyAt = -1e9;
   /**
-   * Something being eaten, drunk or taken (F or the right button): what, how long since it began, from which
-   * slot; drinking goes on while the button is held
+   * Something being eaten, drunk or taken (E): what, how long since it began, from which
+   * slot; drinking commits at least a crisp min-sip (0.12 L) on tap and continues while held
    */
-  use: { kind: 'eat' | 'pill' | 'drink'; t: number; slot: number; item: ItemInstance; dur: number } | null = null;
+  use:
+    | { kind: 'eat' | 'pill'; t: number; slot: number; item: ItemInstance; dur: number }
+    | { kind: 'drink'; t: number; slot: number; item: ItemInstance; dur: number; drank: number; sipGoal: number }
+    | null = null;
   private bites = 0;
   /** the bites of the meal going on so far (the sound of eating: ModGame.sound) */
   get biteCount(): number {
@@ -1492,10 +1496,10 @@ export class ModPlayer {
 
     this.frameDt = dt;
     this.target = this.aside || huBusy ? null : this.pick();
-    // Target beats held item on E: if the aimed target has a secondary E action (detach panel/seat/sub, grab appliance),
-    // withhold E from held-item systems and held uses this frame.
+    // Target beats held item on E: if the aimed target has a secondary E action (detach panel/seat/sub, grab appliance,
+    // or dedicated device secondary switch), withhold E from held-item systems and held uses this frame.
     const targetE = this.targetClaimsE(this.target, this.held);
-    this.stepHands(dt, targetE ? false : keys.take, !!keys.rmb, !!(keys as { empty?: boolean }).empty);
+    this.stepHands(dt, targetE ? false : keys.take, !!keys.rmb, !!(keys as { empty?: boolean }).empty, targetE);
     // (the hands put aside — placing: no tool works, and none says it would)
     if (this.aside) {
       this.scrubAim = null;
@@ -2275,7 +2279,7 @@ export class ModPlayer {
     return true;
   }
 
-  /** E pressed on a device: the thing in the hands given to it when it takes that, else the device used (one that wants E held: by the hold) */
+  /** LMB pressed on a device: the thing in the hands given to it when it takes that, else the device used (one that wants LMB held: by the hold) */
   private pressDevice(dv: GarageDevice): void {
     const host = this.host;
     const take = this.held && dv.take ? dv.take(this.held) : null;
@@ -2291,6 +2295,7 @@ export class ModPlayer {
       } else this.flashWhy(take.word[host.ui.lang]);
       return;
     }
+    if (dv.secondaryOnly) return;
     // (one held down: holdDevice)
     if (!dv.holdS) dv.use();
   }
@@ -2324,6 +2329,7 @@ export class ModPlayer {
     if (t.kind === 'loose') return true;
     if (t.kind === 'device') {
       const dv = t.device;
+      if (dv.secondaryOnly && !(held && dv.take?.(held))) return false;
       if (held && dv.take?.(held)) return true;
       return !dv.holdS;
     }
@@ -2332,6 +2338,7 @@ export class ModPlayer {
 
   /** True when a device has an active primary LMB action right now (else a secondary grab promotes to LMB). */
   private deviceHasPrimary(dv: GarageDevice, held: Held): boolean {
+    if (dv.secondaryOnly && !(held && dv.take?.(held))) return false;
     if (dv.holdS) return true;
     if (held && dv.take?.(held)) return true;
     if (dv.why) return false;
@@ -2347,6 +2354,7 @@ export class ModPlayer {
     if (t.kind === 'loose') return !held && !!subOff(t.loose);
     if (t.kind === 'device') {
       const dv = t.device;
+      if (dv.secondary) return true;
       if (dv.holdS || (held && dv.take?.(held))) return false;
       if (!this.deviceHasPrimary(dv, held)) return false;
       const g = this.grabOf(dv);
@@ -2360,7 +2368,7 @@ export class ModPlayer {
    * except devices that expose an explicit tap-vs-hold primary action (`holdAlt`, e.g. cutting board tap=chop, hold=save seeds).
    */
   private waitsForTap(t: Target): boolean {
-    if (t.kind === 'device' && t.device.holdAlt && !(this.held && t.device.take?.(this.held))) return true;
+    if (t.kind === 'device' && t.device.holdAlt && !t.device.secondaryOnly && !(this.held && t.device.take?.(this.held))) return true;
     return false;
   }
 
@@ -2412,7 +2420,10 @@ export class ModPlayer {
    * a grabbable device (an appliance or a vessel on a burner).
    */
   private grabDevice(dv: GarageDevice, held: Held, dt: number): boolean {
-    if (dv.holdS || (held && dv.take?.(held)) || !this.grabOf(dv)) return false;
+    if (dv.secondaryOnly || dv.secondary || dv.holdS || (held && dv.take?.(held)) || !this.grabOf(dv)) {
+      this.grabT = 0;
+      return false;
+    }
     const heldBtn = this.deviceHasPrimary(dv, held) ? this.secondary : this.primary;
     if (!heldBtn) {
       this.grabT = 0;
@@ -2559,6 +2570,7 @@ export class ModPlayer {
   private holdDevice(dv: GarageDevice, held: Held, dt: number): boolean {
     if (!this.primary) this.deviceHoldId = '';
     const hasTake = !!(held && dv.take?.(held));
+    if (dv.secondaryOnly && !hasTake) return false;
     if (dv.holdAlt && this.primary && !hasTake) {
       if (this.spent) return true;
       // Wait past TAP_S before starting the hold ring so quick taps cleanly fire tapNow()
@@ -2598,21 +2610,23 @@ export class ModPlayer {
   /** a device's card, and among what the buttons would do, its line */
   private deviceWords(dv: GarageDevice, held: Held, acts: Action[]): ItemCard {
     const ui = this.host.ui;
+    const lang = ui.lang ?? 'zh';
     const card = deviceCard(dv);
     const take = held && dv.take ? dv.take(held) : null;
-    if (take) acts.push(take.ok ? { keys: E, text: take.word[ui.lang] } : { keys: E, text: take.word[ui.lang], off: true, why: take.word[ui.lang] });
-    else {
-      acts.push(dv.why ? { keys: E, hold: !!dv.holdS, text: dv.word[ui.lang], off: true, why: dv.why[ui.lang] } : { keys: E, hold: !!dv.holdS, text: dv.word[ui.lang] });
-      if (dv.holdAlt && !dv.why) acts.push({ keys: E, hold: true, text: dv.holdAlt.word[ui.lang] });
+    if (take) acts.push(take.ok ? { keys: E, text: take.word[lang] } : { keys: E, text: take.word[lang], off: true, why: take.word[lang] });
+    else if (!dv.secondaryOnly) {
+      acts.push(dv.why ? { keys: E, hold: !!dv.holdS, text: dv.word[lang], off: true, why: dv.why[lang] } : { keys: E, hold: !!dv.holdS, text: dv.word[lang] });
+      if (dv.holdAlt && !dv.why) acts.push({ keys: E, hold: true, text: dv.holdAlt.word[lang] });
     }
+    if (dv.secondary) acts.push({ keys: F, text: dv.secondary.word[lang] });
     // its second thing: the wheel (a flame turned up or down)
     const alt = dv.alt;
-    if (alt) acts.push({ keys: ['Wheel'], text: alt.word[ui.lang] });
+    if (alt) acts.push({ keys: ['Wheel'], text: alt.word[lang] });
     // a thing lying there (an appliance or vessel): Hold E 0.5 s when device has an active LMB primary, else promoted to Hold LMB 0.5 s
     const g = this.grabOf(dv);
     const gKey = this.deviceHasPrimary(dv, held) ? F : E;
-    // (… nor a second line for a device whose own press is the picking up: a piece of furniture's)
-    if (g && !dv.holdS && !take && dv.word[ui.lang] !== `拿起 <b>${g.name}</b>`) acts.push(g.room ? { keys: gKey, hold: true, text: `拿起 <b>${g.name}</b>` } : { keys: gKey, hold: true, text: '拿起', off: true, why: '手满了' });
+    // (… nor a second line for a device whose own press is the picking up: a piece of furniture's, nor a secondary-channel switch)
+    if (g && !dv.holdS && !take && !dv.secondaryOnly && !dv.secondary && dv.word[lang] !== `拿起 <b>${g.name}</b>`) acts.push(g.room ? { keys: gKey, hold: true, text: `拿起 <b>${g.name}</b>` } : { keys: gKey, hold: true, text: '拿起', off: true, why: '手满了' });
     return card;
   }
 
@@ -2625,7 +2639,7 @@ export class ModPlayer {
   }
 
   /** the hands' system told of this frame (E, RMB and F passed separately), and the last one told when the thing has left the hands */
-  private stepHands(dt: number, e: boolean, rmb = false, empty = false): void {
+  private stepHands(dt: number, e: boolean, rmb = false, empty = false, targetE = false): void {
     const hu = this.handsUse();
     const was = this.handsWas;
     if (was && (was.use !== hu || was.held !== this.held)) {
@@ -2634,7 +2648,7 @@ export class ModPlayer {
     }
     if (!hu || !this.held) return;
     this.handsWas = { use: hu, held: this.held };
-    if (hu.takesF?.(this.held)) this.secondary = this.secondaryWas = false;
+    if (!targetE && hu.takesF?.(this.held)) this.secondary = this.secondaryWas = false;
     hu.step?.(this.held, dt, e, rmb, empty);
   }
 
@@ -2720,11 +2734,17 @@ export class ModPlayer {
         if (t.own) {
           // (a system's device: a press that throws is reported, and is over — the frame goes on)
           try {
+            const take = this.held && t.device.take ? t.device.take(this.held) : null;
+            if (t.device.secondaryOnly && !take) return;
             this.pressDevice(t.device);
           } catch (e) {
             host.interact?.fault(t.device, 'use', e);
           }
-        } else this.pressDevice(t.device);
+        } else {
+          const take = this.held && t.device.take ? t.device.take(this.held) : null;
+          if (t.device.secondaryOnly && !take) return;
+          this.pressDevice(t.device);
+        }
         return;
       }
       if (t.kind === 'tank' && !this.held) {
@@ -2769,6 +2789,18 @@ export class ModPlayer {
       // (it sputters; the words say why: sayWhy)
       this.sprayDry = true;
     }
+    const secondaryEdge = this.secondary && !this.secondaryWas;
+    if (secondaryEdge && t?.kind === 'device' && t.device.secondary) {
+      this.spent = true;
+      if (t.own) {
+        try {
+          t.device.secondary.use();
+        } catch (e) {
+          host.interact?.fault(t.device, 'use', e);
+        }
+      } else t.device.secondary.use();
+      return;
+    }
     const targetClaimsSec = this.targetClaimsE(t, held);
     // eating, drinking, taking medicine: E with it in the hands (withheld when aimed target claims E)
     if (this.use) {
@@ -2777,7 +2809,7 @@ export class ModPlayer {
     }
     if (held?.kind === 'item' && !targetClaimsSec) {
       const d = itemDef(held.item.item);
-      const pressed = this.secondary && !this.secondaryWas;
+      const pressed = secondaryEdge;
       if (d.drink && this.secondary && (held.item.litres ?? 0) > 0.001) {
         if (isCoolantContaminated(held.item)) {
           if (pressed || !this.spent) {
@@ -2788,7 +2820,8 @@ export class ModPlayer {
           }
           return;
         }
-        this.use = { kind: 'drink', t: 0, slot: this.sel, item: held.item, dur: Infinity };
+        if (this.spent && !pressed) return;
+        this.use = { kind: 'drink', t: 0, slot: this.sel, item: held.item, dur: Infinity, drank: 0, sipGoal: Math.min(held.item.litres ?? 0, 0.12) };
         if (!held.item.opened) {
           held.item.opened = true;
           const id = held.item.item;
@@ -2810,7 +2843,8 @@ export class ModPlayer {
         }
         this.use = { kind: pill ? 'pill' : 'eat', t: 0, slot: this.sel, item: held.item, dur: d.eat.sec };
         this.bites = 0;
-        host.sound(pill ? 'pills' : 'wrapper');
+        const kitMed = held.item.item === 'nd_first_aid' || held.item.item === 'med_bandage';
+        host.sound(pill && !kitMed ? 'pills' : 'wrapper');
         return;
       }
     }
@@ -3048,10 +3082,11 @@ export class ModPlayer {
   private stepUse(dt: number): void {
     const u = this.use!;
     const host = this.host;
-    // (the thing gone from the hands: nothing to go on with)
+    // (the thing gone from the hands or hotbar slot switched: nothing to go on with)
     const h = this.slots[u.slot];
-    if (!h || h.kind !== 'item' || h.item !== u.item) {
+    if (u.slot !== this.sel || !h || h.kind !== 'item' || h.item !== u.item) {
       this.use = null;
+      this.progress = 0;
       return;
     }
     const d = itemDef(u.item.item);
@@ -3066,31 +3101,44 @@ export class ModPlayer {
         this.flashWhy('含冷却液不可饮用');
         return;
       }
-      // held to the mouth while the button is held; the liquid flows after half a second
-      if (!this.secondary || (u.item.litres ?? 0) <= 0.001) {
-        if (u.t > 0.5) host.sound('gulp');
+      if (!d.drink) {
         this.use = null;
+        this.progress = 0;
         return;
       }
-      if (u.t > 0.5 && d.drink) {
-        const l = Math.min(u.item.litres ?? 0, d.drink.rate * dt);
-        // (what is in it: its own where it can hold any — a bucket of rain, a mug of coffee: core/v3/nd/water.ts)
-        const liquid = u.item.state?.liquid ?? d.drink.liquid;
-        u.item.litres = Math.max(0, (u.item.litres ?? 0) - l);
-        const finished = u.item.litres <= 0.001;
-        if (finished) {
-          // Snap tiny 240fps drinking residue (< 0.001 L) cleanly to 0 so multi-liquid vessels (mug/bucket/pot) never stay locked to the old liquid!
-          u.item.litres = 0;
-          if (u.item.state) {
-            if (u.item.state.liquid) delete u.item.state.liquid;
-            if (u.item.state.coolantRatio !== undefined) delete u.item.state.coolantRatio;
-            if (Object.keys(u.item.state).length === 0) delete u.item.state;
+      // Raise to lips (0.5 s), then commit at least one crisp min-sip (u.sipGoal <= 0.12 L) on a quick tap,
+      // and keep drinking continuously while E remains held until released or empty.
+      if (u.t > 0.5) {
+        const avail = u.item.litres ?? 0;
+        const stepMax = this.secondary ? d.drink.rate * dt : Math.min(d.drink.rate * dt, Math.max(0, u.sipGoal - u.drank));
+        const l = Math.min(avail, stepMax);
+        if (l > 0) {
+          // (what is in it: its own where it can hold any — a bucket of rain, a mug of coffee: core/v3/nd/water.ts)
+          const liquid = u.item.state?.liquid ?? d.drink.liquid;
+          u.item.litres = Math.max(0, avail - l);
+          u.drank += l;
+          const finished = u.item.litres <= 0.001;
+          if (finished) {
+            // Snap tiny 240fps drinking residue (< 0.001 L) cleanly to 0 so multi-liquid vessels (mug/bucket/pot) never stay locked to the old liquid!
+            u.item.litres = 0;
+            if (u.item.state) {
+              if (u.item.state.liquid) delete u.item.state.liquid;
+              if (u.item.state.coolantRatio !== undefined) delete u.item.state.coolantRatio;
+              if (Object.keys(u.item.state).length === 0) delete u.item.state;
+            }
           }
+          host.drank(liquid, l, finished);
+          host.sound('glug');
         }
-        host.drank(liquid, l, finished);
-        host.sound('glug');
       }
-      this.progress = d.drink ? 1 - (u.item.litres ?? 0) / d.drink.litres : 0;
+      const empty = (u.item.litres ?? 0) <= 0.001;
+      if (empty || (!this.secondary && u.drank >= u.sipGoal - 1e-6)) {
+        if (u.t > 0.5 || u.drank > 0) host.sound('gulp');
+        this.use = null;
+        this.progress = 0;
+        return;
+      }
+      this.progress = 1 - (u.item.litres ?? 0) / d.drink.litres;
       return;
     }
     // eating: about five bites between the hand coming up and going down
@@ -3635,31 +3683,43 @@ export class ModPlayer {
     const own = hu && h ? hu.words?.(h) : undefined;
     if (!h) {
       // (empty hands: nothing — what the left button does is said where the mark is)
+    } else if (this.placer?.placing) {
+      if (own) out.push(...own);
+    } else if (h.kind === 'item') {
+      const huTakesE = !!(hu && hu.takesF?.(h));
+      if (!huTakesE) {
+        if (heldUseOf(h.item)) {
+          // (a thing that works the buttons by itself says what they do: kernel/heldUse.ts)
+          const use = heldUseOf(h.item)!;
+          heldCall(undefined, () => use.keys?.(h.item, this.sel, out));
+          if (only) return out;
+        } else {
+          const d = itemDef(h.item.item);
+          const lang = this.host.ui.lang ?? 'zh';
+          if (d.pack) {
+            out.push({ keys: F, hold: true, text: '背上' });
+          } else if (d.wear) {
+            out.push({ keys: F, hold: true, text: this.worn[d.wear.slot] ? '换上' : '穿上' });
+          } else if (d.drink) {
+            const label = drinkLabel(h.item.state?.liquid ?? d.drink.liquid, lang);
+            out.push(
+              (h.item.litres ?? 0) <= 0.001
+                ? { keys: F, text: label, off: true, why: '空了' }
+                : isCoolantContaminated(h.item)
+                  ? { keys: F, text: label, off: true, why: '含冷却液不可饮用' }
+                  : { keys: F, text: label },
+            );
+          } else if (d.eat) {
+            out.push({ keys: F, text: d.cat === 'med' ? medUseLabel(h.item.item, lang) : lang === 'en' ? 'Eat' : '吃' });
+          }
+        }
+      }
+      if (own) out.push(...own);
     } else if (own) {
       out.push(...own);
     } else if (h.kind === 'tool') {
       // (a can's pour and a cleaning tool's scrub are said where the mark is, on the filler, on the dirt; a spray can's wheel here)
       if (h.tool.kind === 'spray') out.push({ keys: ['Wheel'], text: '喷嘴' });
-    } else if (h.kind === 'item' && heldUseOf(h.item)) {
-      // (a thing that works the buttons by itself says what they do: kernel/heldUse.ts)
-      const use = heldUseOf(h.item)!;
-      heldCall(undefined, () => use.keys?.(h.item, this.sel, out));
-      if (only) return out;
-    } else if (h.kind === 'item' && itemDef(h.item.item).pack) {
-      out.push({ keys: F, hold: true, text: '背上' });
-    } else if (h.kind === 'item' && itemDef(h.item.item).wear) {
-      out.push({ keys: F, hold: true, text: this.worn[itemDef(h.item.item).wear!.slot] ? '换上' : '穿上' });
-    } else if (h.kind === 'item') {
-      const d = itemDef(h.item.item);
-      if (d.drink) {
-        out.push(
-          (h.item.litres ?? 0) <= 0.001
-            ? { keys: F, hold: true, text: '喝', off: true, why: '空了' }
-            : isCoolantContaminated(h.item)
-              ? { keys: F, hold: true, text: '喝', off: true, why: '含冷却液不可饮用' }
-              : { keys: F, hold: true, text: '喝' },
-        );
-      } else if (d.eat) out.push({ keys: F, text: d.cat === 'med' ? '吃药' : '吃' });
     }
     // (Q throw/drop and R placement whenever something is in the hands)
     const takesQ = h?.kind === 'item' && !!heldUseOf(h.item)?.takesQ && heldCall(false, () => heldUseOf(h.item)!.takesQ!(h.item, this.sel));

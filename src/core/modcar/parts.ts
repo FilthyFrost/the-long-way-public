@@ -759,9 +759,105 @@ const BY_ID = new Map(PARTS.map((p) => [p.id, p]));
 /** what is inside a car — the seats, the wheel, the key, the levers, the radio: it never gets dirty (docs/V3/plan/hands.md §五) */
 export const INSIDE_CATS: ReadonlySet<string> = new Set(['seat', 'steering', 'ignition', 'gearLever', 'radio', 'handbrake']);
 
+/** mechanical powertrain, chassis, wheel, and electrical parts: driven by wear visuals, never road dust / manual cleaning */
+export const MECHANICAL_CATS: ReadonlySet<Category> = new Set([
+  'engine',
+  'turbo',
+  'gearbox',
+  'radiator',
+  'battery',
+  'fuelTank',
+  'exhaust',
+  'tire',
+  'rim',
+  'suspension',
+  'brakes',
+  'diff',
+  'horn',
+]);
+
+function catOf(partOrCat: string | PartDef): string {
+  if (typeof partOrCat !== 'string') return partOrCat.cat;
+  const p = BY_ID.get(normalizePartId(partOrCat));
+  return p ? p.cat : partOrCat;
+}
+
 /** a part that stays clean (it goes inside the car) */
 export function staysClean(part: string): boolean {
   return INSIDE_CATS.has(partDef(part).cat);
+}
+
+/** true if the part or category is a mechanical module (disjoint from INSIDE_CATS) */
+export function isMechanicalPart(partOrCat: string | PartDef): boolean {
+  return MECHANICAL_CATS.has(catOf(partOrCat) as Category);
+}
+
+/** true if the part or category is exterior bodywork/glass that collects road dust and can be manually cleaned/washed */
+export function isManuallyCleanable(partOrCat: string | PartDef): boolean {
+  const cat = catOf(partOrCat);
+  return !INSIDE_CATS.has(cat) && !MECHANICAL_CATS.has(cat as Category);
+}
+
+function clamp01(x: number): number {
+  return Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/** pure target visual wear channels (clamped to [0, 1]) for a mechanical category at damage `dmg` (0 = new .. 1 = ruined) */
+export function mechanicalWearVisual(cat: Category, dmg: number): { dirt: number; rust: number; crust: number; wear: number } {
+  const d = clamp01(dmg);
+  if (d <= 0) return { dirt: 0, rust: 0, crust: 0, wear: 0 };
+  switch (cat) {
+    case 'engine':
+    case 'turbo':
+    case 'gearbox':
+    case 'fuelTank':
+      return {
+        dirt: clamp01(0.78 * d),
+        rust: clamp01(0.75 * smoothstep(0.15, 0.9, d)),
+        crust: clamp01(0.72 * Math.pow(d, 1.1)),
+        wear: d,
+      };
+    case 'radiator':
+      return {
+        dirt: clamp01(0.78 * d),
+        rust: clamp01(0.88 * Math.pow(d, 1.15)),
+        crust: clamp01(0.78 * Math.pow(d, 1.1)),
+        wear: d,
+      };
+    case 'tire':
+    case 'rim':
+      return {
+        dirt: clamp01(0.78 * d),
+        rust: cat === 'rim' ? clamp01(0.55 * Math.pow(d, 1.2)) : 0,
+        crust: clamp01(0.65 * Math.pow(d, 1.2)),
+        wear: d,
+      };
+    case 'battery':
+      return {
+        dirt: clamp01(0.68 * d),
+        rust: clamp01(0.35 * d),
+        crust: clamp01(0.68 * d),
+        wear: d,
+      };
+    case 'exhaust':
+    case 'suspension':
+    case 'brakes':
+    case 'diff':
+    case 'horn':
+      return {
+        dirt: clamp01(0.68 * d),
+        rust: clamp01(0.9 * d),
+        crust: clamp01(0.5 * Math.pow(d, 1.2)),
+        wear: d,
+      };
+    default:
+      return { dirt: 0, rust: 0, crust: 0, wear: 0 };
+  }
 }
 
 /** a part's dirt, crust and rust gone if it stays clean (in place) */

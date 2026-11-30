@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { FirstPersonRig } from '../../core/camera/rig';
 import { allInstances, decodeBuild, encodeBuild, missingMounts, newInstance, fitSub, stockBuild, stockTireFor } from '../../core/modcar/build';
 import { frameDef } from '../../core/modcar/frames';
-import { partDef, PARTS, staysClean } from '../../core/modcar/parts';
+import { isManuallyCleanable, partDef, PARTS } from '../../core/modcar/parts';
 import { ND_GRINDER } from '../../core/v3/nd/items';
 import { cleanerOf, newTool, toolCoolantRatio, toolModelId } from '../../core/modcar/tools';
 import { paintHex } from '../../core/modcar/palette';
@@ -32,7 +32,7 @@ import { Splashes, type SplashVehicle } from '../env/splash';
 import { Hud } from '../hud';
 import { hasSystemModifier, InputManager, isTextInputTarget } from '../input';
 import type { Params } from '../params';
-import { applyGhost, carEnvUniforms } from '../render/carMaterials';
+import { applyGhost, carEnvUniforms, type CarLook } from '../render/carMaterials';
 import { RenderCore } from '../render/core';
 import { prepareStartupResources, type StartupResourceReceipt } from '../render/startupResources';
 import { meadowUniforms, PRESSED } from '../render/meadowMaterial';
@@ -95,7 +95,7 @@ import { ProvingHud } from './provingHud';
 import { PlaceNames } from './placeNames';
 import { onPlot } from './garageOutdoors';
 import { SolidSet } from '../../core/world/solids';
-import { Grime, unitAt, unitName, type GrimeMask, type GrimeOwner, type UnitLeft } from './grime';
+import { Grime, unitAt, unitName, type GrimeMask, type GrimeOwner, type Stroke, type UnitLeft } from './grime';
 import { FloorGround } from './floorGround';
 import { Flakes } from './flakes';
 import { triGrid } from '../render/triGrid';
@@ -125,7 +125,7 @@ import { freshNow, hasItem, itemDef, itemMass, itemModelOf, itemPaint, newItem, 
 import { setItemClock } from './itemTime';
 import { setItemCardFault } from './itemInfo';
 import { backInTheWorld } from './save';
-import { Sparks } from './sparks';
+import { Sparks, type SparkKind } from './sparks';
 import { SeatShake, seatCushion, type ShakeEngine } from './seatShake';
 import { ModPad, type PadHost } from './pad';
 import { WheelDust } from './wheelDust';
@@ -540,7 +540,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** what is being cleaned: its units as last measured, when, a unit's flash as it comes clean */
   private readonly cleaning = new Map<string, Cleaning>();
   /** looks that came clean all over: their flash fading */
-  private readonly lookFlashes: { look: import('../render/carMaterials').CarLook; t: number }[] = [];
+  private readonly lookFlashes: { look: CarLook; t: number }[] = [];
   /** H: the dirt still left lit up (s to go) */
   private grimeShowT = 0;
   /** the dirt's light now (0…GRIME_SHOW_HELD), when the left button was last down, whether it is down */
@@ -557,6 +557,37 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private scrubStill = 1;
   private flakeTickT = 0;
   private warmedScrub = false;
+  /** active power-tool (grinder/polisher) surface state, feedback, foley loop watchdog & zero-alloc hot-loop scratch */
+  private toolScrubHit: ScrubHit | null = null;
+  private toolScrubActive = false;
+  private toolScrubMode: 'grind' | 'polish' | null = null;
+  private toolShake = 0;
+  private toolShakeSmooth = 0;
+  private toolRumbleLo = 0;
+  private toolRumbleHi = 0;
+  private toolFoleyKind: 'scrape_rust' | 'scrape_metal' | null = null;
+  private toolFoleyGain = 0;
+  private toolFoleyTimer = 0;
+  private grinderFlakeAcc = 0;
+  private readonly grimeLeftBuf = { dirt: 0, crust: 0, rust: 0 };
+  private readonly toolLoopOpts: FoleyOpts = { gain: 0, rate: 1 };
+  private readonly measureOnlyBuf: [number] = [0];
+  private readonly strokeBuf: Stroke = {
+    a: new THREE.Vector3(),
+    b: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    side: new THREE.Vector3(),
+    half: 0.05,
+    soft: 0.006,
+    depth: 0.03,
+    take: [0, 0, 0],
+    wet: 0,
+    round: false,
+  };
+  private readonly scrubHudProj = new THREE.Vector3();
+  private readonly scrubHudAt = { x: 0, y: 0 };
+  private readonly scrubHudCursor = { x: 0, y: 0 };
+  private readonly scrubHudWhat = { key: '', name: '', clean: 0, done: false };
   /** the spray can's mist (sprayMist.ts) */
   private mist: SprayMist | null = null;
   /** sprayed last frame (the valve opened, the hiss is on) */
@@ -2597,6 +2628,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   }
 
   private releasePointerForTab(): void {
+    this.player.release('mouse');
+    this.leftButton = false;
+    this.leftDown = false;
     const canvas = this.core.renderer.domElement;
     if (document.pointerLockElement === canvas) {
       try {
@@ -2812,6 +2846,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** the list opened on a source (a thing that holds things, a system's own box: listSources.ts); false: one is at the wheel, where no list opens */
   openList(src: ListSource): boolean {
     if (this.seated) return false;
+    this.player.release('mouse');
+    this.leftButton = false;
+    this.leftDown = false;
     this.equipStudio.close();
     this.equipUi?.setOpen(false);
     this.vitHud?.show(true);
@@ -2892,6 +2929,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   openTab(id: string): void {
     const i = this.tabPages.findIndex((p) => p.id === id);
     if (i < 0 || i === this.tabAt || (this.seated && this.seatAt === 'driver' && Math.abs(this.seated.sim.kmh) >= 1.5)) return;
+    this.player.release('mouse');
+    this.leftButton = false;
+    this.leftDown = false;
     if (this.tabAt >= 0) this.tabPages[this.tabAt].show(false);
     this.closeCargoList(false);
     this.tabAt = i;
@@ -3515,6 +3555,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** true while pause/title menu, death overlay, workbench, or developer panel blocks gameplay hotkeys (GameContext.isModalBlocked) */
   isModalBlocked(): boolean {
     return this.menu.isOpen || !!this.death?.open || this.deadT >= 0 || !!this.benchWs?.open || !!this.dev?.open;
+  }
+
+  /** true while a Tab inventory/equipment/cargo/vehicle overlay is open (GameContext.isUiOverlayOpen) */
+  isUiOverlayOpen(): boolean {
+    return Boolean(this.listV || this.tabAt >= 0);
   }
 
   /** release all held keyboard/mouse/drop/Q/vehicle inputs so keys never stick across menu open, blur, or tab switch */
@@ -4787,7 +4832,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         const st = item.state;
         if (st?.kit?.on === key) return true;
         if (st?.burners?.some((b) => b.state?.kit?.on === key)) return true;
-        if ((st as { ndCoffee?: { cup?: string } } | undefined)?.ndCoffee?.cup === key) return true;
+        if ((st as { ndCoffee?: { cup?: ItemInstance } } | undefined)?.ndCoffee?.cup?.item === key) return true;
         return false;
       }
       return !!part && `part:${part.part}` === key;
@@ -5850,7 +5895,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       return;
     }
     if (this.player.placer?.placing) this.player.placer.toggle();
-    if (this.player.scrub) this.player.release('mouse');
+    this.player.release('mouse');
+    this.leftButton = false;
+    this.leftDown = false;
     this.player.use = null;
     this.player.aside = false;
     this.player.pin = null;
@@ -6547,12 +6594,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       if (this.gcV.distanceTo(origin) > far + 7) continue;
       const h = v.view.grimeCast(origin, dir, best ? best.dist : far);
       if (!h || (best && h.dist >= best.dist)) continue;
-      // (inside the car nothing is cleaned or painted: its seats and levers, its cabin's and boot's own faces)
-      if ((h.part.inst && staysClean(h.part.inst.part)) || this.insideOf(v, h.point, h.normal, h.glass) || (h.part.owner.startsWith('p:') && v.view.panelFacesIn(h.part.owner.slice(2).split('+')[0], h.normal))) continue;
+      // (inside the car and mechanical modules are never manually cleaned: seats, levers, powertrain, wheels & cabin faces)
+      if ((h.part.inst && !isManuallyCleanable(h.part.inst.part)) || this.insideOf(v, h.point, h.normal, h.glass) || (h.part.owner.startsWith('p:') && v.view.panelFacesIn(h.part.owner.slice(2).split('+')[0], h.normal))) continue;
       best = { v, loose: null, key: h.part.key, owner: h.part.owner, inst: h.part.inst, kind: h.part.kind, label: h.part.label, point: h.point, normal: h.normal, dist: h.dist, glass: h.glass };
     }
     const lh = this.loose.grimeCast(origin, dir, best ? best.dist : far);
-    if (lh && (!best || lh.dist < best.dist)) best = { v: null, loose: lh.part.loose, key: lh.part.inst.uid, owner: lh.part.owner, inst: lh.part.inst, kind: 0, label: lh.part.label, point: lh.point, normal: lh.normal, dist: lh.dist, glass: lh.glass };
+    if (lh && isManuallyCleanable(lh.part.inst.part) && (!best || lh.dist < best.dist)) best = { v: null, loose: lh.part.loose, key: lh.part.inst.uid, owner: lh.part.owner, inst: lh.part.inst, kind: 0, label: lh.part.label, point: lh.point, normal: lh.normal, dist: lh.dist, glass: lh.glass };
     if (best) best.label = unitName(best.kind, this.unitOfHit(best), best.label);
     return best;
   }
@@ -6637,14 +6684,26 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const base = hit.v?.view.grimeParts().find((x) => x.owner === hit.owner)?.label ?? (hit.loose ? this.loose.grimeParts(hit.loose).find((x) => x.owner === hit.owner)?.label : undefined) ?? hit.label;
     const m = this.openGrime(hit.v, hit.owner, base, o, hit.loose);
     if (!m) return;
-    g.stroke(m, o, { a, b, normal: hit.normal, side, half: c.width / 2, soft: 0.006, depth: c.depth, take: c.take, wet: c.wet });
+    const round = !!(c as Cleaner & { round?: boolean }).round;
+    const sb: Stroke = this.strokeBuf ?? { a, b, normal: hit.normal, side, half: 0, soft: 0.006, depth: 0, take: c.take, wet: 0, round };
+    sb.a = a;
+    sb.b = b;
+    sb.normal = hit.normal;
+    sb.side = side;
+    sb.half = c.width / 2;
+    sb.soft = 0.006;
+    sb.depth = c.depth;
+    sb.take = c.take;
+    sb.wet = c.wet;
+    sb.round = round;
+    g.stroke(m, o, sb);
     // (a coat of paint under it: the sponge wipes off what is still wet, a scraper, the brush and the grinder
     // strip what has set — the harder the tool on rust, the more of it at a pass)
     const coat = this.coats?.get(o.key);
     if (coat) {
       const dry = c.wet > 0 ? 0 : (c.coat ?? Math.max(c.take[1] * 0.6, c.take[2]));
       const wet = c.wet > 0 ? 0.75 : Math.max(0.5, dry);
-      this.coats!.strip(coat, o, { a, b, normal: hit.normal, side, half: c.width / 2, soft: 0.006, depth: c.depth }, dry, wet);
+      this.coats!.strip(coat, o, sb, dry, wet);
       this.coatCover.delete(o.key);
     }
     const cl = this.cleaning.get(o.key);
@@ -6653,34 +6712,173 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const len = a.distanceTo(b);
     const u = cl ? this.unitLeft(cl, this.unitOfHit(hit)) : null;
     const left = u ? (tool.kind === 'brush' ? Math.max(u.rust, u.dirt * 0.5) : u.dirt) : 1;
-    if (this.flakes && left > 0.04 && len > 0.002) {
-      const n = Math.min(4, Math.max(1, Math.round(len * 90 * Math.min(1, left * 2))));
-      const am = o.amounts;
-      const col =
-        tool.kind === 'sponge'
-          ? FOAM
-          : tool.kind === 'brush' && am.rust > 0.05
-            ? RUST_BITS
-            : am.crust > 0.15
-              ? hit.glass
-                ? GLASS_CRUST
-                : CRUST_BITS
-              : DUST_BITS;
-      const push = this.gcV.subVectors(b, a).normalize();
-      this.flakes.emit(b, hit.normal, push, col, n, tool.kind === 'sponge');
+    if (this.flakes && left > 0.04) {
+      let n = 0;
+      if (round) {
+        // Time-based accumulator so stationary or slow 240fps circular disc sweeps shed steady flakes
+        const speed = dt > 1e-4 ? len / dt : 0;
+        const rate = (22 + Math.min(28, speed * 18)) * Math.min(1, left * 2);
+        this.grinderFlakeAcc = Math.min(4, this.grinderFlakeAcc + Math.max(0, dt) * rate);
+        n = Math.floor(this.grinderFlakeAcc);
+        if (n > 0) this.grinderFlakeAcc -= n;
+      } else if (len > 0.002) {
+        n = Math.min(4, Math.max(1, Math.round(len * 90 * Math.min(1, left * 2))));
+      }
+      if (n > 0) {
+        const am = o.amounts;
+        const col =
+          tool.kind === 'sponge'
+            ? FOAM
+            : tool.kind === 'brush' && am.rust > 0.05
+              ? RUST_BITS
+              : am.crust > 0.15
+                ? hit.glass
+                  ? GLASS_CRUST
+                  : CRUST_BITS
+                : DUST_BITS;
+        const push = len > 1e-5 ? this.gcV.subVectors(b, a).normalize() : this.gcV.copy(side);
+        this.flakes.emit(b, hit.normal, push, col, n, tool.kind === 'sponge');
+      }
     }
-    void dt;
   }
 
   /** the scrubbing stopped: what it was on is measured at once */
   scrubEnd(last: ScrubHit | null, tool: Tool): void {
     void tool;
+    this.grinderFlakeAcc = 0;
     if (!last) return;
     const c = this.cleaning.get(last.key);
-    if (c) {
-      c.dirty = true;
+    if (!c) return;
+    const g = this.grime;
+    const m = g?.get(last.key);
+    const o = m && c.dirty ? this.grimeOwnerOf(c.v, c.owner, c.loose) : null;
+    if (g && m && o && o.key === last.key) {
+      this.measureClean(last.key, c, o, m);
+    } else if (c.dirty) {
       c.measuredAt = -1;
     }
+  }
+
+  /** emit 3D directional tool sparks, rust flakes, or polish/repair glints in world space (GameContext.emitSparks) */
+  emitSparks(x: number, y: number, z: number, vx: number, vy: number, vz: number, spread: number, count: number, kind?: SparkKind): void {
+    this.sparks.emitDir(x, y, z, vx, vy, vz, spread, count, kind);
+  }
+
+  /** request micro camera shake and dual-motor gamepad rumble for active tools (GameContext.addToolFeedback) */
+  addToolFeedback(shake: number, lo: number, hi: number): void {
+    if (shake > this.toolShake) this.toolShake = shake;
+    if (lo > this.toolRumbleLo) this.toolRumbleLo = lo;
+    if (hi > this.toolRumbleHi) this.toolRumbleHi = hi;
+  }
+
+  /** report active grinder/polisher surface contact for scrub audio, flecks, and HUD feedback (GameContext.setToolScrubState) */
+  setToolScrubState(hit: ScrubHit | null, active: boolean, mode?: 'grind' | 'polish'): void {
+    if (this.toolScrubActive && !active) {
+      this.toolFoleyTimer = 0;
+      this.toolFoleyGain = 0;
+      this.toolFoleyKind = null;
+    }
+    this.toolScrubHit = hit;
+    this.toolScrubActive = active;
+    this.toolScrubMode = active || hit ? (mode ?? null) : null;
+  }
+
+  /** zero-GPU-readback lookup of remaining grime figures at a surface hit (GameContext.grimeLeftAt) */
+  grimeLeftAt(hit: ScrubHit): { dirt: number; crust: number; rust: number } | null {
+    if (hit.inst && !isManuallyCleanable(hit.inst.part)) return null;
+    let baseDirt = 0;
+    let baseCrust = 0;
+    let baseRust = 0;
+    if (hit.inst) {
+      baseDirt = hit.inst.dirt;
+      baseCrust = hit.inst.crust ?? 0;
+      baseRust = hit.inst.rust;
+    } else if (hit.v) {
+      baseDirt = hit.v.build.dirt;
+      baseCrust = hit.v.build.crust ?? 0;
+      baseRust = hit.v.build.rust;
+    } else {
+      return null;
+    }
+    const c = this.cleaning.get(hit.key);
+    const m = this.grime?.get(hit.key);
+    if (c || m) {
+      const unit = this.unitOfHit(hit);
+      const u = c ? this.unitLeft(c, unit) : null;
+      const dirtK = m?.doneDirt.has(unit) ? 0 : u ? (u.dirtWas > 2.5 ? u.dirt : 0) : 1;
+      const rustK = m?.doneRust.has(unit) ? 0 : u ? (u.rustWas > 2.5 ? u.rust : 0) : 1;
+      this.grimeLeftBuf.dirt = baseDirt * dirtK;
+      this.grimeLeftBuf.crust = baseCrust * dirtK;
+      this.grimeLeftBuf.rust = baseRust * rustK;
+    } else {
+      this.grimeLeftBuf.dirt = baseDirt;
+      this.grimeLeftBuf.crust = baseCrust;
+      this.grimeLeftBuf.rust = baseRust;
+    }
+    return this.grimeLeftBuf;
+  }
+
+  /** play a tool-specific foley cue or sustain a continuous grinder surface scrape loop (GameContext.toolFoley) */
+  toolFoley(kind: 'scrape_rust' | 'scrape_metal' | 'scrape_start' | 'clean_ding' | 'kit_tire' | 'kit_engine' | 'kit_charger', gain = 1): void {
+    switch (kind) {
+      case 'scrape_rust':
+      case 'scrape_metal':
+        this.toolFoleyKind = kind;
+        if (gain > this.toolFoleyGain) this.toolFoleyGain = gain;
+        this.toolFoleyTimer = 0.08;
+        return;
+      case 'scrape_start':
+        this.sound('scrape_start', gain);
+        return;
+      case 'clean_ding':
+        this.sound('clean_ding', gain);
+        return;
+      case 'kit_tire':
+        this.sound('pump_click', gain * 0.7);
+        return;
+      case 'kit_engine':
+        this.sound('ratchet', gain);
+        return;
+      case 'kit_charger':
+        this.sound('switch', gain * 0.85);
+        return;
+    }
+  }
+
+  /** briefly flash a repaired or cleaned part's look for tactile completion feedback (GameContext.flashPart) */
+  flashPart(v: ModVehicle | null, loose: Loose | null, owner: string): void {
+    const push = (look: CarLook | undefined): void => {
+      if (!look) return;
+      look.setGrimeFlash(1, -1);
+      for (let i = 0; i < this.lookFlashes.length; i++) {
+        if (this.lookFlashes[i].look === look) {
+          this.lookFlashes[i].t = 1;
+          return;
+        }
+      }
+      this.lookFlashes.push({ look, t: 1 });
+    };
+    if (v) {
+      const own = v.view.mats.lookOf(owner) ?? v.view.mats.lookOf(`m:${owner}`) ?? v.view.mats.lookOf(`p:${owner}`);
+      push(own);
+      let isMerged = owner === 'body' || !own;
+      if (!isMerged && (owner.startsWith('m:') || owner.startsWith('p:'))) {
+        const mount = owner.slice(2).split('+')[0];
+        isMerged = (v.view.outlineTarget(mount)?.partId ?? -1) > 0;
+      }
+      if (isMerged) push(v.view.mats.lookOf('merged'));
+      return;
+    }
+    if (loose) {
+      const key = owner || `l:${loose.uid}`;
+      const own = this.loose.lookOfOwner(key) ?? this.loose.lookOfOwner(`l:${loose.uid}`);
+      push(own);
+    }
+  }
+
+  /** drive first-person repair kit work animation on heldThing (GameContext.setKitWork) */
+  setKitWork(active: boolean, progress: number, kind?: 'tire' | 'engine' | 'charger'): void {
+    this.heldThing.setKitWork(active, progress, kind);
   }
 
   /** how much is left of a unit of what is being cleaned (its last measure), or null */
@@ -6775,19 +6973,25 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private stepGrime(dt: number): void {
     const g = this.grime;
     if (!g) return;
+    if (this.seated) {
+      this.toolScrubHit = null;
+      this.toolScrubActive = false;
+      this.toolScrubMode = null;
+    }
     this.grimeShowT = Math.max(0, this.grimeShowT - dt);
-    // (a cleaning tool in the hands — the plastic scraper, the grinder: where the dirt still is shows softly on what
+    // (a cleaning tool in the hands — the plastic scraper, the grinder, the polisher: where the dirt still is shows softly on what
     // one looks at; the button down, it goes within 0.15 s, so one sees the real surface; let go, it is back 0.3 s on —
     // docs/V3/plan/hands.md §五)
     const hh = this.seated ? null : this.player.held;
-    const cleaning = (hh?.kind === 'tool' && !!cleanerOf(hh.tool)) || (hh?.kind === 'item' && hh.item.item === ND_GRINDER);
-    const down = this.leftDown || !!this.player.scrub;
+    const powerClean = hh?.kind === 'item' && (hh.item.item === ND_GRINDER || hh.item.item === 'nd_polisher');
+    const cleaning = (hh?.kind === 'tool' && !!cleanerOf(hh.tool)) || powerClean;
+    const down = this.leftDown || !!this.player.scrub || this.toolScrubActive;
     if (down) this.showDownAt = this.time;
     const want = cleaning && !down && this.time - this.showDownAt > 0.3 ? GRIME_SHOW_HELD : 0;
     this.showK = want > this.showK ? Math.min(want, this.showK + (dt / 0.25) * GRIME_SHOW_HELD) : Math.max(want, this.showK - (dt / 0.15) * GRIME_SHOW_HELD);
     carEnvUniforms.uGrimeShow.value = Math.max(this.grimeShowT > 0 ? Math.min(1, this.grimeShowT / 0.4, (2.4 - this.grimeShowT) / 0.2) : 0, this.showK);
     const lit = cleaning || this.grimeShowT > 0;
-    const sa = this.player.scrubAim;
+    const sa = this.player.scrubAim ?? this.toolScrubHit;
     const showV = lit ? (sa?.v ?? (sa?.loose ? null : this.player.lookVehicle)) : null;
     for (const v of this.vehicles) v.view.mats.setShowHere(v === showV);
     this.loose.setShowHere(lit ? (sa?.loose?.uid ?? null) : null);
@@ -6827,6 +7031,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const hp = this.player.held;
     const hl = hp?.kind === 'part' ? this.heldThing.look : undefined;
     if (hp?.kind === 'part' && hl && g.get(hp.inst.uid) && !hl.hasGrime) g.bind(hp.inst.uid, hl);
+    const activeScrub = this.player.scrub?.hit ?? (this.toolScrubActive ? this.toolScrubHit : null);
     for (const [key, c] of this.cleaning) {
       const o = this.grimeOwnerOf(c.v, c.owner, c.loose);
       const m = g.get(key);
@@ -6837,11 +7042,16 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         c.flash = Math.max(0, c.flash - dt * 2.2);
         o.look.setGrimeFlash(c.flash, c.flashUnit);
       }
-      const sh = this.player.scrub?.hit;
-      const scrubbing = sh?.key === key;
-      // (while the tool is on it: the unit under it, a few times a second; the whole part once it is lifted)
-      if (c.dirty && scrubbing && c.units.length && this.time - c.measuredAt > 0.25) this.measureClean(key, c, o, m, [this.unitOfHit(sh!)]);
-      else if (c.dirty && !scrubbing && this.time - c.measuredAt > 0.05) this.measureClean(key, c, o, m);
+      const scrubbing = !!activeScrub && activeScrub.key === key;
+      // (while a hand tool or grinder is on it: only the active unit at ~4.5 Hz; full settle once lifted / in scrubEnd)
+      if (c.dirty && scrubbing && c.units.length) {
+        if (this.time - c.measuredAt > 0.22) {
+          this.measureOnlyBuf[0] = this.unitOfHit(activeScrub);
+          this.measureClean(key, c, o, m, this.measureOnlyBuf);
+        }
+      } else if (c.dirty && !scrubbing && this.time - c.measuredAt > 0.05) {
+        this.measureClean(key, c, o, m);
+      }
     }
     this.stepCoats();
     this.stepSprayRing();
@@ -6865,14 +7075,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const held = this.player.held;
     const f = this.foley;
     const cleaningTool = held?.kind === 'tool' && (held.tool.kind === 'sponge' || held.tool.kind === 'scraper' || held.tool.kind === 'brush');
-    if (cleaningTool && f && !this.warmedScrub) {
+    const powerTool = held?.kind === 'item' && (held.item.item === ND_GRINDER || held.item.item === 'nd_polisher');
+    if ((cleaningTool || powerTool) && f && !this.warmedScrub) {
       this.warmedScrub = true;
       f.warm(['scrape_glass', 'scrape_metal', 'scrape_rust', 'scrape_mud', 'brush_wire', 'sponge_scrub'] as FoleyLoop[]);
       for (const surface of ['glass', 'metal', 'rust', 'mud'] as const) f.warm(['scrape_start' as FoleyShot], { surface } as FoleyOpts);
     }
     // a cleaning tool in the hands: the vehicles near got ready to be scrubbed, a little each frame (the rays'
     // grids over their meshes, the measure's programs), so the first stroke does not stall (a spray can aims by them too)
-    if (cleaningTool || (held?.kind === 'tool' && held.tool.kind === 'spray')) this.readyScrub();
+    if (cleaningTool || powerTool || (held?.kind === 'tool' && held.tool.kind === 'spray')) this.readyScrub();
     if (sc && held?.kind === 'tool') {
       const h = sc.hit;
       const c = h ? this.cleaning.get(h.key) : null;
@@ -6893,10 +7104,32 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       // the blade catching as a stroke begins
       if (sc.speed > 0.06 && this.scrubStill > 0.15 && h && held.tool.kind !== 'sponge' && f) f.play('scrape_start' as FoleyShot, { surface: held.tool.kind === 'brush' ? 'rust' : surface, gain: 0.8 } as FoleyOpts);
       this.scrubStill = sc.speed < 0.02 ? this.scrubStill + dt : 0;
+    } else if (this.toolFoleyTimer > 0 && this.toolFoleyKind && !this.seated) {
+      this.toolFoleyTimer = Math.max(0, this.toolFoleyTimer - dt);
+      if (this.toolFoleyTimer > 0) {
+        const want = Math.min(1, Math.max(0, this.toolFoleyGain));
+        this.scrubGain += (want - this.scrubGain) * (1 - Math.exp(-dt / 0.035));
+        this.scrubLoop = this.toolFoleyKind;
+        if (this.scrubGain > 0.002) {
+          this.toolLoopOpts.gain = this.scrubGain;
+          this.toolLoopOpts.rate = this.toolFoleyKind === 'scrape_rust' ? 1.15 : 1.25;
+          this.loopsNow.set(this.toolFoleyKind, this.toolLoopOpts);
+        }
+        this.toolFoleyGain *= Math.exp(-dt * 10);
+      } else {
+        this.toolFoleyKind = null;
+        this.toolFoleyGain = 0;
+        this.scrubLoop = '';
+        this.scrubGain = 0;
+      }
+      this.scrubStill = 1;
     } else {
       this.scrubLoop = '';
       this.scrubGain = 0;
       this.scrubStill = 1;
+      this.toolFoleyTimer = 0;
+      this.toolFoleyGain = 0;
+      this.toolFoleyKind = null;
     }
   }
 
@@ -7200,24 +7433,81 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const sc = this.player.scrub;
     const held = this.player.held;
     const s = this.ui.hudScale;
-    const toHud = (p: THREE.Vector3): { x: number; y: number } => {
-      const q = p.clone().project(cam);
-      return { x: (((q.x + 1) / 2) * window.innerWidth) / s, y: (((1 - q.y) / 2) * window.innerHeight) / s };
-    };
-    const h = sc?.hit ?? (!this.seated && held?.kind === 'tool' ? this.player.scrubAim : null);
-    const c = h ? this.cleaning.get(h.key) : null;
+    let at: { x: number; y: number } | null = null;
     let what: { key: string; name: string; clean: number; done: boolean } | null = null;
-    if (h && held?.kind === 'tool' && !this.seated) {
-      const unit = this.unitOfHit(h);
-      const u = c ? this.unitLeft(c, unit) : null;
-      const brush = held.tool.kind === 'brush';
-      const left = u ? (brush ? (u.rustWas > 2.5 ? u.rust : u.dirt) : u.dirtWas > 2.5 ? u.dirt : 0) : 1;
-      const m = this.grime?.get(h.key);
-      const done = !!m && (brush ? m.doneRust.has(unit) : m.doneDirt.has(unit));
-      what = { key: `${h.key}:${unit}`, name: h.label, clean: c || !this.grime?.get(h.key) ? (u ? 1 - left : this.figuresClean(h) ? 1 : 0) : 0, done: done || (u ? left <= 0.08 : this.figuresClean(h)) };
+    let cursor: { x: number; y: number } | null = null;
+
+    if (!this.seated && !this.listV && this.tabAt < 0 && !this.menuOpen && !this.isModalBlocked()) {
+      if (sc && held?.kind === 'tool') {
+        const h = sc.hit;
+        if (h) {
+          const c = this.cleaning.get(h.key);
+          const unit = this.unitOfHit(h);
+          const u = c ? this.unitLeft(c, unit) : null;
+          const brush = held.tool.kind === 'brush';
+          const left = u ? (brush ? (u.rustWas > 2.5 ? u.rust : u.dirt) : u.dirtWas > 2.5 ? u.dirt : 0) : 1;
+          const m = this.grime?.get(h.key);
+          const done = !!m && (brush ? m.doneRust.has(unit) : m.doneDirt.has(unit));
+          this.scrubHudWhat.key = `${h.key}:${unit}`;
+          this.scrubHudWhat.name = h.label;
+          this.scrubHudWhat.clean = c || !m ? (u ? 1 - left : this.figuresClean(h) ? 1 : 0) : 0;
+          this.scrubHudWhat.done = done || (u ? left <= 0.08 : this.figuresClean(h));
+          what = this.scrubHudWhat;
+          this.scrubHudProj.copy(h.point).project(cam);
+          if (this.scrubHudProj.z <= 1) {
+            this.scrubHudAt.x = (((this.scrubHudProj.x + 1) / 2) * window.innerWidth) / s;
+            this.scrubHudAt.y = (((1 - this.scrubHudProj.y) / 2) * window.innerHeight) / s;
+            at = this.scrubHudAt;
+          }
+        }
+        this.scrubHudCursor.x = (((sc.cursor.x + 1) / 2) * window.innerWidth) / s;
+        this.scrubHudCursor.y = (((1 - sc.cursor.y) / 2) * window.innerHeight) / s;
+        cursor = this.scrubHudCursor;
+      } else if (this.toolScrubHit) {
+        const h = this.toolScrubHit;
+        const mode = this.toolScrubMode ?? (held?.kind === 'item' && held.item.item === 'nd_polisher' ? 'polish' : 'grind');
+        if (mode === 'polish') {
+          const polish = Math.max(0, Math.min(1, h.inst ? (h.inst.polish ?? 0) : (h.v?.build.polish ?? 0)));
+          this.scrubHudWhat.key = `${h.key}:polish`;
+          this.scrubHudWhat.name = h.label;
+          this.scrubHudWhat.clean = polish;
+          this.scrubHudWhat.done = polish >= 0.99;
+        } else {
+          const c = this.cleaning.get(h.key);
+          const unit = this.unitOfHit(h);
+          const u = c ? this.unitLeft(c, unit) : null;
+          const m = this.grime?.get(h.key);
+          let clean: number;
+          let done: boolean;
+          if (u) {
+            const hasDirt = u.dirtWas > 2.5;
+            const hasRust = u.rustWas > 2.5;
+            const dirtRem = hasDirt && !m?.doneDirt.has(unit) ? u.dirt : 0;
+            const rustRem = hasRust && !m?.doneRust.has(unit) ? u.rust : 0;
+            const left = Math.max(dirtRem, rustRem);
+            done = (!hasDirt || !!m?.doneDirt.has(unit)) && (!hasRust || !!m?.doneRust.has(unit));
+            clean = done ? 1 : 1 - left;
+            if (!done && left <= 0.08) done = true;
+          } else {
+            const figClean = this.figuresClean(h);
+            clean = c || !m ? (figClean ? 1 : 0) : 0;
+            done = figClean;
+          }
+          this.scrubHudWhat.key = `${h.key}:${unit}`;
+          this.scrubHudWhat.name = h.label;
+          this.scrubHudWhat.clean = clean;
+          this.scrubHudWhat.done = done;
+        }
+        what = this.scrubHudWhat;
+        this.scrubHudProj.copy(h.point).project(cam);
+        if (this.scrubHudProj.z <= 1) {
+          this.scrubHudAt.x = (((this.scrubHudProj.x + 1) / 2) * window.innerWidth) / s;
+          this.scrubHudAt.y = (((1 - this.scrubHudProj.y) / 2) * window.innerHeight) / s;
+          at = this.scrubHudAt;
+        }
+      }
     }
-    const cursor = sc ? { x: (((sc.cursor.x + 1) / 2) * window.innerWidth) / s, y: (((1 - sc.cursor.y) / 2) * window.innerHeight) / s } : null;
-    hud.show(h && what && sc ? toHud(h.point) : null, sc ? what : null, cursor);
+    hud.show(at, what, cursor);
   }
 
   /** is what the tool is on clean by its figures (no mask) */
@@ -8175,8 +8465,21 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private padFeel(dt: number): void {
     const v = this.seated;
     const k = this.tune.get('pad.rumble') * this.settings.rumble;
-    if (!v || !this.pad.name || k <= 0) {
+    const toolLo = this.toolRumbleLo;
+    const toolHi = this.toolRumbleHi;
+    this.toolRumbleLo = 0;
+    this.toolRumbleHi = 0;
+    if (!this.pad.name || k <= 0) {
       this.pad.rumble(0, 0, this.time);
+      this.shookFrame = false;
+      return;
+    }
+    if (!v) {
+      if (toolLo > 0.001 || toolHi > 0.001) {
+        this.pad.rumble(Math.min(1, toolLo) * k, Math.min(1, toolHi) * k, this.time);
+      } else {
+        this.pad.rumble(0, 0, this.time);
+      }
       this.shookFrame = false;
       return;
     }
@@ -8513,9 +8816,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         cam.updateProjectionMatrix();
       }
       this.chaseInit = false;
+      this.toolShake = 0;
+      this.toolShakeSmooth = 0;
     } else if (this.her.thirdPerson && this.her.ready) {
       // on foot, from behind her (V): over her shoulder, the way the view looks
       this.her.placeFollowCamera(cam, this.player.walker, dt);
+      this.toolShake = 0;
+      this.toolShakeSmooth = 0;
       const footFov = this.tune.get('look.fov') + this.settings.fov;
       if (Math.abs(cam.fov - footFov) > 0.01) {
         cam.fov = footFov;
@@ -8554,6 +8861,25 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.qa.setFromAxisAngle(Y, -w.heading + 0.035 * Math.sin(t * 0.9));
         cam.quaternion.copy(this.qa).multiply(this.qb).multiply(QFIX);
         cam.rotateZ(0.04 * Math.sin(t * 0.7));
+      }
+      // High-frequency tool micro-shake (grinder, polisher, repair kits), scaled by settings.shake
+      if (this.menuOpen || this.isModalBlocked() || this.listV || this.tabAt >= 0) {
+        this.toolShake = 0;
+        this.toolShakeSmooth = 0;
+      } else {
+        const wantShake = Math.min(1, Math.max(0, this.toolShake));
+        this.toolShake = 0;
+        const shakeRate = wantShake > this.toolShakeSmooth ? 40 : 18;
+        this.toolShakeSmooth += (wantShake - this.toolShakeSmooth) * (1 - Math.exp(-dt * shakeRate));
+        if (this.toolShakeSmooth < 0.001) this.toolShakeSmooth = 0;
+        if (this.toolShakeSmooth > 0 && this.settings.shake > 0) {
+          const ms = this.toolShakeSmooth * this.settings.shake;
+          const t = this.time;
+          cam.rotateX(0.0032 * ms * Math.sin(t * 73.0 + 0.7));
+          cam.rotateY(0.0028 * ms * Math.sin(t * 61.0 + 2.1));
+          cam.rotateZ(0.0036 * ms * Math.sin(t * 89.0));
+          cam.position.y += 0.0014 * ms * Math.sin(t * 83.0 + 1.3);
+        }
       }
       if (Math.abs(cam.fov - footFov) > 0.01) {
         cam.fov = footFov;

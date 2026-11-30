@@ -471,3 +471,39 @@ export function formatDifficultyBadge(raw: string | undefined, lang: Lang): stri
   }
   return raw;
 }
+
+/** Bilingual drink action label for a liquid kind on the HUD prompt. */
+export function drinkLabel(liquid: string | undefined, lang: Lang): string {
+  const en = lang === 'en';
+  switch (liquid) {
+    case 'coffee':
+      return en ? 'Drink coffee' : '喝咖啡';
+    case 'water':
+      return en ? 'Drink water' : '喝水';
+    case 'milk':
+      return en ? 'Drink milk' : '喝牛奶';
+    case 'soda':
+    case 'cola':
+      return en ? 'Drink soda' : '喝汽水';
+    case 'beer':
+    case 'spirit':
+    case 'alcohol':
+      return en ? 'Drink' : '喝酒';
+    case 'energy':
+      return en ? 'Drink' : '喝饮料';
+    case 'juice':
+      return en ? 'Drink juice' : '喝果汁';
+    case 'tea':
+      return en ? 'Drink tea' : '喝茶';
+    default:
+      return en ? 'Drink' : '喝';
+  }
+}
+
+/** Bilingual action label for using a held medical item on the HUD prompt. */
+export function medUseLabel(itemId: string, lang: Lang): string {
+  const en = lang === 'en';
+  if (itemId === 'nd_first_aid') return en ? 'Use medkit' : '使用医疗包';
+  if (itemId === 'med_bandage') return en ? 'Bandage' : '包扎';
+  return en ? 'Take meds' : '吃药';
+}

@@ -15,7 +15,7 @@ import { frameDef, hubsOf } from '../../core/modcar/frames';
 import type { Derived } from '../../core/modcar/derive';
 import { paintHex } from '../../core/modcar/palette';
 import { PAINTED_CATS, paintNow, takesPaint } from '../../core/modcar/paint';
-import { INSIDE_CATS, partDef } from '../../core/modcar/parts';
+import { INSIDE_CATS, isManuallyCleanable, partDef } from '../../core/modcar/parts';
 import type { Dash } from '../../core/modcar/systems';
 import type { Build, MountDef, PartInstance } from '../../core/modcar/types';
 import { makePose, type Pose, type VehicleSim } from '../../core/vehicle/sim';
@@ -172,7 +172,9 @@ export class CarView {
   private mergeDirty = true;
   private readonly mergeIds = new Map<string, number>();
   /** what each merged part's vertices were last written with */
-  private readonly mergedAs = new Map<number, { paint: number; paint2: number; dirt: number; rust: number; wear: number; crust: number }>();
+  private readonly mergedAs = new Map<number, { paint: number; paint2: number; dirt: number; rust: number; wear: number; crust: number; cleanable: boolean }>();
+  private readonly mergePatch: Partial<PartLook> = {};
+  private readonly lookBuf: LookOf = { paint: 0, paint2: 0, dirt: 0, rust: 0, wear: 0, crust: 0, cleanable: true, sheen: 0 };
   private litMerged = -1;
   /** the looks being cleaned (with grime masks): drawn on their own, never merged */
   private readonly grimeHeld = new Set<string>();
@@ -1118,8 +1120,8 @@ export class CarView {
   }
 
   /**
-   * What of this vehicle can be cleaned: each look's meshes with MASK UVs (the body's with its windows, a part's,
-   * a panel's with its glass, a wheel's rim, its tyre, a turbo), merged away or not.
+   * What of this vehicle can be manually cleaned: the body (with its windows) and exterior bodywork/glass
+   * parts (`isManuallyCleanable`) with MASK UVs, merged away or not (excludes all mechanical and interior parts).
    */
   grimeParts(): GrimePart[] {
     if (this.grimeCache) return this.grimeCache;
@@ -1141,6 +1143,7 @@ export class CarView {
         const inst = this.instOfOwner(owner);
         const look = this.mats.lookOf(owner);
         if (inst === undefined || !look) return;
+        if (inst && !isManuallyCleanable(inst.part)) return;
         g = { owner, key: inst ? inst.uid : `${this.build.uid}:body`, inst, meshes: [], look, size: mesh.userData.mask_px as number, kind: owner === BODY ? 1 : 0, label: this.ownerLabel(owner) };
         parts.set(owner, g);
       }
@@ -1520,9 +1523,10 @@ export class CarView {
     this.mergedAs.clear();
     const add = (mount: string, object: THREE.Object3D, look: LookOf): void => {
       const id = entries.length + 1;
+      const cleanable = look.cleanable !== false;
       this.mergeIds.set(mount, id);
-      this.mergedAs.set(id, { paint: look.paint, paint2: look.paint2, dirt: look.dirt ?? 0, rust: look.rust ?? 0, wear: look.wear ?? 0, crust: look.crust ?? 0 });
-      entries.push({ id, object, look: { paint: look.paint, paint2: look.paint2, dirt: look.dirt, rust: look.rust, wear: look.wear, crust: look.crust } });
+      this.mergedAs.set(id, { paint: look.paint, paint2: look.paint2, dirt: look.dirt ?? 0, rust: look.rust ?? 0, wear: look.wear ?? 0, crust: look.crust ?? 0, cleanable });
+      entries.push({ id, object, look: { paint: look.paint, paint2: look.paint2, dirt: look.dirt, rust: look.rust, wear: look.wear, crust: look.crust, cleanable } });
     };
     // (a look being cleaned has its grime mask: drawn on its own)
     if (!this.grimeHeld.has(BODY) && !this.paintHeld.has(BODY)) add(BODY, this.frameObj, this.bodyLook());
@@ -1558,7 +1562,7 @@ export class CarView {
     this.grimeCache = null;
     this.targetCache = null;
     // one look for the merged meshes: the colours and wear are in their vertices, the lamps and the car frame shared
-    const look = this.mats.look('merged', { paint: paintNow(this.build, 0xd8d4c8), paint2: paintHex(this.build.paint2), ...(INTERIORS[this.frame.id] ? { bases: INTERIORS[this.frame.id] } : {}) });
+    const look = this.mats.look('merged', { paint: paintNow(this.build, 0xd8d4c8), paint2: paintHex(this.build.paint2), sheen: Math.max(0, this.build.polish ?? 0), ...(INTERIORS[this.frame.id] ? { bases: INTERIORS[this.frame.id] } : {}) });
     applyMaterials(merged.group, look, true);
     // (far off the car is one mesh in the paint's material, made once its far twins are in: render/carMerge.ts)
     merged.onFarOne = (mesh) => applyMaterials(mesh, look, true);
@@ -1594,12 +1598,36 @@ export class CarView {
     const dirt = look.dirt ?? 0;
     const rust = look.rust ?? 0;
     const wear = look.wear ?? 0;
-    const paintMoved = was.paint !== look.paint || was.paint2 !== look.paint2;
     const crust = look.crust ?? 0;
-    const wearMoved = Math.abs(was.dirt - dirt) > WEAR_STEP || Math.abs(was.rust - rust) > WEAR_STEP || Math.abs(was.wear - wear) > WEAR_STEP || Math.abs(was.crust - crust) > WEAR_STEP;
-    if (!paintMoved && !wearMoved) return;
-    m.updatePart(id, paintMoved && wearMoved ? { paint: look.paint, paint2: look.paint2, dirt, rust, wear, crust } : paintMoved ? { paint: look.paint, paint2: look.paint2 } : { dirt, rust, wear, crust });
-    this.mergedAs.set(id, { paint: look.paint, paint2: look.paint2, dirt, rust, wear, crust });
+    const cleanable = look.cleanable !== false;
+    const paintMoved = was.paint !== look.paint || was.paint2 !== look.paint2;
+    const wearMoved =
+      Math.abs(was.dirt - dirt) > WEAR_STEP ||
+      Math.abs(was.rust - rust) > WEAR_STEP ||
+      Math.abs(was.wear - wear) > WEAR_STEP ||
+      Math.abs(was.crust - crust) > WEAR_STEP ||
+      (dirt === 0 && was.dirt > 0) ||
+      (rust === 0 && was.rust > 0) ||
+      (wear === 0 && was.wear > 0) ||
+      (crust === 0 && was.crust > 0);
+    const cleanMoved = was.cleanable !== cleanable;
+    if (!paintMoved && !wearMoved && !cleanMoved) return;
+    const patch = this.mergePatch;
+    patch.paint = paintMoved ? look.paint : undefined;
+    patch.paint2 = paintMoved ? look.paint2 : undefined;
+    patch.dirt = wearMoved ? dirt : undefined;
+    patch.rust = wearMoved ? rust : undefined;
+    patch.wear = wearMoved ? wear : undefined;
+    patch.crust = wearMoved ? crust : undefined;
+    patch.cleanable = cleanMoved ? cleanable : undefined;
+    m.updatePart(id, patch);
+    was.paint = look.paint;
+    was.paint2 = look.paint2;
+    was.dirt = dirt;
+    was.rust = rust;
+    was.wear = wear;
+    was.crust = crust;
+    was.cleanable = cleanable;
   }
 
   /** the body's height and the cabin, measured again once the models of a new build are in */
@@ -1640,24 +1668,79 @@ export class CarView {
     return BODY_COLOURED.has(cat) ? paintNow(this.build, FACTORY_PART_PAINT) : FACTORY_PART_PAINT;
   }
 
-  private bodyLook(): LookOf {
+  private bodyLook(out?: LookOf): LookOf {
     const b = this.build;
     const bases = INTERIORS[this.frame.id];
-    return { paint: paintNow(b, 0xd8d4c8), paint2: paintHex(b.paint2), dirt: b.dirt, rust: b.rust, wear: fade(b.cond) * (1 - (b.polish ?? 0)), crust: b.crust ?? 0, ...(bases ? { bases } : {}) };
+    const paint = paintNow(b, 0xd8d4c8);
+    const paint2 = paintHex(b.paint2);
+    const wear = fade(b.cond) * (1 - (b.polish ?? 0));
+    const crust = b.crust ?? 0;
+    const sheen = Math.max(0, b.polish ?? 0);
+    if (out) {
+      out.paint = paint;
+      out.paint2 = paint2;
+      out.dirt = b.dirt;
+      out.rust = b.rust;
+      out.wear = wear;
+      out.crust = crust;
+      out.cleanable = true;
+      out.sheen = sheen;
+      out.bases = bases;
+      return out;
+    }
+    return { paint, paint2, dirt: b.dirt, rust: b.rust, wear, crust, cleanable: true, sheen, ...(bases ? { bases } : {}) };
   }
 
   /** a part's look: its own paint (or the body's / the factory's) and its own wear */
-  private partLook(inst: PartInstance, cat: string): LookOf {
+  private partLook(inst: PartInstance, cat: string, out?: LookOf): LookOf {
     // (what goes inside the car shows no dirt: docs/V3/plan/hands.md §五)
     const inside = INSIDE_CATS.has(cat);
-    return { paint: this.paintOf(inst, cat), paint2: paintHex(this.build.paint2), dirt: inside ? 0 : inst.dirt, rust: inside ? 0 : inst.rust, wear: fade(inst.cond) * (1 - (inst.polish ?? 0)), crust: inside ? 0 : (inst.crust ?? 0) };
+    const paint = this.paintOf(inst, cat);
+    const paint2 = paintHex(this.build.paint2);
+    const dirt = inside ? 0 : inst.dirt;
+    const rust = inside ? 0 : inst.rust;
+    const wear = fade(inst.cond) * (1 - (inst.polish ?? 0));
+    const crust = inside ? 0 : (inst.crust ?? 0);
+    const cleanable = isManuallyCleanable(inst.part);
+    const sheen = Math.max(0, inst.polish ?? 0);
+    if (out) {
+      out.paint = paint;
+      out.paint2 = paint2;
+      out.dirt = dirt;
+      out.rust = rust;
+      out.wear = wear;
+      out.crust = crust;
+      out.cleanable = cleanable;
+      out.sheen = sheen;
+      out.bases = undefined;
+      return out;
+    }
+    return { paint, paint2, dirt, rust, wear, crust, cleanable, sheen };
   }
 
   /** a panel's look: the frame's opening in the part's style */
-  private panelLook(inst: PartInstance, style: string): LookOf {
+  private panelLook(inst: PartInstance, style: string, out?: LookOf): LookOf {
     const own = inst.paint >= 0;
     const paint = panelPaint(style, own ? paintNow(inst, 0) : paintNow(this.build, 0xd8d4c8), own);
-    return { paint, paint2: paintHex(this.build.paint2), dirt: inst.dirt, rust: style === 'rusty' ? Math.max(0.85, inst.rust) : inst.rust, wear: fade(inst.cond) * (1 - (inst.polish ?? 0)), crust: inst.crust ?? 0 };
+    const paint2 = paintHex(this.build.paint2);
+    const rust = style === 'rusty' ? Math.max(0.85, inst.rust) : inst.rust;
+    const wear = fade(inst.cond) * (1 - (inst.polish ?? 0));
+    const crust = inst.crust ?? 0;
+    const cleanable = isManuallyCleanable(inst.part);
+    const sheen = Math.max(0, inst.polish ?? 0);
+    if (out) {
+      out.paint = paint;
+      out.paint2 = paint2;
+      out.dirt = inst.dirt;
+      out.rust = rust;
+      out.wear = wear;
+      out.crust = crust;
+      out.cleanable = cleanable;
+      out.sheen = sheen;
+      out.bases = undefined;
+      return out;
+    }
+    return { paint, paint2, dirt: inst.dirt, rust, wear, crust, cleanable, sheen };
   }
 
   private setPart(m: MountDef, inst: PartInstance | null): void {
@@ -1764,7 +1847,7 @@ export class CarView {
     if (style === 'cage') {
       if (!p.cage) {
         p.cage = cageFor(this.skinBox(p, false));
-        applyMaterials(p.cage, this.mats.look(`${panelOwner(m.id)}+cage`, { paint: 0x3a3c40, paint2: 0x3a3c40 }));
+        applyMaterials(p.cage, this.mats.look(`${panelOwner(m.id)}+cage`, { paint: 0x3a3c40, paint2: 0x3a3c40, cleanable: false }));
         p.pivot.add(p.cage);
       }
       p.cage.visible = true;
@@ -1852,7 +1935,7 @@ export class CarView {
     if (box.isEmpty()) return;
     // (a scoop is the bonnet's own sheet: the car's paint; armour plates are bare steel)
     const scoop = file === 'hood_scoop_overlay';
-    const look = this.mats.look(`${panelOwner(m.id)}+add`, scoop ? this.panelLook(this.build.parts[m.id]!, 'stock') : { paint: 0x5c6168, paint2: 0x5c6168, rust: 0.25 });
+    const look = this.mats.look(`${panelOwner(m.id)}+add`, scoop ? this.panelLook(this.build.parts[m.id]!, 'stock') : { paint: 0x5c6168, paint2: 0x5c6168, rust: 0.25, cleanable: false });
     void this.track(addonModel(file)).then((model) => {
       if (!model || p.overlay !== holder) return;
       const o = cloneModel(model);
@@ -1934,42 +2017,76 @@ export class CarView {
     }
   }
 
-  private wheelLook(inst: PartInstance): LookOf {
+  private wheelLook(inst: PartInstance, out?: LookOf): LookOf {
     const paint = inst.paint >= 0 ? paintHex(inst.paint) : 0xc8ccd0;
-    return { paint, paint2: paint, dirt: inst.dirt, rust: inst.rust, wear: fade(inst.cond) * (1 - (inst.polish ?? 0)), crust: inst.crust ?? 0 };
+    const wear = fade(inst.cond) * (1 - (inst.polish ?? 0));
+    const crust = inst.crust ?? 0;
+    const cleanable = isManuallyCleanable(inst.part);
+    const sheen = Math.max(0, inst.polish ?? 0);
+    if (out) {
+      out.paint = paint;
+      out.paint2 = paint;
+      out.dirt = inst.dirt;
+      out.rust = inst.rust;
+      out.wear = wear;
+      out.crust = crust;
+      out.cleanable = cleanable;
+      out.sheen = sheen;
+      out.bases = undefined;
+      return out;
+    }
+    return { paint, paint2: paint, dirt: inst.dirt, rust: inst.rust, wear, crust, cleanable, sheen };
   }
 
-  private tireLook(t: PartInstance): LookOf {
+  private tireLook(t: PartInstance, out?: LookOf): LookOf {
     // the white of a whitewall is its second paint; its wear is the tread gone (a bald one shines: carMaterials)
-    return { paint: 0x222222, paint2: 0xeeeeee, dirt: t.dirt, rust: 0, wear: 1 - (t.tread ?? 1), crust: t.crust ?? 0 };
+    const wear = 1 - (t.tread ?? 1);
+    const crust = t.crust ?? 0;
+    const sheen = Math.max(0, t.polish ?? 0);
+    if (out) {
+      out.paint = 0x222222;
+      out.paint2 = 0xeeeeee;
+      out.dirt = t.dirt;
+      out.rust = 0;
+      out.wear = wear;
+      out.crust = crust;
+      out.cleanable = false;
+      out.sheen = sheen;
+      out.bases = undefined;
+      return out;
+    }
+    return { paint: 0x222222, paint2: 0xeeeeee, dirt: t.dirt, rust: 0, wear, crust, cleanable: false, sheen };
   }
 
-  /** keep every look in step with the build: paint, dust, rust (cheap: uniforms only) */
+  /** keep every look in step with the build: paint, dust, rust (cheap: uniforms only, zero per-frame alloc) */
   private updateLooks(): void {
     const b = this.build;
-    const body = this.bodyLook();
+    const buf = this.lookBuf;
+    const body = this.bodyLook(buf);
     this.mats.set(BODY, body);
     this.syncMerged(BODY, body);
+    this.mergedLook?.setSheen(body.sheen ?? 0);
     for (const mount of this.shown.keys()) {
       const inst = b.parts[mount];
       if (!inst) continue;
-      const look = this.partLook(inst, this.catOf.get(mount) ?? '');
+      const look = this.partLook(inst, this.catOf.get(mount) ?? '', buf);
       this.mats.set(partOwner(mount), look);
       this.syncMerged(mount, look);
       const t = inst.sub.turbo;
-      if (t) this.mats.set(`${partOwner(mount)}+turbo`, this.partLook(t, 'turbo'));
+      if (t) this.mats.set(`${partOwner(mount)}+turbo`, this.partLook(t, 'turbo', buf));
     }
     for (const [mount, p] of this.panels) {
       const inst = b.parts[mount];
-      if (inst) this.mats.set(panelOwner(mount), this.panelLook(inst, p.style));
+      if (inst) this.mats.set(panelOwner(mount), this.panelLook(inst, p.style, buf));
     }
     const h = hubsOf(this.frame);
-    const order = [h.fl, h.fr, h.rl, h.rr];
     for (let i = 0; i < 4; i++) {
-      const inst = this.wheels[i].key ? b.parts[order[i].id] : undefined;
+      if (!this.wheels[i].key) continue;
+      const hub = i === 0 ? h.fl : i === 1 ? h.fr : i === 2 ? h.rl : h.rr;
+      const inst = b.parts[hub.id];
       if (!inst) continue;
-      this.mats.set(wheelOwner(i), this.wheelLook(inst));
-      if (inst.sub.tire) this.mats.set(`${wheelOwner(i)}+tire`, this.tireLook(inst.sub.tire));
+      this.mats.set(wheelOwner(i), this.wheelLook(inst, buf));
+      if (inst.sub.tire) this.mats.set(`${wheelOwner(i)}+tire`, this.tireLook(inst.sub.tire, buf));
     }
   }
 

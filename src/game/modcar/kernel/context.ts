@@ -46,6 +46,7 @@ import type { ModParams } from '../ModGame';
 import type { ModPlayer } from '../player';
 import type { ModUI } from '../ui';
 import type { ModVehicle } from '../vehicle';
+import type { SparkKind } from '../sparks';
 import type { DevTabs } from './devTabs';
 import type { InteractSources } from './interact';
 
@@ -153,6 +154,8 @@ export interface GameContext {
   readonly menuOpen?: boolean;
   /** true while a pause, death, workbench, or developer modal blocks gameplay hotkeys */
   isModalBlocked?(): boolean;
+  /** true while a Tab inventory/equipment/cargo/vehicle overlay is open (separate from isModalBlocked so Tab navigation stays active) */
+  isUiOverlayOpen?(): boolean;
   /** lie down on a camp cot or building bed (v3/nd-home/bedRest.ts) */
   lieInBed?(pose: BedPose): void;
   /** true while the player is lying on a bed or camp cot */
@@ -287,6 +290,20 @@ export interface GameContext {
   grimeCast(origin: THREE.Vector3, dir: THREE.Vector3, far: number): ScrubHit | null;
   scrubStroke(hit: ScrubHit, a: THREE.Vector3, b: THREE.Vector3, side: THREE.Vector3, tool: Tool, c: Cleaner, dt: number): void;
   scrubEnd(last: ScrubHit | null, tool: Tool): void;
+  /** emit 3D directional tool sparks, rust flakes, or polish/repair glints (sparks.ts) */
+  emitSparks?(x: number, y: number, z: number, vx: number, vy: number, vz: number, spread: number, count: number, kind?: SparkKind): void;
+  /** request micro camera shake and gamepad rumble for active tools (grinder, polisher, repair kits) */
+  addToolFeedback?(shake: number, rumbleLo: number, rumbleHi: number): void;
+  /** report active grinder/polisher surface contact for scrub audio, flecks, and HUD feedback */
+  setToolScrubState?(hit: ScrubHit | null, active: boolean, mode?: 'grind' | 'polish'): void;
+  /** remaining grime figures at the surface hit (null if unavailable or not cleanable) */
+  grimeLeftAt?(hit: ScrubHit): { dirt: number; crust: number; rust: number } | null;
+  /** play a tool-specific foley cue (grinder scrape, clean chime, repair kit work) */
+  toolFoley?(kind: 'scrape_rust' | 'scrape_metal' | 'scrape_start' | 'clean_ding' | 'kit_tire' | 'kit_engine' | 'kit_charger', gain?: number): void;
+  /** briefly flash a repaired or cleaned part's look for tactile completion feedback */
+  flashPart?(v: ModVehicle | null, loose: Loose | null, owner: string): void;
+  /** drive first-person repair kit work animation on heldThing */
+  setKitWork?(active: boolean, progress: number, kind?: 'tire' | 'engine' | 'charger'): void;
 }
 
 /** a set playing one of the radio's songs where it stands (GameContext.addRadios) */

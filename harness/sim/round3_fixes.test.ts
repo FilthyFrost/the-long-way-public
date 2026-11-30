@@ -66,15 +66,18 @@ describe('Round 3 #1: unified continuous RV/Elephant floor with stairwell holes'
   });
 });
 
-describe('Round 3 #3: coffee maker docks cups via R-mode only (no LMB brew conflict)', () => {
-  it('NdCoffee.take() rejects direct LMB cup placement so LMB never conflicts with brewing', () => {
+describe('Round 3 #3 / Round 5 Phase 1: coffee maker docks cups via LMB on cup/body while brewing is E-only on switch', () => {
+  it('NdCoffee.take() directly docks coffee_pot and nd_mug on cup/body while switch and hopper return null', () => {
     const sys = new NdCoffee();
     const pot = { kind: 'item' as const, item: newItem('coffee_pot') };
     const mug = { kind: 'item' as const, item: newItem('nd_mug') };
     const fakeMachine = { item: newItem('nd_coffee_machine') } as never;
-    expect(sys.take(fakeMachine, 'cup', pot)).toBeNull();
+    expect(sys.take(fakeMachine, 'cup', pot)).toMatchObject({ ok: true, word: { zh: '放上咖啡壶' } });
+    expect(sys.take(fakeMachine, 'cup', mug)).toMatchObject({ ok: true, word: { zh: '放上搪瓷杯' } });
+    expect(sys.take(fakeMachine, 'body', mug)).toMatchObject({ ok: true, word: { zh: '放上搪瓷杯' } });
     expect(sys.take(fakeMachine, 'switch', pot)).toBeNull();
-    expect(sys.take(fakeMachine, 'body', mug)).toBeNull();
+    expect(sys.take(fakeMachine, 'switch', mug)).toBeNull();
+    expect(sys.take(fakeMachine, 'hopper', pot)).toBeNull();
   });
 });
 
