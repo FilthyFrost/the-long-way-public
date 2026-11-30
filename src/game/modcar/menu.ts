@@ -1,192 +1,408 @@
 /**
- * The game's main menu (docs/V3/plan/growth.md 定案 7, J5): over the game as the page opens — 继续游戏 (with a save:
- * its day and where), 新游戏 (slot, look, seed), 设置 (the volume, the mouse, the picture, the assists), 按键 — and again
- * as a pause when the mouse is let go in play (Esc). The game stands still behind it.
- *
- * Plain DOM over the HUD, in the HUD's look (ui.ts: Arctic Drive's dark smoky glass in the cartoon frame): a column
- * down the left over the game's picture, darkened towards it.
+ * AAA Minimalist Main Menu, Pause Menu, Load Save, Credits & Orchestrator (Phase 5):
+ *  - Strictly native cel-ink warm-glass aesthetic (`.mc-frame`, `--ink`, `--rim`, `--gold`),
+ *    minimal text, leaving 65%+ of the live 3D garage unobstructed
+ *  - Orchestrates `MenuCreator` (4-step New Game + Live 3D Character Creator),
+ *    `MenuSettings` (4-tab real engine Settings + VRAM bar + unsaved guard),
+ *    and `MenuKeys` (27-action context-aware Keybind Editor)
+ *  - Preserves `MenuHost`, `open`, `close`, `show`, `choose`, `setNew`, and `data-act` hooks
  */
-import type { Difficulty } from '../../core/modcar/difficulty';
-import { css, HELMETS, SKINS } from '../character/looks';
-import type { Settings } from './settings';
-import type { SlotMeta } from './slots';
-import { HELP } from './ui';
+import { difficultyOf, type Difficulty } from '../../core/modcar/difficulty';
+import { formatDistance } from '../../core/modcar/units';
+import type { CreatorPose, PreviewWear } from '../character/inGame';
+import type { CharacterLook } from '../character/looks';
+import { getActiveKeybinds } from '../keybinds';
+import { dict, formatDifficultyBadge } from './i18n';
+import type { CreatorCamPreset } from './menuCamera';
+import { MenuCreator, type NewGameConfig, type WizardStep } from './menuCreator';
+import { MenuKeys } from './menuKeys';
+import { MenuSettings, type SettingsTab } from './menuSettings';
+import type { Lang, Settings } from './settings';
+import { SLOTS, type SlotMeta } from './slots';
 
 export type MenuMode = 'title' | 'pause';
-type Page = 'main' | 'new' | 'load' | 'settings' | 'keys' | 'credits';
+export type MenuPage = 'main' | 'new' | 'load' | 'settings' | 'keys' | 'credits';
 
-/** what a new game is begun with (docs/V3/plan/finish.md §十四: 选存档位 → 捏人 → 旅程编号) */
-export interface NewGame {
-  /** the place it is kept in (0 … 2) */
+/** Backward-compatible NewGame config passed to `host.begin(difficulty, cfg)`. */
+export type NewGame = Partial<NewGameConfig> & {
   slot: number;
-  /** how she looks (character/looks.ts) */
   skin: number;
   helmet: number;
-  /** the journey's number: the same number is the same road (null: one drawn by chance) */
   seed: number | null;
-}
+};
 
-/** a place for a game, as its card shows it */
+/** A save slot card summary. */
 export interface SlotCard {
   i: number;
-  /** the one the page goes on with */
   active: boolean;
-  /** a game is kept in it */
   has: boolean;
   meta: SlotMeta | null;
 }
 
-/** what the menu asks of the game */
+/** Callbacks provided by ModGame to the Menu shell. */
 export interface MenuHost {
-  /** is there a game to go on with (a save read, or a game being played: the pause) */
   canResume(): boolean;
-  /** the line under 继续游戏: the day, where, the difficulty */
   resumeLine(): string;
-  /** back to the game (the menu shut by then) */
   resume(): void;
-  /** a new game at that difficulty (and, from the new game's card: in which place, how she looks, the journey's number) */
   begin(d: Difficulty, o?: NewGame): void;
-  /** the three places for a game */
   slots?(): SlotCard[];
-  /** go on with the game kept in a place (the page opens again on it) */
   loadSlot?(i: number): void;
   deleteSlot?(i: number): void;
-  /** a place's game handed to the browser as a file */
   exportSlot?(i: number): void;
-  /** a file's text put into a place as its game: null when it went in, else why not */
   importSlot?(i: number, text: string): string | null;
-  /** the pause: the game kept, and back to the title */
   toTitle?(): void;
   isFullscreen?(): boolean;
   toggleFullscreen?(): void;
-  /** does a new game end one there is (a save, a game in play) */
   endsGame(): boolean;
   settings(): Settings;
+  /** Apply and persist settings (called on Apply / Save & Exit / Title quick toggles). */
   setSettings(s: Settings): void;
-  /** the assists' names and whether each is on (assists.ts) */
+  /** Apply settings live for preview without saving to localStorage yet. */
+  previewSettings?(s: Settings): void;
+  playTestChime?(): void;
   assists(): { label: string; on: boolean }[];
   toggleAssist(i: number): void;
-  /** the pause's ways out when one cannot go on (docs/V3/plan/finish.md §四.2): is there a car to put back on the road, a place one slept to go back to */
   unstick?(): { car: boolean; bed: boolean };
   unstickCar?(): void;
   backToBed?(): void;
+  /** Live 3D showcase callbacks (Phase 4). */
+  currentLook?(): CharacterLook;
+  onMenuPageChange?(info: {
+    open: boolean;
+    mode: MenuMode;
+    page: MenuPage;
+    wizardStep?: WizardStep;
+  }): void;
+  onCreatorPreview?(opts: {
+    step: WizardStep;
+    look: CharacterLook;
+    camPreset: CreatorCamPreset;
+    pose: CreatorPose;
+    previewWear: PreviewWear;
+  }): void;
+  onCreatorDrag?(dx: number, dy: number): void;
+  onCreatorZoom?(deltaY: number): void;
 }
 
+const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+
 const CSS = `
-.mc-ui.mc-menu-on > :not(.mc-menu) { visibility: hidden !important; }
-.mc-menu { position: absolute; z-index: 8; inset: 0; pointer-events: auto; display: flex; align-items: stretch; user-select: none;
-  background: linear-gradient(90deg, rgba(14,12,10,0.86) 0, rgba(14,12,10,0.62) 34%, rgba(14,12,10,0.18) 62%, rgba(14,12,10,0.05)); }
-.mc-menu.pause { background: rgba(14,12,10,0.55); }
-.mc-menu .col { width: 400px; padding: 64px 0 40px 76px; display: flex; flex-direction: column; }
-.mc-menu .logo { font-size: 54px; font-weight: 800; letter-spacing: 0.12em; line-height: 1.05; text-shadow: 0 3px 0 rgba(10,8,6,0.6), 0 0 18px rgba(0,0,0,0.5); }
-.mc-menu .logo i { display: block; width: 210px; height: 3px; margin: 12px 0 10px; background: linear-gradient(90deg, var(--gold), transparent); }
-.mc-menu .tag { color: #efe7d4; font-size: 16px; letter-spacing: 0.2em; text-shadow: var(--say-shadow); margin-bottom: 46px; }
-.mc-menu .btn { position: relative; display: block; box-sizing: border-box; width: 300px; margin: 0 0 14px; padding: 13px 22px 13px; text-align: left; cursor: pointer;
-  font: 700 21px/1.2 "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; color: #fff; transition: transform 0.12s; }
-.mc-menu .btn small { display: block; margin-top: 4px; font-size: 13px; font-weight: 400; color: var(--tx-2); }
-.mc-menu .btn:hover, .mc-menu .btn.sel { transform: translateX(6px); border-color: var(--gold); }
-.mc-menu .btn:hover::before, .mc-menu .btn.sel::before { content: ''; position: absolute; left: -16px; top: 50%; margin-top: -6px; border: 6px solid transparent; border-left: 8px solid var(--gold); }
-.mc-menu .btn.small { width: 300px; margin-bottom: 10px; padding: 9px 22px; font-size: 16px; font-weight: 600; }
-.mc-menu .out { margin: 22px 0 10px; color: var(--tx-2); font-size: 13px; letter-spacing: 0.2em; text-shadow: var(--say-shadow); }
-.mc-menu .btn.main { background: var(--grain), var(--smoke), linear-gradient(180deg, rgba(62,48,26,0.95), rgba(44,34,20,0.92)); }
-.mc-menu .page { flex: 1; display: flex; align-items: center; padding: 0 60px 0 10px; }
-.mc-menu .card { width: min(720px, 100%); padding: 22px 28px 20px; }
-.mc-menu .card h3 { margin: 0 0 4px; font-size: 26px; }
-.mc-menu .card .lead { color: var(--tx-2); font-size: 14px; margin-bottom: 16px; }
-.mc-menu .warn { margin-top: 14px; color: #ffb3a8; font-size: 14px; }
-.mc-menu .row { display: flex; align-items: center; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--rule); font-size: 15px; }
-.mc-menu .row.as label { flex: 1; width: auto; }
-.mc-menu .row:last-child { border-bottom: 0; }
-.mc-menu .row label { width: 150px; flex: none; color: #ece9e3; }
-.mc-menu .row input[type=range] { flex: 1; accent-color: #e9c14a; }
-.mc-menu .row .val { width: 54px; text-align: right; color: var(--tx-2); font-variant-numeric: tabular-nums; }
-.mc-menu .seg { display: flex; gap: 6px; }
-.mc-menu .seg span, .mc-menu .tog { padding: 3px 14px; border-radius: 999px; cursor: pointer; background: rgba(255,255,255,0.09); color: var(--tx-3); font-size: 14px; font-weight: 700; }
-.mc-menu .seg span.on, .mc-menu .tog.on { background: #f2efe8; color: var(--ink); }
-.mc-menu .tog { min-width: 22px; text-align: center; }
-.mc-menu h5 { margin: 14px 0 2px; font-size: 13.5px; font-weight: 400; color: var(--tx-2); }
-.mc-menu .acts { display: flex; gap: 12px; margin-top: 18px; }
-.mc-menu .acts .btn { width: auto; min-width: 140px; margin: 0; text-align: center; }
-.mc-menu .acts .btn:hover { transform: translateY(-2px); }
-.mc-menu .acts .btn:hover::before { display: none; }
-.mc-menu .keys { width: min(660px, 100%); padding: 16px 22px 14px; font-size: 14.5px; line-height: 1.55; }
-.mc-menu .keys h3 { margin: 0 0 3px; font-size: 21px; }
-.mc-menu .keys h5 { margin: 12px 0 4px; padding-bottom: 5px; border-bottom: 1px solid var(--rule); }
-.mc-menu .keys table { width: 100%; border-collapse: collapse; }
-.mc-menu .keys td { padding: 3px 0; vertical-align: top; }
-.mc-menu .keys td.k { width: 172px; white-space: nowrap; font-weight: 700; }
-.mc-menu .keys td.v { color: #ece9e3; }
-.mc-menu .keys td.k b, .mc-menu .keys .foot b { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; height: 23px; margin-right: 3px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 13px/1 var(--key-font); vertical-align: middle; }
-.mc-menu .keys .foot { display: none; }
-.mc-menu .card.new { width: min(860px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; padding: 15px 24px 15px; }
-.mc-menu .card.new h3 { font-size: 22px; }
-.mc-menu .card.new .lead { margin-bottom: 8px; }
-.mc-menu .sec { margin: 9px 0 5px; color: var(--tx-2); font-size: 13px; letter-spacing: 0.16em; }
-.mc-menu .places { display: flex; gap: 10px; }
-.mc-menu .place { flex: 1; padding: 7px 12px 8px; cursor: pointer; border-radius: 10px; background: rgba(255,255,255,0.05); border: 2px solid rgba(239,230,211,0.25); font-size: 13px; line-height: 1.45; color: var(--tx-2); }
-.mc-menu .place b { display: block; font-size: 16px; color: #fff; }
-.mc-menu .place.on { border-color: var(--gold); background: rgba(233,193,74,0.12); }
-.mc-menu .who { display: flex; gap: 18px; align-items: center; }
-.mc-menu .who svg { flex: none; width: 92px; height: 92px; border-radius: 12px; background: rgba(255,255,255,0.06); }
-.mc-menu .who .opts { flex: 1; display: flex; flex-direction: column; gap: 8px; }
-.mc-menu .sw { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--tx-2); }
-.mc-menu .sw label { width: 44px; flex: none; color: #ece9e3; font-size: 14px; }
-.mc-menu .sw span { width: 30px; height: 30px; border-radius: 50%; cursor: pointer; box-sizing: border-box; border: 2.5px solid rgba(10,8,6,0.7); box-shadow: 0 0 0 1.5px rgba(239,230,211,0.3); }
-.mc-menu .sw span.hel { border-radius: 9px 9px 6px 6px; position: relative; overflow: hidden; }
-.mc-menu .sw span.hel i { position: absolute; left: 50%; top: 0; bottom: 0; width: 7px; margin-left: -3.5px; }
-.mc-menu .sw span.on { box-shadow: 0 0 0 2.5px var(--gold); }
-.mc-menu .sw em { font-style: normal; margin-left: 6px; }
-.mc-menu .trip { display: flex; align-items: center; gap: 12px; font-size: 14px; }
-.mc-menu .trip input { width: 150px; padding: 5px 10px; border-radius: 8px; border: 2px solid rgba(239,230,211,0.3); background: rgba(0,0,0,0.35); color: #fff; font: 700 16px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 0.08em; }
-.mc-menu .trip span { color: var(--tx-2); font-size: 13px; }
-.mc-menu .games { display: flex; flex-direction: column; gap: 12px; }
-.mc-menu .game { display: flex; gap: 14px; align-items: stretch; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.05); border: 2px solid rgba(239,230,211,0.22); }
-.mc-menu .game.on { border-color: var(--gold); }
-.mc-menu .game .pic { flex: none; width: 176px; height: 99px; border-radius: 8px; background: rgba(0,0,0,0.4) center/cover no-repeat; display: flex; align-items: center; justify-content: center; color: var(--tx-3); font-size: 13px; }
-.mc-menu .game .txt { flex: 1; display: flex; flex-direction: column; justify-content: center; font-size: 14px; line-height: 1.6; color: var(--tx-2); }
-.mc-menu .game .txt b { font-size: 19px; color: #fff; }
-.mc-menu .game .do { flex: none; display: flex; flex-direction: column; gap: 6px; justify-content: center; }
-.mc-menu .game .do span { padding: 4px 14px; border-radius: 999px; cursor: pointer; text-align: center; background: rgba(255,255,255,0.09); color: #ece9e3; font-size: 13.5px; font-weight: 700; white-space: nowrap; }
-.mc-menu .game .do span.go { background: #f2efe8; color: var(--ink); }
-.mc-menu .game .do span.del.armed { background: #c9796a; color: #fff; }
-.mc-menu .game .do span:hover { filter: brightness(1.15); }
-.mc-menu .note { margin-top: 12px; min-height: 20px; color: #ffd9a8; font-size: 14px; }
-.mc-menu .credits { width: min(680px, 100%); padding: 18px 26px 16px; font-size: 14px; line-height: 1.7; color: #ece9e3; }
-.mc-menu .credits h3 { margin: 0 0 6px; font-size: 24px; }
-.mc-menu .credits h5 { margin: 12px 0 2px; }
+.mc-ui.mc-menu-on > :not(.mc-menu):not(.mc-toast) { visibility: hidden !important; }
+.mc-menu { position: absolute; z-index: 8; inset: 0; pointer-events: auto; display: flex; align-items: stretch; user-select: none; color: #fff;
+  background: linear-gradient(90deg, rgba(14,12,10,0.82) 0, rgba(14,12,10,0.52) 30%, rgba(14,12,10,0.08) 56%, transparent 74%); }
+.mc-menu.pause { background: rgba(14,12,10,0.54); }
+.mc-menu.full { background: radial-gradient(circle at 42% 48%, transparent 32%, rgba(12,10,8,0.44) 100%); }
+.mc-menu.stage-clear { background: linear-gradient(90deg, transparent 0%, transparent 64%, rgba(12,10,8,0.38) 100%); }
+
+/* Minimalist Left Title / Pause Column */
+.mc-menu .col { width: 372px; flex: none; padding: 54px 0 64px 66px; display: flex; flex-direction: column; box-sizing: border-box; }
+.mc-menu .logo { font-size: 50px; font-weight: 800; letter-spacing: 0.12em; line-height: 1.04; text-shadow: 0 3px 0 rgba(10,8,6,0.7), 0 0 22px rgba(0,0,0,0.55); }
+.mc-menu .logo i { display: block; width: 196px; height: 3px; margin: 11px 0 9px; background: linear-gradient(90deg, var(--gold), transparent); }
+.mc-menu .tag { color: #efe7d4; font-size: 14.5px; letter-spacing: 0.18em; text-shadow: var(--say-shadow); margin-bottom: 34px; }
+.mc-menu .btn { position: relative; display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; width: 282px; margin: 0 0 11px; padding: 12px 20px; text-align: left; cursor: pointer;
+  font: 700 19px/1.2 "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; color: #fff; transition: transform 0.12s, border-color 0.12s; }
+.mc-menu .btn .b-tx { display: block; }
+.mc-menu .btn small { display: block; margin-top: 3px; font-size: 12px; font-weight: 500; color: var(--tx-2); letter-spacing: 0.02em; }
+.mc-menu .btn .b-cnt { font: 700 12.5px/1 var(--key-font); padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,0.1); color: var(--rim); }
+.mc-menu .btn:hover, .mc-menu .btn.sel, .mc-menu .btn.kbd-sel { transform: translateX(6px); border-color: var(--gold); }
+.mc-menu .btn:hover::before, .mc-menu .btn.sel::before, .mc-menu .btn.kbd-sel::before { content: ''; position: absolute; left: -15px; top: 50%; margin-top: -6px; border: 6px solid transparent; border-left: 8px solid var(--gold); }
+.mc-menu .btn.main { background: var(--grain), var(--smoke), linear-gradient(180deg, rgba(68,52,26,0.96), rgba(44,34,18,0.93)); border-color: #f3d77c; }
+.mc-menu .btn.small { padding: 9px 20px; font-size: 15px; font-weight: 600; margin-bottom: 9px; }
+.mc-menu .out { margin: 16px 0 8px; color: var(--tx-2); font-size: 12.5px; letter-spacing: 0.18em; text-shadow: var(--say-shadow); }
+
+/* Bottom Title Bar */
+.mc-botbar { position: absolute; left: 66px; right: 44px; bottom: 20px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; z-index: 3; }
+.mc-botbar .bot-l, .mc-botbar .bot-r { display: flex; align-items: center; gap: 10px; pointer-events: auto; }
+.mc-botbar .bot-btn { appearance: none; border: 2px solid rgba(239,230,211,0.45); background: rgba(20,18,16,0.78); color: var(--rim); border-radius: 999px; padding: 5px 14px; font: 700 12.5px/1.1 inherit; cursor: pointer; box-shadow: 0 2px 0 rgba(10,8,6,0.7); transition: border-color 0.12s, background 0.12s; }
+.mc-botbar .bot-btn:hover { border-color: var(--gold); color: #fff; }
+.mc-botbar .bot-btn.muted { border-color: #ff9c8e; color: #ffb3a8; }
+.mc-botbar .bot-hint { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--tx-2); text-shadow: var(--say-shadow); }
+.mc-botbar .bot-hint kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px; border-radius: 6px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); font: 700 11.5px/1 var(--key-font); }
+
+/* Shared Cel-Ink Pill Buttons */
+.mc-pill { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 18px; border-radius: 999px; border: 2.5px solid var(--ink); background: #f6f2ea; color: var(--ink); box-shadow: 0 3px 0 var(--ink); font: 800 14px/1.1 "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; cursor: pointer; transition: transform 0.1s, filter 0.12s, background 0.12s; white-space: nowrap; }
+.mc-pill:hover { transform: translateY(-1px); filter: brightness(1.04); }
+.mc-pill:active { transform: translateY(1px); box-shadow: 0 1px 0 var(--ink); }
+.mc-pill.primary { background: var(--gold); color: var(--ink); }
+.mc-pill.primary.dirty { background: #ffd35c; box-shadow: 0 3px 0 var(--ink), 0 0 14px rgba(233,193,74,0.45); }
+.mc-pill.primary.big { padding: 11px 28px; font-size: 16px; }
+.mc-pill.ghost { background: rgba(24,22,20,0.82); color: var(--rim); border-color: rgba(239,230,211,0.55); box-shadow: 0 3px 0 rgba(10,8,6,0.7); }
+.mc-pill.ghost:hover { border-color: var(--gold); color: #fff; }
+.mc-pill.warn { background: #d45b4a; color: #fff; }
+
+/* Right Page Area (Load, Settings, Keys, Credits) */
+.mc-menu .page { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px 42px 58px 10px; box-sizing: border-box; min-width: 0; }
+.mc-menu.full .page { padding: 0; width: 100%; }
+
+/* Load Save & Credits */
+.mc-menu .card { width: min(760px, 100%); max-height: calc(100% - 10px); display: flex; flex-direction: column; padding: 18px 24px 16px; }
+.mc-menu .card h3 { margin: 0 0 12px; font-size: 23px; font-weight: 800; display: flex; align-items: center; justify-content: space-between; }
+.mc-menu .games { display: flex; flex-direction: column; gap: 9px; overflow-y: auto; padding-right: 4px; }
+.mc-menu .game { display: flex; gap: 14px; align-items: center; padding: 8px 12px; border-radius: 12px; background: rgba(255,255,255,0.05); border: 2px solid rgba(239,230,211,0.22); }
+.mc-menu .game.on { border-color: var(--gold); background: rgba(233,193,74,0.08); }
+.mc-menu .game .pic { flex: none; width: 142px; height: 80px; border-radius: 8px; background: rgba(0,0,0,0.42) center/cover no-repeat; display: flex; align-items: center; justify-content: center; color: var(--tx-3); font-size: 12px; border: 1.5px solid rgba(239,230,211,0.18); }
+.mc-menu .game .txt { flex: 1; min-width: 0; font-size: 13px; line-height: 1.55; color: var(--tx-2); }
+.mc-menu .game .txt b { display: flex; align-items: center; gap: 8px; font-size: 16.5px; color: #fff; }
+.mc-menu .game .txt .tag-b { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(233,193,74,0.18); color: var(--gold); font-weight: 700; }
+.mc-menu .game .do { flex: none; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 196px; }
+.mc-menu .game .do button { appearance: none; border: 1.5px solid rgba(239,230,211,0.3); padding: 4px 11px; border-radius: 999px; cursor: pointer; background: rgba(255,255,255,0.08); color: #ece9e3; font: 700 12.5px/1.2 inherit; }
+.mc-menu .game .do button.go { background: #f6f2ea; color: var(--ink); border-color: var(--ink); }
+.mc-menu .game .do button.del.armed { background: #cf5c4c; border-color: #17120f; color: #fff; }
+.mc-menu .game .do button:hover { filter: brightness(1.14); }
+.mc-menu .card-ft { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.mc-menu .note { color: #ffd9a8; font-size: 13px; }
+.mc-menu .credits { width: min(660px, 100%); padding: 18px 26px 16px; font-size: 13.5px; line-height: 1.65; color: #ece9e3; }
+.mc-menu .credits h3 { margin: 0 0 6px; font-size: 23px; }
+.mc-menu .credits h5 { margin: 11px 0 2px; color: var(--gold); font-size: 13px; }
 .mc-menu .credits p { margin: 2px 0; color: var(--tx-2); }
+
+/* AAA 4-Tab Settings Panel */
+.mc-settings { position: relative; width: min(830px, 100%); height: min(610px, calc(100% - 8px)); display: flex; flex-direction: column; padding: 14px 20px 14px; }
+.st-hd { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; border-bottom: 1.5px solid var(--rule); }
+.st-tabs { display: flex; align-items: center; gap: 6px; }
+.st-qhint { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 22px; width: auto; height: 20px; padding: 0 6px; box-sizing: border-box; white-space: nowrap; border-radius: 6px; background: rgba(246,242,234,0.16); color: var(--rim); font: 700 11px/1 var(--key-font); }
+.st-tab { appearance: none; border: 2px solid transparent; background: rgba(255,255,255,0.06); color: var(--tx-2); border-radius: 999px; padding: 6px 14px; font: 700 13.5px/1.1 inherit; cursor: pointer; transition: all 0.12s; }
+.st-tab:hover { color: #fff; background: rgba(255,255,255,0.11); }
+.st-tab.on { background: #f6f2ea; color: var(--ink); border-color: var(--ink); box-shadow: 0 2px 0 var(--ink); }
+.st-vram { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 138px; }
+.st-vram-l { font-size: 12px; color: var(--tx-2); }
+.st-vram-l b { color: #fff; font-family: var(--key-font); }
+.st-vram-bar { width: 138px; height: 7px; border-radius: 999px; background: rgba(0,0,0,0.48); border: 1px solid rgba(239,230,211,0.28); overflow: hidden; }
+.st-vram-bar i { display: block; height: 100%; border-radius: 999px; transition: width 0.16s ease; }
+.st-vram-bar i.low { background: #7dd36e; }
+.st-vram-bar i.mid { background: var(--gold); }
+.st-vram-bar i.high { background: #f07b5d; }
+.st-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 2px 4px; }
+.st-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 26px; }
+.st-single { max-width: 540px; margin: 4px auto; }
+.st-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,0.09); font-size: 13.5px; }
+.st-row label { color: #ece9e3; flex: none; }
+.st-controls .st-row { padding: 4.5px 0; font-size: 13px; }
+.st-subh { margin: 8px 0 4px; font-size: 12px; letter-spacing: 0.14em; color: var(--gold); font-weight: 700; }
+.st-assists-sec { margin-top: 4px; padding-top: 3px; border-top: 1px solid rgba(239,230,211,0.16); }
+.st-assists-sec .st-subh { margin: 3px 0 2px; }
+.st-assists-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 26px; }
+.st-controls .st-assist-row { padding: 3px 0; font-size: 12.5px; }
+.st-assist-row label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-seg { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.st-seg.compact { gap: 3px; flex-wrap: nowrap; }
+.st-seg.compact button { padding: 3px 7px; font-size: 11.5px; }
+.st-seg button, .st-tog { appearance: none; border: 1.5px solid rgba(239,230,211,0.28); border-radius: 999px; padding: 3px 10px; cursor: pointer; background: rgba(255,255,255,0.07); color: var(--tx-2); font: 700 12.5px/1.2 inherit; transition: all 0.1s; }
+.st-seg button:hover, .st-tog:hover { color: #fff; border-color: rgba(239,230,211,0.65); }
+.st-seg button.on, .st-tog.on { background: #f6f2ea; color: var(--ink); border-color: var(--ink); }
+.st-tog { min-width: 48px; }
+.st-rng { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 215px; justify-content: flex-end; }
+.st-rng input[type=range] { flex: 1; accent-color: var(--gold); cursor: pointer; }
+.st-val { width: 46px; text-align: right; color: var(--rim); font: 700 12.5px/1 var(--key-font); font-variant-numeric: tabular-nums; }
+.st-chime-row { margin-top: 16px; display: flex; justify-content: flex-end; }
+.st-ft { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1.5px solid var(--rule); }
+.st-tip { flex: 1; min-width: 0; font-size: 12.5px; color: var(--tx-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-acts { display: flex; align-items: center; gap: 8px; flex: none; }
+.st-modal-bg { position: absolute; inset: 0; z-index: 12; background: rgba(10,8,6,0.68); border-radius: 12px; display: flex; align-items: center; justify-content: center; }
+.st-modal { padding: 20px 26px 18px; text-align: center; min-width: 340px; }
+.st-modal h4 { margin: 0 0 16px; font-size: 18px; }
+.st-modal-acts { display: flex; gap: 10px; justify-content: center; }
+
+/* Keybind Editor (Embedded & Standalone) */
+.mc-kb-card { width: min(820px, 100%); height: min(588px, calc(100% - 8px)); display: flex; flex-direction: column; padding: 14px 20px; }
+.kb-hd { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; border-bottom: 1.5px solid var(--rule); }
+.kb-hd h3 { margin: 0; font-size: 21px; }
+.kb-embed { display: flex; flex-direction: column; height: 100%; }
+.kb-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
+.kb-grp { margin-bottom: 11px; }
+.kb-gh { font-size: 12px; font-weight: 800; letter-spacing: 0.14em; color: var(--gold); margin: 4px 0 6px; }
+.kb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 18px; }
+.kb-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1.5px solid transparent; }
+.kb-row.listen { border-color: var(--gold); background: rgba(233,193,74,0.14); }
+.kb-name { font-size: 13px; color: #ece9e3; }
+.kb-ctrl { display: flex; align-items: center; gap: 6px; }
+.kb-pad { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 22px; padding: 0 6px; border-radius: 999px; border: 1.5px solid rgba(239,230,211,0.28); background: rgba(0,0,0,0.32); color: var(--tx-2); font: 700 10.5px/1 var(--key-font); letter-spacing: 0.02em; }
+.kb-lock { font-size: 12px; opacity: 0.78; }
+.kb-cap { appearance: none; min-width: 68px; height: 26px; padding: 0 10px; border-radius: 7px; border: 2px solid var(--ink); background: #f6f2ea; color: var(--ink); box-shadow: 0 2px 0 var(--ink); font: 800 12.5px/1 var(--key-font); cursor: pointer; }
+.kb-cap.mod { background: #fbe18d; }
+.kb-cap.listen { background: var(--gold); animation: mc-kb-pulse 0.7s ease-in-out infinite alternate; }
+.kb-row.locked .kb-cap { background: rgba(255,255,255,0.14); color: var(--tx-2); border-color: rgba(239,230,211,0.3); box-shadow: none; cursor: not-allowed; }
+@keyframes mc-kb-pulse { from { box-shadow: 0 2px 0 var(--ink), 0 0 0 0 rgba(233,193,74,0.5); } to { box-shadow: 0 2px 0 var(--ink), 0 0 0 5px rgba(233,193,74,0.2); } }
+.kb-rst { appearance: none; width: 24px; height: 24px; border-radius: 6px; border: 1.5px solid rgba(239,230,211,0.35); background: rgba(255,255,255,0.07); color: var(--rim); font-size: 13px; cursor: pointer; padding: 0; }
+.kb-rst.def { opacity: 0.22; cursor: default; }
+.kb-rst-sp { width: 24px; }
+.kb-bar, .kb-ft { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.kb-toast { flex: 1; min-width: 0; font-size: 12.5px; color: #ffe199; font-weight: 700; }
+.kb-toast.muted { color: var(--tx-2); font-weight: 400; }
+.kb-toast.warn { color: #ff9c8e; }
+.kb-all { appearance: none; flex: none; white-space: nowrap; border: 1.5px solid rgba(239,230,211,0.4); background: rgba(255,255,255,0.08); color: var(--rim); border-radius: 999px; padding: 5px 12px; font: 700 12px/1.1 inherit; cursor: pointer; }
+.kb-all:hover { border-color: var(--gold); color: #fff; }
+
+/* 4-Step New Game Wizard & 3D Character Creator */
+.mc-wiz { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; pointer-events: none; }
+.wiz-top { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 18px 28px 8px; pointer-events: none; z-index: 4; }
+.wiz-exit, .wiz-steps { pointer-events: auto; }
+.wiz-sp { width: 92px; }
+.wiz-steps { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px; }
+.wiz-step { appearance: none; border: none; background: transparent; color: var(--tx-3); font: 700 13px/1.2 inherit; padding: 4px 10px; border-radius: 999px; cursor: default; }
+.wiz-step.done { color: var(--rim); cursor: pointer; }
+.wiz-step.done:hover { color: #fff; background: rgba(255,255,255,0.08); }
+.wiz-step.on { background: var(--gold); color: var(--ink); }
+.wiz-sep { color: rgba(239,230,211,0.3); font-size: 13px; }
+
+.wiz-center { flex: 1; display: flex; align-items: center; justify-content: center; padding: 10px 42px 32px; pointer-events: none; }
+.wslot-list { width: min(760px, 100%); display: flex; flex-direction: column; gap: 11px; pointer-events: auto; }
+.wslot { display: flex; align-items: center; gap: 14px; padding: 10px 14px; cursor: pointer; transition: transform 0.12s, border-color 0.12s; }
+.wslot:hover { transform: translateX(4px); border-color: var(--gold); }
+.wslot.on { border-color: var(--gold); }
+.wslot-id { width: 68px; flex: none; font: 800 13px/1.2 var(--key-font); color: var(--gold); letter-spacing: 0.05em; }
+.wslot-pic { width: 112px; height: 64px; flex: none; border-radius: 8px; background: rgba(0,0,0,0.4) center/cover no-repeat; border: 1.5px solid rgba(239,230,211,0.2); display: flex; align-items: center; justify-content: center; font-size: 11.5px; color: var(--tx-3); }
+.wslot-meta { flex: 1; min-width: 0; }
+.wslot-nm { font-size: 16.5px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.wslot-badge { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: rgba(233,193,74,0.18); color: var(--gold); }
+.wslot-sub { font-size: 12.5px; color: var(--tx-2); margin-top: 2px; }
+.wslot-warn { font-size: 11.5px; color: #ffb3a8; margin-top: 2px; }
+.wslot-acts { display: flex; align-items: center; gap: 8px; flex: none; }
+.wslot-del { appearance: none; border: 1.5px solid rgba(239,230,211,0.3); background: rgba(255,255,255,0.06); color: var(--tx-2); border-radius: 999px; padding: 6px 11px; font: 700 12px/1 inherit; cursor: pointer; }
+.wslot-del.arm { background: #cf5c4c; color: #fff; border-color: var(--ink); }
+
+/* Step 02 & 03: Live 3D Stage (Left 68%+) + Compact Right Panel */
+.cr-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: space-between; padding: 6px 28px 22px; pointer-events: none; gap: 18px; }
+.cr-stage { position: relative; flex: 1; height: 100%; pointer-events: auto; cursor: grab; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; padding-bottom: 6px; }
+.cr-stage.dragging { cursor: grabbing; }
+.cr-drag-hint { font-size: 12px; color: rgba(239,230,211,0.78); text-shadow: var(--say-shadow); margin: 0 0 8px 6px; pointer-events: none; }
+.cr-dock { display: flex; flex-wrap: wrap; gap: 8px; pointer-events: auto; }
+.cr-pills { display: inline-flex; gap: 4px; padding: 5px 7px; border-radius: 999px; }
+.cr-pills button { appearance: none; border: none; background: transparent; color: var(--tx-2); border-radius: 999px; padding: 5px 11px; font: 700 12.5px/1.1 inherit; cursor: pointer; }
+.cr-pills button:hover { color: #fff; }
+.cr-pills button.on { background: #f6f2ea; color: var(--ink); }
+
+.cr-panel { width: 326px; flex: none; max-height: 100%; overflow-y: auto; padding: 15px 18px 14px; pointer-events: auto; display: flex; flex-direction: column; gap: 10px; }
+.cr-sec label { display: flex; align-items: baseline; justify-content: space-between; font-size: 13px; font-weight: 700; color: #f2ede2; margin-bottom: 6px; }
+.cr-sec label em { font-style: normal; font-weight: 500; font-size: 12px; color: var(--gold); }
+.cr-sw { display: flex; flex-wrap: wrap; gap: 7px; }
+.cr-dot, .cr-hel, .cr-vis { appearance: none; padding: 0; cursor: pointer; box-sizing: border-box; border: 2.5px solid var(--ink); box-shadow: 0 0 0 1.5px rgba(239,230,211,0.35); transition: transform 0.1s; }
+.cr-dot { width: 28px; height: 28px; border-radius: 50%; }
+.cr-hel { width: 28px; height: 28px; border-radius: 9px 9px 6px 6px; }
+.cr-vis { width: 42px; height: 22px; border-radius: 999px; }
+.cr-dot:hover, .cr-hel:hover, .cr-vis:hover { transform: scale(1.08); }
+.cr-dot.on, .cr-hel.on, .cr-vis.on { box-shadow: 0 0 0 3px var(--gold); transform: scale(1.08); }
+.cr-segs { display: flex; gap: 6px; }
+.cr-seg { flex: 1; appearance: none; border: 2px solid rgba(239,230,211,0.32); background: rgba(255,255,255,0.06); color: var(--tx-2); border-radius: 999px; padding: 5px 8px; font: 700 12.5px/1.1 inherit; cursor: pointer; }
+.cr-seg.on { background: #f6f2ea; color: var(--ink); border-color: var(--ink); }
+.cr-acts { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.cr-acts .mc-pill { padding: 7px 13px; font-size: 13px; }
+
+/* Step 03 · Driver Profile */
+.cr-name-panel { width: 356px; gap: 14px; padding: 18px 20px; }
+.nm-hd { display: flex; align-items: center; justify-content: space-between; }
+.nm-hd h3 { margin: 0; font-size: 21px; }
+.nm-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; background: rgba(255,255,255,0.07); border: 1.5px solid rgba(239,230,211,0.28); }
+.nm-chip .d { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--ink); }
+.nm-chip .h { position: relative; width: 18px; height: 18px; border-radius: 6px 6px 4px 4px; border: 1.5px solid var(--ink); overflow: hidden; }
+.nm-chip .h i { position: absolute; left: 50%; top: 0; bottom: 0; width: 4px; margin-left: -2px; }
+.nm-lbl { display: flex; justify-content: space-between; font-size: 13px; color: var(--tx-2); margin-bottom: 6px; }
+.nm-lbl em { font-style: normal; font-family: var(--key-font); }
+.nm-inp-row { display: flex; gap: 8px; }
+.nm-inp { flex: 1; padding: 9px 12px; border-radius: 10px; border: 2.5px solid rgba(239,230,211,0.45); background: rgba(0,0,0,0.42); color: #fff; font: 700 16px/1.2 inherit; outline: none; }
+.nm-inp:focus { border-color: var(--gold); }
+.nm-inp.err { border-color: #f06e5c; }
+.nm-dice { appearance: none; width: 42px; border-radius: 10px; border: 2px solid var(--ink); background: #f6f2ea; font-size: 18px; cursor: pointer; box-shadow: 0 2px 0 var(--ink); }
+.nm-dice:hover { background: var(--gold); }
+.nm-err { min-height: 17px; margin-top: 5px; font-size: 12.5px; color: #ff9c8e; font-weight: 700; }
+.nm-seed-tog { appearance: none; border: none; background: transparent; color: var(--tx-2); font: 600 12.5px/1.2 inherit; cursor: pointer; padding: 2px 0; }
+.nm-seed-tog:hover { color: var(--rim); }
+.nm-seed-box { margin-top: 8px; display: flex; align-items: center; gap: 10px; }
+.nm-seed-box input { width: 136px; padding: 6px 10px; border-radius: 8px; border: 2px solid rgba(239,230,211,0.35); background: rgba(0,0,0,0.38); color: #fff; font: 700 14px/1.2 var(--key-font); }
+.nm-seed-box span { font-size: 12px; color: var(--tx-3); }
+
+/* Step 04 · 3 Difficulty Cards */
+.diff-wrap { width: min(860px, 100%); pointer-events: auto; display: flex; flex-direction: column; gap: 18px; }
+.diff-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.diff-card { padding: 18px 20px; cursor: pointer; transition: transform 0.12s, border-color 0.12s; display: flex; flex-direction: column; gap: 12px; }
+.diff-card:hover { transform: translateY(-3px); border-color: var(--gold); }
+.diff-card.on { border-color: var(--gold); background: var(--grain), var(--smoke), linear-gradient(180deg, rgba(64,50,26,0.95), rgba(34,29,22,0.92)); }
+.diff-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.diff-hd h4 { margin: 0; font-size: 21px; font-weight: 800; }
+.diff-rec { font-size: 11px; font-weight: 800; padding: 2px 9px; border-radius: 999px; background: var(--gold); color: var(--ink); }
+.diff-tag { font-size: 13px; color: var(--tx-2); line-height: 1.45; min-height: 38px; }
+.diff-bars { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.diff-bar { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--rim); }
+.wiz-pips { display: inline-flex; gap: 4px; }
+.wiz-pips i { display: block; width: 16px; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.12); border: 1px solid rgba(239,230,211,0.22); }
+.wiz-pips i.on { background: var(--gold); border-color: var(--ink); }
+.diff-ft { display: flex; align-items: center; justify-content: space-between; }
 `;
 
 export class MainMenu {
   private readonly el: HTMLDivElement;
   private mode: MenuMode = 'title';
-  private page: Page = 'main';
+  private page: MenuPage = 'main';
   private openNow = false;
-  /** the new game's card: the place chosen (−1: none yet — the first empty one, else the one gone on with), her look, the journey's number as typed */
-  private slot = -1;
-  private skin = 0;
-  private helmet = 0;
-  private trip = '';
-  /** the page of kept games: the place whose 删除 was pressed once (pressed again it is emptied), the last thing said, the place a file is being read into */
   private armed = -1;
   private note = '';
   private into = -1;
+  private kbdIdx = -1;
+  private pendingNav: (() => void) | null = null;
   private readonly file: HTMLInputElement;
+  readonly creator: MenuCreator;
+  readonly settingsPanel: MenuSettings;
+  readonly keysPanel: MenuKeys;
 
   constructor(
     root: HTMLElement,
     private readonly host: MenuHost,
   ) {
-    const style = document.createElement('style');
-    style.textContent = CSS;
-    document.head.appendChild(style);
+    if (!document.getElementById('mc-menu-css')) {
+      const style = document.createElement('style');
+      style.id = 'mc-menu-css';
+      style.textContent = CSS;
+      document.head.appendChild(style);
+    }
     this.el = document.createElement('div');
     this.el.className = 'mc-menu';
     this.el.style.display = 'none';
     root.appendChild(this.el);
+
+    this.creator = new MenuCreator({
+      lang: () => this.lang(),
+      slots: () => this.host.slots?.() ?? [],
+      deleteSlot: this.host.deleteSlot ? (i) => this.host.deleteSlot?.(i) : undefined,
+      onSyncPreview: (opts) => {
+        this.host.onCreatorPreview?.(opts);
+        this.notifyPageChange();
+      },
+      onOrbitDrag: (dx, dy) => this.host.onCreatorDrag?.(dx, dy),
+      onOrbitZoom: (dy) => this.host.onCreatorZoom?.(dy),
+      onBegin: (cfg) => this.host.begin(cfg.difficulty, cfg),
+      onCancel: () => this.show('main'),
+      onRedraw: () => this.render(),
+    });
+
+    this.settingsPanel = new MenuSettings({
+      settings: () => this.host.settings(),
+      previewSettings: (s) => (this.host.previewSettings ?? this.host.setSettings)(s),
+      commitSettings: (s) => this.host.setSettings(s),
+      playTestChime: () => this.host.playTestChime?.(),
+      isFullscreen: this.host.isFullscreen ? () => !!this.host.isFullscreen?.() : undefined,
+      toggleFullscreen: this.host.toggleFullscreen ? () => this.host.toggleFullscreen?.() : undefined,
+      assists: () => this.host.assists(),
+      toggleAssist: (i) => this.host.toggleAssist(i),
+      onClose: () => {
+        const next = this.pendingNav;
+        this.pendingNav = null;
+        if (next) next();
+        else this.show('main');
+      },
+      onCancelModal: () => {
+        this.pendingNav = null;
+      },
+      onRedraw: () => this.render(),
+    });
+
+    this.keysPanel = new MenuKeys(() => this.render(), getActiveKeybinds());
+
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('input', (e) => this.onInput(e));
-    // (a game read in from a file: the browser's own chooser, asked for by the page of kept games)
+    this.el.addEventListener('mouseover', (e) => {
+      if (this.page === 'settings') this.settingsPanel.handleMouseOver(e.target as HTMLElement, this.el);
+    });
+
     this.file = document.createElement('input');
     this.file.type = 'file';
     this.file.accept = '.json,application/json';
@@ -198,23 +414,83 @@ export class MainMenu {
       this.file.value = '';
       if (!f || i < 0) return;
       void f.text().then((text) => {
+        const d = dict(this.lang());
         const why = this.host.importSlot?.(i, text) ?? '读不进来';
-        this.note = why ?? `读进了第 ${i + 1} 个存档位`;
-        if (this.page === 'load') this.show('load');
+        this.note = why ?? d.slotImported(i);
+        if (this.page === 'load') this.render();
       });
     });
-    window.addEventListener('keydown', (e) => {
-      if (!this.openNow) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (this.page !== 'main') this.show('main');
-        else if (this.mode === 'pause') this.resume();
-      } else if (e.key === 'Enter' && this.page === 'new') {
-        e.preventDefault();
-        this.start();
-      }
-    }, true);
+
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (!this.openNow) return;
+        // 1. Keybind capture takes top priority (even over Escape)
+        if (this.page === 'keys' && this.keysPanel.handleKeyDown(e, this.lang())) return;
+        if (this.page === 'settings' && this.settingsPanel.handleKeyDown(e)) return;
+
+        // 2. Escape navigation
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (this.page === 'settings') {
+            this.settingsPanel.requestClose();
+            return;
+          }
+          if (this.page === 'new') {
+            this.creator.handleBack();
+            return;
+          }
+          if (this.page !== 'main') {
+            this.show('main');
+            return;
+          }
+          if (this.mode === 'pause') this.resume();
+          return;
+        }
+
+        // 3. Keyboard navigation on main Title / Pause column (ArrowUp / ArrowDown / Enter)
+        if (this.page === 'main') {
+          if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const btns = [...this.el.querySelectorAll<HTMLElement>('.col .btn')];
+            if (btns.length) {
+              const dir = e.code === 'ArrowDown' ? 1 : -1;
+              this.kbdIdx = this.kbdIdx < 0 ? (dir > 0 ? 0 : btns.length - 1) : (this.kbdIdx + dir + btns.length) % btns.length;
+              btns.forEach((b, i) => b.classList.toggle('kbd-sel', i === this.kbdIdx));
+            }
+            return;
+          }
+          if (e.code === 'Enter' && !e.repeat) {
+            const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+            if (activeTag === 'BUTTON') return;
+            const btns = [...this.el.querySelectorAll<HTMLElement>('.col .btn')];
+            const chosen = this.kbdIdx >= 0 && this.kbdIdx < btns.length ? btns[this.kbdIdx] : btns[0];
+            if (chosen) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              chosen.click();
+            }
+            return;
+          }
+        }
+
+        // 4. Enter advance inside New Game Wizard
+        if (e.code === 'Enter' && this.page === 'new') {
+          const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+          if (activeTag === 'BUTTON') return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.creator.handleEnter();
+        }
+      },
+      true,
+    );
+  }
+
+  private lang(): Lang {
+    return this.page === 'settings' ? this.settingsPanel.draft.lang : this.host.settings().lang;
   }
 
   get isOpen(): boolean {
@@ -225,11 +501,14 @@ export class MainMenu {
     return this.mode;
   }
 
-  get pageNow(): Page {
+  get pageNow(): MenuPage {
     return this.page;
   }
 
-  /** open on its first page: the title as the page opens, the pause in play */
+  get isListeningKey(): boolean {
+    return (this.page === 'keys' && this.keysPanel.isListening) || (this.page === 'settings' && this.settingsPanel.isListeningKey);
+  }
+
   open(mode: MenuMode): void {
     this.mode = mode;
     this.openNow = true;
@@ -241,30 +520,69 @@ export class MainMenu {
 
   close(): void {
     this.openNow = false;
+    this.keysPanel.cancel();
+    this.settingsPanel.keys.cancel();
     this.el.style.display = 'none';
     this.el.parentElement?.classList.remove('mc-menu-on');
+    this.notifyPageChange();
   }
 
-  /** (the test hook's and the buttons') to a page */
-  show(page: Page): void {
+  show(page: MenuPage, settingsTab?: SettingsTab): void {
     if (page !== this.page) {
       this.armed = -1;
+      this.kbdIdx = -1;
+      this.pendingNav = null;
       if (page !== 'load') this.note = '';
+      this.keysPanel.cancel();
+      this.keysPanel.clearToast();
     }
     this.page = page;
     if (page === 'new') {
-      // (the place a new game goes into unless another is chosen: the first with nothing in it, else the one gone on with)
-      if (this.slot < 0) {
-        const all = this.host.slots?.() ?? [];
-        this.slot = (all.find((c) => !c.has) ?? all.find((c) => c.active) ?? { i: 0 }).i;
-      }
+      this.creator.open(this.host.currentLook?.());
+    } else if (page === 'settings') {
+      this.settingsPanel.open(settingsTab ?? 'display');
     }
-    this.el.innerHTML = this.column() + `<div class="page">${this.pageHtml()}</div>`;
+    this.notifyPageChange();
+    this.render();
   }
 
-  /** retained as a safe no-op for automated hook compatibility (single baseline difficulty) */
-  choose(_d?: Difficulty): void {
-    // single baseline difficulty ('standard')
+  /** Set difficulty programmatically (used by `__rt.menu` test hook). */
+  choose(d?: Difficulty): void {
+    if (!d) return;
+    this.creator.difficulty = difficultyOf(d);
+    if (this.page === 'new') this.render();
+  }
+
+  /** Set New Game fields programmatically (backward compatible with `menu.setNew`). */
+  setNew(o: Partial<NewGame>): void {
+    this.creator.patch(o);
+  }
+
+  private notifyPageChange(): void {
+    this.host.onMenuPageChange?.({
+      open: this.openNow,
+      mode: this.mode,
+      page: this.page,
+      ...(this.page === 'new' ? { wizardStep: this.creator.step } : {}),
+    });
+  }
+
+  private render(): void {
+    if (!this.openNow) return;
+    const isWizard = this.page === 'new';
+    const isStageClear = isWizard && (this.creator.step === 2 || this.creator.step === 3);
+    this.el.classList.toggle('pause', this.mode === 'pause' && !isWizard);
+    this.el.classList.toggle('full', isWizard);
+    this.el.classList.toggle('stage-clear', isStageClear);
+
+    if (isWizard) {
+      this.el.innerHTML = `<div class="page">${this.creator.renderHtml()}</div>`;
+      this.creator.bindStage(this.el);
+      return;
+    }
+
+    const bot = this.page === 'main' && this.mode === 'title' ? this.bottomBar() : '';
+    this.el.innerHTML = this.column() + `<div class="page">${this.pageHtml()}</div>` + bot;
   }
 
   private resume(): void {
@@ -272,143 +590,191 @@ export class MainMenu {
     this.host.resume();
   }
 
-  /** the new game's card as it stands, begun (the journey's number: digits typed, else one drawn by chance) */
-  private start(): void {
-    const n = Number(this.trip.replace(/\D/g, '').slice(0, 9));
-    this.host.begin('standard', { slot: Math.max(0, this.slot), skin: this.skin, helmet: this.helmet, seed: n > 0 ? n : null });
-  }
-
-  /** (the test hook's) the new game's card set: which place, how she looks, the journey's number */
-  setNew(o: Partial<NewGame>): void {
-    if (o.slot !== undefined) this.slot = o.slot;
-    if (o.skin !== undefined) this.skin = o.skin;
-    if (o.helmet !== undefined) this.helmet = o.helmet;
-    if (o.seed !== undefined) this.trip = o.seed ? String(o.seed) : '';
-    if (this.page === 'new') this.show('new');
-  }
-
   private column(): string {
     const h = this.host;
-    const sel = (p: Page): string => (this.page === p ? ' sel' : '');
-    const cont = h.canResume() ? `<div class="btn mc-frame main" data-act="resume">${this.mode === 'pause' ? '继续' : `继续游戏<small>${h.resumeLine()}</small>`}</div>` : '';
+    const lang = this.lang();
+    const d = dict(lang);
+    const sel = (p: MenuPage): string => (this.page === p ? ' sel' : '');
+    const allSlots = h.slots?.() ?? [];
+    const usedCount = allSlots.filter((c) => c.has).length;
+
+    const cont = h.canResume()
+      ? `<div class="btn mc-frame main" data-act="resume"><span class="b-tx">${esc(this.mode === 'pause' ? d.resume : d.continueGame)}${this.mode === 'title' ? `<small>${esc(h.resumeLine())}</small>` : ''}</span></div>`
+      : '';
+
+    const primaryStack =
+      this.mode === 'pause' && h.toTitle
+        ? `<div class="btn mc-frame" data-act="title"><span class="b-tx">${esc(d.saveToTitle)}</span></div>`
+        : `<div class="btn mc-frame${h.canResume() ? '' : ' main'}${sel('new')}" data-act="new"><span class="b-tx">${esc(d.newGame)}</span></div>` +
+          (h.slots
+            ? `<div class="btn mc-frame${sel('load')}" data-act="load"><span class="b-tx">${esc(d.loadGame)}</span><span class="b-cnt">${usedCount}/${SLOTS}</span></div>`
+            : '');
+
     return (
-      `<div class="col"><div class="logo">${this.mode === 'pause' ? '暂停' : '公路旅行'}<i></i></div>` +
-      `<div class="tag">${this.mode === 'pause' ? h.resumeLine() : '从一副车架开始'}</div>` +
+      `<div class="col">` +
+      `<div class="logo">${esc(this.mode === 'pause' ? d.paused : d.title)}<i></i></div>` +
+      `<div class="tag">${esc(this.mode === 'pause' ? h.resumeLine() : d.tagline)}</div>` +
       cont +
-      // (paused: the game kept and back to the title — a new game, another kept game are there)
-      (this.mode === 'pause' && h.toTitle
-        ? '<div class="btn mc-frame" data-act="title">存档并回主界面</div>'
-        : `<div class="btn mc-frame${h.canResume() ? '' : ' main'}${sel('new')}" data-act="new">新游戏</div>` + (h.slots ? `<div class="btn mc-frame${sel('load')}" data-act="load">读取</div>` : '')) +
-      `<div class="btn mc-frame${sel('settings')}" data-act="settings">设置</div>` +
-      `<div class="btn mc-frame${sel('keys')}" data-act="keys">按键</div>` +
-      (this.mode === 'title' ? `<div class="btn mc-frame small${sel('credits')}" data-act="credits">制作人员</div>` : '') +
-      this.wayOut() +
-      '</div>'
+      primaryStack +
+      `<div class="btn mc-frame${sel('settings')}" data-act="settings"><span class="b-tx">${esc(d.settings)}</span></div>` +
+      `<div class="btn mc-frame${sel('keys')}" data-act="keys"><span class="b-tx">${esc(d.keybinds)}</span></div>` +
+      (this.mode === 'title' ? `<div class="btn mc-frame small${sel('credits')}" data-act="credits"><span class="b-tx">${esc(d.credits)}</span></div>` : '') +
+      this.wayOut(d) +
+      `</div>`
     );
   }
 
-  /** paused in a game: the way out when one cannot go on — the car put back on the road (sleep removed 2026-11-27) */
-  private wayOut(): string {
+  private bottomBar(): string {
+    const s = this.host.settings();
+    const d = dict(s.lang);
+    const muted = s.muted || s.volume <= 0.001;
+    const isPad = s.glyphMode === 'pad';
+    return (
+      `<div class="mc-botbar">` +
+      `<div class="bot-l">` +
+      `<button type="button" class="bot-btn" data-quick="lang">${s.lang === 'zh' ? '中 / EN' : 'EN / 中'}</button>` +
+      `<button type="button" class="bot-btn${muted ? ' muted' : ''}" data-quick="mute">${muted ? `🔇 ${esc(d.muted)}` : `🔊 ${esc(d.soundOn)}`}</button>` +
+      `</div>` +
+      `<div class="bot-r">` +
+      `<span class="bot-hint"><kbd>${isPad ? 'LS' : '↑↓'}</kbd> ${esc(d.hintNav)}</span>` +
+      `<span class="bot-hint"><kbd>${isPad ? 'A' : 'Enter'}</kbd> ${esc(d.hintConfirm)}</span>` +
+      `</div></div>`
+    );
+  }
+
+  private wayOut(d: ReturnType<typeof dict>): string {
     const u = this.mode === 'pause' ? this.host.unstick?.() : undefined;
     if (!u || !u.car) return '';
-    return '<div class="out">走不了了？</div><div class="btn mc-frame small" data-act="unstick">把车放回路上</div>';
+    return `<div class="out">${esc(d.stuckPrompt)}</div><div class="btn mc-frame small" data-act="unstick"><span class="b-tx">${esc(d.unstickCar)}</span></div>`;
   }
 
   private pageHtml(): string {
-    if (this.page === 'new') {
-      const all = this.host.slots?.() ?? [];
-      if (!all.length) {
-        const warn = this.host.endsGame() ? '<div class="warn">开始新游戏会清掉现在的存档。</div>' : '';
-        return `<div class="card mc-frame"><h3>新游戏</h3><div class="lead">从一副车架重新出发。</div>${warn}<div class="acts"><div class="btn mc-frame main" data-act="begin">开始</div><div class="btn mc-frame" data-act="main">返回</div></div></div>`;
-      }
-      const places = all
-        .map((c) => `<div class="place${c.i === this.slot ? ' on' : ''}" data-place="${c.i}"><b>存档位 ${c.i + 1}</b>${c.has ? this.metaLine(c.meta) : '空的'}</div>`)
-        .join('');
-      const taken = all.find((c) => c.i === this.slot)?.has;
-      const skins = SKINS.map((s, i) => `<span class="${i === this.skin ? 'on' : ''}" data-skin="${i}" title="${s.name}" style="background:${css(s.paint.lit)}"></span>`).join('');
-      const helmets = HELMETS.map((h, i) => `<span class="hel${i === this.helmet ? ' on' : ''}" data-helmet="${i}" title="${h.name}" style="background:${css(h.shellLit)}"><i style="background:${css(h.stripe)}"></i></span>`).join('');
-      return (
-        `<div class="card new mc-frame"><h3>新游戏</h3><div class="lead">选好存档位、外观和旅程编号即可出发。</div>` +
-        `<div class="sec">存档位</div><div class="places">${places}</div>` +
-        `<div class="sec">她</div><div class="who">${this.bust()}<div class="opts"><div class="sw"><label>肤色</label>${skins}<em>${SKINS[this.skin].name}</em></div><div class="sw"><label>头盔</label>${helmets}<em>${HELMETS[this.helmet].name}</em></div></div></div>` +
-        `<div class="sec">旅程编号</div><div class="trip"><input type="text" inputmode="numeric" maxlength="9" placeholder="随机" value="${this.trip}" data-text="trip"><span>不填就随机一条路；填同一个编号，走的是同一条路。</span></div>` +
-        (taken ? '<div class="warn">这个存档位里现在的存档会被清掉。</div>' : '') +
-        '<div class="acts"><div class="btn mc-frame main" data-act="begin">开始</div><div class="btn mc-frame" data-act="main">返回</div></div></div>'
-      );
-    }
+    const lang = this.lang();
+    const d = dict(lang);
+
+    if (this.page === 'settings') return this.settingsPanel.renderHtml();
+    if (this.page === 'keys') return this.keysPanel.renderHtml(lang, true);
+
     if (this.page === 'load') {
       const all = this.host.slots?.() ?? [];
       const rows = all
         .map((c) => {
-          const pic = c.meta?.shot ? `<div class="pic" style="background-image:url('${c.meta.shot}')"></div>` : `<div class="pic">${c.has ? '没有画面' : '空的'}</div>`;
-          const txt = c.has ? `<b>存档位 ${c.i + 1}${c.active ? ' · 现在这个' : ''}</b>${this.metaLine(c.meta)}<br>${c.meta ? this.metaMore(c.meta) : ''}` : `<b>存档位 ${c.i + 1}</b>空的`;
+          const m = c.meta;
+          const pic = m?.shot
+            ? `<div class="pic" style="background-image:url('${esc(m.shot)}')"></div>`
+            : `<div class="pic">${esc(c.has ? d.slotNoShot : d.slotEmpty)}</div>`;
+          const headTitle = m?.name ? `${d.slotTitle(c.i)} · ${m.name}` : d.slotTitle(c.i);
+          const diffLbl = m?.difficulty ? formatDifficultyBadge(m.difficulty, lang) : '';
+          const badges =
+            (c.active && c.has ? `<span class="tag-b">${esc(d.slotActive)}</span>` : '') +
+            (diffLbl ? `<span class="tag-b">${esc(diffLbl)}</span>` : '');
+          const txt = c.has
+            ? `<b>${esc(headTitle)}${badges}</b>${esc(this.metaLine(m, lang))}<br>${m ? esc(this.metaMore(m, lang)) : ''}`
+            : `<b>${esc(d.slotTitle(c.i))}</b>${esc(d.slotEmpty)}`;
           const acts = c.has
-            ? `<span class="go" data-load="${c.i}">${c.active ? '继续' : '读取'}</span><span data-exp="${c.i}">导出</span><span data-imp="${c.i}">导入</span><span class="del${this.armed === c.i ? ' armed' : ''}" data-del="${c.i}">${this.armed === c.i ? '再点一次删除' : '删除'}</span>`
-            : `<span data-imp="${c.i}">导入</span>`;
-          return `<div class="game${c.active ? ' on' : ''}">${pic}<div class="txt">${txt}</div><div class="do">${acts}</div></div>`;
+            ? `<button type="button" class="go" data-load="${c.i}">${esc(c.active ? d.slotContinue : d.slotLoad)}</button>` +
+              `<button type="button" data-exp="${c.i}">${esc(d.slotExport)}</button>` +
+              `<button type="button" data-imp="${c.i}">${esc(d.slotImport)}</button>` +
+              `<button type="button" class="del${this.armed === c.i ? ' armed' : ''}" data-del="${c.i}">${esc(this.armed === c.i ? d.slotDeleteArm : d.slotDelete)}</button>`
+            : `<button type="button" data-imp="${c.i}">${esc(d.slotImport)}</button>`;
+          return `<div class="game${c.active && c.has ? ' on' : ''}">${pic}<div class="txt">${txt}</div><div class="do">${acts}</div></div>`;
         })
         .join('');
-      return `<div class="card mc-frame"><h3>读取</h3><div class="lead">三个存档位。导出是把这一局存成一个文件，导入是从文件读回来。</div><div class="games">${rows}</div><div class="note">${this.note}</div><div class="acts"><div class="btn mc-frame" data-act="main">返回</div></div></div>`;
+      return (
+        `<div class="card mc-frame">` +
+        `<h3>${esc(d.loadGame)}</h3>` +
+        `<div class="games">${rows}</div>` +
+        `<div class="card-ft"><span class="note">${esc(this.note)}</span><button type="button" class="mc-pill" data-act="main">${esc(d.back)}</button></div>` +
+        `</div>`
+      );
     }
+
     if (this.page === 'credits') {
       return (
-        '<div class="credits mc-frame"><h3>制作人员</h3>' +
-        '<h5>公路旅行 · The Long Way</h5><p>一个人，一副车架，一条一直往前的路。</p>' +
-        '<h5>用了别人的东西</h5>' +
-        '<p>画面的画法学自 Painted Valley（Patch，MIT 许可）；树、草、人物的一部分代码照着它写。</p>' +
-        '<p>人物的动作：Quaternius 的 Universal Animation Library 1、2 和 Patch 的动作片段（CC0 1.0）。</p>' +
-        '<p>发动机的声音用 Engine Simulator（Ange Yaghi，MIT 许可）录制；其余声音由游戏自己合成。</p>' +
-        '<p>渲染：three.js（MIT 许可）。</p>' +
-        '<p>完整的声明在游戏目录的 THIRD-PARTY-NOTICES.md 和 public/audio/LICENSES.md。</p>' +
-        '<div class="acts"><div class="btn mc-frame" data-act="main">返回</div></div></div>'
+        `<div class="credits mc-frame"><h3>${esc(d.credits)}</h3>` +
+        `<h5>${esc(d.title)} · The Long Way</h5><p>${lang === 'en' ? 'One driver, one bare chassis, one endless road ahead.' : '一个人，一副车架，一条一直往前的路。'}</p>` +
+        `<h5>${lang === 'en' ? 'Third-Party & Acknowledgements' : '致谢与第三方许可'}</h5>` +
+        `<p>Painted Valley (Patch, MIT) · Quaternius Universal Animation Library 1 & 2 (CC0 1.0)</p>` +
+        `<p>Engine Simulator (Ange Yaghi, MIT) · three.js (MIT)</p>` +
+        `<p>THIRD-PARTY-NOTICES.md · public/audio/LICENSES.md</p>` +
+        `<div class="card-ft"><span></span><button type="button" class="mc-pill" data-act="main">${esc(d.back)}</button></div></div>`
       );
     }
-    if (this.page === 'settings') {
-      const s = this.host.settings();
-      const seg = (key: string, opts: [string, string][], now: string): string => `<div class="seg">${opts.map(([v, t]) => `<span class="${v === now ? 'on' : ''}" data-set="${key}" data-val="${v}">${t}</span>`).join('')}</div>`;
-      const assists = this.host
-        .assists()
-        .map((a, i) => `<div class="row as"><label>${a.label}</label><span class="tog${a.on ? ' on' : ''}" data-assist="${i}">${a.on ? '开' : '关'}</span></div>`)
-        .join('');
-      return (
-        `<div class="card mc-frame"><h3>设置</h3>` +
-        `<div class="row"><label>音量</label><input type="range" min="0" max="100" step="1" value="${Math.round(s.volume * 100)}" data-range="volume"><span class="val">${Math.round(s.volume * 100)}%</span></div>` +
-        `<div class="row"><label>鼠标灵敏度</label><input type="range" min="40" max="250" step="5" value="${Math.round(s.look * 100)}" data-range="look"><span class="val">${Math.round(s.look * 100)}%</span></div>` +
-        `<div class="row"><label>画质</label>${seg('quality', [['low', '低'], ['med', '中'], ['high', '高']], s.quality)}</div>` +
-        `<div class="row"><label>视野</label><input type="range" min="-10" max="20" step="1" value="${Math.round(s.fov)}" data-range="fov"><span class="val">${s.fov > 0 ? '+' : ''}${Math.round(s.fov)}°</span></div>` +
-        `<div class="row"><label>镜头晃动</label><input type="range" min="0" max="150" step="5" value="${Math.round(s.shake * 100)}" data-range="shake"><span class="val">${Math.round(s.shake * 100)}%</span></div>` +
-        `<div class="row as"><label>鼠标上下反转</label><span class="tog${s.invertY ? ' on' : ''}" data-set="invertY">${s.invertY ? '开' : '关'}</span></div>` +
-        (this.host.toggleFullscreen ? `<div class="row as"><label>全屏</label><span class="tog${this.host.isFullscreen?.() ? ' on' : ''}" data-set="fullscreen">${this.host.isFullscreen?.() ? '开' : '关'}</span></div>` : '') +
-        `<h5>辅助</h5>${assists}` +
-        `<div class="acts"><div class="btn mc-frame" data-act="main">返回</div></div></div>`
-      );
-    }
-    if (this.page === 'keys') return `<div class="keys mc-frame">${HELP}<div class="acts"><div class="btn mc-frame" data-act="main">返回</div></div></div>`;
+
     return '';
   }
 
   private onClick(e: MouseEvent): void {
-    const t = (e.target as HTMLElement).closest('[data-act],[data-set],[data-assist],[data-place],[data-skin],[data-helmet],[data-load],[data-exp],[data-imp],[data-del]') as HTMLElement | null;
+    const target = e.target as HTMLElement;
+
+    // 1. Settings panel actions
+    if (this.page === 'settings' && this.settingsPanel.handleClick(target)) return;
+
+    // 2. Standalone Keybinds actions
+    if (this.page === 'keys' && this.keysPanel.handleClick(target, this.lang())) return;
+
+    // 3. New Game Wizard actions
+    if (this.page === 'new') {
+      const beginBtn = target.closest('[data-act="begin"]');
+      if (beginBtn) {
+        this.creator.submit();
+        return;
+      }
+      if (this.creator.handleClick(target)) return;
+    }
+
+    // 4. Title quick toggles (Language & Mute)
+    const quick = target.closest('[data-quick]') as HTMLElement | null;
+    if (quick) {
+      const cur = this.host.settings();
+      if (quick.dataset.quick === 'lang') {
+        this.host.setSettings({ ...cur, lang: cur.lang === 'zh' ? 'en' : 'zh' });
+      } else if (quick.dataset.quick === 'mute') {
+        const willMute = !(cur.muted || cur.volume <= 0.001);
+        this.host.setSettings({ ...cur, muted: willMute, volume: !willMute && cur.volume <= 0.001 ? 0.85 : cur.volume });
+      }
+      this.render();
+      return;
+    }
+
+    // 5. Navigation & Slot Management
+    const t = target.closest('[data-act],[data-load],[data-exp],[data-imp],[data-del]') as HTMLElement | null;
     if (!t) return;
     const act = t.dataset.act;
-    if (act === 'resume') this.resume();
-    else if (act === 'new' || act === 'settings' || act === 'keys' || act === 'main' || act === 'load' || act === 'credits') this.show(act);
-    else if (act === 'begin') this.start();
-    else if (act === 'title') this.host.toTitle?.();
-    else if (t.dataset.place !== undefined) {
-      this.slot = Number(t.dataset.place);
-      this.show('new');
-    } else if (t.dataset.skin !== undefined) {
-      this.skin = Number(t.dataset.skin);
-      this.show('new');
-    } else if (t.dataset.helmet !== undefined) {
-      this.helmet = Number(t.dataset.helmet);
-      this.show('new');
-    } else if (t.dataset.load !== undefined) this.host.loadSlot?.(Number(t.dataset.load));
-    else if (t.dataset.exp !== undefined) {
-      this.host.exportSlot?.(Number(t.dataset.exp));
-      this.note = `第 ${Number(t.dataset.exp) + 1} 个存档位导出成了文件`;
-      this.show('load');
+    const guardDirtySettings = (go: () => void): boolean => {
+      if (this.page === 'settings' && this.settingsPanel.isDirty) {
+        this.pendingNav = go;
+        this.settingsPanel.requestClose();
+        return true;
+      }
+      return false;
+    };
+    if (act === 'resume') {
+      if (guardDirtySettings(() => this.resume())) return;
+      this.resume();
+    } else if (act === 'new' || act === 'settings' || act === 'keys' || act === 'main' || act === 'load' || act === 'credits') {
+      if (act !== 'settings' && guardDirtySettings(() => this.show(act))) return;
+      this.show(act);
+    } else if (act === 'begin') {
+      this.creator.submit();
+    } else if (act === 'title') {
+      if (guardDirtySettings(() => this.host.toTitle?.())) return;
+      this.host.toTitle?.();
+    } else if (act === 'unstick' || act === 'bed') {
+      const go = (): void => {
+        this.resume();
+        if (act === 'unstick') this.host.unstickCar?.();
+        else this.host.backToBed?.();
+      };
+      if (guardDirtySettings(go)) return;
+      go();
+    } else if (t.dataset.load !== undefined) {
+      this.host.loadSlot?.(Number(t.dataset.load));
+    } else if (t.dataset.exp !== undefined) {
+      const i = Number(t.dataset.exp);
+      this.host.exportSlot?.(i);
+      this.note = dict(this.lang()).slotExported(i);
+      this.render();
     } else if (t.dataset.imp !== undefined) {
       this.into = Number(t.dataset.imp);
       this.file.click();
@@ -417,90 +783,44 @@ export class MainMenu {
       if (this.armed === i) {
         this.host.deleteSlot?.(i);
         this.armed = -1;
-        this.note = `第 ${i + 1} 个存档位清空了`;
-      } else this.armed = i;
-      this.show('load');
-    } else if (t.dataset.set === 'invertY') {
-      const s = this.host.settings();
-      this.host.setSettings({ ...s, invertY: !s.invertY });
-      this.show('settings');
-    } else if (t.dataset.set === 'fullscreen') {
-      this.host.toggleFullscreen?.();
-      // (the browser takes a moment to go in or out)
-      setTimeout(() => {
-        if (this.openNow && this.page === 'settings') this.show('settings');
-      }, 250);
-    }
-    else if (act === 'unstick' || act === 'bed') {
-      // (back in the game first: what it does is seen)
-      this.resume();
-      if (act === 'unstick') this.host.unstickCar?.();
-      else this.host.backToBed?.();
-    }
-    else if (t.dataset.set === 'quality') {
-      const s = this.host.settings();
-      const q = t.dataset.val as Settings['quality'];
-      if (q !== s.quality) this.host.setSettings({ ...s, quality: q });
-      this.show('settings');
-    } else if (t.dataset.assist) {
-      this.host.toggleAssist(Number(t.dataset.assist));
-      this.show('settings');
+        this.note = dict(this.lang()).slotCleared(i);
+      } else {
+        this.armed = i;
+      }
+      this.render();
     }
   }
 
   private onInput(e: Event): void {
-    const t = e.target as HTMLInputElement;
-    if (t.dataset.text === 'trip') {
-      // (digits only, as typed: the card is not drawn again under the fingers)
-      this.trip = t.value.replace(/\D/g, '').slice(0, 9);
-      if (t.value !== this.trip) t.value = this.trip;
-      return;
-    }
-    const key = t.dataset.range;
-    if (!key) return;
-    const s = this.host.settings();
-    const val = t.parentElement?.querySelector('.val');
-    if (key === 'fov') {
-      const d = Number(t.value);
-      this.host.setSettings({ ...s, fov: d });
-      if (val) val.textContent = `${d > 0 ? '+' : ''}${d}°`;
-      return;
-    }
-    const v = Number(t.value) / 100;
-    this.host.setSettings(key === 'volume' ? { ...s, volume: v } : key === 'shake' ? { ...s, shake: v } : { ...s, look: v });
-    if (val) val.textContent = `${Math.round(v * 100)}%`;
+    const inp = e.target as HTMLInputElement;
+    if (this.page === 'settings' && this.settingsPanel.handleInput(inp, this.el)) return;
+    if (this.page === 'new' && this.creator.handleInput(inp, this.el)) return;
   }
 
-  /** a kept game in a line: the day, how far, the car */
-  private metaLine(m: SlotMeta | null): string {
-    if (!m) return '有存档';
-    return `第 ${m.day} 天 · ${m.km >= 10 ? Math.round(m.km) : m.km.toFixed(1)} km${m.car ? ` · ${m.car}` : ''}`;
+  private metaLine(m: SlotMeta | null, lang: Lang): string {
+    const d = dict(lang);
+    if (!m) return d.slotActive;
+    return `${d.dayN(m.day)} · ${formatDistance(m.km)}${m.car ? ` · ${m.car}` : ''}`;
   }
 
-  /** … and under it: how long played, when it was last kept */
-  private metaMore(m: SlotMeta): string {
+  private metaMore(m: SlotMeta, lang: Lang): string {
+    const d = dict(lang);
     const h = Math.floor(m.minutes / 60);
-    const played = m.minutes < 1 ? '' : `玩了 ${h > 0 ? `${h} 小时 ` : ''}${Math.round(m.minutes % 60)} 分钟 · `;
+    const played =
+      m.minutes < 1
+        ? ''
+        : lang === 'en'
+          ? `${h > 0 ? `${h}h ` : ''}${Math.round(m.minutes % 60)}m · `
+          : `游玩 ${h > 0 ? `${h} 小时 ` : ''}${Math.round(m.minutes % 60)} 分钟 · `;
     const ago = Math.max(0, Math.round((Date.now() - m.at) / 60000));
-    const when = ago < 1 ? '刚才' : ago < 60 ? `${ago} 分钟前` : ago < 1440 ? `${Math.floor(ago / 60)} 小时前` : `${Math.floor(ago / 1440)} 天前`;
-    return `${played}${when}存的`;
-  }
-
-  /** her head and shoulders as chosen: the helmet's shell and stripe, her skin at the neck, her jacket (a drawing: the menu has no model of her) */
-  private bust(): string {
-    const skin = css(SKINS[this.skin].paint.lit);
-    const shade = css(SKINS[this.skin].paint.shade);
-    const h = HELMETS[this.helmet];
-    return (
-      '<svg viewBox="0 0 92 92">' +
-      `<path d="M14 92 C16 70 30 64 46 64 C62 64 76 70 78 92 Z" fill="#2c3440" stroke="#0e0c0a" stroke-width="2.5"/>` +
-      `<rect x="38" y="52" width="16" height="16" rx="5" fill="${shade}" stroke="#0e0c0a" stroke-width="2.5"/>` +
-      `<path d="M22 38 C22 18 34 9 46 9 C58 9 70 18 70 38 L70 46 C70 54 62 58 46 58 C30 58 22 54 22 46 Z" fill="${css(h.shellLit)}" stroke="#0e0c0a" stroke-width="2.5"/>` +
-      `<path d="M42 9.5 L50 9.5 L51 30 L41 30 Z" fill="${css(h.stripe)}"/>` +
-      `<path d="M28 34 C28 30 34 28 46 28 C58 28 64 30 64 34 L64 44 C64 48 58 50 46 50 C34 50 28 48 28 44 Z" fill="#141a22" stroke="#0e0c0a" stroke-width="2"/>` +
-      `<path d="M33 37 C36 34 44 33 52 34" stroke="rgba(255,255,255,0.35)" stroke-width="2.2" fill="none" stroke-linecap="round"/>` +
-      `<circle cx="46" cy="60" r="0" fill="${skin}"/>` +
-      '</svg>'
-    );
+    const when =
+      ago < 1
+        ? d.slotJustNow
+        : ago < 60
+          ? d.slotMinAgo(ago)
+          : ago < 1440
+            ? d.slotHrAgo(Math.floor(ago / 60))
+            : d.slotDayAgo(Math.floor(ago / 1440));
+    return `${played}${when}`;
   }
 }

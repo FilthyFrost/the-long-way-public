@@ -40,6 +40,19 @@ export const ASSIST_LABELS: [keyof Assists, string][] = [
   ['autoLights', '天黑自动开车灯'],
 ];
 
+export const ASSIST_LABELS_EN: Record<keyof Assists, string> = {
+  autoRelease: 'Auto-release handbrake on throttle',
+  autoHold: 'Auto-hold brake at stop',
+  autoReverse: 'Auto-reverse on brake hold',
+  abs: 'Anti-lock brakes (ABS)',
+  esc: 'Stability control (ESC)',
+  ghosts: 'Part mount highlights',
+  compare: 'Part stat comparison card',
+  guide: 'Objective & waypoint markers',
+  needs: 'Survival vitals (hunger / thirst / cold)',
+  autoLights: 'Auto headlights at dusk',
+};
+
 /** the keys that switch them on the card, in their order (the rest only in the pause menu) */
 export const ASSIST_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus'];
 export const ASSIST_KEY_NAMES = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-'];

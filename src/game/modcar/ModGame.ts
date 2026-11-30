@@ -38,6 +38,7 @@ import { prepareStartupResources, type StartupResourceReceipt } from '../render/
 import { meadowUniforms, PRESSED } from '../render/meadowMaterial';
 import { pressUniforms } from '../render/press';
 import { globals } from '../render/shaderlib';
+import { STYLE } from '../render/style';
 import { LandmarkView } from '../scene/landmarks';
 import { GeothermalView } from '../scene/geothermal';
 import { SpireView } from '../scene/spires';
@@ -101,9 +102,13 @@ import { triGrid } from '../render/triGrid';
 import { forgetMasks, keepMask, keepOnly, keptMask } from './grimeStore';
 import { ScrubHud } from './scrubHud';
 import type { Cleaner, Tool } from '../../core/modcar/tools';
-import { ASSIST_KEYS, ASSIST_LABELS, loadAssists, saveAssists, type Assists } from './assists';
-import { MainMenu, type MenuHost, type MenuMode } from './menu';
-import { loadSettings, saveSettings, type Settings } from './settings';
+import { ASSIST_KEYS, ASSIST_LABELS, ASSIST_LABELS_EN, loadAssists, saveAssists, type Assists } from './assists';
+import { MainMenu, type MenuHost, type MenuMode, type NewGame } from './menu';
+import { GARAGE_SHOWCASE, MenuCamera } from './menuCamera';
+import { dict } from './i18n';
+import { applyPreset, loadSettings, saveSettings, type Settings } from './settings';
+import { setActiveUnits } from '../../core/modcar/units';
+import { getActiveKeybinds } from '../keybinds';
 import { DIFFICULTY, difficultyOf, vitalsRules, type Difficulty } from '../../core/modcar/difficulty';
 import { PLACES_KEEP } from '../../core/modcar/loot';
 import type { PlannedFind, ScheduledThing } from '../../core/modcar/schedule';
@@ -142,7 +147,7 @@ import { agoText, clearRestores, pushRestore, restorePoints, useRestore } from '
 import { JournalBook } from './journal';
 import type { NdCamera } from './v3/nd-camera/system';
 import { activeSlot, clearSlot, exportSlot, importSlot, rotateBackups, setActiveSlot, slotHasSave, slotMeta, SLOTS, writeSlotMeta } from './slots';
-import { cleanLook } from '../character/looks';
+import { cleanLook, DEFAULT_LOOK, type CharacterLook } from '../character/looks';
 import type { DrinkLiquid, ItemInstance, WearSlot } from '../../core/modcar/items';
 import { zoneOf, type ZoneId } from '../../core/modcar/cargo';
 import { heldName, heldOf } from './player';
@@ -213,7 +218,9 @@ export interface ModParams extends Params {
   /** a new game's difficulty (difficulty.ts): the menu's choice, or ?difficulty= (a save keeps its own) */
   difficulty: Difficulty;
   /** a new game's look of her (character/looks.ts): the menu's choice (a save keeps its own; absent: as she was made) */
-  look?: { skin: number; helmet: number };
+  look?: CharacterLook;
+  /** a new game's driver name (the menu's choice; a save keeps its own) */
+  name?: string;
   /** which workshop: the real one (default) or the plain stand-in (?garage=stub) */
   garage: 'workshop' | 'stub';
   /** this is the player's game, kept in the browser (save.ts); not a test drive or the harness's run */
@@ -280,8 +287,10 @@ export const DEV_KEYS: boolean = (() => {
     return false;
   }
 })();
-/** … how she looks in it, the menu's choice (JSON of { skin, helmet }) */
+/** … how she looks in it, the menu's choice (JSON of CharacterLook) */
 export const NEW_LOOK_KEY = 'modcar.newLook';
+/** … driver display name chosen in the New Game wizard */
+export const NEW_NAME_KEY = 'modcar.newName';
 /** … and a kept game gone on with from the menu's page of them: the page opened again goes straight on, no title */
 export const GO_ON_KEY = 'modcar.goOn';
 /** … and its difficulty, the menu's choice (its being there: the page opened again for the new game, no title) */
@@ -666,7 +675,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** baseline difficulty (difficulty.ts): single 'standard' baseline */
   difficulty: Difficulty = 'standard';
   /** how she looks (character/looks.ts): a save's own, else the new game's */
-  look = { skin: 0, helmet: 0 };
+  look: CharacterLook = { ...DEFAULT_LOOK };
+  /** driver display name chosen in the New Game wizard */
+  playerName = '';
+  /** seamless 3D Title / Character Creator / Enter-Play camera controller */
+  readonly menuCam = new MenuCamera();
+  private creatorUsingStudio = false;
+  private leavingToTitle = false;
+  private lastUiDt = 1 / 60;
   /** seconds played (the menus and the nights slept through are none of it): kept with the game, shown on its card */
   playS = 0;
   /** the compendium's record beside the fish (journal.ts), and what the systems read of it (GameContext.journalBook) */
@@ -812,7 +828,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.tune = new Tune();
       this.tune.applyAll();
     }
+    // Honor explicit URL ?quality=low|med|high override in memory without clobbering saved localStorage settings
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('quality')) {
+      this.settings = applyPreset(this.settings, params.quality);
+      if (params.shot) this.settings.renderScale = 1;
+    }
     this.core = new RenderCore(canvas, params.quality);
+    this.menuCam.groundHeight = (x, z) => this.groundAt(x, z);
     this.core.usePost = params.post;
     this.viewMode = params.view === 'chase' ? 'chase' : params.view === 'orbit' ? 'orbit' : 'cockpit';
     // (ModUI shows this game's own key card; the numbers line only with ?hud=1, F3 toggles it)
@@ -844,6 +866,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.kit = restore ? (restore.kit === 'j5' ? 'j5' : 'classic') : params.kit;
     this.setDifficulty(restore ? difficultyOf(restore.difficulty) : difficultyOf(params.difficulty));
     this.setLook(restore ? restore.look : params.look);
+    this.playerName = (restore?.name ?? params.name ?? '').trim().slice(0, 18);
     this.playS = restore?.playS ?? 0;
     this.journal.load(restore?.journal);
     this.input.invertY = this.settings.invertY;
@@ -925,7 +948,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.tabPages.unshift(this.carPage.page);
     this.devTabs.add(soundTab({ status: () => this.soundStatus(), test: (what) => this.soundTest(what), setArchive: (on) => this.setArchive(on) }));
     const soundReferencesReady = this.prepareSoundReferences();
-    this.ready = Promise.all([this.populate(), soundReferencesReady]).then(async () => {
+    this.applySettingsLive(this.settings);
+    this.ready = Promise.all([this.populate(), soundReferencesReady, this.her.readyPromise.catch(() => undefined)]).then(async () => {
+      this.applySettingsLive(this.settings);
       const resourceFlags = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
       if (typeof location !== 'undefined' && (resourceFlags.get('cloudprepare') !== '0' || resourceFlags.get('floraprepare') !== '0')) {
         this.startupResources = prepareStartupResources(this.env.clouds, { cloud: resourceFlags.get('cloudprepare') !== '0', flora: resourceFlags.get('floraprepare') !== '0' });
@@ -3154,6 +3179,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       ...(this.sleptAt === this.sleptAt ? { sleptAt: this.sleptAt } : {}),
       ...(this.buffs.count ? { buffs: this.buffs.snapshot() } : {}),
       difficulty: this.difficulty,
+      ...(this.playerName ? { name: this.playerName } : {}),
       look: { ...this.look },
       playS: Math.round(this.playS),
       ...(this.journal.save() ? { journal: this.journal.save() } : {}),
@@ -3243,7 +3269,18 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const version = ++this.cardShotVersion;
     const v = this.seated ?? this.focus ?? this.vehicles.find((x) => !this.wrecks?.isWreck(x)) ?? null;
     const day = ((this.clock as unknown as { day?: number }).day ?? 0) + 1;
-    const meta = { day, km: Math.round(((this.place === 'road' ? this.roadS : (this.restore?.road?.s ?? 0)) / 1000) * 10) / 10, car: v ? v.view.frame.name.zh : '', difficulty: DIFFICULTY[this.difficulty].name.zh, minutes: Math.round(this.playS / 60), at: Date.now(), shot: was?.shot };
+    const driverName = (this.playerName || was?.name || '').trim().slice(0, 18);
+    const meta = {
+      day,
+      km: Math.round(((this.place === 'road' ? this.roadS : (this.restore?.road?.s ?? 0)) / 1000) * 10) / 10,
+      car: v ? v.view.frame.name.zh : '',
+      difficulty: DIFFICULTY[this.difficulty].name[this.settings?.lang ?? 'zh'],
+      minutes: Math.round(this.playS / 60),
+      at: Date.now(),
+      ...(driverName ? { name: driverName } : {}),
+      ...(this.look ? { look: cleanLook(this.look) } : {}),
+      shot: was?.shot,
+    };
     writeSlotMeta(i, meta);
     if (shot) {
       const src = this.core.renderer.domElement;
@@ -3340,14 +3377,39 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return null;
   }
 
-  /** the pause: the game kept, and the page opened again on the title */
+  /** the pause: the game kept, thumbnail & toast flushed briefly, then the page opened again on the title */
   private toTitle(): void {
+    if (this.leavingToTitle) return;
+    this.leavingToTitle = true;
     this.save();
-    this.reopen();
+    this.ui.say(dict(this.settings.lang).savedToast, 1.8);
+    if (this.params.shot || !this.params.keep) {
+      this.reopen();
+      return;
+    }
+    const i = activeSlot();
+    const meta = slotMeta(i);
+    const capture = (async () => {
+      try {
+        this.render();
+        const src = this.core.renderer.domElement;
+        this.cardShot ??= new SaveShot();
+        const url = await this.cardShot.capture(this.core.renderer.getContext() as WebGL2RenderingContext, src.width, src.height);
+        if (url && !this.saveOff && slotHasSave(i) && meta && slotMeta(i)?.at === meta.at) {
+          writeSlotMeta(i, { ...meta, shot: url });
+        }
+      } catch {
+        /* fallback to previous thumbnail if capture unavailable */
+      }
+    })();
+    void Promise.all([
+      Promise.race([capture, new Promise<void>((r) => setTimeout(r, 340))]),
+      new Promise<void>((r) => setTimeout(r, 180)),
+    ]).then(() => this.reopen());
   }
 
   /** her look chosen (a new game's): what the game keeps, and what she is drawn in */
-  setLook(l: { skin?: number; helmet?: number } | null | undefined): void {
+  setLook(l: Partial<CharacterLook> | null | undefined): void {
     this.look = cleanLook(l);
     // (asked for as the game is made, before she is: she takes it as she is made — the constructor)
     (this.her as HerInGame | undefined)?.setLook(this.look);
@@ -3445,9 +3507,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   // ------------------------------------------------------------------ the main menu
 
-  /** is the menu up (the game stands still behind it: the page's loop steps it by nothing) */
+  /** is the menu up (or performing the 0.6s enter-play fly-in): the world sim stands still behind it */
   get menuOpen(): boolean {
-    return this.menu.isOpen;
+    return this.menu.isOpen || this.menuCam.mode === 'entering';
   }
 
   /** true while pause/title menu, death overlay, workbench, or developer panel blocks gameplay hotkeys (GameContext.isModalBlocked) */
@@ -3481,6 +3543,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.closeTab();
     this.clearHeldInputs();
     if (mode === 'title') this.played = false;
+    this.ui.setMenuOpen(true);
     this.menu.open(mode);
     this.audio.hold(true);
     this.input.lockable = false;
@@ -3492,7 +3555,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** the game goes on (or begins): the menu shut, the voices let go, the key card if it is owed, the mouse taken */
   play(): void {
     this.played = true;
+    this.closeCreatorShowcase();
+    this.menuCam.setMode('off');
     if (this.menu.isOpen) this.menu.close();
+    this.ui.setMenuOpen(false);
     this.audio.hold(false);
     this.input.lockable = true;
     if (this.helpDue) {
@@ -3510,11 +3576,81 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
   }
 
-  /** the line under 继续游戏: the day of the journey and where one is */
+  /** True when the player/scene is currently inside the starting sunlit garage. */
+  private isInGarageShowcase(): boolean {
+    return this.place === 'garage' && !!this.garage && (!this.seamless || this.indoors());
+  }
+
+  private closeCreatorShowcase(): void {
+    if (this.creatorUsingStudio) {
+      this.equipStudio.close();
+      this.creatorUsingStudio = false;
+    }
+    this.her.setCreatorPreview({ active: false });
+    this.her.setLook(this.look);
+  }
+
+  private syncMenuStage(info: { open: boolean; mode: MenuMode; page: string; wizardStep?: number }): void {
+    if (!info.open) {
+      if (this.menuCam.mode !== 'entering') {
+        this.closeCreatorShowcase();
+        this.menuCam.setMode('off');
+      }
+      return;
+    }
+    const inGarage = this.isInGarageShowcase();
+    const isCreatorView = info.page === 'new' && (info.wizardStep === 2 || info.wizardStep === 3);
+    const isShowcase = info.mode === 'title' || info.page === 'new';
+
+    if (!isShowcase) {
+      this.closeCreatorShowcase();
+      this.menuCam.setMode('off');
+      return;
+    }
+
+    if (inGarage) {
+      if (this.creatorUsingStudio) {
+        this.equipStudio.close();
+        this.creatorUsingStudio = false;
+      }
+      this.menuCam.setAnchor(GARAGE_SHOWCASE.x, GARAGE_SHOWCASE.y, GARAGE_SHOWCASE.z, GARAGE_SHOWCASE.yaw, true);
+      this.menuCam.setMode(isCreatorView ? 'creator' : 'title', this.menuCam.mode === 'off');
+      this.her.setCreatorPreview({
+        active: true,
+        x: GARAGE_SHOWCASE.x,
+        y: GARAGE_SHOWCASE.y,
+        z: GARAGE_SHOWCASE.z,
+        yaw: GARAGE_SHOWCASE.yaw,
+        ...(isCreatorView ? {} : { pose: 'idle', previewWear: 'base' }),
+      });
+    } else if (isCreatorView) {
+      const w = this.player.walker;
+      this.menuCam.setAnchor(w.x, w.y, w.z, w.heading, false);
+      this.menuCam.setMode('creator', true);
+      this.her.setCreatorPreview({ active: true, x: w.x, y: w.y, z: w.z, yaw: w.heading });
+      if (!this.creatorUsingStudio) {
+        this.equipStudio.open();
+        this.creatorUsingStudio = true;
+      }
+    } else {
+      if (this.creatorUsingStudio) {
+        this.equipStudio.close();
+        this.creatorUsingStudio = false;
+      }
+      const w = this.player.walker;
+      this.menuCam.setAnchor(w.x, w.y, w.z, w.heading, false);
+      this.menuCam.setMode('title', this.menuCam.mode === 'off');
+      this.her.setCreatorPreview({ active: true, x: w.x, y: w.y, z: w.z, yaw: w.heading, pose: 'idle', previewWear: 'base' });
+    }
+  }
+
+  /** the line under 继续游戏: driver name (if set), day of journey, and location */
   private resumeLine(): string {
+    const d = dict(this.settings.lang);
     const day = (this.clock as unknown as { day?: number }).day ?? 0;
-    const where = this.place === 'garage' ? '车库' : '路上';
-    return `第 ${day + 1} 天 · ${where}`;
+    const where = this.place === 'garage' ? d.inGarage : d.onRoad;
+    const prefix = this.playerName ? `${this.playerName} · ` : '';
+    return `${prefix}${d.dayN(day + 1)} · ${where}`;
   }
 
   private menuHost(): MenuHost {
@@ -3523,12 +3659,37 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       resumeLine: () => this.resumeLine(),
       resume: () => this.play(),
       begin: (d, o) => {
-        // (the game behind the title not yet begun, the place it would be kept in the one chosen, no journey's number
-        // asked for: this is the new game, at that difficulty, she as chosen)
-        if (!this.restore && !this.played && (!o || (o.slot === activeSlot() && o.seed === null && !slotHasSave(o.slot)))) {
+        // Fresh game already loaded in garage with empty/same slot and no custom seed: seamless 0.6s 3D fly-in!
+        if (!this.restore && !this.played && (!o || (o.seed === null && !slotHasSave(o.slot)))) {
+          if (o && o.slot !== activeSlot()) setActiveSlot(o.slot);
           this.setDifficulty(d);
-          if (o) this.setLook(o);
-          this.play();
+          if (o) {
+            this.setLook(o);
+            this.playerName = (o.name ?? '').trim().slice(0, 18);
+          }
+          if (this.params.shot || !this.menuCam.active) {
+            this.play();
+            this.save();
+            return;
+          }
+          if (this.creatorUsingStudio) {
+            this.equipStudio.close();
+            this.creatorUsingStudio = false;
+          }
+          this.her.setCreatorPreview({ active: false });
+          this.menu.close();
+          this.ui.setMenuOpen(false);
+          const w = this.player.walker;
+          const eye = w.eye(this.eyeP);
+          const dir = w.look({ x: 0, y: 0, z: 0 });
+          this.menuCam.enterPlay(
+            { x: eye.x, y: eye.y, z: eye.z },
+            { x: eye.x + dir.x * 2, y: eye.y + dir.y * 2, z: eye.z + dir.z * 2 },
+            () => {
+              this.play();
+              this.save();
+            },
+          );
         } else this.newGame(d, o);
       },
       slots: () => this.slotCards(),
@@ -3548,7 +3709,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       },
       endsGame: () => !!this.restore || this.played,
       settings: () => ({ ...this.settings }),
-      setSettings: (st) => this.applySettings(st),
+      setSettings: (st) => this.applySettings(st, true),
+      previewSettings: (st) => this.applySettings(st, false),
+      playTestChime: () => {
+        this.audio.start();
+        this.audio.playTestChime();
+      },
       assists: () => this.assistItems(),
       unstick: () => ({ car: this.vehicles.some((v) => !v.view.frame.towed), bed: false }),
       unstickCar: () => this.unstickCar(),
@@ -3559,35 +3725,88 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.assists[e[0]] = !this.assists[e[0]];
         saveAssists(this.assists);
       },
+      currentLook: () => ({ ...this.look }),
+      onMenuPageChange: (info) => this.syncMenuStage(info),
+      onCreatorPreview: (opts) => {
+        this.her.setLook(opts.look);
+        this.her.setCreatorPreview({ active: true, pose: opts.pose, previewWear: opts.previewWear });
+        this.menuCam.setPreset(opts.camPreset);
+        if (this.creatorUsingStudio) {
+          this.equipStudio.preset(opts.camPreset);
+        }
+      },
+      onCreatorDrag: (dx, dy) => {
+        if (this.creatorUsingStudio) this.equipStudio.drag(dx, dy);
+        else this.menuCam.drag(dx, dy);
+      },
+      onCreatorZoom: (dy) => {
+        if (this.creatorUsingStudio) this.equipStudio.zoom(dy);
+        else this.menuCam.zoom(dy);
+      },
     };
   }
 
-  /** the picture's quality as the first visit's trial of the machine found it: kept, and the page opened again in it */
+  /** First-visit auto quality benchmark: applies preset live without page reload. */
   applyQuality(q: Settings['quality']): void {
-    this.applySettings({ ...this.settings, quality: q, tried: true });
+    const next = applyPreset({ ...this.settings, tried: true }, q);
+    this.applySettings(next, true);
   }
 
-  /** the settings taken up and kept: the volume and the mouse at once, the picture's quality by opening the page again (the game kept first) */
-  private applySettings(st: Settings): void {
-    const was = this.settings.quality;
-    this.settings = { ...st };
-    saveSettings(this.settings);
-    this.audio.setVolume(st.volume);
-    this.input.lookScale = st.look;
+  private effectiveLookScale(): number {
+    return this.seated || this.eyeZoomT > 0.15 ? this.settings.lookDrive : this.settings.look;
+  }
+
+  private syncBlurMute(): void {
+    const unfocused = typeof document !== 'undefined' && (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus()));
+    this.audio.setBlurMute(this.settings.muteOnBlur && unfocused);
+  }
+
+  /** Apply every setting genuinely to the live engine without reloading the page. */
+  private applySettingsLive(st: Settings): void {
+    setActiveUnits({ speed: st.speedUnit, temp: st.tempUnit });
+    getActiveKeybinds().setDisplayMode(st.lang, st.glyphMode);
+    this.ui.setLang(st.lang);
+    this.ui.setReticleStyle(st.reticleStyle);
+    this.ui.setHudScale(st.hudScale);
+    this.audio.setMix({
+      master: st.volume,
+      vehicle: st.volVehicle,
+      sfx: st.volSfx,
+      ambience: st.volAmbience,
+      music: st.volMusic,
+      muted: st.muted,
+    });
+    this.syncBlurMute();
+    this.input.lookScale = this.effectiveLookScale();
     this.input.invertY = st.invertY;
-    if (st.quality !== was && !this.params.shot) {
-      // (chosen by hand: the first visit's trial of the machine does not choose again)
+    for (const v of this.vehicles ?? []) v.sim.steerSens = st.steerSens;
+
+    // Live GPU rendering pipeline settings (zero page reload!)
+    this.core.setRenderScale(st.renderScale);
+    this.core.setShadowQuality(st.shadowQuality);
+    this.core.setSmaa(st.smaa);
+    this.core.setPaintStyle(st.paintStyle);
+    this.core.setBloom(st.bloom);
+    this.core.setWaterMirror(st.waterMirror);
+
+    this.worldView?.setGrassDensity(st.grassDensity);
+    this.worldView?.setViewScale(st.viewDistance);
+
+    const cloudSteps = STYLE.clouds.steps[st.cloudQuality] ?? 100;
+    if (this.env.clouds && this.env.clouds.steps !== cloudSteps) {
+      this.env.clouds.setSteps(cloudSteps);
+      this.env.cloudsNow = true;
+    }
+  }
+
+  /** Update active settings (optionally persisting to localStorage). */
+  private applySettings(st: Settings, persist = true): void {
+    this.settings = { ...st };
+    if (persist) {
       this.settings.tried = true;
       saveSettings(this.settings);
-      // (a game gone on with or begun is kept first; what stands behind the title before either is none)
-      if (this.played || this.restore) this.save();
-      const q = new URLSearchParams(location.search);
-      q.delete('quality');
-      const rest = q.toString();
-      this.saveOff = true;
-      this.dispose();
-      location.replace(`${location.pathname}${rest ? `?${rest}` : ''}`);
     }
+    this.applySettingsLive(this.settings);
   }
 
   /** the journey's baseline difficulty: body, wear & perish rules follow DIFFICULTY[this.difficulty] */
@@ -3625,7 +3844,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    * would offer the old game's), whichever way the new game was asked for: F9 twice, the developer's panel, the
    * death screen.
    */
-  newGame(difficulty: Difficulty = this.difficulty, o?: { slot: number; skin: number; helmet: number; seed: number | null }): void {
+  newGame(difficulty: Difficulty = this.difficulty, o?: NewGame): void {
     // (into another place than the game in play is kept in: that game is kept first, and stays)
     // (a game: one gone on with or begun — what stands behind the title before either is none, and is not kept)
     const slot = o?.slot ?? activeSlot();
@@ -3636,8 +3855,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.saveOff = true;
     try {
       localStorage.setItem(NEW_DIFFICULTY_KEY, difficultyOf(difficulty));
-      if (o) localStorage.setItem(NEW_LOOK_KEY, JSON.stringify({ skin: o.skin, helmet: o.helmet }));
-      else localStorage.removeItem(NEW_LOOK_KEY);
+      if (o) {
+        localStorage.setItem(NEW_LOOK_KEY, JSON.stringify(cleanLook(o)));
+        if (o.name && o.name.trim()) localStorage.setItem(NEW_NAME_KEY, o.name.trim().slice(0, 18));
+        else localStorage.removeItem(NEW_NAME_KEY);
+      } else {
+        localStorage.removeItem(NEW_LOOK_KEY);
+        localStorage.removeItem(NEW_NAME_KEY);
+      }
     } catch {
       /* storage unavailable: the normal one */
     }
@@ -3663,8 +3888,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   addVehicle(build: Build, x: number, z: number, yaw: number): ModVehicle {
     const gy = this.groundAt(x, z);
     const v = new ModVehicle(this.core, build, x, gy + 0.05, z, yaw, this.ground);
-    // (it wears at the baseline difficulty's pace)
+    // (it wears at the baseline difficulty's pace; steering sensitivity follows active settings)
     v.sys.wearK = DIFFICULTY[this.difficulty].wear;
+    v.sim.steerSens = this.settings.steerSens;
     this.vehicles.push(v);
     this.player.addSolids(v.walkSolids);
     this.vehicleSolids.add(v.solid);
@@ -4168,7 +4394,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** Q on foot: let go soon, the thing is put down; held, it is put out to be placed (Nomad Drive's placing) */
   private qHold(dt: number): void {
     if (this.qT < 0) return;
-    if (this.input.isDown('KeyQ')) {
+    if (this.input.isActionDown('dropExit')) {
       this.qT += dt;
       const p = this.player.placer;
       if (this.qT >= PLACE_HOLD_S && p && !p.placing && this.player.held) {
@@ -4186,7 +4412,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   /** Q held in a seat a third of a second: one gets up and out (requires an open exit door) */
   private standUp(dt: number): void {
-    if (!this.input.isDown('KeyQ') || this.isModalBlocked() || this.listV || this.tabAt >= 0) {
+    if (!this.input.isActionDown('dropExit') || this.isModalBlocked() || this.listV || this.tabAt >= 0) {
       this.standT = 0;
       return;
     }
@@ -5094,14 +5320,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       /* none */
     }
     this.helpDue = !this.params.shot && !seen;
-    // Capture-phase bench keyboard guard (Round 4 #9): E exits & synchronously relocks pointer before InputManager sees KeyE; Escape is strictly consumed while bench is open.
+    // Capture-phase bench keyboard guard (Round 4 #9): E (or bound useSecondary) exits & synchronously relocks pointer before InputManager sees it; Escape is strictly consumed while bench is open.
     window.addEventListener(
       'keydown',
       (e) => {
         if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
         if (!this.benchWs?.open || this.menu.isOpen) return;
+        const kb = getActiveKeybinds();
         if (e.repeat) {
-          if (e.code === 'Escape' || e.code === 'KeyE' || e.code === 'Tab') {
+          if (e.code === 'Escape' || kb.matches(e.code, 'useSecondary') || kb.matches(e.code, 'inventoryTab')) {
             e.preventDefault();
             e.stopImmediatePropagation();
           }
@@ -5116,6 +5343,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     );
     window.addEventListener('keydown', (e) => {
       if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
+      const kb = getActiveKeybinds();
       // at the bench: its list and its blows have the keys (fallback if dispatched directly)
       if (this.benchWs?.open && !this.menu.isOpen && !e.repeat && this.benchWs.key(e.code)) {
         e.preventDefault();
@@ -5128,13 +5356,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         if (!e.repeat) this.toggleDev();
         return;
       }
-      if (this.listV && !this.isModalBlocked() && (e.code === 'KeyW' || e.code === 'ArrowUp' || e.code === 'KeyS' || e.code === 'ArrowDown')) {
-        this.moveListSel(e.code === 'KeyW' || e.code === 'ArrowUp' ? -1 : 1);
+      if (this.listV && !this.isModalBlocked() && (kb.matches(e.code, 'moveForward') || e.code === 'ArrowUp' || kb.matches(e.code, 'moveBack') || e.code === 'ArrowDown')) {
+        this.moveListSel(kb.matches(e.code, 'moveForward') || e.code === 'ArrowUp' ? -1 : 1);
         return;
       }
       // (the two lists beside a vehicle: A the hands', D the vehicle's; seamless bridging with 人物装备 & 这辆车)
-      if (this.listV && !this.isModalBlocked() && (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight')) {
-        const right = e.code === 'KeyD' || e.code === 'ArrowRight';
+      if (this.listV && !this.isModalBlocked() && (kb.matches(e.code, 'moveLeft') || e.code === 'ArrowLeft' || kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight')) {
+        const right = kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight';
         if (this.listV === 'self') {
           if (right && !e.repeat) {
             if (this.nearCargoVehicle()) this.selectTabPage('cargo');
@@ -5152,7 +5380,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         return;
       }
       // (a list that takes things in: Q puts the thing in the hands into it)
-      if (this.listV && !this.isModalBlocked() && e.code === 'KeyQ' && !e.repeat) {
+      if (this.listV && !this.isModalBlocked() && kb.matches(e.code, 'dropExit') && !e.repeat) {
         this.putIntoList();
         return;
       }
@@ -5164,14 +5392,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.toggleDev(false);
         return;
       }
-      if (e.code === 'F1') {
+      if (kb.matches(e.code, 'helpToggle')) {
         if (this.isModalBlocked()) return;
         e.preventDefault();
         if (this.seated) this.driveHintsOn = !this.driveHintsOn;
         else this.ui.showHelp(!this.ui.helpShown);
         return;
       }
-      if (e.code === 'F2') {
+      if (kb.matches(e.code, 'assistsToggle')) {
         if (this.isModalBlocked()) return;
         e.preventDefault();
         this.ui.showAssists(this.ui.assistsShown ? null : this.assistItems());
@@ -5182,10 +5410,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.askNewGame();
         return;
       }
-      // the number keys put the hotbar's slots in the hands (both on foot and seated, with full modal/menu/list/dead guards)
+      // the number keys put the hotbar's slots in the hands (unless rebound to a custom action)
       const slotKey = /^Digit([1-8])$/.exec(e.code);
       if (
         slotKey &&
+        !kb.isBoundCode(e.code) &&
         !this.ui.assistsShown &&
         !this.listV &&
         this.tabAt < 0 &&
@@ -5210,8 +5439,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       else if (!this.params.shot && this.played && this.input.lockable && !this.menu.isOpen && !this.dev?.open && !this.benchWs?.open && !this.listV && this.tabAt < 0 && this.deadT < 0) this.openMenu('pause');
     });
     window.addEventListener('blur', () => this.clearHeldInputs());
+    window.addEventListener('blur', () => this.syncBlurMute());
+    window.addEventListener('focus', () => this.syncBlurMute());
     // unconditionally clear held keys/timers when hidden; also keep the save when persistence is enabled
     document.addEventListener('visibilitychange', () => {
+      this.syncBlurMute();
       if (document.hidden) {
         this.clearHeldInputs();
         if (this.params.keep) this.save();
@@ -5252,8 +5484,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         return;
       }
       if (a === 'crouch') {
-        // (C crouches and stands again, on foot only: the view is V's everywhere — docs/V3/plan/finish.md §十三)
-        if (!this.seated) this.crouch = !this.crouch;
+        // (C crouches and stands again on foot in toggle mode; hold mode polls key state in step())
+        if (!this.seated && this.settings.crouchMode === 'toggle') this.crouch = !this.crouch;
         return;
       }
       if (a === 'camera') {
@@ -5402,7 +5634,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   }
 
   private assistItems(): { label: string; on: boolean }[] {
-    return ASSIST_LABELS.map(([k, label]) => ({ label, on: this.assists[k] }));
+    const en = this.settings.lang === 'en';
+    return ASSIST_LABELS.map(([k, label]) => ({ label: en ? ASSIST_LABELS_EN[k] : label, on: this.assists[k] }));
   }
 
   /** the assists into the vehicles and the player, every step */
@@ -6021,8 +6254,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const out = this.audio.output;
     if (!ctx || !out) return null;
     if (!this.foley) {
-      this.voice = new EngineVoice(ctx, out);
-      this.foley = new Foley(ctx, out);
+      this.voice = new EngineVoice(ctx, this.audio.vehicleBus ?? out);
+      this.foley = new Foley(ctx, this.audio.sfxBus ?? out, this.audio.vehicleBus ?? out);
       this.foley.warm(['door_open', 'door_close', 'part_pickup', 'part_setdown', 'part_install', 'key_turn', 'handbrake_pull', 'gear_shift', 'ratchet', 'latch']);
       // the sound archive's recordings in place of the synthesized sounds, once it answers (docs/V3/nodes/M4-audio.md)
       const archive = openArchive(ctx, this.params.archive !== false);
@@ -7007,7 +7240,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const out = this.audio.output;
     if (!ctx || !out) return;
     if (!this.genVoice) {
-      this.genVoice = new EngineVoice(ctx, out);
+      this.genVoice = new EngineVoice(ctx, this.audio.vehicleBus ?? out);
       this.genBank = 'eng_mower';
       void loadBank(ctx, 'gen_d1').then(
         () => (this.genBank = 'gen_d1'),
@@ -7113,7 +7346,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const ctx = this.audio.context;
     const out = this.audio.output;
     if (!ctx || !out) return;
-    this.radio ??= new Radio(ctx, out);
+    this.radio ??= new Radio(ctx, this.audio.musicBus ?? out);
     let level = 0;
     let song = 0;
     // the garage's own set on the tool chest, heard round the workshop (and a little from a seat)
@@ -7532,12 +7765,19 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
     // the V3 systems, before the body, the player and the vehicles are stepped
     this.systems.preStep(dt, this);
-    // ND toggle sprint: Left Shift latches sprint until movement stops or stamina runs out (also works if held).
-    const shiftDown = this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
-    if (!this.seated && !this.listV && shiftDown && !this.shiftWasDown) this.sprintToggle = !this.sprintToggle;
+    // Sync active keybind context (foot vs drive) and sensitivity mode (on-foot vs cab/zoom)
+    getActiveKeybinds().seatedContext = !!this.seated;
+    this.input.lookScale = this.effectiveLookScale();
+    // Sprint: toggle or hold per user settings
+    const shiftDown = this.input.isActionDown('sprint');
+    if (this.settings.sprintMode === 'hold') {
+      this.sprintToggle = !this.seated && !this.listV && shiftDown && canSprint(this.body);
+    } else {
+      if (!this.seated && !this.listV && shiftDown && !this.shiftWasDown) this.sprintToggle = !this.sprintToggle;
+      const moveIn = Math.hypot(this.input.walk.forward, this.input.walk.right) > 0.05;
+      if (this.seated || (!moveIn && !shiftDown) || !canSprint(this.body)) this.sprintToggle = false;
+    }
     this.shiftWasDown = shiftDown;
-    const moveIn = Math.hypot(this.input.walk.forward, this.input.walk.right) > 0.05;
-    if (this.seated || (!moveIn && !shiftDown) || !canSprint(this.body)) this.sprintToggle = false;
     const shift = this.sprintToggle || this.pad.run;
     this.stepBody(dt, shift);
     {
@@ -7648,17 +7888,20 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         i.lookPitch = Math.max(-1.45, Math.min(1.45, want + this.keepUser));
         this.keepSet = i.lookPitch;
       }
+      if (this.settings.crouchMode === 'hold') {
+        this.crouch = !listing && i.isActionDown('crouch');
+      }
       this.player.update(dt, i.lookYaw, i.lookPitch, {
         forward: listing ? 0 : i.walk.forward,
         right: listing ? 0 : i.walk.right,
         // (sprinting while there is stamina)
         run: shift && canSprint(this.body),
-        jump: !listing && (i.isDown('Space') || this.pad.jump),
+        jump: !listing && (i.isActionDown('jump') || this.pad.jump),
         crouch: this.crouch || this.workCrouch,
         drop: !listing && (this.dropButton || this.pad.drop),
-        // ND secondary interaction & held-item use on E; F empties liquid containers; RMB reserved for eye zoom / free-rotate / viewfinder.
-        take: !listing && (i.isDown('KeyE') || this.pad.take),
-        empty: !listing && i.isDown('KeyF'),
+        // ND secondary interaction & held-item use; empty liquid container; RMB reserved for eye zoom / free-rotate / viewfinder.
+        take: !listing && (i.isActionDown('useSecondary') || this.pad.take),
+        empty: !listing && i.isActionDown('emptyLiquid'),
         rmb: !listing && this.rightButton,
       } as never);
       // Q charge-to-throw on foot: tap (<0.18 s) = soft 4 m/s toss, hold = charge 4 -> 14 m/s over 1.2 s.
@@ -7666,7 +7909,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         if (listing || !this.player.held || this.player.placer?.placing) {
           this.qHoldT = -1;
           this.player.qCharge = 0;
-        } else if (i.isDown('KeyQ')) {
+        } else if (i.isActionDown('dropExit')) {
           this.qHoldT += dt;
           this.player.qCharge = this.qHoldT > 0.18 ? Math.min(1, (this.qHoldT - 0.18) / ND_HOLD_S.throwMax) : 0;
         } else {
@@ -7931,7 +8174,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    */
   private padFeel(dt: number): void {
     const v = this.seated;
-    const k = this.tune.get('pad.rumble');
+    const k = this.tune.get('pad.rumble') * this.settings.rumble;
     if (!v || !this.pad.name || k <= 0) {
       this.pad.rumble(0, 0, this.time);
       this.shookFrame = false;
@@ -8330,9 +8573,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       cam.quaternion.slerp(this.benchQ, k);
       cam.position.y -= 0.008 * ws.blowShake;
     }
-    // behind the title the view moves a little by itself (docs/V3/plan/finish.md §十四): a slow turn to and fro and a
-    // slower nod, by the clock on the wall — the game's own stands still there
-    if (this.menu.isOpen && !this.played && !this.params.shot) {
+    // Seamless 3D Title / Character Creator / Enter-Play camera overrides normal camera while active
+    if (this.menuCam?.active) {
+      this.menuCam.apply(this.lastUiDt, cam, o);
+      const wantFov = this.menuCam.mode === 'creator' ? 42 : this.menuCam.mode === 'title' ? 48 : this.tune.get('look.fov') + this.settings.fov;
+      if (Math.abs(cam.fov - wantFov) > 0.05) {
+        cam.fov += (wantFov - cam.fov) * (1 - Math.exp(-this.lastUiDt * 10));
+        cam.updateProjectionMatrix();
+      }
+    } else if (this.menu?.isOpen && !this.played && !this.params.shot) {
       const tw = performance.now() / 1000;
       cam.rotateY(0.07 * Math.sin(tw * 0.11));
       cam.rotateX(0.015 * Math.sin(tw * 0.07 + 1.3));
@@ -8361,7 +8610,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // (a thing a system draws in the hands itself — a rod on its line, kernel/heldUse.ts — is not drawn here as well)
     if (!this.seated) {
       this.heldThing.seatedMode = false;
-      this.heldThing.update(dt, cam, !this.equipOpen && this.viewMode !== 'orbit' && this.benchB < 0.05 && !this.her.thirdPerson && !this.player.heldDrawnElsewhere, this.player.walker.sway, 0, dock);
+      this.heldThing.update(dt, cam, !this.menuCam?.active && !this.equipOpen && this.viewMode !== 'orbit' && this.benchB < 0.05 && !this.her.thirdPerson && !this.player.heldDrawnElsewhere, this.player.walker.sway, 0, dock);
     }
     this.showScrub(cam);
     this.stepSpray(dt);
@@ -8373,7 +8622,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.stream.update(dt, tip, this.dockMouth, this.liquidColour(this.player.held), flow?.dir === 'out' ? -1 : 1);
     this.icons?.pump();
     this.updateBeam();
-    this.updateHer(dt, cam);
+    if (this.her?.creatorPreviewActive) {
+      this.her.updateShowcase(this.lastUiDt, cam);
+    } else {
+      this.updateHer(dt, cam);
+    }
     // Seated 1P held cassette runs strictly AFTER updateHer() so it aligns with the post-eyeToHers cockpit camera
     if (this.seated) {
       const h = this.player.held;
@@ -8388,9 +8641,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.heldThing.seatedMode = true;
       this.heldThing.update(dt, cam, showSeatedHeld, 0, 0, null);
     }
-    if (this.equipOpen) {
+    if (this.equipOpen || this.creatorUsingStudio) {
       this.equipStudio.setClimateMood(this.airFeel());
-      this.equipStudio.update(dt, this.player.walker.x, this.player.walker.y, this.player.walker.z);
+      this.equipStudio.update(this.creatorUsingStudio ? this.lastUiDt : dt, this.player.walker.x, this.player.walker.y, this.player.walker.z);
     }
     // in the seat: the mark on the cab's controls (the one it is on lights up) — from the eye the view is drawn from,
     // her own as she sits posed (updateHer moves the camera there from the seat's eye point: looking down at the
@@ -8414,13 +8667,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         : null;
       this.ui.items.showCards(null, cockpitActive ? this.cockpit.aimCard : null, this.player.cardsOn);
     } else {
-      this.core.frame.outline = !this.listV && this.tabAt < 0 && !this.benchWs?.open && this.deadT < 0 ? this.player.outlineTarget : null;
+      this.core.frame.outline = !this.menuCam?.active && !this.menu?.isOpen && !this.listV && this.tabAt < 0 && !this.benchWs?.open && this.deadT < 0 ? this.player.outlineTarget : null;
     }
     this.stepGauges(dt, cam);
-    // shadows round the vehicle in focus (or the walker)
+    // shadows round the vehicle in focus (or the walker, or the 3D garage showcase)
     core.shadowFocus.set(fx - o.x, fy - o.y, fz - o.z);
-    // in the workshop the fine map goes where one looks (the sun's patches through the windows stay crisp)
-    if (this.garage?.shadowFocus && !this.seated) {
+    if (this.menuCam?.active && this.menuCam.inGarage) {
+      core.shadowFocus.set(GARAGE_SHOWCASE.x - o.x, GARAGE_SHOWCASE.y - o.y, GARAGE_SHOWCASE.z - o.z);
+    } else if (this.garage?.shadowFocus && !this.seated) {
       const w = this.player.walker;
       this.garage.shadowFocus(w.x, w.z, w.heading, core.shadowFocus);
       core.shadowFocus.x -= o.x;
@@ -8487,15 +8741,17 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.keepRainOut();
     this.pressGrass();
     this.devTools.beforeEnv(dt);
+    if (this.core.frame?.grade) this.core.frame.grade.ink *= this.settings?.inkStrength ?? 1;
     this.env.update(dt, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, sim?.vx ?? 0, sim?.vy ?? 0, sim?.vz ?? 0);
     this.devTools.afterEnv();
     this.updateSplashes(dt);
-    // indoors the eye opens up
+    // indoors the eye opens up, then apply user live brightness multiplier
     if (this.garage) core.exposure *= this.garage.exposureAt(cam.position.x + o.x, cam.position.y + o.y, cam.position.z + o.z);
+    core.exposure *= this.settings?.brightness ?? 1;
     // the world's clock goes on to this frame's hour; then the V3 systems, the camera, the origin and the weather final
     this.kernel.tick(this.env.sky, this);
     this.systems.lateUpdate(dt, this);
-    this.ui.update(dt);
+    this.ui.update(dt > 0 ? dt : this.lastUiDt);
     this.updateHudBits();
     this.updateAudio(dt);
   }
@@ -9206,10 +9462,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
   }
 
-  frame(dt: number): void {
+  frame(dt: number, uiDt = dt): void {
+    this.lastUiDt = uiDt > 0 ? uiDt : dt > 0 ? dt : 1 / 60;
     this.step(dt);
     this.render();
-    this.hud.update(dt, () => {
+    this.hud.update(this.lastUiDt, () => {
       const st = this.core.stats;
       return `${this.place}  ${st.calls} 次绘制  ${(st.triangles / 1000).toFixed(0)}k 三角形`;
     });

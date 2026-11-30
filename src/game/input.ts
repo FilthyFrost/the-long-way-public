@@ -8,6 +8,7 @@
  * pad's d-pad steps the selector), a car on its side rights itself.
  */
 import type { VehicleInput } from '../core/vehicle/sim';
+import { getActiveKeybinds, type BindActionId, type KeybindManager } from './keybinds';
 
 const NON_TEXT_INPUT_TYPES = new Set([
   'button',
@@ -154,6 +155,12 @@ export class InputManager {
   lockable = true;
   /** armed after an automatic modal exit (e.g. craft_done / power-off) so the next gameplay keypress or mousedown seamlessly recaptures pointer lock */
   pendingRelock = false;
+  readonly keybinds: KeybindManager;
+  private readonly useDynamic: boolean;
+  private footMap: Record<string, Action> = {};
+  private driveMap: Record<string, Action> = {};
+  private globalMap: Record<string, Action> = {};
+  private readonly activeKeyAction = new Map<string, Action>();
   private readonly keys = new Set<string>();
   private readonly listeners: ((a: Action) => void)[] = [];
   private readonly releaseListeners: ((a: Action) => void)[] = [];
@@ -164,7 +171,12 @@ export class InputManager {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly keyActions: Record<string, Action> = MODCAR_KEYS,
+    keybinds: KeybindManager = getActiveKeybinds(),
   ) {
+    this.keybinds = keybinds;
+    this.useDynamic = keyActions === MODCAR_KEYS;
+    this.rebuildDynamicMap();
+    if (this.useDynamic) this.keybinds.onChange(() => this.rebuildDynamicMap());
     window.addEventListener('keydown', (e) => {
       if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
       if (this.pendingRelock && !this.locked && this.lockable && e.code !== 'Escape') {
@@ -177,8 +189,9 @@ export class InputManager {
       }
       if (e.repeat) return;
       this.keys.add(e.code);
-      const a = this.keyActions[e.code];
+      const a = this.actionForCode(e.code);
       if (a) {
+        this.activeKeyAction.set(e.code, a);
         e.preventDefault();
         for (const fn of this.listeners) fn(a);
       }
@@ -186,8 +199,10 @@ export class InputManager {
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+      const pressed = this.activeKeyAction.get(e.code);
+      this.activeKeyAction.delete(e.code);
       if (isTextInputTarget(e.target)) return;
-      const a = this.keyActions[e.code];
+      const a = pressed ?? this.actionForCode(e.code);
       if (a) for (const fn of this.releaseListeners) fn(a);
     });
     window.addEventListener('blur', () => this.clearHeld());
@@ -219,6 +234,7 @@ export class InputManager {
   /** clear all held keyboard keys and zero walk/drive axes (window blur, tab hide, or modal open) */
   clearHeld(): void {
     this.keys.clear();
+    this.activeKeyAction.clear();
     this.walk.forward = 0;
     this.walk.right = 0;
     this.drive.steer = 0;
@@ -242,6 +258,55 @@ export class InputManager {
     return this.keys.has(code);
   }
 
+  /** player: is a rebindable action key currently held */
+  isActionDown(id: BindActionId): boolean {
+    const code = this.keybinds.codeOf(id);
+    if (this.keys.has(code)) return true;
+    if (id === 'sprint' && code === 'ShiftLeft' && this.keys.has('ShiftRight') && this.keybinds.matches('ShiftRight', 'sprint')) {
+      return true;
+    }
+    return false;
+  }
+
+  /** test whether a KeyboardEvent.code matches a rebindable action */
+  matchesAction(code: string, id: BindActionId): boolean {
+    return this.keybinds.matches(code, id);
+  }
+
+  /** live display label for an action (follows language + glyph mode) */
+  keyLabel(id: BindActionId): string {
+    return this.keybinds.labelOf(id);
+  }
+
+  private rebuildDynamicMap(): void {
+    const kb = this.keybinds;
+    this.footMap = {
+      [kb.codeOf('crouch')]: 'crouch',
+    };
+    this.driveMap = {
+      [kb.codeOf('lights')]: 'lights',
+      [kb.codeOf('wipers')]: 'wipers',
+      [kb.codeOf('cabinLight')]: 'cabinLight',
+      [kb.codeOf('ignition')]: 'key',
+      [kb.codeOf('horn')]: 'horn',
+    };
+    this.globalMap = {
+      ...SEAT_KEYS,
+      F3: 'hud',
+      [kb.codeOf('cameraView')]: 'camera',
+      [kb.codeOf('dropExit')]: 'drop',
+      [kb.codeOf('inventoryTab')]: 'pack',
+      [kb.codeOf('place')]: 'place',
+      [kb.codeOf('useSecondary')]: 'turnRight',
+    };
+  }
+
+  private actionForCode(code: string): Action | undefined {
+    if (!this.useDynamic) return this.keyActions[code];
+    const ctxAct = this.keybinds.seatedContext ? this.driveMap[code] : this.footMap[code];
+    return ctxAct ?? this.globalMap[code];
+  }
+
   onAction(fn: (a: Action) => void): void {
     this.listeners.push(fn);
   }
@@ -262,10 +327,16 @@ export class InputManager {
 
   update(dt: number): void {
     const d = this.drive;
-    let steer = (this.down('KeyD', 'ArrowRight') ? 1 : 0) - (this.down('KeyA', 'ArrowLeft') ? 1 : 0);
-    let throttle = this.down('KeyW', 'ArrowUp') ? 1 : 0;
-    let brake = this.down('KeyS', 'ArrowDown') ? 1 : 0;
-    let handbrake = this.down('Space') ? 1 : 0;
+    const kb = this.keybinds;
+    const dRight = this.useDynamic ? kb.codeOf('steerRight') : 'KeyD';
+    const dLeft = this.useDynamic ? kb.codeOf('steerLeft') : 'KeyA';
+    const dThrot = this.useDynamic ? kb.codeOf('throttle') : 'KeyW';
+    const dBrake = this.useDynamic ? kb.codeOf('brakeReverse') : 'KeyS';
+    const dHand = this.useDynamic ? kb.codeOf('handbrake') : 'Space';
+    let steer = (this.down(dRight, 'ArrowRight') ? 1 : 0) - (this.down(dLeft, 'ArrowLeft') ? 1 : 0);
+    let throttle = this.down(dThrot, 'ArrowUp') ? 1 : 0;
+    let brake = this.down(dBrake, 'ArrowDown') ? 1 : 0;
+    let handbrake = this.down(dHand) ? 1 : 0;
 
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const pad of pads) {
@@ -295,8 +366,10 @@ export class InputManager {
       this.walk.forward = -dz(pad.axes[1] ?? 0);
       this.walk.right = dz(pad.axes[0] ?? 0);
       if ((lx !== 0 || ly !== 0) && !this.lookHold) {
-        this.lookYaw = this.freeLook ? this.lookYaw + lx * dt * 2.2 : Math.max(-2.4, Math.min(2.4, this.lookYaw + lx * dt * 2.2));
-        this.lookPitch = Math.max(this.freeLook ? -1.45 : -1.3, Math.min(1.35, this.lookPitch - ly * dt * 1.6));
+        const s = this.lookScale;
+        const ySign = this.invertY ? -1 : 1;
+        this.lookYaw = this.freeLook ? this.lookYaw + lx * dt * 2.2 * s : Math.max(-2.4, Math.min(2.4, this.lookYaw + lx * dt * 2.2 * s));
+        this.lookPitch = Math.max(this.freeLook ? -1.45 : -1.3, Math.min(1.35, this.lookPitch - ly * dt * 1.6 * s * ySign));
         this.lastLook = performance.now();
       }
       break;
@@ -305,9 +378,13 @@ export class InputManager {
     d.throttle = throttle;
     d.brake = brake;
     d.handbrake = handbrake;
-    // the same keys walk when one is up and about (the stick was read above)
-    const kf = (this.down('KeyW', 'ArrowUp') ? 1 : 0) - (this.down('KeyS', 'ArrowDown') ? 1 : 0);
-    const kr = (this.down('KeyD', 'ArrowRight') ? 1 : 0) - (this.down('KeyA', 'ArrowLeft') ? 1 : 0);
+    // walking axes follow customizable foot keybinds (arrow keys stay secondary)
+    const wFwd = this.useDynamic ? kb.codeOf('moveForward') : 'KeyW';
+    const wBack = this.useDynamic ? kb.codeOf('moveBack') : 'KeyS';
+    const wRight = this.useDynamic ? kb.codeOf('moveRight') : 'KeyD';
+    const wLeft = this.useDynamic ? kb.codeOf('moveLeft') : 'KeyA';
+    const kf = (this.down(wFwd, 'ArrowUp') ? 1 : 0) - (this.down(wBack, 'ArrowDown') ? 1 : 0);
+    const kr = (this.down(wRight, 'ArrowRight') ? 1 : 0) - (this.down(wLeft, 'ArrowLeft') ? 1 : 0);
     if (kf !== 0 || kr !== 0 || !pads.some((p) => p && p.connected)) {
       this.walk.forward = kf;
       this.walk.right = kr;

@@ -9,6 +9,7 @@
  * pixels a centimetre.
  */
 import { BIG_SWEEP, LAMP_INFO, type LampId, type RpmScale, type SpeedScale, SMALL_SWEEP, TEMP_C, TEMP_H, TEMP_RED, tempFrac } from '../../core/modcar/instruments';
+import { convertDistance, convertSpeed, convertTemp, distUnitLabel, getActiveUnits, speedUnitLabel, tempUnitLabel, type SpeedUnit } from '../../core/modcar/units';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -98,7 +99,7 @@ export function faceDisc(s: Sheet, cx: number, cy: number, r: number): void {
  * A big dial's face: the speedometer (`speed`) or the rev counter (`rpm`). Ticks and numerals round 275°, the rev
  * counter's red from its engine's red line, the unit under the hub.
  */
-export function drawBigDial(s: Sheet, kind: 'speed' | 'rpm', cx: number, cy: number, r: number, sp: SpeedScale, rp: RpmScale): void {
+export function drawBigDial(s: Sheet, kind: 'speed' | 'rpm', cx: number, cy: number, r: number, sp: SpeedScale, rp: RpmScale, speedUnit: SpeedUnit = 'kmh'): void {
   faceDisc(s, cx, cy, r);
   const a0 = (-BIG_SWEEP / 2) * DEG;
   const span = BIG_SWEEP * DEG;
@@ -119,7 +120,7 @@ export function drawBigDial(s: Sheet, kind: 'speed' | 'rpm', cx: number, cy: num
       tick(s, cx, cy, at(f), r * (0.955 - long), r * 0.955, r * (major ? 0.04 : mid ? 0.026 : 0.016), ART.ink);
       if (major) text(s, String(v), cx + Math.sin(at(f)) * r * 0.62, cy + Math.cos(at(f)) * r * 0.62, r * (v >= 100 ? 0.165 : 0.18), ART.ink, 'center', 600);
     }
-    text(s, 'km/h', cx, cy - r * 0.36, r * 0.12, ART.dim, 'center', 500);
+    text(s, speedUnitLabel(speedUnit), cx, cy - r * 0.36, r * 0.12, ART.dim, 'center', 500);
   } else {
     const max = rp.max * 1000;
     const redF = rp.red / max;
@@ -447,8 +448,9 @@ export function drawScreen(s: Sheet, cx: number, cy: number, w: number, h: numbe
   const hh = Math.floor(t);
   const mm = Math.floor((t - hh) * 60);
   text(s, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, cx - w / 2 + w * 0.05, top - row * 0.55, row * 0.82, ART.lcd, 'left', 600);
+  const units = getActiveUnits();
   const cold = d.outC <= 3;
-  text(s, `${Math.round(d.outC)}°C`, cx + w / 2 - w * (cold ? 0.13 : 0.05), top - row * 0.55, row * 0.82, cold ? ART.amber : ART.lcd, 'right', 600);
+  text(s, `${Math.round(convertTemp(d.outC, units.temp))}${tempUnitLabel(units.temp)}`, cx + w / 2 - w * (cold ? 0.13 : 0.05), top - row * 0.55, row * 0.82, cold ? ART.amber : ART.lcd, 'right', 600);
   if (cold) snowflake(s, cx + w / 2 - w * 0.065, top - row * 0.55, row * 0.7, ART.amber);
   // the gear in a box, the speed large
   const my = cy + h * 0.02;
@@ -459,13 +461,13 @@ export function drawScreen(s: Sheet, cx: number, cy: number, w: number, h: numbe
   roundRect(s, gx, my, gw, row * 1.7, row * 0.25);
   g.stroke();
   text(s, d.gear, gx, my, row * (d.gear.length > 2 ? 0.95 : 1.3), ART.lcd, 'center', 700);
-  text(s, String(Math.round(Math.abs(d.kmh))), cx + w * 0.22, my, row * 1.75, ART.lcd, 'right', 700);
-  text(s, 'km/h', cx + w * 0.24, my - row * 0.45, row * 0.62, ART.dim, 'left', 500);
+  text(s, String(Math.round(Math.abs(convertSpeed(d.kmh, units.speed)))), cx + w * 0.22, my, row * 1.75, ART.lcd, 'right', 700);
+  text(s, speedUnitLabel(units.speed), cx + w * 0.24, my - row * 0.45, row * 0.62, ART.dim, 'left', 500);
   // the tyres from above, the distance
   const fy = cy - h / 2 + row * 0.62;
   tyresFromAbove(s, cx - w / 2 + w * 0.1, fy, row * 1.0, d.tyres, d.blink);
-  const km = Math.max(0, Math.min(999999, Math.floor(d.odoKm)));
-  text(s, `${String(km).padStart(6, '0')} km`, cx + w / 2 - w * 0.05, fy, row * 0.82, ART.lcd, 'right', 600);
+  const dist = Math.max(0, Math.min(999999, Math.floor(convertDistance(d.odoKm, units.speed))));
+  text(s, `${String(dist).padStart(6, '0')} ${distUnitLabel(units.speed)}`, cx + w / 2 - w * 0.05, fy, row * 0.82, ART.lcd, 'right', 600);
 }
 
 /** a motorcycle's little screen in a dial: a number and a bar of six segments (the fuel's, the coolant's) */

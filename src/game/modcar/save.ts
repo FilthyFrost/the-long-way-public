@@ -47,6 +47,7 @@ import { handRegions } from '../../core/world/biomes';
 import { NEWEST_WORLD, rulesFor, type WorldVersion } from '../../core/world/rules';
 import { itemNow } from './itemTime';
 import type { JournalSave } from './journal';
+import type { CharacterLook } from '../character/looks';
 import { activeSlot, backupKeyOf, putKept, rotateBackups, SAVE_VERSION, saveKeyOf } from './slots';
 export { SAVE_VERSION };
 
@@ -176,8 +177,10 @@ export interface SaveV1 {
    * Absent in older saves: their journey's clock begins at the hour they were saved at.
    */
   clock?: ClockSave;
-  /** how she looks (docs/V3/plan/finish.md §十: 捏人 — her skin, her helmet: indices into character/looks.ts; absent: as she was made) */
-  look?: { skin: number; helmet: number };
+  /** driver name chosen in the New Game wizard (absent in older saves) */
+  name?: string;
+  /** how she looks (skin, helmet, stripe, stripeStyle, visor, outfit: character/looks.ts; absent: default) */
+  look?: CharacterLook;
   /** seconds played, the menus and the nights slept through left out (absent in older saves: none counted) */
   playS?: number;
   /** the compendium's record beside the fish (journal.ts: the vehicles driven, the keepsakes met, the photographs taken; absent: nothing yet) */

@@ -489,7 +489,7 @@ export class Fishing implements System<GameContext> {
   step(dt: number, ctx: GameContext): void {
     this.time += dt;
     this.sinceCast += dt;
-    this.sounds.attach(ctx.audio?.context ?? null, ctx.audio?.output ?? null);
+    this.sounds.attach(ctx.audio?.context ?? null, ctx.audio?.sfxBus ?? ctx.audio?.output ?? null);
     this.goWanted(ctx);
     this.findWater(ctx, dt);
     this.conditions(ctx);

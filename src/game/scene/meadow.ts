@@ -399,9 +399,21 @@ export class Meadow {
 
   /** blades drawn this frame by ring (tiles in view × blades a tile): for the developer's figures */
   get blades(): number {
+    if (!this.group.visible) return 0;
     let n = 0;
     for (const r of this.rings) n += r.shown * r.per * r.def.sub;
     return n;
+  }
+
+  /** Live grass density level (0=off, 1=low, 2=med, 3=high) from Display Settings. */
+  setDensity(level: 0 | 1 | 2 | 3): void {
+    if (level <= 0) {
+      this.group.visible = false;
+      meadowUniforms.uDensity.value = 0;
+      return;
+    }
+    this.group.visible = true;
+    meadowUniforms.uDensity.value = level === 1 ? 0.45 : level === 2 ? 0.72 : 1.0;
   }
 
   dispose(): void {

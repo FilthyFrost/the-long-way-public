@@ -12,7 +12,36 @@ import { loadClips } from './clips';
 import { DressView } from './dressView';
 import { type HerRig, loadHer } from './her';
 import { type Wear, WardrobeView } from './wardrobeView';
-import { cleanLook, HELMETS, SKINS } from './looks';
+import { cleanLook, DEFAULT_LOOK, HELMETS, OUTFITS, SKINS, STRIPES, VISORS, type CharacterLook } from './looks';
+
+export type CreatorPose = 'idle' | 'look' | 'walk';
+export type PreviewWear = 'base' | 'jacket' | 'winter';
+
+export interface CreatorPreviewOpts {
+  active: boolean;
+  pose?: CreatorPose;
+  previewWear?: PreviewWear;
+  x?: number;
+  y?: number;
+  z?: number;
+  yaw?: number;
+}
+
+const PREVIEW_WEAR: Record<PreviewWear, Wear[]> = {
+  base: [],
+  jacket: [
+    { slot: 'jacket', pattern: 'jacket', paint: 0x3d5142, paint2: 0x252826 },
+    { slot: 'pants', pattern: 'pants', paint: 0x303c4d, paint2: 0x1e242e },
+    { slot: 'shoes', pattern: 'boots', paint: 0x4c3626, paint2: 0x1b1612 },
+  ],
+  winter: [
+    { slot: 'jacket', pattern: 'down', paint: 0xc2482c, paint2: 0x262220 },
+    { slot: 'pants', pattern: 'pants_snow', paint: 0x292f38, paint2: 0x171a1f },
+    { slot: 'shoes', pattern: 'boots', paint: 0x3b2c22, paint2: 0x181412 },
+    { slot: 'gloves', pattern: 'gloves_ski', paint: 0x25282c, paint2: 0x8f3a2a },
+    { slot: 'pack', pattern: 'pack_big', paint: 0x525d40, paint2: 0x2a241c },
+  ],
+};
 
 export interface WalkerLike {
   x: number; y: number; z: number;
@@ -74,6 +103,7 @@ export class HerInGame {
   dress: DressView | null = null;
   wardrobe: WardrobeView | null = null;
   ready = false;
+  readonly readyPromise: Promise<void>;
   /** on foot: the view from behind her (V: the game's view key) */
   thirdPerson = false;
   /** the follow camera's distance and side offset */
@@ -83,12 +113,16 @@ export class HerInGame {
   private readonly tmp = new THREE.Vector3();
   private readonly m4 = new THREE.Matrix4();
   error = '';
+  private preview = { active: false, pose: 'idle' as CreatorPose, previewWear: 'base' as PreviewWear, x: 4.35, y: 0, z: 0.15, yaw: 0.58, t: 0, snapped: false };
 
   constructor(readonly core: RenderCore) {
     // (?her=0: the game without her, for measuring what she costs)
-    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('her') === '0') return;
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('her') === '0') {
+      this.readyPromise = Promise.resolve();
+      return;
+    }
     // (V, the view, is the game's key: ModGame turns thirdPerson — docs/V3/plan/finish.md §十三)
-    void this.load();
+    this.readyPromise = this.load();
   }
 
   private async load(): Promise<void> {
@@ -96,13 +130,13 @@ export class HerInGame {
       const rig = await loadHer();
       const clips = await loadClips(rig);
       this.rig = rig;
-      this.dressLook();
       this.anim = new Animator(rig, clips);
       rig.root.name = 'player:her';
       this.core.scene.add(rig.root);
       this.dress = new DressView(rig, rig.parts, rig.meta, this.core.scene);
       this.dress.group.name = 'player:dress';
       this.wardrobe = new WardrobeView(rig, this.dress);
+      this.dressLook();
       this.origin.set(this.core.origin.x, this.core.origin.y, this.core.origin.z);
       this.ready = true;
     } catch (e) {
@@ -150,13 +184,108 @@ export class HerInGame {
     return t;
   }
 
-  /** how she looks: her skin and her helmet (looks.ts), put on as she is loaded and whenever it is chosen */
-  private look = { skin: 0, helmet: 0 };
+  /** how she looks: skin, helmet, stripe, stripeStyle, visor, base outfit (looks.ts) */
+  private look: CharacterLook = { ...DEFAULT_LOOK };
 
-  /** her skin and her helmet chosen (docs/V3/plan/finish.md §十: 捏人): indices into looks.ts, what is none of them the first */
-  setLook(l: { skin?: number; helmet?: number } | null | undefined): void {
-    this.look = cleanLook(l);
+  getLook(): CharacterLook {
+    return { ...this.look };
+  }
+
+  /** Apply full or partial appearance customization immediately to skin, helmet, visor, and base dress. */
+  setLook(l: Partial<CharacterLook> | null | undefined): void {
+    this.look = cleanLook(l ? { ...this.look, ...l } : DEFAULT_LOOK);
     this.dressLook();
+  }
+
+  /** Configure live 3D Title / Character Creator showcase state. */
+  setCreatorPreview(opts: CreatorPreviewOpts): void {
+    const wasActive = this.preview.active;
+    this.preview.active = opts.active;
+    if (opts.pose !== undefined) this.preview.pose = opts.pose;
+    if (opts.previewWear !== undefined) this.preview.previewWear = opts.previewWear;
+    if (opts.x !== undefined) this.preview.x = opts.x;
+    if (opts.y !== undefined) this.preview.y = opts.y;
+    if (opts.z !== undefined) this.preview.z = opts.z;
+    if (opts.yaw !== undefined) this.preview.yaw = opts.yaw;
+    if (opts.active && !wasActive) {
+      this.preview.t = 0;
+      this.preview.snapped = false;
+    }
+  }
+
+  get creatorPreviewActive(): boolean {
+    return this.preview.active;
+  }
+
+  /** Advance live 3D showcase animation (Title Menu & Character Creator) on `uiDt` while gameplay sim is paused. */
+  updateShowcase(dt: number, cam: THREE.Camera): void {
+    if (!this.ready || !this.rig || !this.anim || !this.dress) return;
+    const o = this.core.origin;
+    if (o.x !== this.origin.x || o.y !== this.origin.y || o.z !== this.origin.z) {
+      this.dress.shift(o.x - this.origin.x, o.y - this.origin.y, o.z - this.origin.z);
+      this.origin.set(o.x, o.y, o.z);
+    }
+    const p = this.preview;
+    const stepDt = Math.max(0.001, Math.min(0.05, dt));
+    p.t += stepDt;
+    this.wardrobe?.set(PREVIEW_WEAR[p.previewWear]);
+
+    if (!p.snapped) {
+      this.anim.bodyYaw = p.yaw;
+      p.snapped = true;
+    }
+
+    const d = this.drive;
+    d.mode = 'foot';
+    d.firstPerson = false;
+    d.hands = undefined;
+    d.wheel = undefined;
+    d.bars = undefined;
+    d.seatRoll = 0;
+    d.grounded = true;
+    d.crouch = false;
+    d.pos.set(p.x - o.x, p.y - o.y + (this.wardrobe?.sole ?? 0), p.z - o.z);
+    const footY = d.pos.y;
+    d.ground = () => footY;
+
+    if (p.pose === 'walk') {
+      d.vel.set(Math.cos(p.yaw) * 1.4, 0, Math.sin(p.yaw) * 1.4);
+      d.yaw = p.yaw;
+      d.pitch = 0.02;
+    } else if (p.pose === 'look') {
+      d.vel.set(0, 0, 0);
+      d.yaw = p.yaw + Math.sin(p.t * 1.05) * 0.52;
+      d.pitch = 0.04 + Math.sin(p.t * 0.7) * 0.12;
+      this.anim.bodyYaw = p.yaw;
+    } else {
+      d.vel.set(0, 0, 0);
+      d.yaw = p.yaw + Math.sin(p.t * 0.45) * 0.08;
+      d.pitch = Math.sin(p.t * 0.65) * 0.025;
+      this.anim.bodyYaw = p.yaw;
+    }
+
+    this.anim.update(stepDt, d);
+    this.swingHair(stepDt);
+    this.dress.sitting = false;
+    this.dress.update(stepDt);
+
+    this.wardrobe?.update(false, false, 0);
+    for (const m of [this.rig.skin, this.rig.hairMat, this.dress.skinnedMat, this.dress.skirtMat]) m.uniforms.uInCab.value = 0;
+    if (this.rig.helmet) (this.rig.helmet.material as THREE.ShaderMaterial).uniforms.uInCab.value = 0;
+
+    const skin = this.rig.skin.uniforms;
+    const rt = this.core.frame.rtScene;
+    (skin.uHide.value as THREE.Vector4).set(0, 0, 0, 0);
+    this.dress.setHidden(false);
+    for (const m of [this.rig.skin, this.dress.skinnedMat, this.dress.skirtMat]) (m.uniforms.uSeeView.value as THREE.Vector3).set(0, rt.width, rt.height);
+    this.wardrobe?.firstPersonBody(false, 0, rt.width, rt.height);
+    this.seeThrough(0);
+    this.rig.arms.l.visible = this.rig.arms.r.visible = false;
+    this.rig.hairMat.uniforms.uHide.value = 0;
+    this.rig.hair.visible = !this.rig.helmet && (this.rig.hair.geometry.attributes.position?.count ?? 0) > 0;
+    if (this.rig.mask) this.rig.mask.visible = true;
+    if (this.rig.helmet) this.rig.helmet.visible = true;
+    void cam;
   }
 
   private dressLook(): void {
@@ -173,11 +302,26 @@ export class HerInGame {
       (u.uBlush.value as THREE.Color).copy(p.blush);
     }
     const h = HELMETS[this.look.helmet];
+    const st = STRIPES[this.look.stripe];
+    const vs = VISORS[this.look.visor];
     const hu = (rig.helmet?.material as THREE.ShaderMaterial | undefined)?.uniforms;
     if (hu) {
       (hu.uShellLit.value as THREE.Color).copy(h.shellLit);
       (hu.uShellShade.value as THREE.Color).copy(h.shellShade);
-      (hu.uStripe.value as THREE.Color).copy(h.stripe);
+      (hu.uStripe.value as THREE.Color).copy(st.color);
+      if (hu.uStripeStyle) hu.uStripeStyle.value = this.look.stripeStyle;
+      if (hu.uVisor) (hu.uVisor.value as THREE.Color).copy(vs.color);
+    }
+    if (this.dress) {
+      const op = OUTFITS[this.look.outfit].paint;
+      for (const m of [this.dress.skinnedMat, this.dress.skirtMat]) {
+        const u = m.uniforms;
+        (u.uLit.value as THREE.Color).copy(op.lit);
+        (u.uShade.value as THREE.Color).copy(op.shade);
+        (u.uDeep.value as THREE.Color).copy(op.deep);
+        (u.uBandLit.value as THREE.Color).copy(op.bandLit);
+        (u.uBandShade.value as THREE.Color).copy(op.bandShade);
+      }
     }
   }
 

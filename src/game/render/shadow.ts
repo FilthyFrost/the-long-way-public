@@ -51,6 +51,7 @@ const lightPos = new THREE.Vector3();
 const inv = new THREE.Matrix4();
 
 export class ShadowPass {
+  readonly size: number;
   readonly near: Cascade;
   readonly far: Cascade;
   private readonly depthMat: THREE.ShaderMaterial;
@@ -62,6 +63,7 @@ export class ShadowPass {
   private readonly bias: THREE.Matrix4;
 
   constructor(size: number, reversed = false) {
+    this.size = size;
     this.near = new Cascade(size, 5.5, 60, LAYER_SHADOW_NEAR);
     this.far = new Cascade(size, 92, 320, LAYER_SHADOW_FAR);
     this.bias = reversed ? BIAS_REV : BIAS;
@@ -204,8 +206,10 @@ export class ShadowPass {
 
   /** the wide map held over one place (render space) at a reach of its own, instead of ahead of the camera; null = follow again */
   private farFixed: THREE.Vector3 | null = null;
+  private farFixedReach = 92;
   fixFar(focus: THREE.Vector3 | null, reach = 92): void {
     this.farFixed = focus ? (this.farFixed ?? new THREE.Vector3()).copy(focus) : null;
+    this.farFixedReach = focus ? reach : 92;
     const c = this.far;
     const r = focus ? reach : 92;
     if (c.radius === r) return;
@@ -213,6 +217,24 @@ export class ShadowPass {
     c.camera.left = c.camera.bottom = -r;
     c.camera.right = c.camera.top = r;
     c.camera.updateProjectionMatrix();
+  }
+
+  /** current fixed wide-map focus & reach so live shadow-quality rebuilds preserve garage shadows */
+  farFixState(): { focus: THREE.Vector3 | null; reach: number } {
+    return { focus: this.farFixed ? this.farFixed.clone() : null, reach: this.farFixedReach };
+  }
+
+  /** release GPU shadow targets and depth shaders when changing shadow quality live */
+  dispose(): void {
+    this.near.target.depthTexture?.dispose();
+    this.near.target.dispose();
+    this.far.target.depthTexture?.dispose();
+    this.far.target.dispose();
+    this.depthMat.dispose();
+    this.floraDepthMat.dispose();
+    globals.uShadowParams.value.x = 0;
+    globals.uShadowMap0.value = null;
+    globals.uShadowMap1.value = null;
   }
 
   /**

@@ -9,6 +9,8 @@
  * with things in it, a system's own box): this file only draws what it is handed. A source that things can
  * be put into has one more key in the foot, G, shown only while the thing in the hands would go in.
  */
+import { getActiveKeybinds } from '../keybinds';
+
 const CSS = `
 .mc-cargo { position: absolute; left: 50%; top: 53%; transform: translate(-50%, -52%); width: 430px; max-height: 470px; display: flex; flex-direction: column; z-index: 4; color: #fff; padding: 14px 16px 12px; box-sizing: border-box; pointer-events: auto; }
 .mc-cargo .t { font-size: 13px; color: var(--tx-2); }
@@ -76,6 +78,7 @@ export class CargoList {
   private place = '';
   private pair = false;
   private next = '';
+  private kbRev = -1;
   open = false;
   /** Optional interactive callbacks when pointer is unlocked over the list */
   onPick?: (index: number) => void;
@@ -142,7 +145,9 @@ export class CargoList {
       }
       return;
     }
-    if (this.shown && v.rev === this.rev && v.sel === this.sel && v.load === this.load && v.put === this.put && v.title === this.title && (v.pair ?? false) === this.pair && (v.next ?? '') === this.next) return;
+    const kb = getActiveKeybinds();
+    if (this.shown && v.rev === this.rev && v.sel === this.sel && v.load === this.load && v.put === this.put && v.title === this.title && (v.pair ?? false) === this.pair && (v.next ?? '') === this.next && kb.revision === this.kbRev) return;
+    this.kbRev = kb.revision;
     this.pair = v.pair ?? false;
     this.next = v.next ?? '';
     this.shown = true;
@@ -170,7 +175,11 @@ export class CargoList {
       }
       html += `<div class="r${i === sel ? ' on' : ''}" data-i="${i}">${r.icon ? `<img src="${r.icon}" alt="">` : '<div class="ph"></div>'}<div>${esc(r.name)}</div><div class="m">${kg(r.mass)} kg</div></div>`;
     });
-    html += `</div><div class="ks"><span><kbd>滚轮</kbd> 选</span><span>左键 ${esc(v.take)}</span>${v.put ? '<span><kbd>Q</kbd> 放进</span>' : ''}${v.pair ? '<span><kbd>A</kbd><kbd>D</kbd> 换边</span>' : ''}${v.next ? `<span><kbd>D</kbd> ${esc(v.next)}</span>` : ''}<span><kbd>Tab</kbd> 关</span></div>`;
+    const kQ = esc(kb.labelOf('dropExit'));
+    const kA = esc(kb.labelOf('moveLeft'));
+    const kD = esc(kb.labelOf('moveRight'));
+    const kTab = esc(kb.labelOf('inventoryTab'));
+    html += `</div><div class="ks"><span><kbd>滚轮</kbd> 选</span><span>左键 ${esc(v.take)}</span>${v.put ? `<span><kbd>${kQ}</kbd> 放进</span>` : ''}${v.pair ? `<span><kbd>${kA}</kbd><kbd>${kD}</kbd> 换边</span>` : ''}${v.next ? `<span><kbd>${kD}</kbd> ${esc(v.next)}</span>` : ''}<span><kbd>${kTab}</kbd> 关</span></div>`;
     this.el.innerHTML = html;
   }
 }

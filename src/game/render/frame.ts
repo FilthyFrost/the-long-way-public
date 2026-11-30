@@ -90,6 +90,8 @@ export class Frame {
     this.skyDepthMaskSource = {sky, scene, camera};
   }
   bloom = STYLE.pipeline.bloom.strength;
+  /** when false, skips the entire multi-pass bloom pyramid for real GPU savings */
+  bloomEnabled = true;
   /** the finish (specs/art/style.json pipeline), read every frame: the developer's dials move it */
   readonly grade = {
     vignette: STYLE.pipeline.vignette,
@@ -772,27 +774,31 @@ export class Frame {
     ul.tOutline.value = outOn && this.rtOutline ? this.rtOutline.texture : this.noLayer;
     ul.uOutline.value = outOn ? 1 : 0;
 
-    // bloom chain
+    // bloom chain (skipped entirely when bloom is disabled in Settings)
     this.postOverwrite?.begin();
-    let src: THREE.WebGLRenderTarget = this.rtScene;
-    for (let i = 0; i < this.rtDown.length; i++) {
-      const m = i === 0 ? this.bloomFirst : this.bloomDown;
-      m.uniforms.tSrc.value = src.texture;
-      m.uniforms.uTexel.value.set(0.5 / this.rtDown[i].width, 0.5 / this.rtDown[i].height);
-      this.pass(m, this.rtDown[i]);
-      src = this.rtDown[i];
-    }
-    let prev = this.rtDown[this.rtDown.length - 1];
-    for (let i = this.rtDown.length - 2; i >= 0; i--) {
-      this.bloomUp.uniforms.tSrc.value = this.rtDown[i].texture;
-      this.bloomUp.uniforms.tPrev.value = prev.texture;
-      this.bloomUp.uniforms.uTexel.value.set(0.5 / prev.width, 0.5 / prev.height);
-      this.pass(this.bloomUp, this.rtUp[i]);
-      prev = this.rtUp[i];
+    const doBloom = this.bloomEnabled && this.bloom > 1e-4;
+    if (doBloom) {
+      let src: THREE.WebGLRenderTarget = this.rtScene;
+      for (let i = 0; i < this.rtDown.length; i++) {
+        const m = i === 0 ? this.bloomFirst : this.bloomDown;
+        m.uniforms.tSrc.value = src.texture;
+        m.uniforms.uTexel.value.set(0.5 / this.rtDown[i].width, 0.5 / this.rtDown[i].height);
+        this.pass(m, this.rtDown[i]);
+        src = this.rtDown[i];
+      }
+      let prev = this.rtDown[this.rtDown.length - 1];
+      for (let i = this.rtDown.length - 2; i >= 0; i--) {
+        this.bloomUp.uniforms.tSrc.value = this.rtDown[i].texture;
+        this.bloomUp.uniforms.tPrev.value = prev.texture;
+        this.bloomUp.uniforms.uTexel.value.set(0.5 / prev.width, 0.5 / prev.height);
+        this.pass(this.bloomUp, this.rtUp[i]);
+        prev = this.rtUp[i];
+      }
     }
 
     const u = this.finalMat.uniforms;
-    u.uBloom.value = this.bloom;
+    u.tBloom.value = doBloom ? this.rtUp[0].texture : this.noLayer;
+    u.uBloom.value = doBloom ? this.bloom : 0;
     u.uExposure.value = this.exposure;
     u.uNight.value = this.night;
     const gr = this.grade;

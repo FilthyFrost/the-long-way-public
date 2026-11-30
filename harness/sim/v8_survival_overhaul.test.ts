@@ -481,7 +481,7 @@ describe('v8 Overhaul · Boundary 4: Decoupled engine heat (0..100), 95% auto-sh
     try {
       const loaded = loadSave();
       expect(loaded).not.toBeNull();
-      expect(loaded!.difficulty).toBe('standard');
+      expect(loaded!.difficulty).toBe('hard');
       expect('customDiff' in (loaded as unknown as Record<string, unknown>)).toBe(false);
       const mountedEng = loaded!.vehicles[0].build.parts.engine;
       expect(mountedEng.tempC).toBeUndefined();
@@ -712,9 +712,13 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     expect(g.tank.fuel.petrol).toBeCloseTo(0.34, 6);
   });
 
-  it('single baseline difficulty ("standard") coerces all legacy presets safely and preserves clean baseline multipliers', () => {
-    expect([...DIFFICULTIES]).toEqual(['standard']);
-    for (const legacy of ['leisure', 'easy', 'normal', 'hard', 'hardcore', undefined, 'nightmare', 'invalid']) {
+  it('three balanced difficulties ("relaxed" / "standard" / "hard") coerce legacy presets safely and preserve standard === VITALS', () => {
+    expect([...DIFFICULTIES]).toEqual(['relaxed', 'standard', 'hard']);
+    expect(difficultyOf('leisure')).toBe('relaxed');
+    expect(difficultyOf('easy')).toBe('relaxed');
+    expect(difficultyOf('hard')).toBe('hard');
+    expect(difficultyOf('hardcore')).toBe('hard');
+    for (const legacy of ['normal', undefined, 'nightmare', 'invalid']) {
       expect(difficultyOf(legacy), String(legacy)).toBe('standard');
     }
 
@@ -729,6 +733,8 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     expect(def.perish).toBe(1);
     expect(def.deathCapLoss).toBe(20);
     expect(def.rescueCooldownKm).toBe(25);
+    expect(DIFFICULTY.relaxed.deathCapLoss).toBe(0);
+    expect(DIFFICULTY.hard.deathCapLoss).toBe(25);
 
     const stdRules = vitalsRules('standard');
     expect(stdRules).toBe(VITALS);

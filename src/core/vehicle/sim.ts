@@ -440,6 +440,8 @@ export class VehicleSim {
   private bodyWatch = 0;
 
   private acc = 0;
+  /** player steering sensitivity multiplier (0.6..1.5; 1 = baseline) */
+  steerSens = 1;
   private steerFilt = 0;
   private pendingShift = 0;
   // solids near the body, asked for every few steps with a margin for the distance covered meanwhile
@@ -1311,9 +1313,10 @@ export class VehicleSim {
     }
     this.maxSteerNow = dMax;
     // a short low-pass on the input: takes the twitch out of keys and stick flicks
-    this.steerFilt += (clamp(input.steer, -1, 1) - this.steerFilt) * (1 - Math.exp(-h / st.smoothTime));
+    const sens = clamp(this.steerSens, 0.6, 1.5);
+    this.steerFilt += (clamp(input.steer, -1, 1) - this.steerFilt) * (1 - Math.exp(-h / (st.smoothTime / sens)));
     const target = this.steerFilt * dMax;
-    let rate = lerp(st.rateLow, st.rateHigh, clamp(speed / 25, 0, 1));
+    let rate = lerp(st.rateLow, st.rateHigh, clamp(speed / 25, 0, 1)) * sens;
     const returning = Math.abs(target) < Math.abs(this.steerAngle) || target * this.steerAngle < 0;
     if (returning) rate *= st.returnScale;
     this.steerAngle += clamp(target - this.steerAngle, -rate * h, rate * h);

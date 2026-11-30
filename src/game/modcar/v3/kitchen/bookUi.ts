@@ -21,6 +21,7 @@ import { recipeLine, VESSEL } from '../../../../core/v3/kitchen/items';
 import { DISH_LOOK, FAIL_LOOK, type DishLook } from '../../../../core/v3/kitchen/looks';
 import { itemDef } from '../../../../core/modcar/items';
 import { cloneModel, itemGlb } from '../../assets';
+import { getActiveKeybinds } from '../../../keybinds';
 import type { GameContext } from '../../kernel/context';
 import { PartThumbs } from '../../thumbs';
 import type { Kitchen, Reveal } from './system';
@@ -120,7 +121,8 @@ export class BookUi {
     if (typing) return;
     // J: the book straight away, and J again shuts it — as on 11-24 (docs/V3/plan/finish.md §十八, 界面恢复); it is
     // the Tab screen's page all the same (in a seat the keys are the car's; not over the menu)
-    if (e.code === 'KeyJ') {
+    const kb = getActiveKeybinds();
+    if (kb.matches(e.code, 'recipeBook')) {
       if (e.repeat) return;
       const menu = document.querySelector<HTMLElement>('.mc-menu');
       if (menu && menu.offsetParent !== null) return;
@@ -140,19 +142,21 @@ export class BookUi {
     e.stopImmediatePropagation();
     e.preventDefault();
     const n = this.list.length;
-    if (e.code === 'Escape' || e.code === 'Tab') {
+    if (e.code === 'Escape' || kb.matches(e.code, 'inventoryTab')) {
       if (e.repeat) return;
       if (this.ctx.closeTab) this.ctx.closeTab();
       else this.toggle(false);
       return;
     }
     // (A: back to the lists; D: the next page of the Tab screen, when there is one)
-    if (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight') {
-      if (!e.repeat) this.ctx.turnTab?.(e.code === 'KeyA' || e.code === 'ArrowLeft' ? -1 : 1);
+    const isLeft = kb.matches(e.code, 'moveLeft') || e.code === 'ArrowLeft';
+    const isRight = kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight';
+    if (isLeft || isRight) {
+      if (!e.repeat) this.ctx.turnTab?.(isLeft ? -1 : 1);
       return;
     }
-    if (e.code === 'KeyS' || e.code === 'ArrowDown') this.sel = Math.min(n - 1, this.sel + COLS);
-    else if (e.code === 'KeyW' || e.code === 'ArrowUp') this.sel = Math.max(0, this.sel - COLS);
+    if (kb.matches(e.code, 'moveBack') || e.code === 'ArrowDown') this.sel = Math.min(n - 1, this.sel + COLS);
+    else if (kb.matches(e.code, 'moveForward') || e.code === 'ArrowUp') this.sel = Math.max(0, this.sel - COLS);
     else if (/^Digit[1-5]$/.test(e.code)) {
       const p = Number(e.code.slice(5));
       if (p !== this.page) this.ctx.sound('book_page', 0.8);
@@ -295,7 +299,10 @@ export class BookUi {
     const shown = Math.min(this.list.length, top + rows * COLS);
     let tabs = '';
     for (let s = 1; s <= 5; s++) tabs += `<span class="${s === this.page ? 'on' : ''}">${'★'.repeat(s)}<i>${t.stars[s - 1].made}/${t.stars[s - 1].total}</i></span>`;
-    this.el.innerHTML = `<h3>食谱本<small>做出来过 ${t.made} / ${t.total} 道 · 完美 ${t.perfect} 道 · 记下的失败搭配 ${book.fails.length} 个</small></h3><div class="tabs">${tabs}<em>${this.list.length > rows * COLS ? `第 ${top + 1}–${shown} 道，共 ${this.list.length} 道` : ''}</em></div><div class="main"><div class="grid">${tiles}</div>${side}</div><div class="foot"><b>滚轮</b>选<b>左键</b>钉住<b>A</b>清单<b>Tab</b>关</div>`;
+    const kb = getActiveKeybinds();
+    const kA = kb.labelOf('moveLeft').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const kTab = kb.labelOf('inventoryTab').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    this.el.innerHTML = `<h3>食谱本<small>做出来过 ${t.made} / ${t.total} 道 · 完美 ${t.perfect} 道 · 记下的失败搭配 ${book.fails.length} 个</small></h3><div class="tabs">${tabs}<em>${this.list.length > rows * COLS ? `第 ${top + 1}–${shown} 道，共 ${this.list.length} 道` : ''}</em></div><div class="main"><div class="grid">${tiles}</div>${side}</div><div class="foot"><b>滚轮</b>选<b>左键</b>钉住<b>${kA}</b>清单<b>${kTab}</b>关</div>`;
   }
 
   dispose(): void {

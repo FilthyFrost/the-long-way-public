@@ -32,6 +32,8 @@ export class MirrorPass {
   private readonly reversed: boolean;
   /** the world height of the water to mirror (null: none in sight — nothing is drawn); whoever draws that water keeps it (scene/wonders.ts) */
   plane: number | null = null;
+  /** toggleable from Display Settings (false skips the half-res mirror pass) */
+  enabled = true;
   /** drawn this frame (the harness asks) */
   drawn = false;
 
@@ -46,7 +48,7 @@ export class MirrorPass {
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, originY: number): void {
     this.drawn = false;
     mirrorUniforms.uMirrorOn.value = 0;
-    if (this.plane === null) return;
+    if (!this.enabled || this.plane === null) return;
     const y0 = this.plane - originY;
     // (an eye under the water sees no mirror)
     if (camera.position.y <= y0 + 0.02) return;

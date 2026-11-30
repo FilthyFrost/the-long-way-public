@@ -157,7 +157,7 @@ export class WorldView {
    * eye out to some 120 m, read from a map of the land's samples round the vehicle; its grass tiles hold only its
    * flowers. Null in a world of version 1 (its tufts as they were), and where the quality draws no grass.
    */
-  readonly meadow: Meadow | null;
+  meadow: Meadow | null;
   private readonly proj = { s: 0, d: 0 };
   private readonly group = new THREE.Group();
   private sCam = 0;
@@ -926,7 +926,34 @@ export class WorldView {
 
 
   get pending(): number {
-    return this.jobs.length + (this.meadow ? this.meadow.pending : 0);
+    return this.jobs.length + (this.meadow && this.meadow.group.visible ? this.meadow.pending : 0);
+  }
+
+  /** Live streaming view distance multiplier (0.6..1.25) from Display Settings. */
+  setViewScale(vs: number): void {
+    const next = Math.max(0.5, Math.min(1.5, vs));
+    if (Math.abs(this.q.viewScale - next) < 1e-3) return;
+    this.q.viewScale = next;
+    this.planX = NaN;
+    this.planZ = NaN;
+  }
+
+  /** Live grass density level (0=off, 1=low, 2=med, 3=high) from Display Settings. */
+  setGrassDensity(level: 0 | 1 | 2 | 3): void {
+    const d = level === 0 ? 0 : level === 1 ? 0.45 : level === 2 ? 0.72 : 1.0;
+    this.q.density = d;
+    if (this.plants) {
+      if (level > 0 && !this.meadow) {
+        this.meadow = new Meadow(this.core, this.world, 1.0);
+      }
+      this.meadow?.setDensity(level);
+    }
+    if (level === 0) {
+      for (const p of this.grass.values()) this.drop(p);
+      this.grass.clear();
+    }
+    this.planX = NaN;
+    this.planZ = NaN;
   }
 
   get counts(): { strips: number; terrain: number; tiles: number; sites: number; pending: number } {

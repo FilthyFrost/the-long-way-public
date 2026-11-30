@@ -8,6 +8,7 @@
  */
 import { CARD_CSS, CardView, TONE_COLOUR } from './cards';
 import type { ItemCard, Tone } from './itemInfo';
+import { getActiveKeybinds } from '../keybinds';
 
 export type KeyName = 'E' | 'F' | 'G' | 'I' | 'K' | 'C' | 'L' | 'S' | 'W' | 'A' | 'D' | 'Q' | 'Z' | 'M' | 'H' | 'B' | 'R' | 'T' | 'U' | 'V' | 'F1' | 'Space' | 'Shift' | '1' | '2' | '1-8' | 'LMB' | 'RMB' | 'Wheel';
 
@@ -97,16 +98,21 @@ const MOUSE = (which: 'LMB' | 'RMB' | 'Wheel'): string => {
   return `<span class="mk"><svg viewBox="0 0 13 17">${fill}<rect x="1.3" y="1.3" width="10.4" height="14.4" rx="5.2" fill="none" stroke="#17120f" stroke-width="1.5" /><path d="M1.3 7.2h10.4${which === 'Wheel' ? '' : 'M6.5 1.3v5.9'}" stroke="#17120f" stroke-width="1.2" fill="none" /></svg></span>`;
 };
 
-const KEY_TEXT: Partial<Record<KeyName, string>> = { Space: '空格', Shift: 'Shift' };
-
 export function keyHtml(k: KeyName): string {
-  if (k === 'LMB' || k === 'RMB' || k === 'Wheel') return MOUSE(k);
-  return `<kbd>${KEY_TEXT[k] ?? k}</kbd>`;
+  const kb = getActiveKeybinds();
+  if (k === 'LMB' || k === 'RMB' || k === 'Wheel') {
+    if (kb.glyphMode === 'pad') {
+      return `<kbd>${k === 'LMB' ? 'RT' : k === 'RMB' ? 'LT' : 'LB/RB'}</kbd>`;
+    }
+    return MOUSE(k);
+  }
+  return `<kbd>${kb.displayForToken(k)}</kbd>`;
 }
 
 /** "长按 [E]/[左键] 装上 V8" (the text may carry <b>) */
 export function actionHtml(a: Action): string {
-  return `${a.hold ? '<span>长按</span>' : ''}${a.keys.map(keyHtml).join('<i class="or">/</i>')}<span>${a.text}</span>`;
+  const hold = getActiveKeybinds().lang === 'en' ? 'Hold' : '长按';
+  return `${a.hold ? `<span>${hold}</span>` : ''}${a.keys.map(keyHtml).join('<i class="or">/</i>')}<span>${a.text}</span>`;
 }
 
 export class ItemHud {
@@ -160,6 +166,13 @@ export class ItemHud {
     this.bot.append(this.done, this.acts);
     this.keys = div('mc-keys');
     this.xfer = div('mc-xfer mc-frame');
+    getActiveKeybinds().onChange(() => this.invalidateKeys());
+  }
+
+  /** Force action and key-hint lists to re-render immediately after a keybind / language / glyph change. */
+  invalidateKeys(): void {
+    this.lastActs = '';
+    this.lastKeys = '';
   }
 
   private syncCorner(): void {

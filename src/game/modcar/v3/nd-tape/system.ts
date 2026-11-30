@@ -629,8 +629,9 @@ export class NdTape implements System<GameContext> {
       if (l > 0.0005 && (!best || l > best.l)) best = { v, inst: r.inst, l };
     }
     const au = ctx.audio;
-    if (!au?.context || !au.output) return;
-    this.voice ??= new TapeVoice(au.context, au.output);
+    const dest = au?.musicBus ?? au?.output;
+    if (!au?.context || !dest) return;
+    this.voice ??= new TapeVoice(au.context, dest);
     const voice = this.voice;
     if (!best) {
       if (this.heard && voice.tape) this.heard.tapeAt = voice.at;

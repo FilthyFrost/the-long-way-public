@@ -15,6 +15,7 @@ import type { Loose } from '../../loose';
 import { blenderBox, type PartBox } from '../../nd/kit';
 import { ND_CHAIR, ND_CHAIR_FOLD, ND_DINNER_CHAIR, ND_SOFA, ND_SOFA_2, ND_STOOL, ND_WC } from '../../../../core/v3/nd/items';
 import { hasSystemModifier, isTextInputTarget } from '../../../input';
+import { getActiveKeybinds } from '../../../keybinds';
 
 /** a seat of a piece: where the hips go (its model's frame: +x its front, y up), the box over its cushion one aims at */
 export interface SeatDef {
@@ -83,10 +84,10 @@ export class Sitting {
     if (typeof window === 'undefined') return;
     const down = (e: KeyboardEvent): void => {
       if (isTextInputTarget(e.target) || hasSystemModifier(e) || this.ctx.isModalBlocked?.() || this.ctx.menuOpen) return;
-      if (e.code === 'KeyQ' && !e.repeat) this.qDown = true;
+      if (getActiveKeybinds().matches(e.code, 'dropExit') && !e.repeat) this.qDown = true;
     };
     const up = (e: KeyboardEvent): void => {
-      if (e.code === 'KeyQ') this.qDown = false;
+      if (getActiveKeybinds().matches(e.code, 'dropExit')) this.qDown = false;
     };
     const blur = (): void => {
       this.qDown = false;

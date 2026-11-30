@@ -84,11 +84,13 @@ describe('J8: the plan of what turns up', () => {
     expect(gas.s / 1000 - stove).toBeLessThanOrEqual(6);
   });
 
-  it('schedules baseline standard supplies consistently and coerces legacy difficulties to standard', () => {
+  it('schedules supplies by difficulty (relaxed >= standard >= hard) and defaults to standard', () => {
     const base = plan(7, TO_KM, 'standard');
+    const relaxed = plan(7, TO_KM, difficultyOf('easy'));
+    const hard = plan(7, TO_KM, difficultyOf('hard'));
     expect(plan(7, TO_KM)).toEqual(base);
-    expect(plan(7, TO_KM, difficultyOf('easy'))).toEqual(base);
-    expect(plan(7, TO_KM, difficultyOf('hard'))).toEqual(base);
+    expect(relaxed.length).toBeGreaterThanOrEqual(base.length);
+    expect(base.length).toBeGreaterThanOrEqual(hard.length);
     for (const id of ['fuel', 'tyre_kit', 'food', 'water']) {
       expect(base.filter((f) => f.entry === id).length, id).toBeGreaterThan(0);
     }

@@ -10,9 +10,12 @@
  * keep their share of the screen on a bigger one.
  */
 import type { Text } from '../../core/modcar/types';
+import { getActiveKeybinds, KeybindManager, type BindActionId } from '../keybinds';
 import { ASSIST_KEY_NAMES } from './assists';
 import { ItemHud } from './hudItems';
+import { dict } from './i18n';
 import type { Gauges } from './kernel/heldUse';
+import type { Lang, ReticleStyle } from './settings';
 
 /** the arcs beside the mark: a circle's (radius ARC_R) span between y 12 and 108 of a 64 × 120 box, its centre off to
  * the side by ARC_D; the half-angle it spans */
@@ -33,6 +36,11 @@ const CSS = `
   --say-shadow: 0 1px 2px rgba(0,0,0,0.85), 0 0 6px rgba(0,0,0,0.45); }
 .mc-frame { box-sizing: border-box; border-radius: 14px; background: var(--grain), var(--smoke), linear-gradient(180deg, rgba(22,21,20,0.9), rgba(30,29,28,0.86)); border: 3px solid var(--rim); box-shadow: 0 0 0 2.5px var(--ink), 0 6px 0 1px rgba(10,8,6,0.55); }
 .mc-mark { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px rgba(0,0,0,0.5); }
+.mc-mark.cross { width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 0; background: transparent; box-shadow: none; }
+.mc-mark.cross::before, .mc-mark.cross::after { content: ''; position: absolute; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,0.55); }
+.mc-mark.cross::before { left: 7px; top: 0; width: 2px; height: 16px; }
+.mc-mark.cross::after { left: 0; top: 7px; width: 16px; height: 2px; }
+.mc-mark.off { opacity: 0; }
 .mc-ring { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px; filter: drop-shadow(0 1px 1px rgba(0,0,0,0.5)); }
 /* the two arcs round either side of the mark (a held thing's: a fish's stamina, the line's strain — docs/V3/plan/fishing-feel.md
    §4): a dark track with the HUD's cream rim, filled from its foot in the thing's colour, the marks across it, an icon inside;
@@ -126,13 +134,13 @@ const CSS = `
 .mc-assist span.on, .mc-assist span.off { min-width: 30px; padding: 0 8px; border-radius: 999px; font-size: 13px; font-weight: 700; line-height: 21px; text-align: center; }
 .mc-assist span.on { background: #f2efe8; color: var(--ink); }
 .mc-assist span.off { background: rgba(255,255,255,0.09); color: var(--tx-3); }
-.mc-load { position: absolute; z-index: 6; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--grain), var(--smoke) 0 0 / 1600px 1600px, #181716; transition: opacity 0.8s; }
+.mc-load { position: fixed; z-index: 20; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-family: "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; background: var(--grain), var(--smoke) 0 0 / 1600px 1600px, #181716; transition: opacity 0.6s ease; }
 .mc-load .box { width: min(400px, calc(100% - 48px)); text-align: center; }
 .mc-load h2 { margin: 0 0 6px; font-size: 34px; font-weight: 700; letter-spacing: 0.08em; }
-.mc-load .sub { color: var(--tx-2); font-size: 15px; margin-bottom: 22px; }
+.mc-load .sub { color: #c9c6c0; font-size: 15px; margin-bottom: 22px; }
 .mc-load .bar { height: 14px; padding: 0; border-radius: 999px; overflow: hidden; }
 .mc-load .bar i { display: block; height: 100%; width: 0; border-radius: 999px; background: #f2efe8; transition: width 0.2s; }
-.mc-load .what { margin-top: 12px; color: var(--tx-3); font-size: 13px; }
+.mc-load .what { margin-top: 12px; color: #8d8a85; font-size: 13px; }
 .mc-pause { position: absolute; z-index: 4; left: 50%; top: 64%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 999px; white-space: nowrap; font-size: 16px; font-weight: 700; }
 .mc-pause b { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; height: 23px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 13px/1 var(--key-font); }
 .mc-pause i { font-style: normal; color: var(--tx-3); font-weight: 400; }
@@ -146,9 +154,60 @@ const CSS = `
 @keyframes mc-bob { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-7px) scale(1.06); } }
 `;
 
-/** the keys (docs/MODCAR.md §5.1), as the help card shows them: a key and a word (docs/V3/plan/prompts.md §五) */
-// (laid out as on 11-24 — the mouse, the keyboard, the car — with the keys there are now: docs/V3/plan/finish.md §十八, 界面恢复)
-export const HELP = `<h3>按键</h3>
+const escHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+/** Build the F1 Help overlay dynamically from active keybinds and language. */
+export function buildHelpHtml(kb: KeybindManager, lang: Lang = 'zh'): string {
+  const k = (id: BindActionId): string => `<b>${escHtml(kb.label(id, lang))}</b>`;
+  const w = k('moveForward');
+  const a = k('moveLeft');
+  const s = k('moveBack');
+  const d = k('moveRight');
+  const sh = k('sprint');
+  const sp = k('jump');
+  const cr = k('crouch');
+  const e = k('useSecondary');
+  const q = k('dropExit');
+  const r = k('place');
+  const f = k('emptyLiquid');
+  const v = k('cameraView');
+  const tab = k('inventoryTab');
+  const dw = k('throttle');
+  const ds = k('brakeReverse');
+  const da = k('steerLeft');
+  const dd = k('steerRight');
+  const hb = k('handbrake');
+  const ign = k('ignition');
+  const lt = k('lights');
+  const wp = k('wipers');
+  const cl = k('cabinLight');
+  const hn = k('horn');
+  const f1 = k('helpToggle');
+  const f2 = k('assistsToggle');
+  const esc = k('pauseMenu');
+  if (lang === 'en') {
+    return `<h3>Controls</h3>
+<h5>Mouse</h5><table>
+<tr><td class="k">LMB</td><td class="v">Pick · Open · Use · Sit</td></tr>
+<tr><td class="k">Hold LMB</td><td class="v">Install · Remove · Repair · Paint · Pour</td></tr>
+<tr><td class="k">Hold RMB</td><td class="v">Zoom (Free-rotate while placing)</td></tr>
+<tr><td class="k">Wheel</td><td class="v">Hotbar · Pour dir · Place distance / nozzle</td></tr>
+</table>
+<h5>On Foot</h5><table>
+<tr><td class="k">${w}${a}${s}${d} · ${sh} · ${sp} · ${cr}</td><td class="v">Move · Sprint · Jump · Crouch</td></tr>
+<tr><td class="k">${e} / Hold ${e}</td><td class="v">Eat · Drink · Light · Photo · Wear · Detach</td></tr>
+<tr><td class="k">${q} · ${r}</td><td class="v">Stow / Drop / Throw · Place (${q} ${e} 90°)</td></tr>
+<tr><td class="k">Hold ${f}</td><td class="v">Empty container liquid</td></tr>
+<tr><td class="k"><b>1</b>–<b>8</b> · ${v} · ${tab}</td><td class="v">Hotbar · Camera · Vehicle / Gear</td></tr>
+</table>
+<h5>Driving</h5><table>
+<tr><td class="k">${dw} ${ds} · ${da} ${dd} · ${hb}</td><td class="v">Throttle / Brake · Steer · Handbrake</td></tr>
+<tr><td class="k">${ign} · ${lt} · ${wp} · ${cl}</td><td class="v">Ignition · Lights · Wipers · Cabin light</td></tr>
+<tr><td class="k">${hn} · ${v} · Hold ${q}</td><td class="v">Horn · Camera · Exit vehicle</td></tr>
+</table>
+<div class="foot">Click to resume · ${f1} Controls · ${f2} Assists · ${esc} Menu</div>`;
+  }
+  return `<h3>按键</h3>
 <h5>鼠标</h5><table>
 <tr><td class="k">左键</td><td class="v">拿 · 开 · 用 · 坐</td></tr>
 <tr><td class="k">长按左键</td><td class="v">装 · 拆零件 · 修 · 喷 · 刮 · 倒/抽液</td></tr>
@@ -156,18 +215,22 @@ export const HELP = `<h3>按键</h3>
 <tr><td class="k">滚轮</td><td class="v">换格 · 切倒/抽方向 · 调距离 / 喷嘴</td></tr>
 </table>
 <h5>键盘</h5><table>
-<tr><td class="k"><b>W</b><b>A</b><b>S</b><b>D</b> · <b>Shift</b> · <b>空格</b> · <b>C</b></td><td class="v">走 · 切冲刺 · 跳 · 蹲</td></tr>
-<tr><td class="k"><b>E</b> / 长按 <b>E</b></td><td class="v">吃 · 喝 · 手电 · 拍照 · 穿脱 · 拆门 / 收电器</td></tr>
-<tr><td class="k"><b>Q</b> · <b>R</b></td><td class="v">收纳进容器 / 轻抛 / 长按投掷 · 摆放（<b>Q</b> <b>E</b> 转 90°）</td></tr>
-<tr><td class="k">长按 <b>F</b></td><td class="v">倒空手中容器液体</td></tr>
-<tr><td class="k"><b>1</b>–<b>8</b> · <b>V</b> · <b>Tab</b></td><td class="v">快捷栏 · 换视角 · 车辆 / 穿戴</td></tr>
+<tr><td class="k">${w}${a}${s}${d} · ${sh} · ${sp} · ${cr}</td><td class="v">走 · 切冲刺 · 跳 · 蹲</td></tr>
+<tr><td class="k">${e} / 长按 ${e}</td><td class="v">吃 · 喝 · 手电 · 拍照 · 穿脱 · 拆门 / 收电器</td></tr>
+<tr><td class="k">${q} · ${r}</td><td class="v">收纳进容器 / 轻抛 / 长按投掷 · 摆放（${q} ${e} 转 90°）</td></tr>
+<tr><td class="k">长按 ${f}</td><td class="v">倒空手中容器液体</td></tr>
+<tr><td class="k"><b>1</b>–<b>8</b> · ${v} · ${tab}</td><td class="v">快捷栏 · 换视角 · 车辆 / 穿戴</td></tr>
 </table>
 <h5>开车</h5><table>
-<tr><td class="k"><b>W</b> <b>S</b> · <b>A</b> <b>D</b> · <b>空格</b></td><td class="v">油门 / 刹车倒车 · 转向 · 切换手刹</td></tr>
-<tr><td class="k"><b>I</b> · <b>T</b> · <b>K</b> · <b>U</b></td><td class="v">点火开关 · 车灯（近/远/关）· 雨刷 · 车内灯</td></tr>
-<tr><td class="k"><b>H</b> · <b>V</b> · 长按 <b>Q</b></td><td class="v">喇叭 · 换视角 · 下车</td></tr>
+<tr><td class="k">${dw} ${ds} · ${da} ${dd} · ${hb}</td><td class="v">油门 / 刹车倒车 · 转向 · 切换手刹</td></tr>
+<tr><td class="k">${ign} · ${lt} · ${wp} · ${cl}</td><td class="v">点火开关 · 车灯（近/远/关）· 雨刷 · 车内灯</td></tr>
+<tr><td class="k">${hn} · ${v} · 长按 ${q}</td><td class="v">喇叭 · 换视角 · 下车</td></tr>
 </table>
-<div class="foot">点击开始 · <b>F1</b> 按键 · <b>F2</b> 辅助 · <b>Esc</b> 菜单</div>`;
+<div class="foot">点击开始 · ${f1} 按键 · ${f2} 辅助 · ${esc} 菜单</div>`;
+}
+
+/** the keys (docs/MODCAR.md §5.1), as the help card shows them: a key and a word (docs/V3/plan/prompts.md §五) */
+export const HELP = buildHelpHtml(new KeybindManager(false), 'zh');
 
 /** the marker's flag: a gold pennant on a pole, in the cartoon ink */
 const FLAG = '<svg viewBox="0 0 22 26"><path d="M5 24.5V2.5" stroke="#17120f" stroke-width="3.2" stroke-linecap="round" fill="none" /><path d="M5 24.5V2.5" stroke="#efe6d3" stroke-width="1.4" stroke-linecap="round" fill="none" /><path class="f" d="M6 3h13l-3.6 4.6L19 12.2H6z" fill="#e9c14a" stroke="#17120f" stroke-width="2.2" stroke-linejoin="round" /></svg>';
@@ -204,6 +267,11 @@ export class ModUI {
   private toastT = 0;
   /** the HUD's scale: the window against the 1280 × 720 it is drawn for */
   private scale = 1;
+  private userHudScale = 1;
+  private menuOpenFlag = false;
+  private reticleStyle: ReticleStyle = 'dot';
+  private loadTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastAssistItems: { label: string; on: boolean }[] | null = null;
   private lastMarker = '';
   private lastWord = '';
   private readonly gauge: { el: SVGSVGElement; val: SVGPathElement; ticks: SVGGElement; ico: SVGGElement; ndl: SVGLineElement; bead: SVGCircleElement; label: HTMLDivElement; key: string }[] = [];
@@ -214,7 +282,7 @@ export class ModUI {
   private gnoteKey = '';
   private gaugeSaid = false;
   private lastList = '';
-  lang: 'zh' | 'en' = 'zh';
+  lang: Lang = 'zh';
 
   constructor() {
     const style = document.createElement('style');
@@ -290,14 +358,20 @@ export class ModUI {
     this.list = el('div', 'mc-list', this.root);
     this.marker = el('div', 'mc-marker', this.root);
     this.pause = el('div', 'mc-pause mc-frame', this.root);
-    this.pause.innerHTML = '点击画面继续 <i>·</i> <b>F1</b> 按键';
     this.help = el('div', 'mc-help mc-frame', this.root);
-    this.help.innerHTML = HELP;
     this.assist = el('div', 'mc-assist mc-frame', this.root);
     this.fade = el('div', 'mc-fade', this.root);
-    this.load = el('div', 'mc-load', this.root);
-    this.load.innerHTML = '<div class="box"><h2>公路旅行</h2><div class="sub">前方三百公里，再无修理厂</div><div class="bar mc-frame"><i></i></div><div class="what">正在把零件搬进车库……</div></div>';
-    this.load.style.display = 'none';
+    const existingLoad = typeof document.getElementById === 'function' ? (document.getElementById('mc-load') as HTMLDivElement | null) : null;
+    if (existingLoad) {
+      this.load = existingLoad;
+    } else {
+      this.load = el('div', 'mc-load', document.body);
+      this.load.id = 'mc-load';
+      this.load.innerHTML = '<div class="box"><h2>公路旅行</h2><div class="sub">前方三百公里，再无修理厂</div><div class="bar mc-frame"><i></i></div><div class="what">正在把零件搬进车库……</div></div>';
+      this.load.style.display = 'none';
+    }
+    this.refreshKeyPrompts(getActiveKeybinds());
+    getActiveKeybinds().onChange(() => this.refreshKeyPrompts(getActiveKeybinds()));
     for (const e of [this.word, this.toast, this.list, this.marker, this.pause, this.help, this.assist]) e.style.display = 'none';
     this.ring.style.display = 'none';
   }
@@ -311,11 +385,58 @@ export class ModUI {
     return this.scale;
   }
 
+  /** Set gameplay HUD scale multiplier (0.8..1.25). Suppressed while menu overlays are open so panels never clip. */
+  setHudScale(k: number): void {
+    const next = Math.max(0.8, Math.min(1.25, Number.isFinite(k) ? k : 1));
+    if (Math.abs(next - this.userHudScale) < 1e-4) return;
+    this.userHudScale = next;
+    this.fitScreen();
+  }
+
+  /** Inform ModUI whether the full-screen menu is open (keeps menu scale viewport-exact regardless of user HUD scale). */
+  setMenuOpen(open: boolean): void {
+    if (this.menuOpenFlag === open) return;
+    this.menuOpenFlag = open;
+    this.fitScreen();
+  }
+
+  /** Configure center reticle visual style ('dot' | 'cross' | 'off'). */
+  setReticleStyle(style: ReticleStyle): void {
+    this.reticleStyle = style;
+    this.mark.classList.toggle('cross', style === 'cross');
+    this.mark.classList.toggle('off', style === 'off');
+  }
+
+  /** Switch UI language live and refresh all static HUD overlays + keycap prompts. */
+  setLang(lang: Lang): void {
+    if (this.lang === lang) return;
+    this.lang = lang;
+    const d = dict(lang);
+    const h2 = this.load.querySelector('h2');
+    const sub = this.load.querySelector('.sub');
+    if (h2) h2.textContent = d.title;
+    if (sub) sub.textContent = d.subtitle;
+    this.refreshKeyPrompts(getActiveKeybinds());
+  }
+
+  /** Rebuild F1 help, pause pill, assists footer, and invalidate item HUD keycap caches immediately. */
+  refreshKeyPrompts(kb: KeybindManager = getActiveKeybinds()): void {
+    this.help.innerHTML = buildHelpHtml(kb, this.lang);
+    const f1 = escHtml(kb.label('helpToggle', this.lang));
+    this.pause.innerHTML =
+      this.lang === 'en' ? `Click to resume <i>·</i> <b>${f1}</b> Controls` : `点击画面继续 <i>·</i> <b>${f1}</b> 按键`;
+    if (this.lastAssistItems && this.assist.style.display !== 'none') {
+      this.showAssists(this.lastAssistItems);
+    }
+    this.items.invalidateKeys();
+  }
+
   /** the HUD drawn for 1280 × 720 and scaled to the window (never below 0.7 or above 3) */
   private fitScreen(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const s = Math.min(3, Math.max(0.7, Math.min(w / 1280, h / 720)));
+    const base = Math.min(3, Math.max(0.7, Math.min(w / 1280, h / 720)));
+    const s = this.menuOpenFlag ? base : Math.min(3, Math.max(0.65, base * this.userHudScale));
     this.scale = s;
     this.root.style.width = `${w / s}px`;
     this.root.style.height = `${h / s}px`;
@@ -324,7 +445,7 @@ export class ModUI {
 
   /** the mark, the word under it ("装上 <b>V8</b>"), and the progress ring (−1 = none) in its colour (absent: the usual white; a rod's line under strain: gold, then red) */
   prompt(show: boolean, html: string, ring: number, colour?: string): void {
-    this.mark.style.display = show ? '' : 'none';
+    this.mark.style.display = show && this.reticleStyle !== 'off' ? '' : 'none';
     // (the bars beside the mark are a held thing's, said each frame after the mark: gauges(); not said since the last frame, gone)
     if (!this.gaugeSaid) this.gauges(null);
     this.gaugeSaid = false;
@@ -498,32 +619,66 @@ export class ModUI {
 
   /** the assists (F2): their names and whether each is on; null = hide */
   showAssists(items: { label: string; on: boolean }[] | null): void {
+    this.lastAssistItems = items;
     if (!items) {
       this.assist.style.display = 'none';
       return;
     }
+    const f2 = escHtml(getActiveKeybinds().label('assistsToggle', this.lang));
     this.assist.style.display = '';
     this.assist.innerHTML =
-      '<h3>辅助开关</h3>' +
-      items.map((it, i) => `<div class="row"><b class="k">${ASSIST_KEY_NAMES[i] ?? '·'}</b><span class="${it.on ? 'on' : 'off'}">${it.on ? '开' : '关'}</span>${it.label}</div>`).join('') +
-      '<div class="foot">按左边的键切换 · F2 关闭</div>';
+      (this.lang === 'en' ? '<h3>Driving Assists</h3>' : '<h3>辅助开关</h3>') +
+      items
+        .map(
+          (it, i) =>
+            `<div class="row"><b class="k">${ASSIST_KEY_NAMES[i] ?? '·'}</b><span class="${it.on ? 'on' : 'off'}">${it.on ? (this.lang === 'en' ? 'ON' : '开') : this.lang === 'en' ? 'OFF' : '关'}</span>${it.label}</div>`,
+        )
+        .join('') +
+      (this.lang === 'en'
+        ? `<div class="foot">Press key on left to toggle · ${f2} Close</div>`
+        : `<div class="foot">按左边的键切换 · ${f2} 关闭</div>`);
   }
 
   get assistsShown(): boolean {
     return this.assist.style.display !== 'none';
   }
 
-  /** the loading card: 0…1 of the way, or null to fade it out */
-  showLoading(f: number | null): void {
+  /** the loading card: 0…1 of the way (with optional status line), or null to fade it out */
+  showLoading(f: number | null, label?: string): void {
+    if (this.loadTimer) {
+      clearTimeout(this.loadTimer);
+      this.loadTimer = null;
+    }
     if (f === null) {
       if (this.load.style.display === 'none') return;
+      this.load.style.pointerEvents = 'none';
       this.load.style.opacity = '0';
-      setTimeout(() => (this.load.style.display = 'none'), 850);
+      this.loadTimer = setTimeout(() => {
+        this.load.style.display = 'none';
+        this.loadTimer = null;
+      }, 650);
       return;
     }
-    this.load.style.display = '';
+    this.load.style.display = 'flex';
+    this.load.style.pointerEvents = 'auto';
     this.load.style.opacity = '1';
-    (this.load.querySelector('.bar i') as HTMLElement).style.width = `${(Math.min(1, Math.max(0, f)) * 100).toFixed(0)}%`;
+    const bar = this.load.querySelector('.bar i') as HTMLElement | null;
+    if (bar) bar.style.width = `${(Math.min(1, Math.max(0, f)) * 100).toFixed(0)}%`;
+    if (label !== undefined) {
+      const what = this.load.querySelector('.what');
+      if (what) what.textContent = label;
+    }
+  }
+
+  /** Hide the loading overlay instantaneously (used by headless screenshot harnesses). */
+  hideLoadingImmediate(): void {
+    if (this.loadTimer) {
+      clearTimeout(this.loadTimer);
+      this.loadTimer = null;
+    }
+    this.load.style.opacity = '0';
+    this.load.style.display = 'none';
+    this.load.style.pointerEvents = 'none';
   }
 
   /** the key card (at the start, and on F1) */

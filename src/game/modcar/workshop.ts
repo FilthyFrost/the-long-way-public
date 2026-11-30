@@ -22,6 +22,7 @@ import { tapeOf } from '../../core/v3/nd/tapes';
 import { initCraftedVessel } from '../../core/v3/nd/water';
 import { BLOW_S, burnGeneratorProcess, CRAFT, flushIngests, GARAGE_GENERATOR, GEN_CRAFT_FUEL_L, GEN_RECYCLE_FUEL_L, generatorFuel, generatorLeft, ingestPose, newGenerator, newIngest, pullCord, RECYCLE, stepGenerator, stepIngests, stopGenerator, type GeneratorSpec, type GeneratorState, type Ingest } from '../../core/modcar/workshop';
 import { applyGhost, type CarLook } from '../render/carMaterials';
+import { getActiveKeybinds } from '../keybinds';
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from '../render/shadow';
 import { cloneModel, machineGlb, toolGlb } from './assets';
 import { CraftUi, materialIcon, type CraftRow } from './craftUi';
@@ -1263,25 +1264,29 @@ export class Workshop {
     this.host.sound('hammer_swing', 0.7);
   }
 
-  /** a key while the bench is open (true: used). Only E exits (Escape is blocked so browser never breaks pointer lock). */
+  /** a key while the bench is open (true: used). Only E (or bound useSecondary) exits (Escape is blocked so browser never breaks pointer lock). */
   key(code: string): boolean {
     if (!this.open) return false;
+    const kb = getActiveKeybinds();
+    const isUse = kb.matches(code, 'useSecondary');
+    const isJump = kb.matches(code, 'jump');
+    const isTab = kb.matches(code, 'inventoryTab');
     if (this.job) {
-      if (code === 'KeyE' || code === 'Space' || code === 'Enter') {
+      if (isUse || isJump || code === 'Enter') {
         this.strike();
         return true;
       }
-      return code === 'Escape' || code === 'Tab';
+      return code === 'Escape' || isTab;
     }
-    if (code === 'KeyE') {
+    if (isUse) {
       this.closeBench();
       return true;
     }
     if (code === 'Escape') {
-      this.host.flash('按 E 离开工作台');
+      this.host.flash(`按 ${kb.labelOf('useSecondary')} 离开工作台`);
       return true;
     }
-    if (code === 'Tab') return true;
+    if (isTab) return true;
     return this.ui.key(code);
   }
 

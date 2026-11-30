@@ -18,6 +18,8 @@
  * mounts, the rev limiter cutting in and wheels locked under the brake.
  */
 
+import { getActiveKeybinds } from '../keybinds';
+
 /** what the pad does in the game */
 export interface PadHost {
   seated(): boolean;
@@ -124,8 +126,8 @@ export class ModPad {
       if (went(B.Down)) host.bench('ArrowDown');
       if (went(B.Left)) host.bench('ArrowLeft');
       if (went(B.Right)) host.bench('ArrowRight');
-      if (went(B.A) || went(B.RT)) host.bench('Space');
-      if (went(B.B) || went(B.X)) host.bench('KeyE');
+      if (went(B.A) || went(B.RT)) host.bench(getActiveKeybinds().codeOf('jump'));
+      if (went(B.B) || went(B.X)) host.bench(getActiveKeybinds().codeOf('useSecondary'));
     } else if (host.listing()) {
       if (went(B.Up)) host.listMove(-1);
       if (went(B.Down)) host.listMove(1);

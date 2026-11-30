@@ -1,16 +1,37 @@
 /**
- * Procedural sound with the Web Audio API: no samples, a handful of oscillators and filtered
- * noise. It starts on the first user gesture (browser policy) and follows core/audio/mix.
+ * Procedural sound with the Web Audio API and a real 5-bus mixer architecture:
+ *   vehicleBus   <- EngineVoice, generator, tires, horn, crash, handbrake, gear, synth engine/skid/flat/horn
+ *   sfxBus       <- Footsteps, pickups, tools, cooking, fishing, UI test chime
+ *   ambienceBus  <- Biome ambience beds, rain, roof rain, hail, thunder, wind
+ *   musicBus     <- Car cassette deck, garage radio, vinyl turntable
+ *   master       <- (0.55 × master × !muted × !blurMuted) -> Compressor -> Analyser -> Destination
  */
 import { AudioMix, computeMix, type AudioInputs } from '../core/audio/mix';
 import { preparedEnginePcm } from './modcar/enginePcmCache';
+
+export interface AudioMixSettings {
+  master: number;
+  vehicle: number;
+  sfx: number;
+  ambience: number;
+  music: number;
+  muted: boolean;
+}
+
+const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private readonly mix = new AudioMix();
   private nodes: {
     master: GainNode;
+    pauseGate: GainNode;
+    vehicleBus: GainNode;
+    sfxBus: GainNode;
+    ambienceBus: GainNode;
+    musicBus: GainNode;
     outside: BiquadFilterNode;
+    vehicleOutside: BiquadFilterNode;
     saw: OscillatorNode;
     saw2: OscillatorNode;
     sub: OscillatorNode;
@@ -41,30 +62,118 @@ export class AudioEngine {
   } | null = null;
   private thunderAt = -1;
   enabled = true;
-  /** the settings' volume on the whole mix (0…1) */
-  private volume = 1;
-  /** the menu holds every voice where it is */
+  /** live 5-bus mixer settings */
+  private mixState: AudioMixSettings = { master: 0.8, vehicle: 1, sfx: 1, ambience: 1, music: 0.85, muted: false };
+  /** muted automatically because window lost focus / tab hidden */
+  private blurMuted = false;
+  /** the menu holds every world voice where it is */
   private held = false;
+  private chimeActive = false;
+  private chimeTimer: ReturnType<typeof setTimeout> | null = null;
   private preparedGraph: { nodes: NonNullable<AudioEngine['nodes']>; sources: AudioScheduledSourceNode[] } | null = null;
   private preparingSources: AudioScheduledSourceNode[] | null = null;
 
-  /** the whole mix at so much of its level (the settings' volume) */
-  setVolume(v: number): void {
-    this.volume = Math.min(1, Math.max(0, v));
-    if (this.nodes) this.nodes.master.gain.value = 0.55 * this.volume;
+  private syncBusGains(n: NonNullable<AudioEngine['nodes']> | null = this.nodes): void {
+    if (!n) return;
+    const s = this.mixState;
+    n.master.gain.value = s.muted || this.blurMuted ? 0 : 0.55 * s.master;
+    n.vehicleBus.gain.value = s.vehicle;
+    n.sfxBus.gain.value = s.sfx;
+    n.ambienceBus.gain.value = s.ambience;
+    n.musicBus.gain.value = s.music;
+    n.pauseGate.gain.value = this.held ? 0 : 1;
   }
 
-  /** every voice held where it is (the menu open), or let go on */
+  /** the whole mix at so much of its level (legacy master volume setter) */
+  setVolume(v: number): void {
+    this.mixState.master = clamp01(v);
+    this.syncBusGains();
+  }
+
+  /** Update all 5 audio bus gains + mute state live. */
+  setMix(m: Partial<AudioMixSettings>): void {
+    if (m.master !== undefined) this.mixState.master = clamp01(m.master);
+    if (m.vehicle !== undefined) this.mixState.vehicle = clamp01(m.vehicle);
+    if (m.sfx !== undefined) this.mixState.sfx = clamp01(m.sfx);
+    if (m.ambience !== undefined) this.mixState.ambience = clamp01(m.ambience);
+    if (m.music !== undefined) this.mixState.music = clamp01(m.music);
+    if (m.muted !== undefined) this.mixState.muted = !!m.muted;
+    this.syncBusGains();
+  }
+
+  getMix(): Readonly<AudioMixSettings> {
+    return { ...this.mixState };
+  }
+
+  /** Mute or unmute master output on window blur / tab hidden. */
+  setBlurMute(on: boolean): void {
+    if (this.blurMuted === on) return;
+    this.blurMuted = on;
+    this.syncBusGains();
+  }
+
+  /** every world voice held where it is (the menu open), or let go on */
   hold(on: boolean): void {
     this.held = on;
+    this.syncBusGains();
     if (!this.ctx) return;
-    if (on) void this.ctx.suspend();
-    else void this.ctx.resume();
+    if (on) {
+      if (!this.chimeActive) void this.ctx.suspend();
+    } else {
+      void this.ctx.resume();
+    }
+  }
+
+  /** Play a crisp two-note UI preview chime (works even while paused in Settings, respecting master/sfx/mute). */
+  playTestChime(): boolean {
+    if (!this.start()) return false;
+    const ctx = this.ctx;
+    const n = this.nodes;
+    if (!ctx || !n) return false;
+    this.syncBusGains();
+    if (this.chimeTimer !== null) {
+      clearTimeout(this.chimeTimer);
+      this.chimeTimer = null;
+    }
+    this.chimeActive = true;
+    if (ctx.state === 'suspended') void ctx.resume();
+    const t = ctx.currentTime + 0.01;
+    const notes: [number, number, number][] = [
+      [659.25, 0, 0.14], // E5
+      [987.77, 0.09, 0.24], // B5
+    ];
+    const chimeBus = ctx.createGain();
+    chimeBus.gain.value = this.mixState.sfx;
+    chimeBus.connect(n.master);
+    for (const [freq, off, dur] of notes) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + off);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t + off);
+      env.gain.exponentialRampToValueAtTime(0.28, t + off + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + off + dur);
+      osc.connect(env).connect(chimeBus);
+      osc.start(t + off);
+      osc.stop(t + off + dur + 0.02);
+      osc.onended = () => {
+        osc.disconnect();
+        env.disconnect();
+      };
+    }
+    this.chimeTimer = setTimeout(() => {
+      this.chimeTimer = null;
+      this.chimeActive = false;
+      chimeBus.disconnect();
+      if (this.held && this.ctx && this.ctx.state === 'running') void this.ctx.suspend();
+    }, 450);
+    return true;
   }
 
   /** Call from a user gesture. Safe to call repeatedly. */
   start(): boolean {
     if (this.ctx && this.nodes) {
+      this.syncBusGains();
       if (!this.held) void this.ctx.resume();
       return true;
     }
@@ -72,7 +181,7 @@ export class AudioEngine {
       const graph = this.preparedGraph;
       this.preparedGraph = null;
       if (!this.held && this.ctx.state === 'suspended') void this.ctx.resume();
-      graph.nodes.master.gain.value = 0.55 * this.volume;
+      this.syncBusGains(graph.nodes);
       for (const source of graph.sources) source.start();
       this.nodes = graph.nodes;
       return true;
@@ -98,16 +207,32 @@ export class AudioEngine {
     noise.loop = true;
 
     const master = ctx.createGain();
-    master.gain.value = 0.55 * this.volume;
+    const pauseGate = ctx.createGain();
+    const vehicleBus = ctx.createGain();
+    const sfxBus = ctx.createGain();
+    const ambienceBus = ctx.createGain();
+    const musicBus = ctx.createGain();
     const comp = ctx.createDynamicsCompressor();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
+
+    vehicleBus.connect(pauseGate);
+    sfxBus.connect(pauseGate);
+    ambienceBus.connect(pauseGate);
+    musicBus.connect(pauseGate);
+    pauseGate.connect(master);
     master.connect(comp).connect(analyser).connect(ctx.destination);
-    // everything that comes from outside the cabin passes through one low-pass
+
+    // synchronized low-pass filters for closed-cabin muffling (separate per bus so sliders stay 100% independent)
     const outside = ctx.createBiquadFilter();
     outside.type = 'lowpass';
     outside.frequency.value = 18000;
-    outside.connect(master);
+    outside.connect(ambienceBus);
+
+    const vehicleOutside = ctx.createBiquadFilter();
+    vehicleOutside.type = 'lowpass';
+    vehicleOutside.frequency.value = 18000;
+    vehicleOutside.connect(vehicleBus);
 
     const filt = (type: BiquadFilterType, f: number, q = 0.7): BiquadFilterNode => {
       const n = ctx.createBiquadFilter();
@@ -122,7 +247,7 @@ export class AudioEngine {
       return n;
     };
 
-    // engine: two slightly detuned saws through a low-pass, plus a sine an octave down
+    // engine -> vehicleBus
     const saw = ctx.createOscillator();
     saw.type = 'sawtooth';
     const saw2 = ctx.createOscillator();
@@ -135,27 +260,28 @@ export class AudioEngine {
     const subGain = gain();
     saw.connect(engFilter);
     saw2.connect(engFilter);
-    engFilter.connect(engGain).connect(master);
-    sub.connect(subGain).connect(master);
+    engFilter.connect(engGain).connect(vehicleBus);
+    sub.connect(subGain).connect(vehicleBus);
 
+    // wind / rain / roof / hail / thunder -> ambienceBus (outside LP for external wind/rain)
     const windFilter = filt('bandpass', 600, 0.5);
     const windGain = gain();
     noise.connect(windFilter).connect(windGain).connect(outside);
     const roadFilter = filt('lowpass', 500, 0.8);
     const roadGain = gain();
-    noise.connect(roadFilter).connect(roadGain).connect(master);
+    noise.connect(roadFilter).connect(roadGain).connect(vehicleBus);
     const skidGain = gain();
-    noise.connect(filt('bandpass', 950, 4)).connect(skidGain).connect(outside);
+    noise.connect(filt('bandpass', 950, 4)).connect(skidGain).connect(vehicleOutside);
     const rainGain = gain();
     noise.connect(filt('highpass', 1800, 0.6)).connect(rainGain).connect(outside);
     const roofGain = gain();
-    noise.connect(filt('bandpass', 520, 1.1)).connect(roofGain).connect(master);
+    noise.connect(filt('bandpass', 520, 1.1)).connect(roofGain).connect(ambienceBus);
     const hailGain = gain();
-    noise.connect(filt('bandpass', 2600, 2.2)).connect(hailGain).connect(master);
+    noise.connect(filt('bandpass', 2600, 2.2)).connect(hailGain).connect(ambienceBus);
     const thunderGain = gain();
-    noise.connect(filt('lowpass', 110, 0.9)).connect(thunderGain).connect(master);
+    noise.connect(filt('lowpass', 110, 0.9)).connect(thunderGain).connect(ambienceBus);
 
-    // starter motor: a whine whose loudness pulses with the compression strokes
+    // starter motor -> vehicleBus
     const starterWhine = ctx.createOscillator();
     starterWhine.type = 'square';
     starterWhine.frequency.value = 160;
@@ -165,21 +291,23 @@ export class AudioEngine {
     starterLfo.frequency.value = 9;
     const lfoDepth = gain(0.5);
     starterLfo.connect(lfoDepth).connect(starterPulse.gain);
-    starterWhine.connect(filt('lowpass', 700, 1.5)).connect(starterPulse).connect(starterGain).connect(master);
+    starterWhine.connect(filt('lowpass', 700, 1.5)).connect(starterPulse).connect(starterGain).connect(vehicleBus);
     noise.connect(filt('bandpass', 380, 1.2)).connect(starterPulse);
-    // suspension: a thud, the busy rattle of rough ground, the flap of a flat tyre
+
+    // suspension & flat tire -> vehicleBus / vehicleOutside
     const thumpGain = gain();
-    noise.connect(filt('lowpass', 95, 1.4)).connect(thumpGain).connect(master);
+    noise.connect(filt('lowpass', 95, 1.4)).connect(thumpGain).connect(vehicleBus);
     const rattleGain = gain();
-    noise.connect(filt('bandpass', 1700, 3)).connect(rattleGain).connect(master);
+    noise.connect(filt('bandpass', 1700, 3)).connect(rattleGain).connect(vehicleBus);
     const flatGain = gain();
     const flatMod = gain(0.5);
     const flatLfo = ctx.createOscillator();
     flatLfo.type = 'square';
     flatLfo.frequency.value = 1;
     flatLfo.connect(gain(0.5)).connect(flatMod.gain);
-    noise.connect(filt('lowpass', 260, 1)).connect(flatMod).connect(flatGain).connect(outside);
-    // horn: two tones a third apart
+    noise.connect(filt('lowpass', 260, 1)).connect(flatMod).connect(flatGain).connect(vehicleOutside);
+
+    // horn -> vehicleOutside
     const horn1 = ctx.createOscillator();
     horn1.type = 'square';
     const horn2 = ctx.createOscillator();
@@ -188,12 +316,50 @@ export class AudioEngine {
     const hornF = filt('lowpass', 1600, 0.8);
     horn1.connect(hornF);
     horn2.connect(hornF);
-    hornF.connect(hornGain).connect(outside);
+    hornF.connect(hornGain).connect(vehicleOutside);
 
     const sources = [saw, saw2, sub, noise, starterWhine, starterLfo, flatLfo, horn1, horn2];
     if (this.preparingSources) this.preparingSources.push(...sources);
     else for (const source of sources) source.start();
-    this.nodes = { master, outside, saw, saw2, sub, engFilter, engGain, subGain, windFilter, windGain, roadFilter, roadGain, skidGain, rainGain, roofGain, hailGain, thunderGain, analyser, starterGain, starterLfo, starterWhine, thumpGain, rattleGain, flatGain, flatLfo, hornGain, horn1, horn2, noise: buf };
+    const built = {
+      master,
+      pauseGate,
+      vehicleBus,
+      sfxBus,
+      ambienceBus,
+      musicBus,
+      outside,
+      vehicleOutside,
+      saw,
+      saw2,
+      sub,
+      engFilter,
+      engGain,
+      subGain,
+      windFilter,
+      windGain,
+      roadFilter,
+      roadGain,
+      skidGain,
+      rainGain,
+      roofGain,
+      hailGain,
+      thunderGain,
+      analyser,
+      starterGain,
+      starterLfo,
+      starterWhine,
+      thumpGain,
+      rattleGain,
+      flatGain,
+      flatLfo,
+      hornGain,
+      horn1,
+      horn2,
+      noise: buf,
+    };
+    this.syncBusGains(built);
+    this.nodes = built;
     return true;
   }
 
@@ -210,12 +376,12 @@ export class AudioEngine {
       this.nodes = null;
       return true;
     } catch {
-      // Preserve the original gesture-time initialization path if preparation
-      // is unavailable. No prepared source has been started.
       this.nodes = null;
       this.preparedGraph = null;
       return false;
-    } finally { this.preparingSources = null; }
+    } finally {
+      this.preparingSources = null;
+    }
   }
 
   /** Reserve the actual device sample rate without creating or playing any voices. */
@@ -227,40 +393,60 @@ export class AudioEngine {
       this.ctx = new AC();
       void this.ctx.suspend().catch(() => {});
       return this.ctx;
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
 
   get running(): boolean {
     return !!this.ctx && this.ctx.state === 'running';
   }
 
-  /** the context, once start() has made it (the ModCar engine voices and foley share it) */
   get context(): AudioContext | null {
     return this.ctx;
   }
 
-  /** where other voices join the mix: the master bus, ahead of the compressor */
+  /** Master output GainNode (gain = 0.55 * master * !muted; world buses route through pauseGate -> master). */
   get output(): AudioNode | null {
     return this.nodes ? this.nodes.master : null;
   }
 
-  /** where the sounds from outside join it: through the outside low-pass (a shut cab muffles them) */
+  get masterBus(): GainNode | null {
+    return this.nodes ? this.nodes.master : null;
+  }
+
+  get vehicleBus(): GainNode | null {
+    return this.nodes ? this.nodes.vehicleBus : null;
+  }
+
+  get sfxBus(): GainNode | null {
+    return this.nodes ? this.nodes.sfxBus : null;
+  }
+
+  get ambienceBus(): GainNode | null {
+    return this.nodes ? this.nodes.ambienceBus : null;
+  }
+
+  get musicBus(): GainNode | null {
+    return this.nodes ? this.nodes.musicBus : null;
+  }
+
+  /** where ambient sounds from outside join it: through the outside low-pass into ambienceBus */
   get outsideBus(): AudioNode | null {
     return this.nodes ? this.nodes.outside : null;
   }
 
-  /**
-   * The voices the sound archive's recordings have taken over (ModCar's ambience.ts: its rain and its thunder),
-   * silent here while it plays them; the wind's weather part is taken off the inputs instead (its speed is the car's)
-   */
+  /** where vehicle sounds from outside join it: through the outside low-pass into vehicleBus */
+  get vehicleOutsideBus(): AudioNode | null {
+    return this.nodes ? this.nodes.vehicleOutside : null;
+  }
+
   readonly replaced = { rain: false, thunder: false };
 
-  /** seconds of sound made so far (the audio clock: it starts late and runs slow on a machine busy drawing) */
   get clock(): number {
     return this.ctx ? this.ctx.currentTime : 0;
   }
 
-  /** the weather's voices, louder or softer (1 = as mixed): the developer's dials */
   readonly weatherGain = { rain: 1, roof: 1, hail: 1, wind: 1, thunder: 1 };
 
   update(inp: AudioInputs, flash: number): void {
@@ -289,6 +475,7 @@ export class AudioEngine {
     set(n.roofGain.gain, m.roofGain * on * wg.roof, 0.4);
     set(n.hailGain.gain, m.hailGain * on * wg.hail, 0.2);
     set(n.outside.frequency, m.outsideCutoff, 0.3);
+    set(n.vehicleOutside.frequency, m.outsideCutoff, 0.3);
     set(n.starterGain.gain, m.starterGain * on, 0.03);
     set(n.starterLfo.frequency, m.starterHz, 0.05);
     set(n.starterWhine.frequency, 120 + 6 * m.starterHz, 0.05);
@@ -299,7 +486,6 @@ export class AudioEngine {
     set(n.hornGain.gain, m.hornGain * on, 0.015);
     set(n.horn1.frequency, m.hornHz, 0.01);
     set(n.horn2.frequency, m.hornHz * 1.26, 0.01);
-    // thunder: a low rumble that arrives a moment after the flash, then rolls away
     if (flash > 0.9 && this.thunderAt < t && !this.replaced.thunder) {
       const delay = 0.6 + 2.6 * Math.abs(Math.sin(t * 12.9898));
       this.thunderAt = t + delay + 4;
@@ -310,10 +496,7 @@ export class AudioEngine {
     }
   }
 
-  /**
-   * Short mechanical sounds: the gear lever into a notch, the gearbox grinding (refused), the handbrake
-   * ratchet, the ignition key, a gear change in the box.
-   */
+  /** Short mechanical sounds routed to vehicleBus. */
   oneShot(kind: 'lever' | 'grind' | 'ratchet' | 'key' | 'shift'): void {
     const ctx = this.ctx;
     const n = this.nodes;
@@ -333,21 +516,41 @@ export class AudioEngine {
       g.gain.setValueAtTime(0.0001, t0);
       g.gain.exponentialRampToValueAtTime(spec[3], t0 + 0.005);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + spec[2]);
-      src.connect(f).connect(g).connect(n.master);
+      src.connect(f).connect(g).connect(n.vehicleBus);
       src.start(t0, (r * 0.37) % 1.5);
       src.stop(t0 + spec[2] + 0.02);
     }
   }
 
-  /** what the mixer was last asked for and where the graph stands (for the test harness) */
+  /** Mixer telemetry and live bus GainNode values (for diagnostics & Playwright verification). */
   debug(): Record<string, unknown> {
     const n = this.nodes;
     return {
       state: this.ctx?.state ?? 'none',
       time: this.ctx?.currentTime ?? 0,
       enabled: this.enabled,
+      blurMuted: this.blurMuted,
       mix: { ...this.mix },
-      gains: n ? { master: n.master.gain.value, engine: n.engGain.gain.value, wind: n.windGain.gain.value, road: n.roadGain.gain.value, outsideHz: n.outside.frequency.value, engineHz: n.engFilter.frequency.value } : null,
+      mixSettings: { ...this.mixState },
+      buses: n
+        ? {
+            master: n.master.gain.value,
+            vehicle: n.vehicleBus.gain.value,
+            sfx: n.sfxBus.gain.value,
+            ambience: n.ambienceBus.gain.value,
+            music: n.musicBus.gain.value,
+          }
+        : null,
+      gains: n
+        ? {
+            master: n.master.gain.value,
+            engine: n.engGain.gain.value,
+            wind: n.windGain.gain.value,
+            road: n.roadGain.gain.value,
+            outsideHz: n.outside.frequency.value,
+            engineHz: n.engFilter.frequency.value,
+          }
+        : null,
     };
   }
 

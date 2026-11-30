@@ -7,6 +7,7 @@
  */
 import { shortOf, type Recipe, type Stock } from '../../core/modcar/crafting';
 import { MATERIAL_IDS, MATERIALS } from '../../core/modcar/items';
+import { getActiveKeybinds } from '../keybinds';
 import type { ItemCard } from './itemInfo';
 
 export interface CraftRow {
@@ -140,9 +141,10 @@ export class CraftUi {
 
   key(code: string): boolean {
     if (!this.shown) return false;
-    if (code === 'KeyW' || code === 'ArrowUp') this.move(-1);
-    else if (code === 'KeyS' || code === 'ArrowDown') this.move(1);
-    else if (code === 'Enter' || code === 'Space') this.make();
+    const kb = getActiveKeybinds();
+    if (kb.matches(code, 'moveForward') || code === 'ArrowUp') this.move(-1);
+    else if (kb.matches(code, 'moveBack') || code === 'ArrowDown') this.move(1);
+    else if (code === 'Enter' || kb.matches(code, 'jump')) this.make();
     else return false;
     return true;
   }
@@ -176,13 +178,17 @@ export class CraftUi {
     const rows = this.visible();
     const stock = this.host.stock();
     const sel = rows.find((r) => r.recipe.id === this.sel) ?? rows[0];
-    const key = JSON.stringify([this.sel, stock, rows.map((r) => [r.recipe.id, !!r.icon])]);
+    const kb = getActiveKeybinds();
+    const key = JSON.stringify([this.sel, stock, kb.revision, rows.map((r) => [r.recipe.id, !!r.icon])]);
     if (key === this.key0) return;
     this.key0 = key;
     const listScroll = (this.el.querySelector('.list') as HTMLElement | null)?.scrollTop ?? 0;
     const img = (url: string | null, cls = ''): string => (url ? `<img src="${url}" class="${cls}">` : `<div class="ph ${cls}"></div>`);
     const stars = (n: number): string => (n > 0 ? `<div class="stars">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></div>` : '');
     const short = sel ? shortOf(stock, sel.recipe.cost) : null;
+    const kW = esc(kb.labelOf('moveForward'));
+    const kS = esc(kb.labelOf('moveBack'));
+    const kE = esc(kb.labelOf('useSecondary'));
     this.el.innerHTML = `
       <div class="hd"><h3>工作台</h3><div class="stock">${MATERIAL_IDS.map((m) => `<span title="${MATERIALS[m].name.zh}">${materialIcon(m)}${stock[m] ?? 0}</span>`).join('')}</div></div>
       <div class="body">
@@ -191,7 +197,7 @@ export class CraftUi {
             const s = shortOf(stock, r.recipe.cost);
             return `<div class="row ${r.recipe.id === sel?.recipe.id ? 'sel' : ''}" data-id="${r.recipe.id}">${img(r.icon)}<div class="nm">${esc(r.name)}<small class="${s ? 'short' : ''}">${this.costPlain(r.recipe.cost)}</small></div></div>`;
           })
-          .join('')}<div class="more">路上找到图纸，拿在手里按 E 学会，这里就多一样。</div></div>
+          .join('')}<div class="more">路上找到图纸，拿在手里按 ${kE} 学会，这里就多一样。</div></div>
         <div class="det">${
           sel
             ? `<div class="top">${img(sel.icon)}<div><div class="cat">${esc(sel.card.cat)}</div><h4>${esc(sel.name)}</h4>${stars(sel.card.stars)}</div></div>
@@ -205,7 +211,7 @@ export class CraftUi {
             : ''
         }</div>
       </div>
-      <div class="ft"><span><b>W</b><b>S</b> 选 · <b>Enter</b> 制作</span><button type="button" class="leave">离开 (E)</button></div>`;
+      <div class="ft"><span><b>${kW}</b><b>${kS}</b> 选 · <b>Enter</b> 制作</span><button type="button" class="leave">离开 (${kE})</button></div>`;
     const list = this.el.querySelector('.list') as HTMLElement;
     list.scrollTop = listScroll;
     // (the picked one kept in sight)

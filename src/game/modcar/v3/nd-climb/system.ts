@@ -338,7 +338,7 @@ export class NdClimb implements System<GameContext>, BuildingWatch {
     }
     inp.lookYaw = l.face;
     // jumping lets go: one drops where one is
-    if (inp.isDown('Space')) {
+    if (inp.isActionDown?.('jump') ?? inp.isDown('Space')) {
       this.letGo('jump');
       return;
     }

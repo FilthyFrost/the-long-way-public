@@ -486,6 +486,15 @@ export class Clouds {
     (this.uniforms.uHaze.value as THREE.Color).copy(l.haze);
   }
 
+  /** Live volumetric ray-marching step count adjustment from Display Settings. */
+  setSteps(steps: number): void {
+    this.uniforms.uSteps.value = Math.max(32, Math.min(260, Math.round(steps)));
+  }
+
+  get steps(): number {
+    return Number(this.uniforms.uSteps.value) || 0;
+  }
+
   private draw(face: number, strip: number): void {
     const r = this.renderer;
     const prev = r.getRenderTarget();

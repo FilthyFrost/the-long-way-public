@@ -22,6 +22,7 @@ import { GUN_NOZZLE, nozzleOf, SPRAY_TIERS, sprayLeft, sprayTier } from '../../c
 import { kmLeft, TYRE_STAGES, tyreStage } from '../../core/modcar/tyres';
 import { COFFEE_QUENCH, MILK_FOOD, MILK_WATER } from '../../core/modcar/vitals';
 import { BUFFS } from '../../core/v3/cooking/buffs';
+import { convertDistance, distUnitLabel, formatSpeed, formatTemp, formatTempDelta, getActiveUnits } from '../../core/modcar/units';
 import { DECK, tapeOf } from '../../core/v3/nd/tapes';
 import { partDef, PARTS } from '../../core/modcar/parts';
 import { crankProblems, driveProblems, runProblems, warnings } from '../../core/modcar/rules';
@@ -417,7 +418,7 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
     row({ drum: '鼓刹', disc: '实心盘', vented: '通风盘', drilled: '打孔盘' }[def.brakes.kind], '形式');
     row(signPct(def.brakes.power - 1), '制动力');
     // (where it starts to fade: brakeHeat.ts, over a 20 °C day)
-    row(`${Math.round((20 + BRAKE_HEAT[heatKindOf(def.id, def.brakes.kind)].fadeAt) / 10) * 10} °C`, '过热变软');
+    row(formatTemp(Math.round((20 + BRAKE_HEAT[heatKindOf(def.id, def.brakes.kind)].fadeAt) / 10) * 10), '过热变软');
   }
   if (def.diff) {
     row({ open: '开放', lsd: '限滑', locked: '锁止' }[def.diff.kind], '形式');
@@ -469,9 +470,11 @@ function tyreLines(card: ItemCard, row: (value: string, label: string) => void, 
   const stage = tyreStage(tread);
   const left = kmLeft(def, tread);
   row(TYRE_STAGES[stage].zh, '现在');
-  if (stage < 3) row(`约 ${Math.max(1, Math.round(left.lastStage))} km`, '离“听天由命”还有');
-  else row(`约 ${Math.round(left.bald)} km`, '离磨平还有');
-  row(`${def.life} km`, '新胎能跑（柏油路）');
+  const du = getActiveUnits().speed;
+  const ul = distUnitLabel(du);
+  if (stage < 3) row(`约 ${Math.max(1, Math.round(convertDistance(left.lastStage, du)))} ${ul}`, '离“听天由命”还有');
+  else row(`约 ${Math.round(convertDistance(left.bald, du))} ${ul}`, '离磨平还有');
+  row(`${Math.round(convertDistance(def.life, du))} ${ul}`, '新胎能跑（柏油路）');
   if (t.flat) card.notes.push({ text: '爆了：装上去那个角会塌下去，车往这边偏', tone: 'warn' });
   else if (stage === 3) card.notes.push({ text: '听天由命：随时可能爆胎，碎石路、土路上更容易', tone: 'warn' });
   else if (stage === 2) card.notes.push({ text: '很旧了：下雨天容易打滑', tone: 'info' });
@@ -820,7 +823,7 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
     else card.rows.push({ value: `${d.eat.water}`, label: `口渴${each}`, tone: 'bad' });
   }
   if (d.eat?.temp && d.cat !== 'meal') {
-    card.rows.push({ value: `${d.eat.temp > 0 ? '+' : ''}${d.eat.temp} °C`, label: '体温', tone: 'good' });
+    card.rows.push({ value: formatTempDelta(d.eat.temp), label: '体温', tone: 'good' });
   }
   if (d.eat?.cure) card.notes.push({ text: '缓解闹肚子', tone: 'ok' });
   if (d.eat?.buffs?.length && d.cat !== 'meal') {
@@ -892,7 +895,7 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
   }
   if (d.heal) {
     if (d.heal.hp > 0) card.rows.push({ value: `+${d.heal.hp}`, label: '生命（马上）', tone: 'good' });
-    if (d.heal.warm) card.rows.push({ value: `+${d.heal.warm} °C`, label: '体温', tone: 'good' });
+    if (d.heal.warm) card.rows.push({ value: formatTempDelta(d.heal.warm), label: '体温', tone: 'good' });
     if (d.heal.cap) card.rows.push({ value: `+${d.heal.cap}`, label: '健康', tone: 'good' });
     if (d.heal.cure) card.notes.push({ text: '治吃坏的肚子', tone: 'ok' });
     if (d.heal.treat) card.notes.push({ text: '治受伤', tone: 'ok' });
@@ -1049,8 +1052,8 @@ export function vehicleCard(v: ModVehicle): ItemCard {
   else card.rows.push({ value: '没有', label: '发动机', tone: 'bad' });
   if (d.gearbox) card.rows.push({ value: `${d.gearbox.gearbox!.ratios.length} 挡`, label: d.gearbox.name.zh });
   if (!perf.why) {
-    card.rows.push({ value: `${perf.vmax.toFixed(0)} km/h`, label: '最高速度' });
-    card.rows.push({ value: perf.t100 === null ? '到不了' : `${perf.t100.toFixed(1)} 秒`, label: '0 到 100 km/h' });
+    card.rows.push({ value: formatSpeed(perf.vmax), label: '最高速度' });
+    card.rows.push({ value: perf.t100 === null ? '到不了' : `${perf.t100.toFixed(1)} 秒`, label: getActiveUnits().speed === 'mph' ? '0 到 60 mph' : '0 到 100 km/h' });
     if (Number.isFinite(perf.fuel)) card.rows.push({ value: `${perf.fuel.toFixed(1)} L`, label: '每百公里油耗' });
   }
   card.rows.push(perf.stop === null ? { value: '刹不住', label: '百公里刹停', tone: 'bad' } : { value: `${perf.stop.toFixed(0)} 米`, label: '百公里刹停' });

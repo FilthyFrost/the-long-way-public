@@ -10,6 +10,7 @@ import { missingMounts } from '../../core/modcar/build';
 import { CAT_LABEL, frameDef } from '../../core/modcar/frames';
 import type { Build, Category } from '../../core/modcar/types';
 import { hasSystemModifier, isTextInputTarget } from '../input';
+import { getActiveKeybinds } from '../keybinds';
 import type { TabPage } from './kernel/context';
 
 const CSS = `
@@ -98,9 +99,10 @@ export class CarPage {
     e.stopImmediatePropagation();
     e.preventDefault();
     if (e.repeat) return;
-    if (e.code === 'Escape' || e.code === 'Tab') this.host.closeTab();
-    else if (e.code === 'KeyA' || e.code === 'ArrowLeft') this.host.turnTab(-1);
-    else if (e.code === 'KeyD' || e.code === 'ArrowRight') this.host.turnTab(1);
+    const kb = getActiveKeybinds();
+    if (e.code === 'Escape' || kb.matches(e.code, 'inventoryTab')) this.host.closeTab();
+    else if (kb.matches(e.code, 'moveLeft') || e.code === 'ArrowLeft') this.host.turnTab(-1);
+    else if (kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight') this.host.turnTab(1);
   };
 
   private show(open: boolean): void {
@@ -114,7 +116,8 @@ export class CarPage {
   update(): void {
     if (!this.open) return;
     const car = this.host.car();
-    const foot = '<div class="foot">点击顶部栏切页 · <b>Tab</b> 关上</div>';
+    const tabLbl = getActiveKeybinds().labelOf('inventoryTab').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const foot = `<div class="foot">点击顶部栏切页 · <b>${tabLbl}</b> 关上</div>`;
     let html: string;
     if (!car) html = `<h3>这辆车</h3><div class="sum">身边没有车</div>${foot}`;
     else {

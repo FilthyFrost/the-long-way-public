@@ -31,6 +31,7 @@ import type { BedPose, GameContext, RestFx } from '../../kernel/context';
 import type { Action } from '../../hudItems';
 import type { Loose } from '../../loose';
 import { hasSystemModifier, isTextInputTarget } from '../../../input';
+import { getActiveKeybinds } from '../../../keybinds';
 
 const ENTER_S = 0.45;
 const ARM_S = 0.25;
@@ -101,20 +102,26 @@ export class BedRest {
     const down = (e: KeyboardEvent): void => {
       if (isTextInputTarget(e.target) || hasSystemModifier(e) || this.ctx.isModalBlocked?.() || this.ctx.menuOpen) return;
       if (this.phase !== 'resting' || e.repeat) return;
-      if (e.code === 'KeyE') {
+      const kb = getActiveKeybinds();
+      if (kb.matches(e.code, 'useSecondary')) {
         if (this.t >= ARM_S && this.entryEReleased) this.eWakeAsked = true;
         return;
       }
       if (
         this.t >= ARM_S &&
-        (e.code === 'KeyQ' || e.code === 'Space' || e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD')
+        (kb.matches(e.code, 'dropExit') ||
+          kb.matches(e.code, 'jump') ||
+          kb.matches(e.code, 'moveForward') ||
+          kb.matches(e.code, 'moveLeft') ||
+          kb.matches(e.code, 'moveBack') ||
+          kb.matches(e.code, 'moveRight'))
       ) {
         this.wakeAsked = true;
       }
     };
     const up = (e: KeyboardEvent): void => {
       if (isTextInputTarget(e.target) || this.ctx.isModalBlocked?.() || this.ctx.menuOpen) return;
-      if (e.code === 'KeyE') this.entryEReleased = true;
+      if (getActiveKeybinds().matches(e.code, 'useSecondary')) this.entryEReleased = true;
     };
     const blur = (): void => {
       this.wakeAsked = false;
@@ -273,7 +280,7 @@ export class BedRest {
     this.stillT = 0;
     this.curLid = 0;
     this.lastHp = ctx.body.hp;
-    this.entryEReleased = !ctx.input.isDown('KeyE');
+    this.entryEReleased = !(ctx.input.isActionDown?.('useSecondary') ?? ctx.input.isDown(getActiveKeybinds().codeOf('useSecondary')));
     this.wakeAsked = false;
     this.eWakeAsked = false;
     this.hungryNotified = false;
@@ -346,7 +353,9 @@ export class BedRest {
     }
 
     // Track entry E key release
-    if (!ctx.input.isDown('KeyE')) this.entryEReleased = true;
+    const downAct = (act: Parameters<NonNullable<typeof ctx.input.isActionDown>>[0]): boolean =>
+      ctx.input.isActionDown?.(act) ?? ctx.input.isDown(getActiveKeybinds().codeOf(act));
+    if (!downAct('useSecondary')) this.entryEReleased = true;
 
     // Immediate non-negotiable interrupts (damage, death, seated, cot removed, moving vehicle)
     if (ctx.body.dead || ctx.seated) {
@@ -387,13 +396,13 @@ export class BedRest {
       const walkMoved = Math.abs(ctx.input.walk.forward) > 0.1 || Math.abs(ctx.input.walk.right) > 0.1;
       const keyCancel =
         this.wakeAsked ||
-        ctx.input.isDown('KeyW') ||
-        ctx.input.isDown('KeyA') ||
-        ctx.input.isDown('KeyS') ||
-        ctx.input.isDown('KeyD') ||
-        ctx.input.isDown('Space') ||
-        ctx.input.isDown('KeyQ') ||
-        (this.entryEReleased && (ctx.input.isDown('KeyE') || this.eWakeAsked));
+        downAct('moveForward') ||
+        downAct('moveLeft') ||
+        downAct('moveBack') ||
+        downAct('moveRight') ||
+        downAct('jump') ||
+        downAct('dropExit') ||
+        (this.entryEReleased && (downAct('useSecondary') || this.eWakeAsked));
       if (walkMoved || keyCancel) {
         this.cancel(true);
         return;

@@ -121,7 +121,14 @@ export interface GameContext {
    * docs/ND/PLAN.md; docs/V3/plan/fishing.md: the line's whine following its strain). Both null until the page has been
    * clicked (browsers start sound then); absent in the tests
    */
-  readonly audio?: { readonly context: AudioContext | null; readonly output: AudioNode | null };
+  readonly audio?: {
+    readonly context: AudioContext | null;
+    readonly output: AudioNode | null;
+    readonly vehicleBus?: AudioNode | null;
+    readonly sfxBus?: AudioNode | null;
+    readonly ambienceBus?: AudioNode | null;
+    readonly musicBus?: AudioNode | null;
+  };
   /** the hour's light and the weather (`env.sky`, `env.state`): during preStep and step still last frame's, and before the first frame's lateUpdate not yet the game's at all (see above) */
   readonly env: Environment;
   /** the world; null in the stand-in garage until one drives out */
@@ -264,7 +271,14 @@ export interface GameContext {
    * `walk`: the walking stick as the keys and the pad make it (forward and right, −1 … 1: a ladder climbed with it,
    * docs/ND/PLAN.md ND6); `isDown`: a key held (its code).
    */
-  readonly input: { lookYaw: number; lookPitch: number; readonly walk: { readonly forward: number; readonly right: number }; isDown(code: string): boolean };
+  readonly input: {
+    lookYaw: number;
+    lookPitch: number;
+    readonly walk: { readonly forward: number; readonly right: number };
+    isDown(code: string): boolean;
+    isActionDown?(id: import('../../keybinds').BindActionId): boolean;
+    matchesAction?(code: string, id: import('../../keybinds').BindActionId): boolean;
+  };
   /**
    * The grime on what the line of sight meets (a vehicle's body or part, a part lying about; render space), null none
    * within `far`; a stroke of a tool over it from a to b (the masks: grime.ts), and the stroke ended (measured). The

@@ -5153,10 +5153,21 @@ export function foleyVariants(kind: FoleyShot | FoleyLoop): number {
   return SHOT_VARIANTS[kind as FoleyShot] ?? VARIANTS;
 }
 
+/** foley kinds routed to the vehicle bus (tires, horns, collisions, handbrake, gears, ignition, vehicle doors/panels) */
+const VEHICLE_FOLEY: ReadonlySet<string> = new Set([
+  'door_open', 'door_close', 'latch', 'hood_open', 'hood_close', 'trunk_open', 'trunk_close',
+  'key_turn', 'handbrake_pull', 'handbrake_release', 'gear_shift', 'gear_grind', 'lever',
+  'horn_trumpet', 'horn_beep', 'horn_air', 'crash', 'tyre_burst', 'flat_flap', 'rim_grind',
+  'roll_asphalt', 'roll_wet', 'roll_gravel', 'roll_dirt', 'roll_grass', 'roll_sand', 'roll_snow', 'roll_ice',
+  'skid_asphalt', 'skid_gravel', 'skid_dirt', 'skid_grass', 'skid_sand', 'skid_snow', 'skid_ice',
+  'car_getin', 'car_getout',
+]);
+
 /** plays the mechanical sounds on an AudioContext (the game's, or an offline one) */
 export class Foley {
   readonly ctx: BaseAudioContext;
   readonly out: GainNode;
+  readonly vehicleOut: GainNode;
   private readonly cache = new Map<string, AudioBuffer[]>();
   private readonly loops = new Map<string, LiveLoop>();
   private readonly rng = new Rng(0xf01e7);
@@ -5169,10 +5180,12 @@ export class Foley {
   /** the recording a loop plays, chosen once for its key */
   private readonly loopRecs = new Map<string, { r: Recording; scale: number }>();
 
-  constructor(ctx: BaseAudioContext, output: AudioNode) {
+  constructor(ctx: BaseAudioContext, output: AudioNode, vehicleOutput?: AudioNode) {
     this.ctx = ctx;
     this.out = ctx.createGain();
     this.out.connect(output);
+    this.vehicleOut = ctx.createGain();
+    this.vehicleOut.connect(vehicleOutput ?? output);
   }
 
   private key(kind: string, o: FoleyOpts): string {
@@ -5218,17 +5231,18 @@ export class Foley {
     for (const k of kinds) this.buffers(k, o, this.variants(k));
   }
 
-  private route(src: AudioBufferSourceNode, gain: number, pan?: number, filter?: BiquadFilterNode): GainNode {
+  private route(src: AudioBufferSourceNode, gain: number, pan?: number, filter?: BiquadFilterNode, toVehicle = false): GainNode {
     const g = this.ctx.createGain();
     g.gain.value = gain;
+    const dest = toVehicle ? this.vehicleOut : this.out;
     // (a loop given a cutoff goes through its own low-pass first)
     const from: AudioNode = filter ? src.connect(filter) : src;
     if (pan !== undefined && this.ctx.destination.channelCount > 1) {
       const p = this.ctx.createStereoPanner();
       p.pan.value = Math.max(-1, Math.min(1, pan));
-      from.connect(g).connect(p).connect(this.out);
+      from.connect(g).connect(p).connect(dest);
     } else {
-      from.connect(g).connect(this.out);
+      from.connect(g).connect(dest);
     }
     return g;
   }
@@ -5261,12 +5275,13 @@ export class Foley {
 
   /** a one-shot */
   play(kind: FoleyShot, o: FoleyOpts = {}, when = 0): void {
+    const veh = VEHICLE_FOLEY.has(kind);
     // the archive's recording of it, if it has one and it is in, as loud as the synthesized one
     const rec = this.recorded(kind, o, false);
     if (!rec && this.awaited(kind, o)) return;
     if (rec) {
       const vary = 0.92 + 0.16 * this.rng.next();
-      this.playBuffer(rec.r.buf, SHOT_LEVEL[kind] * (o.gain ?? 1) * vary * rec.scale, 1 + 0.03 * (this.rng.next() - 0.5), o.pan, when);
+      this.playBuffer(rec.r.buf, SHOT_LEVEL[kind] * (o.gain ?? 1) * vary * rec.scale, 1 + 0.03 * (this.rng.next() - 0.5), o.pan, when, veh);
       return;
     }
     const list = this.buffers(kind, o, this.variants(kind));
@@ -5282,7 +5297,7 @@ export class Foley {
     const vary = 0.92 + 0.16 * this.rng.next();
     const tuned = TUNED.has(kind);
     src.playbackRate.value = tuned ? 1 : detune;
-    const g = this.route(src, SHOT_LEVEL[kind] * (o.gain ?? 1) * (tuned ? 1 : vary), o.pan);
+    const g = this.route(src, SHOT_LEVEL[kind] * (o.gain ?? 1) * (tuned ? 1 : vary), o.pan, undefined, veh);
     const t = Math.max(this.ctx.currentTime, when);
     src.start(t);
     src.onended = () => {
@@ -5325,7 +5340,7 @@ export class Foley {
     src.loop = true;
     src.playbackRate.setValueAtTime(rate, t);
     const filter = cutoff !== undefined ? this.lowpass(cutoff, t) : undefined;
-    const g = this.route(src, 0, o.pan, filter);
+    const g = this.route(src, 0, o.pan, filter, VEHICLE_FOLEY.has(kind));
     // horns snap on; the rest ease in
     const attack = kind === 'horn_beep' || kind === 'horn_air' ? 0.006 : 0.03;
     g.gain.setValueAtTime(0, t);
@@ -5419,11 +5434,11 @@ export class Foley {
     return rec;
   }
 
-  private playBuffer(buf: AudioBuffer, gain: number, rate: number, pan: number | undefined, when: number): void {
+  private playBuffer(buf: AudioBuffer, gain: number, rate: number, pan: number | undefined, when: number, toVehicle = false): void {
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = rate;
-    const g = this.route(src, gain, pan);
+    const g = this.route(src, gain, pan, undefined, toVehicle);
     src.start(Math.max(this.ctx.currentTime, when));
     src.onended = () => {
       src.disconnect();
@@ -5453,7 +5468,7 @@ export class Foley {
     if (!r) return false;
     const vary = o.vary ?? 0.08;
     const level = (dbToGain(cueLevelDb(name)) / Math.max(1e-5, r.loud.max)) * gain * (1 - vary + 2 * vary * this.rng.next());
-    this.playBuffer(r.buf, Math.min(8, level), (o.rate ?? 1) * (1 + 0.04 * (this.rng.next() - 0.5)), o.pan, o.when ?? 0);
+    this.playBuffer(r.buf, Math.min(8, level), (o.rate ?? 1) * (1 + 0.04 * (this.rng.next() - 0.5)), o.pan, o.when ?? 0, VEHICLE_FOLEY.has(name.split(':')[0]));
     return true;
   }
 }

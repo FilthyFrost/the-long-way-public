@@ -11,7 +11,9 @@
  * restore points and older copies go before one's own game goes unkept (makeRoom).
  */
 
-export const SLOTS = 3;
+import { cleanLook, type CharacterLook } from '../character/looks';
+
+export const SLOTS = 4;
 export const SAVE_VERSION = 2;
 
 const SLOT_KEY = 'modcar.slot';
@@ -62,6 +64,10 @@ export interface SlotMeta {
   minutes: number;
   /** when it was last kept (ms since 1970) */
   at: number;
+  /** driver display name chosen in the New Game wizard */
+  name?: string;
+  /** driver appearance chosen in the 3D Character Creator */
+  look?: CharacterLook;
   /** a small picture of where one was (a data URL), when one could be taken */
   shot?: string;
 }
@@ -108,7 +114,17 @@ export function slotMeta(i: number): SlotMeta | null {
     if (!raw) return null;
     const m = JSON.parse(raw) as Partial<SlotMeta>;
     if (typeof m?.at !== 'number') return null;
-    return { day: Number(m.day) || 1, km: Number(m.km) || 0, car: String(m.car ?? ''), difficulty: String(m.difficulty ?? ''), minutes: Number(m.minutes) || 0, at: m.at, shot: typeof m.shot === 'string' ? m.shot : undefined };
+    return {
+      day: Number(m.day) || 1,
+      km: Number(m.km) || 0,
+      car: String(m.car ?? ''),
+      difficulty: String(m.difficulty ?? ''),
+      minutes: Number(m.minutes) || 0,
+      at: m.at,
+      ...(typeof m.name === 'string' && m.name.trim() ? { name: m.name.trim().slice(0, 18) } : {}),
+      ...(m.look && typeof m.look === 'object' ? { look: cleanLook(m.look) } : {}),
+      shot: typeof m.shot === 'string' ? m.shot : undefined,
+    };
   } catch {
     return null;
   }
@@ -157,7 +173,7 @@ export function clearSlot(i: number): void {
  */
 export function makeRoom(i = activeSlot(), step = 0): boolean {
   try {
-    const others = [0, 1, 2].filter((j) => j !== i);
+    const others = Array.from({ length: SLOTS }, (_, j) => j).filter((j) => j !== i);
     const tries: string[][] = [others.map((j) => restoreKeyOf(j)), others.flatMap((j) => [backupKeyOf(2, j), backupKeyOf(1, j)]), [restoreKeyOf(i)], [backupKeyOf(2, i), backupKeyOf(1, i)]];
     for (let s = step; s < tries.length; s++) {
       let went = false;

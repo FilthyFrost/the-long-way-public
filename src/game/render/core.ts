@@ -77,9 +77,13 @@ export class RenderCore {
   usePost = true;
   /** when set, renders this lightweight studio scene directly through Frame (cel + ink + SMAA) instead of the open world */
   studio: StudioPass | null = null;
-  readonly shadows: ShadowPass | null;
+  shadows: ShadowPass | null;
   /** (G8) the world upside down in a level water, for whoever asks for it this frame (render/mirror.ts) */
   readonly mirror: MirrorPass;
+  private cssW = 1280;
+  private cssH = 720;
+  private renderScale = 1;
+  private farFixBackup: { focus: THREE.Vector3 | null; reach: number } = { focus: null, reach: 92 };
   /** centre of the fine shadow map (the vehicle), render space */
   readonly shadowFocus = new THREE.Vector3();
   private readonly shadowFar = new THREE.Vector3();
@@ -88,7 +92,7 @@ export class RenderCore {
   private readonly frameListeners: (() => void)[] = [];
 
   constructor(canvas: HTMLCanvasElement, quality: Quality) {
-    this.quality = QUALITY[quality];
+    this.quality = { ...QUALITY[quality] };
     // The depth buffer (V2): reversed and floating where the GPU can (EXT_clip_control) — then no shader writes its own
     // depth and the GPU leaves unshaded what is hidden (early depth: the forest spot 10.6 → 7.6 ms); else logarithmic,
     // as it was. ?depth=log keeps the logarithmic one.
@@ -115,9 +119,64 @@ export class RenderCore {
   }
 
   resize(cssW: number, cssH: number): void {
-    this.renderer.setSize(cssW, cssH, false);
-    this.camera.aspect = cssW / cssH;
+    this.cssW = Math.max(1, cssW);
+    this.cssH = Math.max(1, cssH);
+    this.renderer.setSize(this.cssW, this.cssH, false);
+    this.camera.aspect = this.cssW / this.cssH;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Live render resolution multiplier (0.5..1.5) applied without page reload. */
+  setRenderScale(scale: number): void {
+    const s = Math.min(1.5, Math.max(0.5, scale));
+    this.renderScale = s;
+    const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(baseDpr * s);
+    this.resize(this.cssW, this.cssH);
+  }
+
+  getRenderScale(): number {
+    return this.renderScale;
+  }
+
+  /** Live shadow cascade rebuild (0 / 512 / 1024 / 2048) without page reload. */
+  setShadowQuality(level: 'off' | 'low' | 'med' | 'high'): void {
+    const size = level === 'high' ? 2048 : level === 'med' ? 1024 : level === 'low' ? 512 : 0;
+    const cur = this.shadows?.size ?? 0;
+    this.quality.shadowSize = size;
+    if (size === cur) return;
+    if (this.shadows) {
+      this.farFixBackup = this.shadows.farFixState();
+      this.shadows.dispose();
+      this.shadows = null;
+    }
+    if (size > 0) {
+      const next = new ShadowPass(size, this.reversedDepth);
+      if (this.farFixBackup.focus) next.fixFar(this.farFixBackup.focus, this.farFixBackup.reach);
+      this.shadows = next;
+    }
+  }
+
+  /** Live painterly brush radius (0 = off, 1 = soft, 2 = rich). */
+  setPaintStyle(radius: 0 | 1 | 2): void {
+    this.quality.paintRadius = radius;
+    this.frame.paint = this.usePost ? radius : 0;
+  }
+
+  /** Live SMAA toggle. */
+  setSmaa(on: boolean): void {
+    this.quality.smaa = on;
+    this.frame.smaa = on;
+  }
+
+  /** Live bloom pyramid toggle. */
+  setBloom(on: boolean): void {
+    this.frame.bloomEnabled = on;
+  }
+
+  /** Live planar water reflection pass toggle. */
+  setWaterMirror(on: boolean): void {
+    this.mirror.enabled = on;
   }
 
   captureStudioBackdrop(): { texture: THREE.Texture; exposure: number } | null {

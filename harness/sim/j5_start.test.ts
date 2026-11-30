@@ -18,13 +18,18 @@ import { recipeDef } from '../../src/core/modcar/crafting';
 
 import { crankProblems } from '../../src/core/modcar/rules';
 
-describe('J5: single baseline difficulty', () => {
-  it('uses standard baseline rules as they are and coerces legacy or unknown difficulty ids to standard', () => {
+describe('J5: three balanced difficulties (relaxed / standard / hard)', () => {
+  it('keeps standard baseline identical to VITALS, orders relaxed < standard < hard, and coerces legacy ids safely', () => {
     expect(vitalsRules('standard')).toBe(VITALS);
-    expect([...DIFFICULTIES]).toEqual(['standard']);
-    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].supply)).toEqual([1]);
-    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].name.zh)).toEqual(['标准公路']);
-    for (const raw of ['leisure', 'easy', 'normal', 'hard', 'hardcore', undefined, 'nightmare']) {
+    expect([...DIFFICULTIES]).toEqual(['relaxed', 'standard', 'hard']);
+    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].supply)).toEqual([1.35, 1, 0.7]);
+    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].name.zh)).toEqual(['轻松公路', '标准公路', '荒野挑战']);
+    expect(difficultyOf('leisure')).toBe('relaxed');
+    expect(difficultyOf('easy')).toBe('relaxed');
+    expect(difficultyOf('normal')).toBe('standard');
+    expect(difficultyOf('hard')).toBe('hard');
+    expect(difficultyOf('hardcore')).toBe('hard');
+    for (const raw of [undefined, 'nightmare', 'unknown']) {
       expect(difficultyOf(raw), String(raw)).toBe('standard');
     }
     // a standard game's food lasts Nomad Drive's 76 minutes (J6)

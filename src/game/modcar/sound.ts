@@ -20,9 +20,11 @@ export function attachModCarSound(audio: AudioEngine): ModCarSound | null {
   const ctx = audio.context;
   const out = audio.output;
   if (!ctx || !out) return null;
+  const veh = audio.vehicleBus ?? out;
+  const sfx = audio.sfxBus ?? out;
   return {
-    engine: new EngineVoice(ctx, out),
-    foley: new Foley(ctx, out),
-    voice: () => new EngineVoice(ctx, out),
+    engine: new EngineVoice(ctx, veh),
+    foley: new Foley(ctx, sfx, veh),
+    voice: () => new EngineVoice(ctx, veh),
   };
 }

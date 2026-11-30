@@ -21,6 +21,7 @@ import { partDef } from '../../core/modcar/parts';
 import { toolName } from '../../core/modcar/tools';
 import type { VitalsRules } from '../../core/modcar/vitals';
 import { TONE_COLOUR } from './cards';
+import { getActiveKeybinds } from '../keybinds';
 import type { EquipStudio } from './equipStudio';
 import { itemLabel } from './itemInfo';
 import type { Held } from './player';
@@ -215,15 +216,17 @@ export class UnifiedTabBar {
       }
       return;
     }
-    const key = tabs.map((t) => `${t.id}:${t.label}:${t.active ? 1 : 0}`).join('|');
+    const kb = getActiveKeybinds();
+    const key = tabs.map((t) => `${t.id}:${t.label}:${t.active ? 1 : 0}`).join('|') + `|r${kb.revision}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
     this.el.classList.add('open');
+    const tabLbl = esc(kb.labelOf('inventoryTab'));
     this.el.innerHTML =
       tabs
         .map((t) => `<button type="button" class="${t.active ? 'on' : ''}" data-tab="${t.id}">${esc(t.label)}</button>`)
         .join('<span class="tb-dot">·</span>') +
-      `<button type="button" class="tb-x" data-close="1" title="关闭 (Tab)">×</button>`;
+      `<button type="button" class="tb-x" data-close="1" title="关闭 (${tabLbl})">×</button>`;
   }
 
   dispose(): void {
@@ -539,8 +542,9 @@ export class EquipUi {
         return `${i}:${id}:${snap.iconOf(h) ? 1 : 0}`;
       })
       .join(',');
+    const kb = getActiveKeybinds();
     const tabKey = snap.tabs.map((t) => `${t.id}:${t.label}:${t.active ? 1 : 0}`).join(',');
-    const fullKey = `${tabKey}#${wornKey}#${slotKey}#${popActive ?? ''}|${packWarn ? 1 : 0}|${snap.herReady ? 1 : 0}`;
+    const fullKey = `${tabKey}#${wornKey}#${slotKey}#${popActive ?? ''}|${packWarn ? 1 : 0}|${snap.herReady ? 1 : 0}|r${kb.revision}`;
     if (fullKey === this.lastKey) return;
     this.lastKey = fullKey;
 
@@ -551,7 +555,7 @@ export class EquipUi {
             .map((t) => `<button type="button" class="${t.active ? 'on' : ''}" data-tab="${t.id}">${esc(t.label)}</button>`)
             .join('<span class="mc-eq-dot">·</span>')}</div>`
         : '';
-    this.topEl.innerHTML = `${tabsHtml}<button type="button" class="mc-eq-close" data-close="1" title="关闭 (Tab)">×</button>`;
+    this.topEl.innerHTML = `${tabsHtml}<button type="button" class="mc-eq-close" data-close="1" title="关闭 (${esc(kb.labelOf('inventoryTab'))})">×</button>`;
 
     // 2. 6 floating frosted 96x96 equipment squares
     const renderSquare = (meta: SlotMeta): string => {

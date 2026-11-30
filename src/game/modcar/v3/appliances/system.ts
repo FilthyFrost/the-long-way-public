@@ -728,7 +728,8 @@ export class Appliances implements System<GameContext>, InteractSource {
   /** stream the loudest spinning turntable's exact vinyl song through VinylVoice */
   private hearVinyls(dt: number, ctx: GameContext): void {
     const au = ctx.audio;
-    if (!au?.context || !au.output) return;
+    const dest = au?.musicBus ?? au?.output;
+    if (!au?.context || !dest) return;
     const px = ctx.seated ? ctx.seated.sim.px : ctx.player.walker.x;
     const pz = ctx.seated ? ctx.seated.sim.pz : ctx.player.walker.z;
     let best: { u: Unit; v: Vinyl; l: number } | null = null;
@@ -744,7 +745,7 @@ export class Appliances implements System<GameContext>, InteractSource {
       const l = inSame ? 0.2 : 0.2 * deckFalloff(d) * (ride ? 0.35 + 0.65 * (1 - ride.sys.derived.enclosed) : 1);
       if (l > 0.0005 && (!best || l > best.l)) best = { u, v: vin, l };
     }
-    this.vinylVoice ??= new VinylVoice(au.context, au.output);
+    this.vinylVoice ??= new VinylVoice(au.context, dest);
     const voice = this.vinylVoice;
     if (!best) {
       if (this.heardRecord && voice.vinyl) appState(this.heardRecord.item).vinylAt = voice.at;

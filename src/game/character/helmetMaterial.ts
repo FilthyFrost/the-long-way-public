@@ -39,6 +39,8 @@ uniform vec3 uVisor;
 uniform vec3 uMetal;
 /** the lower edge (back, front) and the stripe's half-width */
 uniform vec3 uEdge;
+/** stripe pattern: 0 = none, 1 = single center racing stripe, 2 = twin racing stripes */
+uniform float uStripeStyle;
 varying vec4 vHelmet;
 float aaStep(float edge, float x) {
   float w = max(fwidth(x), 1e-6) * 0.75;
@@ -70,8 +72,16 @@ void main() {
     // the shell: white, the stripe over the crown and down the back, pinstripes beside it; rubber round the lower edge
     vec3 litP = uShellLit, shadeP = uShellShade;
     float overFront = step(0.06, l.z) * step(l.y, ${(HELMET.port.top + 0.012).toFixed(3)});
-    float stripe = (1.0 - aaStep(uEdge.z, abs(l.x))) * (1.0 - overFront);
-    float pin = (1.0 - aaStep(0.0011, abs(abs(l.x) - uEdge.z - 0.0045))) * (1.0 - overFront);
+    float stripe = 0.0;
+    float pin = 0.0;
+    if (uStripeStyle > 0.5 && uStripeStyle < 1.5) {
+      stripe = (1.0 - aaStep(uEdge.z, abs(l.x))) * (1.0 - overFront);
+      pin = (1.0 - aaStep(0.0011, abs(abs(l.x) - uEdge.z - 0.0045))) * (1.0 - overFront);
+    } else if (uStripeStyle >= 1.5) {
+      float ax = abs(l.x);
+      stripe = aaStep(0.0055, ax) * (1.0 - aaStep(0.0235, ax)) * (1.0 - overFront);
+      pin = (1.0 - aaStep(0.001, abs(ax - 0.0275))) * (1.0 - overFront);
+    }
     litP = mix(litP, uStripe, stripe);
     shadeP = mix(shadeP, uStripe * 0.55, stripe);
     float t = clamp((l.z + 0.1) / 0.23, 0.0, 1.0);
@@ -130,6 +140,7 @@ export function helmetMaterial(): THREE.ShaderMaterial {
       uVisor: { value: new THREE.Color().setRGB(0.06, 0.07, 0.1) },
       uMetal: { value: new THREE.Color().setRGB(0.55, 0.57, 0.6) },
       uEdge: { value: new THREE.Vector3(HELMET.bottom.back, HELMET.bottom.front, 0.0165) },
+      uStripeStyle: { value: 1 },
     },
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,

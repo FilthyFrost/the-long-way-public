@@ -9,6 +9,8 @@
  * hot, and dim for a moment now and then when one is sleepy.
  */
 import { deathCapOf, EFFECT_ZH, feels, has, healthOf, type HealthLoss, type Vitals } from '../../core/modcar/vitals';
+import { convertTemp, getActiveUnits, tempUnitLabel } from '../../core/modcar/units';
+import { getActiveKeybinds } from '../keybinds';
 import { MATERIAL_IDS, MATERIALS, type Material } from '../../core/modcar/items';
 import { BUFFS, type ActiveBuff } from '../../core/v3/cooking/buffs';
 import type { BuffId } from '../../core/v3/cooking/types';
@@ -470,7 +472,10 @@ export class VitalsHud {
     // the air's mark round the top: −30 °C at −60°, +40 °C at +60°
     const a = Math.max(-60, Math.min(60, ((ambientC + 30) / 70) * 120 - 60));
     this.needle.setAttribute('transform', `rotate(${a.toFixed(1)} 57 57)`);
-    this.temp.textContent = v.temp.toFixed(1);
+    const tUnit = getActiveUnits().temp;
+    const tDisp = convertTemp(v.temp, tUnit);
+    this.temp.textContent = tDisp.toFixed(1);
+    const tSym = tempUnitLabel(tUnit);
     // Live body temp trend arrow (▲/▲▲ orange-red, ▼/▼▼ ice-blue)
     const rate = thermal?.tempRate ?? 0;
     const trText = rate > 0.06 ? '▲▲' : rate > 0.008 ? '▲' : rate < -0.06 ? '▼▼' : rate < -0.008 ? '▼' : '';
@@ -496,8 +501,9 @@ export class VitalsHud {
     const feel = feels(v);
     const cold = v.temp < 35;
     const hot = !cold && (feel === 'heat' || v.temp > 38.3);
+    const en = getActiveKeybinds().lang === 'en';
     this.unit.className = cold ? 'cold' : hot ? 'hot' : '';
-    this.unit.textContent = cold ? '°C 好冷' : hot ? '°C 好热' : '°C';
+    this.unit.textContent = cold ? `${tSym} ${en ? 'Cold' : '好冷'}` : hot ? `${tSym} ${en ? 'Hot' : '好热'}` : tSym;
     // the needs: a tile each, always there
     const need = (k: Need, value: number, low: boolean): void => {
       const el = this.tiles[k];

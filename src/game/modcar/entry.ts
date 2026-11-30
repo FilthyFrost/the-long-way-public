@@ -26,11 +26,12 @@ import { readParams } from '../params';
 import { loadStats } from './assets';
 import { devItemOf } from './devPanel';
 import { Tune } from './devTune';
-import { automated, GO_ON_KEY, ModGame, NEW_DIFFICULTY_KEY, NEW_LOOK_KEY, NEW_SEED_KEY, readModParams, type ViewMode } from './ModGame';
+import { automated, GO_ON_KEY, ModGame, NEW_DIFFICULTY_KEY, NEW_LOOK_KEY, NEW_NAME_KEY, NEW_SEED_KEY, readModParams, type ViewMode } from './ModGame';
 import { cleanLook } from '../character/looks';
 import { loadedFromBackup } from './save';
-import { saveSettings } from './settings';
-import { loadSettings } from './settings';
+import { loadSettings, renderQualityOf, saveSettings } from './settings';
+import { dict } from './i18n';
+import { getActiveKeybinds } from '../keybinds';
 import { difficultyOf } from '../../core/modcar/difficulty';
 // (the V3 modules are found, and whatever they add to the catalogues at their top level is in, when this line is
 // reached: before anything below runs, so before the save is read and checked against those catalogues)
@@ -74,7 +75,7 @@ function beginAgain(q: URLSearchParams): void {
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const base = readParams();
 // (the picture's quality: the address's, else the settings')
-if (!new URLSearchParams(location.search).has('quality')) base.quality = loadSettings().quality;
+if (!new URLSearchParams(location.search).has('quality')) base.quality = renderQualityOf(loadSettings().quality);
 const fresh = readModParams(base);
 // a game in progress goes on, unless the address asks for something of its own (the harness, a test drive)
 const q = new URLSearchParams(location.search);
@@ -106,10 +107,13 @@ if (!save && !own) {
       fresh.difficulty = difficultyOf(d);
       begun = true;
       localStorage.removeItem(NEW_DIFFICULTY_KEY);
-      // (… and how she looks in it, the menu's choice)
+      // (… and how she looks & driver name in it, the menu's choice)
       const look = localStorage.getItem(NEW_LOOK_KEY);
-      if (look) fresh.look = cleanLook(JSON.parse(look) as { skin?: unknown; helmet?: unknown });
+      if (look) fresh.look = cleanLook(JSON.parse(look) as Record<string, unknown>);
       localStorage.removeItem(NEW_LOOK_KEY);
+      const nm = localStorage.getItem(NEW_NAME_KEY);
+      if (nm) fresh.name = nm.trim().slice(0, 18);
+      localStorage.removeItem(NEW_NAME_KEY);
     }
   } catch {
     /* storage unavailable */
@@ -149,10 +153,8 @@ tune.applyAll();
 // harness/shots/modcar_kernel.mjs tries the kernel's seams in the real game, with a probe module of its own)
 const handed = (window as unknown as { __rtModules?: GameModule[] }).__rtModules;
 const game = new ModGame(canvas, params, save, tune, handed?.length ? [...MODULES, ...handed] : MODULES);
-// (the game is made: the page's own "loading" goes once it is ready to be drawn — or at once for the harness's stepped
-// pages, whose pictures must never have it in them)
-if (params.shot) document.getElementById('boot')?.remove();
-else void game.ready.then(() => document.getElementById('boot')?.remove());
+// Unified single loading screen (#mc-load): hide instantaneously in ?shot mode; otherwise kept seamless through shader warmup.
+if (params.shot) game.ui.hideLoadingImmediate();
 // (the load notice: through the kernel as its own lines go — written out, the test hook's last error, said to
 // the player once in a line, and never into a screenshot)
 if (unread && unread.unknown > 0) {
@@ -910,8 +912,29 @@ const rt = {
     else if (mode) game.openMenu(mode);
     if (page) game.menu.show(page);
     if (pick) game.menu.choose(difficultyOf(pick));
-    return { open: game.menu.isOpen, mode: game.menu.modeNow, page: game.menu.pageNow, difficulty: game.difficulty };
+    return { open: game.menu.isOpen, mode: game.menu.modeNow, page: game.menu.pageNow, difficulty: game.difficulty, wizardStep: game.menu.creator.step };
   },
+  /** Live settings, render pipeline, audio bus, and keybind inspection for E2E verification. */
+  engineState: () => ({
+    settings: { ...game.settings },
+    renderScale: game.core.getRenderScale(),
+    shadowSize: game.core.shadows?.size ?? 0,
+    smaa: game.core.frame.smaa,
+    paint: game.core.frame.paint,
+    bloomEnabled: game.core.frame.bloomEnabled,
+    ink: game.core.frame.grade.ink,
+    exposure: game.core.exposure,
+    fov: game.core.camera.fov,
+    mirrorEnabled: game.core.mirror?.enabled ?? false,
+    cloudSteps: game.env.clouds?.steps ?? 0,
+    grassVisible: game.worldView?.meadow?.group.visible ?? false,
+    audio: game.audio.debug(),
+    keybinds: getActiveKeybinds().all(),
+    herReady: game.her.ready,
+    look: game.her.getLook(),
+    playerName: game.playerName,
+    menuCam: { mode: game.menuCam.mode, preset: game.menuCam.preset },
+  }),
 };
 (window as unknown as { __rt: typeof rt }).__rt = rt;
 // what the kernel sets apart (a V3 system that throws in its hook, a listener, a slice) is the last error too:
@@ -921,57 +944,61 @@ game.kernel.onError = (message) => {
 };
 if (game.kernel.log.last) rt.lastError = game.kernel.log.last;
 
-// the loading card until the garage and its parts are in (not in screenshots)
+// Unified single loading screen (#mc-load): smoothly advances 0 -> 0.78 during asset + character load,
+// then 0.78 -> 1.0 during shader warmup before fading out cleanly ONCE (never shown in ?shot mode).
+let loadPhase: 'assets' | 'shaders' | 'done' = params.shot ? 'done' : 'assets';
+let loadProgress = 0;
 if (!params.shot) {
-  game.ui.showLoading(0);
+  const d0 = dict(game.settings.lang);
+  game.ui.showLoading(0.04, d0.loadAssets);
   const tick = (): void => {
-    if (rt.ready) return;
-    game.ui.showLoading(loadStats.requested ? loadStats.done / loadStats.requested : 0);
+    if (loadPhase !== 'assets') return;
+    const raw = loadStats.requested ? loadStats.done / loadStats.requested : 0.08;
+    const target = Math.min(0.76, 0.04 + raw * 0.72);
+    if (target > loadProgress) {
+      loadProgress = target;
+      game.ui.showLoading(loadProgress, dict(game.settings.lang).loadAssets);
+    }
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
 }
 
 void game.ready.then(async () => {
-  // Keep startup shader readiness on for normal play: compiling while the loading
-  // card is visible removes first-use stalls from the first playable frames.
-  // `programready=0` remains an explicit diagnostic/control escape hatch, and
-  // shot mode keeps its capture-specific loading path unchanged.
-  const programReady=q.get('programready')!=='0'&&!params.shot;
-  if(!programReady)game.ui.showLoading(null);
-  // the shaders of whatever may come into view compiled ahead, in the background (render/warmup.ts): a wreck by the
-  // road, a place, a bridge would otherwise each stop the game for a moment the first time one is drawn. (Awaited in
-  // the harness's stepped mode, so that what it measures is the game as it plays once warmed.)
+  const programReady = q.get('programready') !== '0' && !params.shot;
   const compilation = warmShaders(game.core.renderer, game.core.scene, game.core.camera, [...materialsOf(game.worldView), ...ghostWarmMaterials()], { isolated: programReady || q.get('warmisolate') !== '0' });
-  const warm=compilation.catch(()=>0);
-  if(programReady){
-    // Compile the existing bloom/paint/SMAA materials while the loading card is
-    // visible, so their first real pass cannot block the first gameplay frame.
+  const warm = compilation.catch(() => 0);
+  if (programReady) {
+    loadPhase = 'shaders';
+    const d1 = dict(game.settings.lang);
+    game.ui.showLoading(Math.max(loadProgress, 0.8), d1.loadShaders);
     framePreparation = await game.core.frame.preparePrograms(game.core.camera);
-    // Prepare the exact depth sibling programs before the global program inventory is checked.
-    // The detached pass never advances the game or renders a frame; its target state is restored before awaiting.
+    game.ui.showLoading(0.88, d1.loadShaders);
     const depth = game.core.depthPrepass;
     if (depth) depthPreparation = await depth.prepare(game.core.renderer, game.core.scene, game.core.camera, game.core.frame.rtScene);
-    if(q.get('nonmainprepare')==='1'){
-      const shadows=game.core.shadows?.programDescriptors(game.core.scene);
-      nonmainProxyReceipt=shadows?.receipt??null;
+    if (q.get('nonmainprepare') === '1') {
+      const shadows = game.core.shadows?.programDescriptors(game.core.scene);
+      nonmainProxyReceipt = shadows?.receipt ?? null;
       try {
-        nonmainPreparation=await prepareNonmainPrograms(game.core.renderer,[
-          ...(game.env.clouds?.programDescriptors()??[]),...(shadows?.descriptors??[]),
+        nonmainPreparation = await prepareNonmainPrograms(game.core.renderer, [
+          ...(game.env.clouds?.programDescriptors() ?? []),
+          ...(shadows?.descriptors ?? []),
         ]);
-        if(nonmainPreparation.status==='ready'&&nonmainProxyReceipt?.unsupported.length)nonmainPreparation.status='partial';
-      }finally{shadows?.release();}
-    }
-    if(q.get('crownprepare')==='1'){
-      const crowns=game.worldView?.crowns?.programDescriptors();
-      if(crowns){
-        crownContracts=crowns.receipt;
-        crownPreparation=await prepareNonmainPrograms(game.core.renderer,crowns.descriptors);
-        if(crownPreparation.status==='ready'&&crownContracts.unsupported.length)crownPreparation.status='partial';
+        if (nonmainPreparation.status === 'ready' && nonmainProxyReceipt?.unsupported.length) nonmainPreparation.status = 'partial';
+      } finally {
+        shadows?.release();
       }
     }
-    programPreparation=await prepareStartupPrograms(game.core.renderer,game.core.scene,game.core.camera,game.core.frame.rtScene,compilation);
-    game.ui.showLoading(null);
+    if (q.get('crownprepare') === '1') {
+      const crowns = game.worldView?.crowns?.programDescriptors();
+      if (crowns) {
+        crownContracts = crowns.receipt;
+        crownPreparation = await prepareNonmainPrograms(game.core.renderer, crowns.descriptors);
+        if (crownPreparation.status === 'ready' && crownContracts.unsupported.length) crownPreparation.status = 'partial';
+      }
+    }
+    programPreparation = await prepareStartupPrograms(game.core.renderer, game.core.scene, game.core.camera, game.core.frame.rtScene, compilation);
+    game.ui.showLoading(1, d1.loadShaders);
   }
   if (params.shot) await warm;
   // back from making the world again (the panel's terrain tab, a new world): the panel open where it was
@@ -986,24 +1013,33 @@ void game.ready.then(async () => {
     rt.ready = true;
     return;
   }
-  // the main menu over the game as the page opens (docs/V3/plan/growth.md 定案 7): not over what the address asked for
-  // of its own (a test drive, the developer's panel back from making the world again, ?menu=0), nor over the new game
-  // the page was opened again for, nor for the harness (navigator.webdriver) unless it asks (?menu=1)
-  if (!own && !q.has('new') && !dp && !begun && !(goOn && save) && q.get('menu') !== '0' && (q.get('menu') === '1' || !automated())) game.openMenu('title');
-  else game.play();
+  // Open Title Menu (or gameplay directly) and paint the first live 3D frame BEFORE fading `#mc-load` out,
+  // guaranteeing zero black flash between the loading screen and the sunlit 3D garage showcase!
+  if (!own && !q.has('new') && !dp && !begun && !(goOn && save) && q.get('menu') !== '0' && (q.get('menu') === '1' || !automated())) {
+    game.openMenu('title');
+  } else {
+    game.play();
+  }
+  try {
+    game.frame(0, 1 / 60);
+  } catch {
+    /* first paint fallback */
+  }
+  loadPhase = 'done';
+  game.ui.showLoading(null);
+
   let last = performance.now();
   const nonnegativeClock = q.get('startupclock') !== '0';
   let failed = '';
-  // The first visit's trial of the machine (docs/V3/plan/finish.md §十四: 第一次打开自动测两秒定画质): two seconds of
-  // frames drawn behind the title, the first half second left out; slower than 38 frames a second at the picture's
-  // best: the low picture; than 52: the middle one — kept, and the page opened again in it, once. Not for the
-  // harness, an address that names its picture, or a window out of sight.
   let trial: number[] | null = !game.settings.tried && !automated() && !own && !q.has('quality') ? [] : null;
   let trialT = 0;
   const loop = (now: number): void => {
     // (the next frame is asked for first: a frame that throws must not stop the game for good)
     requestAnimationFrame(loop);
     const gap = now - last;
+    // Enforce lightweight user FPS cap (0 = unlimited) without timer jitter or allocations
+    const fpsCap = game.settings.fpsCap;
+    if (fpsCap > 0 && gap >= 0 && gap < (1000 / fpsCap) * 0.92) return;
     // A first rAF timestamp can precede setup's performance.now (the callback shares its frame's timestamp).
     const dt = Math.min(0.1, (nonnegativeClock ? Math.max(0, gap) : gap) / 1000);
     last = now;
@@ -1020,13 +1056,12 @@ void game.ready.then(async () => {
       }
     }
     try {
-      // (the menu up: the game stands still behind it, drawn)
-      game.frame(game.menuOpen ? 0 : dt);
+      // While menu is open: simDt = 0 (world frozen), uiDt = dt (live 3D showcase, heroine animation, camera orbit)
+      game.frame(game.menuOpen ? 0 : dt, dt);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       rt.lastError = msg;
       if (msg !== failed) {
-        // (the first time: the game is kept as it stands before anything else goes wrong, and said so)
         const first = !failed;
         failed = msg;
         console.error(e);

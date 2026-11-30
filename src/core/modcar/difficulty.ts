@@ -1,14 +1,16 @@
 /**
- * Single baseline difficulty ('standard' · 标准公路), structured cleanly for future preset expansion.
- * `hunger`/`thirst` mirror `vitals` for clean compatibility.
- * Pure data and maths.
+ * Three real gameplay difficulties:
+ *  - 'relaxed'  (轻松公路): 1.35× supply, 0.75× drain/wear/perish, 0 max-HP death penalty
+ *  - 'standard' (标准公路): 1.0× baseline experience (identical to VITALS)
+ *  - 'hard'     (荒野挑战): 0.70× supply, 1.30× drain/wear/perish, harsher survival
+ * Pure data and maths (Gate L0: core-purity.test.ts).
  */
 import type { Text } from './types';
 import { VITALS, type VitalsRules } from './vitals';
 
-export type Difficulty = 'standard';
+export type Difficulty = 'relaxed' | 'standard' | 'hard';
 
-export const DIFFICULTIES: readonly Difficulty[] = ['standard'];
+export const DIFFICULTIES: readonly Difficulty[] = ['relaxed', 'standard', 'hard'];
 
 export interface DifficultyDef {
   id: Difficulty;
@@ -29,7 +31,7 @@ export interface DifficultyDef {
   wear: number;
   /** food perishing speed multiplier */
   perish: number;
-  /** permanent deathCap loss per soft death (standard = 20 -> 5 lives) */
+  /** permanent deathCap loss per soft death (standard = 20 -> 5 lives; relaxed = 0) */
   deathCapLoss: number;
   /** emergency roadside rescue cooldown in km (Infinity = disabled) */
   rescueCooldownKm: number;
@@ -39,10 +41,27 @@ export interface DifficultyDef {
 }
 
 export const DIFFICULTY: Record<Difficulty, DifficultyDef> = {
+  relaxed: {
+    id: 'relaxed',
+    name: { zh: '轻松公路', en: 'Relaxed' },
+    line: { zh: '补给充裕 · 消耗缓和 · 复活不扣上限', en: 'Plentiful supply · Gentle drain · No cap loss' },
+    vitals: 0.75,
+    hunger: 0.75,
+    thirst: 0.75,
+    cold: 0.75,
+    hurt: 0.65,
+    supply: 1.35,
+    wear: 0.75,
+    perish: 0.75,
+    deathCapLoss: 0,
+    rescueCooldownKm: 15,
+    needsLo: 0.85,
+    needsHi: 1.5,
+  },
   standard: {
     id: 'standard',
     name: { zh: '标准公路', en: 'Standard' },
-    line: { zh: '基准体验：前期轻松，后期靠自给与维保突围', en: 'The baseline road trip: scavenge early, self-sustain late' },
+    line: { zh: '均衡补给 · 完整生存与维保节奏', en: 'Balanced supply · Full survival & wrenching' },
     vitals: 1,
     hunger: 1,
     thirst: 1,
@@ -56,10 +75,29 @@ export const DIFFICULTY: Record<Difficulty, DifficultyDef> = {
     needsLo: 0.7,
     needsHi: 1.35,
   },
+  hard: {
+    id: 'hard',
+    name: { zh: '荒野挑战', en: 'Hardcore' },
+    line: { zh: '补给紧缺 · 消耗严苛 · 高压生存', en: 'Scarce supply · Harsh drain · High pressure' },
+    vitals: 1.3,
+    hunger: 1.3,
+    thirst: 1.3,
+    cold: 1.35,
+    hurt: 1.35,
+    supply: 0.7,
+    wear: 1.3,
+    perish: 1.3,
+    deathCapLoss: 25,
+    rescueCooldownKm: 40,
+    needsLo: 0.55,
+    needsHi: 1.15,
+  },
 };
 
-/** coerce any saved or requested difficulty value (including legacy presets) to the single baseline difficulty */
-export function difficultyOf(_v: unknown): Difficulty {
+/** normalize any saved, URL, or legacy difficulty id into one of the three active difficulties */
+export function difficultyOf(v: unknown): Difficulty {
+  if (v === 'relaxed' || v === 'easy' || v === 'leisure') return 'relaxed';
+  if (v === 'hard' || v === 'hardcore') return 'hard';
   return 'standard';
 }
 

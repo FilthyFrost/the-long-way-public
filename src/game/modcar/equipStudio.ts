@@ -232,15 +232,27 @@ export class EquipStudio {
     this.targetDist = Math.max(MIN_DIST, Math.min(MAX_DIST, this.targetDist * factor));
   }
 
-  /** Quick camera presets. */
-  preset(which: 'front' | 'back' | 'reset'): void {
-    if (which === 'front') {
+  /** Quick camera presets (TAB Equipment + outdoor Character Creator fallback). */
+  preset(which: 'front' | 'back' | 'reset' | 'full' | 'bust' | 'helmet'): void {
+    if (which === 'front' || which === 'full') {
       this.targetYaw = DEFAULT_YAW;
       this.targetPitch = DEFAULT_PITCH;
+      this.targetDist = DEFAULT_DIST;
+      this.userTurned = true;
+    } else if (which === 'bust') {
+      this.targetYaw = 0.14;
+      this.targetPitch = 0.05;
+      this.targetDist = 2.05;
+      this.userTurned = true;
+    } else if (which === 'helmet') {
+      this.targetYaw = 0.24;
+      this.targetPitch = 0.08;
+      this.targetDist = MIN_DIST;
       this.userTurned = true;
     } else if (which === 'back') {
       this.targetYaw = Math.PI - 0.34;
       this.targetPitch = 0.09;
+      this.targetDist = 2.95;
       this.userTurned = true;
     } else {
       this.targetYaw = DEFAULT_YAW;

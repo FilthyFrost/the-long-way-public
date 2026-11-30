@@ -26,6 +26,7 @@ import { LAMP_HEX, LAMP_IDS, LAMP_INFO, type LampId, NEEDLE_TAU, type NeedleKind
 import { GLSL_FRAGMENT_PARS, GLSL_VERTEX_MAIN, GLSL_VERTEX_PARS } from '../render/shaderlib';
 import { maskPreservingBlend, surfaceMaterial } from '../render/materials';
 import { ART, drawBigDial, drawIconSheet, drawLcd, drawScreen, drawSmallDial, roundRect, type ScreenData, type Sheet, symbol } from './clusterArt';
+import { convertDistance, convertSpeed, getActiveUnits, KMH_TO_MPH, type SpeedUnit } from '../../core/modcar/units';
 
 export type ClusterStyle = 'twin' | 'quad' | 'sport' | 'bike';
 
@@ -616,6 +617,8 @@ export class Cluster {
   /** the lamps each light uniform stands for */
   private readonly lampIds: LampId[] = [];
   private speed: SpeedScale = speedScale(160);
+  private speedUnit: SpeedUnit = getActiveUnits().speed;
+  private displaySpeed: SpeedScale = displaySpeedScaleOf(this.speed, this.speedUnit);
   private revs: RpmScale = rpmScale(6000);
   private shown = '';
   private glow = 0;
@@ -661,8 +664,8 @@ export class Cluster {
     const H = l.h + 2;
     this.faceSize = [W, H];
     this.faceBase = `${spec.style}|${spec.screen ?? ''}|${spec.warnTop ? 'wt' : ''}|${speedLeft}|${fillerRight}|${l.bike ? sep.toFixed(4) : ''}`;
-    this.faceKey = faceKeyOf(this.faceBase, this.speed, this.revs);
-    this.faceMat = surfaceMaterial({ color: 0xffffff, map: facesFor(this.faceKey, l, W, H, this.speed, this.revs, fillerRight), mapEmissive: 0, spec: 0.04, cabin: true, ink: true, inkBase: true });
+    this.faceKey = faceKeyOf(this.faceBase, this.displaySpeed, this.revs, this.speedUnit);
+    this.faceMat = surfaceMaterial({ color: 0xffffff, map: facesFor(this.faceKey, l, W, H, this.displaySpeed, this.revs, fillerRight, this.speedUnit), mapEmissive: 0, spec: 0.04, cabin: true, ink: true, inkBase: true });
     // the faces: each well's floor (z 0), its uv into the canvas
     const floors: THREE.BufferGeometry[] = [];
     for (const w of l.wells) {
@@ -773,19 +776,26 @@ export class Cluster {
     return m;
   }
 
+  private rebuildFaces(): void {
+    const key = faceKeyOf(this.faceBase, this.displaySpeed, this.revs, this.speedUnit);
+    if (key === this.faceKey) return;
+    const tex = facesFor(key, this.layout, this.faceSize[0], this.faceSize[1], this.displaySpeed, this.revs, this.fillerRight, this.speedUnit);
+    release(FACES, this.faceKey);
+    this.faceKey = key;
+    this.faceMat.uniforms.uMap.value = tex;
+  }
+
   /** the scales its faces are printed with: the vehicle's top speed in its tallest gear (km/h) and its red line (rpm) */
   setScales(topKmh: number, redline: number): void {
     const sp = speedScale(topKmh);
     const rp = rpmScale(redline);
-    if (sp.max === this.speed.max && sp.step === this.speed.step && rp.max === this.revs.max && rp.red === this.revs.red) return;
+    const su = getActiveUnits().speed;
+    if (sp.max === this.speed.max && sp.step === this.speed.step && rp.max === this.revs.max && rp.red === this.revs.red && su === this.speedUnit) return;
     this.speed = sp;
+    this.speedUnit = su;
+    this.displaySpeed = displaySpeedScaleOf(sp, su);
     this.revs = rp;
-    // (the faces printed for these scales: another shared texture)
-    const key = faceKeyOf(this.faceBase, sp, rp);
-    const tex = facesFor(key, this.layout, this.faceSize[0], this.faceSize[1], sp, rp, this.fillerRight);
-    release(FACES, this.faceKey);
-    this.faceKey = key;
-    this.faceMat.uniforms.uMap.value = tex;
+    this.rebuildFaces();
   }
 
   get speedScale(): SpeedScale {
@@ -821,10 +831,16 @@ export class Cluster {
       this.telltales.supply = 0;
     }
     const supply = this.telltales.supply;
+    const su = getActiveUnits().speed;
+    if (su !== this.speedUnit) {
+      this.speedUnit = su;
+      this.displaySpeed = displaySpeedScaleOf(this.speed, su);
+      this.rebuildFaces();
+    }
     // the needles: each after its reading, damped as its own kind is
-    const reading = { kmh: v.kmh, rpm: d?.rpm ?? 0, fuel: d?.fuel ?? 0, coolantC: d?.coolantC ?? 20 };
+    const reading = { kmh: convertSpeed(v.kmh, su), rpm: d?.rpm ?? 0, fuel: d?.fuel ?? 0, coolantC: d?.coolantC ?? 20 };
     for (const n of this.needles) {
-      const want = needleFrac(n.kind, reading, power, this.speed, this.revs);
+      const want = needleFrac(n.kind, reading, power, this.displaySpeed, this.revs);
       if (n.frac < 0 || !Number.isFinite(dt)) n.frac = want;
       else n.frac += (want - n.frac) * (1 - Math.exp(-dt / NEEDLE_TAU[n.kind]));
       n.node.rotation.z = -needleAngle(n.kind, n.frac, n.form);
@@ -856,8 +872,9 @@ export class Cluster {
       sd.tyres = v.tyres;
       const blown = v.tyres.some((t) => t >= 4);
       sd.blink = blown && Math.floor(performance.now() / 400) % 2 === 0;
+      const u = getActiveUnits();
       const key = power
-        ? `${sd.gear}|${Math.round(Math.abs(sd.kmh))}|${Math.floor(sd.odoKm)}|${Math.floor(sd.hour * 60)}|${Math.round(sd.outC)}|${v.tyres.join(',')}|${sd.blink ? 1 : 0}|${Math.round(sd.fuel * 6)}|${Math.round((sd.coolantC - 50) / 13)}`
+        ? `${u.speed}|${u.temp}|${sd.gear}|${Math.round(Math.abs(sd.kmh))}|${Math.floor(sd.odoKm)}|${Math.floor(sd.hour * 60)}|${Math.round(sd.outC)}|${v.tyres.join(',')}|${sd.blink ? 1 : 0}|${Math.round(sd.fuel * 6)}|${Math.round((sd.coolantC - 50) / 13)}`
         : 'off';
       if (key !== this.shown) {
         this.shown = key;
@@ -870,11 +887,12 @@ export class Cluster {
     const g = this.screenCanvas.getContext('2d')!;
     g.fillStyle = ART.screen;
     g.fillRect(0, 0, this.screenCanvas.width, this.screenCanvas.height);
+    const u = getActiveUnits();
     for (const a of this.screenAt) {
       const s: Sheet = { g, px: SCREEN_PX, ox: a.x + a.w / 2 - a.s.x * SCREEN_PX, oy: a.y + a.h / 2 + a.s.y * SCREEN_PX };
       const sd = this.sd;
       if (a.s.kind === 'tft') drawScreen(s, a.s.x, a.s.y, a.s.w, a.s.h, sd);
-      else if (a.s.kind === 'odo') drawLcd(s, a.s.x, a.s.y, a.s.w, a.s.h, String(Math.floor(Math.max(0, Math.min(999999, sd.odoKm)))).padStart(6, '0'), sd.fuel, true, sd);
+      else if (a.s.kind === 'odo') drawLcd(s, a.s.x, a.s.y, a.s.w, a.s.h, String(Math.floor(Math.max(0, Math.min(999999, convertDistance(sd.odoKm, u.speed))))).padStart(6, '0'), sd.fuel, true, sd);
       else drawLcd(s, a.s.x, a.s.y, a.s.w, a.s.h, sd.gear, (sd.coolantC - 50) / 80, true, sd);
     }
     this.screenTex.needsUpdate = true;
@@ -982,8 +1000,16 @@ interface Shared {
 const FACES = new Map<string, Shared>();
 const ICONS = new Map<string, Shared>();
 
-function faceKeyOf(base: string, sp: SpeedScale, rp: RpmScale): string {
-  return `${base}|${sp.max}/${sp.step}|${rp.max}/${rp.red}`;
+function displaySpeedScaleOf(sp: SpeedScale, unit: SpeedUnit): SpeedScale {
+  if (unit !== 'mph') return sp;
+  const maxRaw = sp.max * KMH_TO_MPH;
+  const step = maxRaw <= 115 ? 10 : 20;
+  const max = Math.min(180, Math.max(80, Math.ceil(maxRaw / step) * step));
+  return { max, step };
+}
+
+function faceKeyOf(base: string, sp: SpeedScale, rp: RpmScale, unit: SpeedUnit): string {
+  return `${base}|${unit}|${sp.max}/${sp.step}|${rp.max}/${rp.red}`;
 }
 
 function release(pool: Map<string, Shared>, key: string): void {
@@ -1006,7 +1032,7 @@ function shared(pool: Map<string, Shared>, key: string, make: () => HTMLCanvasEl
 }
 
 /** the faces printed: the dials, their symbols, the panel's lamps dark behind their lens (a W × H cm canvas about the layout's middle) */
-function facesFor(key: string, l: Layout, W: number, H: number, sp: SpeedScale, rp: RpmScale, fillerRight: boolean): THREE.CanvasTexture {
+function facesFor(key: string, l: Layout, W: number, H: number, sp: SpeedScale, rp: RpmScale, fillerRight: boolean, unit: SpeedUnit): THREE.CanvasTexture {
   return shared(
     FACES,
     key,
@@ -1024,7 +1050,7 @@ function facesFor(key: string, l: Layout, W: number, H: number, sp: SpeedScale, 
         roundRect(s, w.x, w.y, w.w, w.h, 1.1);
         g.fill();
       }
-      for (const d of l.big) drawBigDial(s, d.kind, d.x, d.y, d.r, sp, rp);
+      for (const d of l.big) drawBigDial(s, d.kind, d.x, d.y, d.r, sp, rp, unit);
       for (const d of l.small) drawSmallDial(s, d.kind, d.form, d.x, d.y, d.r, fillerRight);
       for (const p of l.lamps) symbol(s, p.id, p.x, p.y, p.s, ART.unlit);
       return c;

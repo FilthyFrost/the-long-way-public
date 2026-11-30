@@ -17,6 +17,7 @@ import { SPOTS } from '../../../../core/v3/fishing/lite/spots';
 import { MEDAL_ZH, TIERS, type FishDef } from '../../../../core/v3/fishing/lite/types';
 import type { JournalRow, JournalSection } from '../../journal';
 import type { GameContext } from '../../kernel/context';
+import { getActiveKeybinds } from '../../../keybinds';
 
 const CSS = `
 .fj-book { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 760px; max-width: 94vw; padding: 16px 20px 12px; display: none; flex-direction: column; color: var(--tx); pointer-events: none; }
@@ -91,18 +92,21 @@ export class JournalUi {
     // the page has the keys while it is open
     e.stopImmediatePropagation();
     e.preventDefault();
-    if (e.code === 'Escape' || e.code === 'Tab') {
+    const kb = getActiveKeybinds();
+    if (e.code === 'Escape' || kb.matches(e.code, 'inventoryTab')) {
       if (e.repeat) return;
       if (this.ctx.closeTab) this.ctx.closeTab();
       else this.toggle(false);
       return;
     }
-    if (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight') {
-      if (!e.repeat) this.turn(e.code === 'KeyA' || e.code === 'ArrowLeft' ? -1 : 1);
+    const isLeft = kb.matches(e.code, 'moveLeft') || e.code === 'ArrowLeft';
+    const isRight = kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight';
+    if (isLeft || isRight) {
+      if (!e.repeat) this.turn(isLeft ? -1 : 1);
       return;
     }
-    if (e.code === 'KeyS' || e.code === 'ArrowDown') this.wheel(1);
-    else if (e.code === 'KeyW' || e.code === 'ArrowUp') this.wheel(-1);
+    if (kb.matches(e.code, 'moveBack') || e.code === 'ArrowDown') this.wheel(1);
+    else if (kb.matches(e.code, 'moveForward') || e.code === 'ArrowUp') this.wheel(-1);
   };
 
   /** the record's parts after the fish (none: a game without the record) */
@@ -159,9 +163,13 @@ export class JournalUi {
     const names = ['鱼', ...more.map((s) => s.title)];
     const parts = names.length > 1 ? names.map((n, i) => `<span${i === this.part ? ' class="on"' : ''}>${n}</span>`).join('') : '';
     const page = this.part === 0 ? this.fishPage() : this.recordPage(more[this.part - 1]);
+    const kb = getActiveKeybinds();
+    const kA = kb.labelOf('moveLeft').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const kD = kb.labelOf('moveRight').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const kTab = kb.labelOf('inventoryTab').replace(/&/g, '&amp;').replace(/</g, '&lt;');
     this.el.innerHTML = `<div class="head"><span class="t">图鉴</span><span class="parts">${parts}</span><span class="n">${page.count}</span></div>
 <div class="body"><div class="list">${page.rows}</div><div class="side">${page.side}</div></div>
-<div class="foot"><b>滚轮</b>翻<b>A</b>上一页<b>D</b>下一页<b>Tab</b>关</div>`;
+<div class="foot"><b>滚轮</b>翻<b>${kA}</b>上一页<b>${kD}</b>下一页<b>${kTab}</b>关</div>`;
   }
 
   private fishPage(): { count: string; rows: string; side: string } {
