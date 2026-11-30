@@ -7,7 +7,7 @@
 import { newItem, putInside, type ItemInstance } from '../../../../core/modcar/items';
 import { FISH } from '../../../../core/v3/fishing/lite/fish';
 import { BAITS, RODS } from '../../../../core/v3/fishing/lite/gear';
-import { BOTTLE, CREEL, CRATE } from '../../../../core/v3/fishing/lite/items';
+import { BAIT_MAX_USES, BOTTLE, CREEL, CRATE } from '../../../../core/v3/fishing/lite/items';
 import { crateContents } from '../../../../core/v3/fishing/lite/log';
 import { SPOTS } from '../../../../core/v3/fishing/lite/spots';
 import { TIERS } from '../../../../core/v3/fishing/lite/types';
@@ -28,7 +28,10 @@ function give(ctx: GameContext, item: ItemInstance): void {
 function crateFill(spot: number): ItemInstance {
   const c = newItem(CRATE);
   const now = itemNow();
-  for (const [what, n] of crateContents(spot, Math.random())) putInside(c, newItem(what, n > 1 ? { n } : {}), now);
+  for (const [what, n] of crateContents(spot, Math.random())) {
+    const maxU = BAIT_MAX_USES[what];
+    putInside(c, maxU ? newItem(what, { state: { baitUses: Math.min(maxU, Math.max(1, n)) } }) : newItem(what), now);
+  }
   return c;
 }
 
@@ -84,7 +87,7 @@ export function fishingTab(sys: Fishing, game: () => GameContext | null): DevTab
         BAITS.map((b) => ({
           label: b.zh,
           tip: `只钓${TIERS[b.tier]?.zh ?? ''}的鱼<br>${b.note}`,
-          click: at((ctx) => give(ctx, newItem(`bait_${b.id}`, b.lure ? {} : { n: Math.min(40, b.pack * 2) }))),
+          click: at((ctx) => give(ctx, newItem(`bait_${b.id}`))),
         })),
         3,
       );

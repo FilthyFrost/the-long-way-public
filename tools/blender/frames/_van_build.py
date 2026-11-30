@@ -143,7 +143,7 @@ def build(args):
     objs.append(owo(both(lid, IN.lid_centre('lid')), 'P_hood', lh))
     panels['P_hood'] = dict(mount='hood', hinge='y', hinge_pos=lh, axis=(0, 1, 0), open_deg=75.0)
     tg = ex.rear_panel('tg')
-    tg.extend(pedges['tg']).extend(pstrips['tg']).extend(ex.rear_panel_back('tg', -0.046, 'plastic_int')).extend(tail_seal(ex))
+    tg.extend(pedges['tg']).extend(pstrips['tg']).extend(ex.rear_panel_back('tg', -0.036, 'plastic_int')).extend(tail_seal(ex))
     EX.two_tone(tg)
     th = S.REAR.to3d(np.array([[0.0, D['tg_hinge']]]))[0][0] + np.array([0.004, 0.0, 0.0])
     o = owo(both(tg, IN.lid_centre('tg')), 'P_trunk', th)
@@ -167,6 +167,7 @@ def build(args):
     inner = K.Buf().extend(it['L']).extend(it['L'].mirrored()).extend(it['C']).extend(it['R'].mirrored())
     inner.extend(ex.lining('L')).extend(ex.lining('R').mirrored())
     inner.extend(both(ex.roof(level=EX.WALL)))
+    inner.extend(both(ex.lining_backing()))
     # the dial glass stays out of the AO bake (it would bake the gauge faces and the needles behind it black);
     # it is joined into INTERIOR after the bake
     ib, dial_glass = K.split_mat(inner, ('glass',))
@@ -219,8 +220,7 @@ def tail_seal(ex):
     k = K.coarse_idx(w['P'], 0.001)
     P, N, E = w['P'][k], w['N'][k], E[k]
     prof = np.array([(-0.006, 0.0), (-0.005, 0.0035), (0.0, 0.005), (0.005, 0.0035), (0.006, 0.0)])
-    V, Nn, Tr = K.sweep(P + E * 0.007 - N * 0.009, N, prof, closed=False)
-    return K.Buf().add(V, Nn, Tr, 'rubber')
+    return EX.trim_sweep(P + E * 0.007 - N * 0.009, N, prof, 'rubber', False)
 
 
 def wiper(y_pivot, length):

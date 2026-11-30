@@ -67,10 +67,15 @@ function hostSite(radius: number, ...plants: string[]): HostSite {
   return { radius, hosts: plants.map(plantIndex) };
 }
 
+const EARTH_MUSHROOM_HOSTS: readonly string[] = [
+  'pine', 'spruce', 'oak', 'birch', 'fir', 'cedar', 'larch', 'stone_pine', 'redwood', 'beech', 'aspen', 'golden_aspen',
+  'maple', 'linden', 'ash', 'camphor', 'eucalyptus', 'pinyon', 'dwarf_pine', 'southern_beech', 'walnut_tree', 'apple_tree',
+];
+
 const HOSTS: Readonly<Partial<Record<string, HostSite>>> = {
-  porcini: hostSite(18, 'pine', 'spruce', 'oak', 'birch'),
-  chanterelle: hostSite(18, 'oak', 'birch', 'pine', 'spruce'),
-  fly_agaric: hostSite(18, 'pine', 'birch', 'spruce'),
+  porcini: hostSite(28, ...EARTH_MUSHROOM_HOSTS),
+  chanterelle: hostSite(28, ...EARTH_MUSHROOM_HOSTS),
+  fly_agaric: hostSite(28, ...EARTH_MUSHROOM_HOSTS),
   pine_needle: hostSite(12, 'pine', 'pinyon'),
   bamboo_shoot: hostSite(12, 'bamboo'),
 };

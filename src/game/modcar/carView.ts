@@ -2091,14 +2091,33 @@ export class CarView {
     this.lean.position.set(0, pivot, 0);
     this.leanInner.position.set(0, -pivot, 0);
     this.lean.rotation.x = this.frame.balance ? leanRad : 0;
+    const isCamel = this.frame.id === 'camel';
+    const camelMaxPivotY = isCamel ? 0.455 - this.derived.cg.y : Infinity;
     for (let i = 0; i < 4; i++) {
       const w = sim.wheels[i];
       const node = this.wheels[i];
       node.spin.rotation.z = -w.spin;
       if (node.ridden) continue;
       sim.wheelLocal(i, this.local);
-      node.pivot.position.set(this.local.x, this.local.y, this.frame.balance ? 0 : this.local.z);
+      // Camel has a completely flat rear floor (0.90 m, underbody pan 0.86 m) without rear wheel humps:
+      // cap visual rear wheel bump height so tires never pierce the cabin floor.
+      const py = isCamel && i >= 2 ? Math.min(this.local.y, camelMaxPivotY) : this.local.y;
+      node.pivot.position.set(this.local.x, py, this.frame.balance ? 0 : this.local.z);
       node.pivot.rotation.y = -w.steer;
+    }
+    if (isCamel) {
+      // Compress Camel's rear suspension struts visually on bump so strut tops stay <= 0.85 m (below the 0.86 m floor pan).
+      const sr = this.shown.get('susp_R');
+      const units = sr?.units;
+      if (units && units.length === 2) {
+        const cgY = this.derived.cg.y;
+        for (let s = 0; s < 2; s++) {
+          const u = units[s];
+          const baseModelY = this.wheels[2 + s].pivot.position.y + cgY + u.position.y;
+          const avail = 0.85 - baseModelY;
+          u.scale.y = avail < 0.49 ? Math.max(0.55, avail / 0.49) : 1;
+        }
+      }
     }
     const steer = this.shown.get('steering')?.holder;
     if (steer) {

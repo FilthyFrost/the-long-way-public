@@ -214,34 +214,33 @@ function stalk(a: Atlas, from: THREE.Vector3, to: THREE.Vector3, wide: number, p
   a.fan([from.clone().sub(sz), from.clone().add(sz), to], sx.clone().normalize(), paint);
 }
 
-/** one mushroom with a domed cap: its foot at (x, 0, z), `s` of the family's full size, leaning by `lean` */
+/** one plump chunky mushroom with a thick swollen stem and broad domed cap */
 function capMushroom(a: Atlas, x: number, z: number, s: number, lean: number, fine: boolean): void {
   const m = at(x, 0, z, s, s, s, lean, x * 7 + z * 3, lean * 0.6);
-  const seg = fine ? 8 : 6;
-  a.add(new THREE.CylinderGeometry(0.1, 0.16, 0.62, fine ? 7 : 5, 1, true), at(0, 0.31, 0).premultiply(m), { tint: 1, tone: rise(0.82, 1.04, 0, 0.6 * s) });
-  const centre = V(0, 0.52, 0).applyMatrix4(m);
-  a.add(new THREE.SphereGeometry(0.46, seg, fine ? 3 : 2, 0, Math.PI * 2, 0, Math.PI / 2), at(0, 0.58, 0, 1, 0.9, 1).premultiply(m), { tint: 0, tone: (p) => 0.84 + 0.34 * THREE.MathUtils.clamp((p.y - centre.y) / (0.45 * s), 0, 1), round: centre });
-  // the underside, pale and in its own shade
-  a.add(new THREE.CircleGeometry(0.46, seg), at(0, 0.58, 0, 1, 1, 1, Math.PI / 2).premultiply(m), { tint: 1, tone: 0.72 });
+  const seg = fine ? 7 : 6;
+  a.add(new THREE.CylinderGeometry(0.16, 0.24, 0.62, fine ? 7 : 5, 1, true), at(0, 0.31, 0).premultiply(m), { tint: 1, tone: rise(0.84, 1.06, 0, 0.62 * s) });
+  const centre = V(0, 0.54, 0).applyMatrix4(m);
+  a.add(new THREE.SphereGeometry(0.54, seg, fine ? 3 : 2, 0, Math.PI * 2, 0, Math.PI / 2), at(0, 0.57, 0, 1, 0.88, 1).premultiply(m), { tint: 0, tone: (p) => 0.86 + 0.32 * THREE.MathUtils.clamp((p.y - centre.y) / (0.48 * s), 0, 1), round: centre });
+  // pale gill underside
+  a.add(new THREE.CircleGeometry(0.54, seg), at(0, 0.57, 0, 1, 1, 1, Math.PI / 2).premultiply(m), { tint: 1, tone: 0.78 });
 }
 
 function buildCapMushroom(a: Atlas): void {
-  capMushroom(a, -0.12, 0.05, 1, 0.06, true);
-  capMushroom(a, 0.5, -0.32, 0.66, -0.16, false);
-  capMushroom(a, 0.12, 0.56, 0.44, 0.22, false);
+  capMushroom(a, -0.10, 0.04, 1.0, 0.06, true);
+  capMushroom(a, 0.48, -0.28, 0.78, -0.15, false);
+  capMushroom(a, -0.36, 0.44, 0.64, 0.18, false);
+  capMushroom(a, 0.26, 0.48, 0.52, -0.12, false);
 }
 
-/** a troop of little funnels */
+/** a lush chunky bouquet of thick-rimmed golden chanterelle trumpets */
 function buildClusterMushroom(a: Atlas): void {
-  const spots: [number, number, number][] = [[0, 0, 1], [0.42, 0.18, 0.78], [-0.38, 0.3, 0.86], [0.1, -0.46, 0.7], [-0.5, -0.24, 0.6], [0.56, -0.36, 0.55], [-0.08, 0.62, 0.62], [0.7, 0.34, 0.46]];
+  const spots: [number, number, number][] = [[0, 0, 1], [0.42, 0.16, 0.84], [-0.38, 0.28, 0.90], [0.1, -0.44, 0.78], [-0.46, -0.24, 0.70], [0.54, -0.32, 0.64], [-0.08, 0.56, 0.72], [0.62, 0.32, 0.56]];
   spots.forEach(([x, z, s], i) => {
-    const m = at(x, 0, z, s, s, s, (rnd(i) - 0.5) * 0.4, i * 1.7, (rnd(i + 9) - 0.5) * 0.4);
-    // the stem opens into the funnel: the plant's second colour below, its main colour at the rim
-    a.add(new THREE.CylinderGeometry(0.24, 0.05, 0.78, 6, 1, true), at(0, 0.39, 0).premultiply(m), { tint: (p) => 1 - THREE.MathUtils.clamp(p.y / (0.6 * s), 0, 1), tone: rise(0.8, 1.1, 0, 0.78 * s) });
-    // the cap's hollow top, deeper towards its middle (one tone all over, a funnel seen from above is a flat
-    // hexagon; and the glow of a glowing kind follows the tone, so its rims shine and its hollows less)
-    const hollow = V(0, 0.72, 0).applyMatrix4(m);
-    a.add(new THREE.ConeGeometry(0.24, 0.12, 6, 1, true), at(0, 0.72, 0, 1, 1, 1, Math.PI).premultiply(m), { tint: 0, tone: (p) => 0.84 + 0.3 * THREE.MathUtils.clamp(p.distanceTo(hollow) / (0.24 * s), 0, 1) });
+    const m = at(x, 0, z, s, s, s, (rnd(i) - 0.5) * 0.36, i * 1.7, (rnd(i + 9) - 0.5) * 0.36);
+    // chunky golden stem flaring wide into a thick trumpet cap
+    a.add(new THREE.CylinderGeometry(0.32, 0.095, 0.80, 6, 1, true), at(0, 0.40, 0).premultiply(m), { tint: (p) => (1 - THREE.MathUtils.clamp(p.y / (0.55 * s), 0, 1)) * 0.65, tone: rise(0.84, 1.12, 0, 0.80 * s) });
+    const hollow = V(0, 0.74, 0).applyMatrix4(m);
+    a.add(new THREE.ConeGeometry(0.32, 0.14, 6, 1, true), at(0, 0.74, 0, 1, 1, 1, Math.PI).premultiply(m), { tint: 0, tone: (p) => 0.86 + 0.30 * THREE.MathUtils.clamp(p.distanceTo(hollow) / (0.32 * s), 0, 1) });
   });
 }
 
@@ -271,60 +270,56 @@ function buildTruffleMound(a: Atlas): void {
   }
 }
 
-/** a low mat of leaves with berries held over it */
+/** a lush leafy mound with large plump berries held high above it */
 function buildLowBerry(a: Atlas): void {
   for (let i = 0; i < 8; i++) {
     const ang = (i / 8) * Math.PI * 2 + 0.2;
-    const len = i % 2 ? 0.72 : 0.98;
-    leaf(a, V(0, 0.08, 0), V(Math.cos(ang) * len, 0.14 + 0.1 * rnd(i), Math.sin(ang) * len), 0.46, 0.2, { tint: 0, tone: 0.86 + 0.24 * rnd(i + 2), sway: 0.3 });
+    const len = i % 2 ? 0.78 : 1.02;
+    leaf(a, V(0, 0.10, 0), V(Math.cos(ang) * len, 0.22 + 0.12 * rnd(i), Math.sin(ang) * len), 0.56, 0.28, { tint: 0, tone: 0.88 + 0.22 * rnd(i + 2), sway: 0.3 });
   }
-  const berries: [number, number, number][] = [[0.05, 0.86, 0.02], [0.4, 0.66, 0.24], [-0.36, 0.7, 0.3], [0.14, 0.62, -0.46], [-0.4, 0.58, -0.3], [0.52, 0.5, -0.2]];
+  const berries: [number, number, number][] = [[0.04, 0.86, 0.02], [0.42, 0.68, 0.24], [-0.38, 0.72, 0.30], [0.14, 0.64, -0.46], [-0.40, 0.62, -0.28], [0.52, 0.54, -0.18], [-0.14, 0.76, -0.06]];
   berries.forEach(([x, y, z], i) => {
-    stalk(a, V(x * 0.3, 0.1, z * 0.3), V(x, y, z), 0.035, { tint: 0, tone: 0.72, sway: sways(0.5) });
-    a.add(new THREE.IcosahedronGeometry(0.15, 0), at(x, y + 0.06, z, 1, 1, 1, i, i * 2), { tint: 1, tone: rise(0.86, 1.22, y - 0.1, y + 0.2), sway: 0.5, round: V(x, y + 0.06, z) });
+    stalk(a, V(x * 0.3, 0.12, z * 0.3), V(x, y, z), 0.045, { tint: 0, tone: 0.74, sway: sways(0.5) });
+    a.add(new THREE.IcosahedronGeometry(0.19, 0), at(x, y + 0.06, z, 1, 1, 1, i, i * 2), { tint: 1, tone: rise(0.88, 1.24, y - 0.12, y + 0.22), sway: 0.5, round: V(x, y + 0.06, z) });
   });
 }
 
-/** upright leafy stems with something at their tops */
+/** lush upright leafy herb/chili bush with oversized vivid fruits or flower spikes */
 function buildTallHerb(a: Atlas): void {
-  const stems: [number, number, number, number][] = [[0, 0, 1, 0], [0.34, 0.2, 0.84, 0.22], [-0.3, 0.26, 0.9, -0.2], [0.06, -0.38, 0.7, 0.3]];
+  const stems: [number, number, number, number][] = [[0, 0, 1.02, 0], [0.36, 0.2, 0.88, 0.22], [-0.32, 0.26, 0.94, -0.2], [0.06, -0.38, 0.78, 0.28]];
   stems.forEach(([x, z, h, lean], k) => {
-    const top = V(x + lean * 0.5, h, z + lean * 0.3);
-    const foot = V(x * 0.5, 0, z * 0.5);
-    stalk(a, foot, top, 0.05, { tint: 0, tone: 0.7, sway: sways(1) });
-    // (four pairs of leaves on the middle stem, two on the others: the round heads below are worth more triangles)
-    const pairs = k === 0 ? 4 : 2;
+    const top = V(x + lean * 0.45, h, z + lean * 0.3);
+    const foot = V(x * 0.45, 0, z * 0.45);
+    stalk(a, foot, top, 0.065, { tint: 0, tone: 0.72, sway: sways(1) });
+    const pairs = k === 0 ? 3 : 2;
     for (let i = 0; i < pairs; i++) {
-      const t = 0.2 + (0.62 * i) / pairs;
+      const t = 0.22 + (0.58 * i) / pairs;
       const c = foot.clone().lerp(top, t);
       const ang = k * 1.9 + i * 1.57;
-      const reach = 0.42 * (1 - t * 0.5);
+      const reach = 0.52 * (1 - t * 0.38);
       for (const s of [1, -1]) {
-        leaf(a, c, V(c.x + Math.cos(ang) * reach * s, c.y + 0.1, c.z + Math.sin(ang) * reach * s), 0.22, 0.05, { tint: 0, tone: 0.82 + 0.3 * t + 0.08 * rnd(k * 7 + i), sway: sways(1) });
+        leaf(a, c, V(c.x + Math.cos(ang) * reach * s, c.y + 0.12, c.z + Math.sin(ang) * reach * s), 0.30, 0.08, { tint: 0, tone: 0.84 + 0.28 * t + 0.08 * rnd(k * 7 + i), sway: sways(1) });
       }
     }
-    // what it bears, or flowers with, in the plant's second colour: a round head and a smaller one hung below it,
-    // each shaded as one soft mass (with the faces' own normals they read as cut stones: a tomato, an umbel)
     const head = V(top.x, top.y - 0.02, top.z);
-    a.add(new THREE.IcosahedronGeometry(0.1, 0), at(head.x, head.y, head.z, 1, 1.2, 1, 0, k), { tint: 1, tone: rise(0.9, 1.2, h - 0.15, h + 0.1), sway: sways(1), round: head });
-    const bud = V(top.x - 0.12, top.y - 0.16, top.z + 0.08);
-    a.add(new THREE.OctahedronGeometry(0.075, 0), at(bud.x, bud.y, bud.z, 1, 1.2, 1), { tint: 1, tone: 0.98, sway: sways(1), round: bud });
+    a.add(new THREE.IcosahedronGeometry(0.155, 0), at(head.x, head.y, head.z, 1, 1.25, 1, 0, k), { tint: 1, tone: rise(0.92, 1.24, h - 0.18, h + 0.12), sway: sways(1), round: head });
+    const bud = V(top.x - 0.15, top.y - 0.18, top.z + 0.10);
+    a.add(new THREE.OctahedronGeometry(0.115, 0), at(bud.x, bud.y, bud.z, 1, 1.25, 1), { tint: 1, tone: 1.02, sway: sways(1), round: bud });
   });
 }
 
-/** leaves flat on the ground from one root, a few flowers stood among them */
+/** fuller broad rosette of lush greens with bright oversized blooms towering above */
 function buildRosette(a: Atlas): void {
   for (let i = 0; i < 10; i++) {
     const ang = (i / 10) * Math.PI * 2;
-    const len = i % 2 ? 0.66 : 1;
-    leaf(a, V(0, 0.04, 0), V(Math.cos(ang) * len, 0.1 + 0.08 * rnd(i), Math.sin(ang) * len), 0.3, 0.22, { tint: 0, tone: 0.84 + 0.26 * rnd(i + 4), sway: 0.25 });
+    const len = i % 2 ? 0.76 : 1.02;
+    leaf(a, V(0, 0.06, 0), V(Math.cos(ang) * len, 0.22 + 0.12 * rnd(i), Math.sin(ang) * len), 0.42, 0.28, { tint: 0, tone: 0.86 + 0.24 * rnd(i + 4), sway: 0.28 });
   }
-  const heads: [number, number, number][] = [[0.04, 1, 0.02], [0.3, 0.76, -0.18], [-0.22, 0.84, 0.26]];
+  const heads: [number, number, number][] = [[0.04, 1.02, 0.02], [0.34, 0.82, -0.20], [-0.26, 0.88, 0.28], [-0.30, 0.74, -0.24], [0.24, 0.76, 0.34]];
   heads.forEach(([x, y, z], i) => {
-    stalk(a, V(0, 0.05, 0), V(x, y - 0.08, z), 0.04, { tint: 0, tone: 0.74, sway: sways(0.8) });
-    // a small flat head of petals, turned a little from the sky, over a bud
-    a.add(new THREE.CircleGeometry(0.17, 7), at(x, y - 0.03, z, 1, 1, 1, -Math.PI / 2 + 0.3 + 0.2 * i, i * 2.1, 0), { tint: 1, tone: (p) => 0.94 + 0.28 * rnd(Math.round(p.x * 61 + p.z * 47 + i)), sway: sways(0.8) });
-    a.add(new THREE.OctahedronGeometry(0.07, 0), at(x, y - 0.07, z, 1, 0.8, 1, 0, i), { tint: 1, tone: 0.8, sway: sways(0.8) });
+    stalk(a, V(0, 0.08, 0), V(x, y - 0.08, z), 0.05, { tint: 0, tone: 0.76, sway: sways(0.85) });
+    a.add(new THREE.CircleGeometry(0.24, 7), at(x, y - 0.02, z, 1, 1, 1, -Math.PI / 2 + 0.3 + 0.2 * i, i * 2.1, 0), { tint: 1, tone: (p) => 0.96 + 0.24 * rnd(Math.round(p.x * 61 + p.z * 47 + i)), sway: sways(0.85) });
+    a.add(new THREE.OctahedronGeometry(0.11, 0), at(x, y - 0.06, z, 1, 0.9, 1, 0, i), { tint: 1, tone: 0.88, sway: sways(0.85) });
   });
 }
 
@@ -529,20 +524,19 @@ function buildVine(a: Atlas): void {
   for (let i = 0; i < 3; i++) a.add(new THREE.OctahedronGeometry(0.06, 0), at(Math.cos(i * 2.4) * 0.26, 0.4 + 0.18 * i, Math.sin(i * 2.4) * 0.26), { tint: 1, tone: 1.1, sway: sways(0.8) });
 }
 
-/** a clump of daisies */
+/** lush clump of oversized bright chamomile/wildflower blooms */
 function buildFlowerClump(a: Atlas): void {
-  for (let i = 0; i < 6; i++) {
-    const ang = i * 1.05 + 0.2;
-    leaf(a, V(0, 0.03, 0), V(Math.cos(ang) * 0.6, 0.2 + 0.1 * rnd(i), Math.sin(ang) * 0.6), 0.24, 0.14, { tint: 0, tone: 0.84 + 0.22 * rnd(i + 2), sway: sways(0.6) });
+  for (let i = 0; i < 8; i++) {
+    const ang = i * 0.785 + 0.2;
+    leaf(a, V(0, 0.05, 0), V(Math.cos(ang) * 0.72, 0.28 + 0.12 * rnd(i), Math.sin(ang) * 0.72), 0.34, 0.18, { tint: 0, tone: 0.86 + 0.22 * rnd(i + 2), sway: sways(0.6) });
   }
-  const heads: [number, number, number][] = [[0.02, 1, 0.04], [0.44, 0.82, 0.14], [-0.4, 0.88, 0.2], [0.16, 0.72, -0.44], [-0.3, 0.66, -0.36], [0.56, 0.6, -0.3], [-0.1, 0.78, 0.52]];
+  const heads: [number, number, number][] = [[0.02, 1.02, 0.04], [0.44, 0.84, 0.14], [-0.40, 0.90, 0.20], [0.16, 0.74, -0.44], [-0.30, 0.70, -0.36], [0.54, 0.64, -0.28], [-0.10, 0.82, 0.50]];
   heads.forEach(([x, y, z], i) => {
-    stalk(a, V(x * 0.25, 0.04, z * 0.25), V(x, y - 0.04, z), 0.04, { tint: 0, tone: 0.72, sway: sways(1) });
-    // a flat head of petals turned a little from the sky, its middle a fixed gold
-    const tilt = 0.35 + 0.3 * rnd(i);
+    stalk(a, V(x * 0.25, 0.06, z * 0.25), V(x, y - 0.04, z), 0.05, { tint: 0, tone: 0.74, sway: sways(1) });
+    const tilt = 0.35 + 0.28 * rnd(i);
     const turn = i * 1.9;
-    a.add(new THREE.CircleGeometry(0.19, 8), at(x, y, z, 1, 1, 1, -Math.PI / 2 + tilt, turn, 0), { tint: 1, tone: (p) => 0.96 + 0.26 * rnd(Math.round(p.x * 71 + p.z * 53 + i)), sway: sways(1) });
-    a.add(new THREE.TetrahedronGeometry(0.07, 0), at(x, y + 0.03, z, 1, 0.7, 1, 0, turn), { fixed: 0xc88a20, tone: 1, sway: sways(1) });
+    a.add(new THREE.CircleGeometry(0.25, 8), at(x, y, z, 1, 1, 1, -Math.PI / 2 + tilt, turn, 0), { tint: 1, tone: (p) => 0.98 + 0.22 * rnd(Math.round(p.x * 71 + p.z * 53 + i)), sway: sways(1) });
+    a.add(new THREE.OctahedronGeometry(0.095, 0), at(x, y + 0.035, z, 1, 0.72, 1, 0, turn), { fixed: 0xe6a818, tone: 1.05, sway: sways(1) });
   });
 }
 

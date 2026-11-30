@@ -54,16 +54,16 @@ D = dict(
     # Drive's coach has)
     cd_win=(2.58, 3.355, 1.66, 2.40, 0.07),
     q_x0=3.44, q_z0=1.66, q_z1=2.38,
-    # side windows: on the left the dinette's and the galley's, on the right the sofa's, the bedroom's both sides
-    win_mid=(1.00, 2.40, 1.72, 2.40, 0.09),
+    # side windows: on the left split cleanly around _stretch.py's x = 1.665 cut (no window crosses the cut), plus galley & rear
+    win_mid=(0.76, 1.56, 1.72, 2.40, 0.09),
+    win_mid_f=(1.76, 2.40, 1.72, 2.40, 0.09),
     win_gal=(-1.70, 0.40, 1.80, 2.40, 0.09),
     win_mid_r=(-1.70, 0.40, 1.72, 2.40, 0.09),
     win_rear=(-3.85, -2.25, 1.80, 2.40, 0.09),
     # the entry door on the right (modelled as a hinged panel, P_door_side) and its window
     sd_x0=0.55, sd_x1=1.40, sd_z0=0.66, sd_z1=2.55, sd_r=0.06,
     sd_win=(0.65, 1.30, 1.78, 2.35, 0.06),
-    # the back: the top-hinged rear door and its window, the engine lid under it, the upright tail lamps
-    tg_hw=0.78, tg_z0=1.48, tg_z1=2.78, tg_hinge=2.81, tg_r=0.10,
+    # the back: the fixed rear window in the body, the engine lid under it, the upright tail lamps
     tw_hw=0.66, tw_z0=1.95, tw_z1=2.66, tw_r=0.08,
     lid_hw=0.78, lid_z0=0.66, lid_z1=1.36, lid_r=0.06,
     tail_y=0.98, tail_z=1.10, tail_w=0.16, tail_h=0.42,

@@ -47,7 +47,8 @@ import { handRegions } from '../../core/world/biomes';
 import { NEWEST_WORLD, rulesFor, type WorldVersion } from '../../core/world/rules';
 import { itemNow } from './itemTime';
 import type { JournalSave } from './journal';
-import { activeSlot, backupKeyOf, putKept, rotateBackups, saveKeyOf } from './slots';
+import { activeSlot, backupKeyOf, putKept, rotateBackups, SAVE_VERSION, saveKeyOf } from './slots';
+export { SAVE_VERSION };
 
 export interface SavedVehicle {
   build: Build;
@@ -101,7 +102,7 @@ export interface SavedLoose {
 }
 
 export interface SaveV1 {
-  v: 1;
+  v: 1 | 2;
   /** when it was written (ms since 1970) */
   at: number;
   place: 'garage' | 'road';
@@ -538,7 +539,7 @@ export function loadedFromBackup(): number {
 /** a save's text read: the save, or what it throws (not a save; a world this build cannot make) */
 function readSave(raw: string): SaveV1 {
   const s = JSON.parse(raw) as SaveV1;
-  if (s?.v !== 1 || !Array.isArray(s.vehicles) || !s.vehicles.length || !Array.isArray(s.loose)) throw new Error('not a save');
+  if (s?.v !== SAVE_VERSION || !Array.isArray(s.vehicles) || !s.vehicles.length || !Array.isArray(s.loose)) throw new Error('not a save');
   // (a world this build cannot make again: nothing of the save is read)
   checkWorld(s);
   if (s.difficulty !== undefined) s.difficulty = difficultyOf(s.difficulty);

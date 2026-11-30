@@ -34,7 +34,7 @@ describe('the 43 active biome-spawned kinds of forage (zero zombies)', () => {
       expect(k.yield[1]).toBeLessThanOrEqual(4);
       expect(k.regrowDays).toBeGreaterThanOrEqual(1);
       expect(k.item.mass).toBeGreaterThan(0);
-      expect(k.item.stack).toBeGreaterThanOrEqual(3);
+      expect(k.item.stack).toBe(1);
       if (k.item.eat) expect(k.item.eat.food).toBeLessThanOrEqual(14);
       if (k.cat === 'resource' && k.id !== 'honeycomb') expect(k.item.eat).toBeUndefined();
       if (k.cat === 'mushroom') expect(k.item.perishHours).toBeLessThanOrEqual(48);
@@ -66,10 +66,12 @@ describe('the 43 active biome-spawned kinds of forage (zero zombies)', () => {
         if (k.item.perishHours) expect(d.perish).toEqual({ hours: k.item.perishHours, into: SPOILED_FORAGE });
       }
       expect(d.tags).toContain('forage');
+      // Round 4 #1: global zero-stacking — every forage item occupies a single slot (n stripped)
       const one = newItem(id, { n: 2 });
-      expect(one.n).toBe(2);
+      expect(one.n).toBeUndefined();
+      expect(stackMax(id)).toBe(1);
     }
-    expect(itemDef(SPOILED_FORAGE).stack).toBeGreaterThanOrEqual(12);
+    expect(stackMax(SPOILED_FORAGE)).toBe(1);
   });
 
   it('what plants bear are active forage kinds; every active forage kind is borne by a plant', () => {

@@ -133,7 +133,7 @@ def build(args):
     common.extend(tail_seal(ex))
     common.extend(IN.engine_bay())
     left = K.Buf().extend(common).extend(ex.body('L')).extend(per['L']).extend(strips['L'])
-    left.extend(ex.window_seals(['mid', 'gal'])).extend(ex.fuel_details())
+    left.extend(ex.window_seals(['mid', 'mid_f', 'gal'])).extend(ex.fuel_details())
     right = K.Buf().extend(common).extend(ex.body('R')).extend(entry_edges(per['R'])).extend(strips['R']).extend(ex.window_seals(['mid_r']))
     body = K.Buf().extend(left).extend(right.mirrored())
     body.extend(ex.emblem())
@@ -186,7 +186,7 @@ def build(args):
     g = K.Buf()
     for k in ('ws', 'quarter', 'rear', 'tail'):
         g.extend(gl[k]).extend(gl[k].mirrored())
-    g.extend(gl['mid']).extend(gl['gal']).extend(gl['mid_r'].mirrored())
+    g.extend(gl['mid']).extend(gl['mid_f']).extend(gl['gal']).extend(gl['mid_r'].mirrored())
     objs.append(canon(g).to_object('GLASS'))
     objs.append(canon(K.Buf().extend(IN.underbody()).extend(IN.underbody(right=True).mirrored()).extend(IN.centre_under())).to_object('UNDER'))
     it = IN.interior(ex)
@@ -195,6 +195,7 @@ def build(args):
     # the entry door's stairwell (frames/_steps.py), on the right
     inner.extend(entry_well().mirrored())
     inner.extend(both(ex.roof(level=EX.WALL)))
+    inner.extend(both(ex.lining_backing()))
     # the dial glass stays out of the AO bake (it would bake the gauge faces and the needles behind it black);
     # it is joined into INTERIOR after the bake
     ib, dial_glass = K.split_mat(inner, ('glass',))
@@ -250,8 +251,7 @@ def tail_seal(ex):
     k = K.coarse_idx(w['P'], 0.001)
     P, N, E = w['P'][k], w['N'][k], E[k]
     prof = np.array([(-0.006, 0.0), (-0.005, 0.0035), (0.0, 0.005), (0.005, 0.0035), (0.006, 0.0)])
-    V, Nn, Tr = K.sweep(P + E * 0.007 - N * 0.009, N, prof, closed=False)
-    return K.Buf().add(V, Nn, Tr, 'rubber')
+    return EX.trim_sweep(P + E * 0.007 - N * 0.009, N, prof, 'rubber', False)
 
 
 def wiper(y_pivot, length):
@@ -291,8 +291,10 @@ def mounts(ex, panels):
     hz = D['hub_z']
     for name, x, y, front, side in (('hub_FL', D['ax_f'], D['track_f'] / 2, True, -1), ('hub_FR', D['ax_f'], -D['track_f'] / 2, True, 1),
                                     ('hub_RL', D['ax_r'], D['track_r'] / 2, False, -1), ('hub_RR', D['ax_r'], -D['track_r'] / 2, False, 1)):
+        hf = abs(y) + (0.010 if front else -0.024)
         E.append(mount(name, (x, y, hz), dict(cat='rim', axle='front' if front else 'rear', steer=front, driven=not front,
-                                               handbrake=not front, side=side, hub_face=round(abs(y) + 0.010, 4), wheel_r=D['wheel_r'])))
+                                               handbrake=not front, side=side, hub_face=round(hf, 4), wheel_r=D['wheel_r'],
+                                               dual=not front)))
     E.append(mount('engine', IN.ENGINE, dict(cat='engine', space_min=[-0.53, -0.38, 0.0], space_max=[0.61, 0.38, 0.95],
                                              note='at the back under the bed, behind the rear axle, yawed 180 deg: its fan and pulley (+x) '
                                                   'towards the lid, its flywheel towards the gearbox'),
@@ -307,8 +309,6 @@ def mounts(ex, panels):
                    rot=rot_z(180.0)))
     E.append(mount('battery', IN.BATTERY, dict(cat='battery', space_min=[-0.19, -0.11, 0.0], space_max=[0.19, 0.11, 0.26],
                                                note='on a tray at the front of the cab, between the footwells')))
-    E.append(mount('houseBattery', IN.HOUSE_BATTERY, dict(cat='houseBattery', space_min=[-0.26, -0.13, 0.0], space_max=[0.26, 0.13, 0.26],
-                                                         note='the house battery: on the floor by the left wall, where the dinette\'s footwell was')))
     E.append(mount('fuelTank', IN.TANK, dict(cat='fuelTank', space_min=[-0.53, -0.42, 0.0], space_max=[0.56, 0.42, 0.43],
                                              note='under the floor between the rails, yawed 180 deg: the filler neck of the tank part (+z) '
                                                   'points to the flap on the left'),
@@ -348,11 +348,13 @@ def mounts(ex, panels):
                             on='tail, beside the engine lid, upright (the mount turned 90 deg about x: a lamp made lying stands up)'),
                        rot=rot_x(90.0 * side)))
         E.append(mount('mirror_' + sname, (mp[0], side * mp[1], mp[2]), dict(cat='mirror', side=-side, on='body, at the front corner under the quarter window')))
-        # side armour between the wheel arches, from the sill up to the waist (as the sedan's, over the doors there)
-        E.append(mount('armor_' + sname, (0.10, side * (D['hw'] + 0.003), 0.95), dict(cat='armor', side=-side, fit=[3.9, 0.05, 0.62], fit_anchor='center')))
+        # side armour between the wheel arches; on the right keep strictly behind P_door_side (x < 0.55 pre-stretch)
+        ax_arm = 0.10 if side > 0 else -0.75
+        alen = 3.9 if side > 0 else 2.45
+        E.append(mount('armor_' + sname, (ax_arm, side * (D['hw'] + 0.003), 0.95), dict(cat='armor', side=-side, fit=[alen, 0.05, 0.62], fit_anchor='center')))
     # the roof: a rack or a solar panel over the room (its middle; the ladder up the side to it)
     E.append(mount('roof', (-0.60, 0.0, D['roof_z'] + D['roof_crown']), dict(cat='roof', fit=[3.2, 2.0, 0.2], fit_anchor='center')))
-    E.append(mount('horn', (D['xf'] - 0.10, -0.30, 0.80), dict(cat='horn', on='inside the nose behind the louvres')))
+    E.append(mount('horn', (D['xf'] - 0.44, -0.30, 0.49), dict(cat='horn', on='tucked under the nose floor pan behind the bumper')))
     E.append(mount('radio', (IN.DASH_FACE_X - 0.012, 0.0, IN.DASH_TOP - 0.088), dict(cat='radio', slot=[0.18, 0.046], slot_depth=0.06)))
     E.append(mount('handbrake', (IN.SEAT_X - 0.06, 0.0, IN.CONSOLE_TOP), dict(cat='handbrake', note='on the console between the seats')))
     E.append(mount('gearLever', (IN.GEAR_X, 0.0, IN.CONSOLE_TOP + 0.014), dict(cat='gearLever', note='on the console ahead of the seats')))
@@ -455,10 +457,10 @@ def previews(quick):
     PV.render(f'{SCRATCH}_inside_galley.png', res=res, samples=smp)
     PV.camera((-1.30, -0.30, 2.30), (-3.6, 0.2, 1.30), lens=22)
     PV.render(f'{SCRATCH}_inside_bed.png', res=res, samples=smp)
-    hide(['P_door_FL', 'P_door_FR', 'P_hood', 'P_trunk', 'P_door_side'])
+    hide(['P_door_FL', 'P_door_FR', 'P_hood', 'P_door_side'])
     PV.orbit(tgt, 35, 14, 15.5, lens=50)
     PV.render(f'{SCRATCH}_stripped.png', res=res, samples=smp)
-    hide(['P_door_FL', 'P_door_FR', 'P_hood', 'P_trunk', 'P_door_side'], False)
+    hide(['P_door_FL', 'P_door_FR', 'P_hood', 'P_door_side'], False)
     g = bpy.data.objects.get('preview_ground')
     if g:
         g.hide_render = True

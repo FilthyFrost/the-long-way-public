@@ -23,9 +23,9 @@ from frames._sedan_inner import dial, extrude_y, quad_sheet, rear_tub_cabin, smo
 D = S.D
 PI = math.pi
 IN_Y = D['hw'] - 0.05    # the walls' inside (the lining's face)
-# the floor's edge along the walls: under the lining (it stopped 1.5 cm short of it, and through the slot the ground
-# showed from inside)
-FLOOR_Y = float(S.side_w(0.0, 0.62)) - 0.03 + 0.003
+# the floor's edge along the walls: extended to |y| = 1.18 to tuck cleanly past the 1.165 wall lining (eliminating all
+# floor-to-wall light slits while staying > 1 cm inside the outer skin)
+FLOOR_Y = 1.18
 FLOOR_Z = 0.62           # the cab's and the room's floor (mat top)
 PAN_Z = 0.58             # under the floor
 SEAT_Z = 1.00            # the front seats' boxes over the wheels (the seat parts stand on them)
@@ -52,14 +52,12 @@ ENGINE = (-3.24, 0.0, 0.30)
 GEARBOX = (D['ax_r'] + 0.42, 0.0, 0.26)
 TANK = (0.40, 0.0, 0.14)
 BATTERY = (3.84, 0.0, FLOOR_Z)
-# the house battery (docs/V3/plan/rv.md: the leisure battery): on the floor in the dinette's footwell, by the wall
-HOUSE_BATTERY = (0.89, IN_Y - 0.17, FLOOR_Z)
 FRAME_Y = 0.55           # the rails between the wheel wells (they narrow to RAIL_IN past the wells)
 RAIL_IN = 0.42
 RAIL_Z = 0.48            # the rails' centre height (under the floor)
 WELL_IN_F = 0.64         # the wheel wells' inner walls (the front wheels steer inside them; the duals' inner tyres)
 WELL_IN_R = 0.62
-WELL_R = 0.53
+WELL_R = 0.54
 
 
 def steering_mount():
@@ -214,12 +212,12 @@ def underbody(right=False):
     b.extend(K.box_buf((xc - 0.06, 0.0, RAIL_Z - 0.05), (xc + 0.06, IN_Y - 0.06, RAIL_Z + 0.05), 'steel', 0.008, 2))
     # sill rails along the bottom of the body between the wheel wells
     if right:
-        xa, xb, _, _ = well_span()
-        for (x0, x1) in ((wr1 + 0.02, xa - 0.035), (xb + 0.035, wf0 - 0.02)):
+        sxa, sxb, _, _ = well_span()
+        for (x0, x1) in ((wr1 + 0.02, sxa - 0.035), (sxb + 0.035, wf0 - 0.02)):
             b.extend(K.box_buf((x0, IN_Y - 0.04, D['z_bot'] + 0.01), (x1, IN_Y + 0.02, PAN_Z), 'steel', 0.006, 1))
     else:
         b.extend(K.box_buf((wr1 + 0.02, IN_Y - 0.04, D['z_bot'] + 0.01), (wf0 - 0.02, IN_Y + 0.02, PAN_Z), 'steel', 0.006, 1))
-    # wheelhouse liners
+    # wheelhouse liners (xa remains D['ax_f'] on both sides — never shadowed by well_span!)
     b.extend(wheelhouse(xa, WELL_IN_F, IN_Y + 0.05, WELL_R, D['z_bot'] + 0.04))
     b.extend(wheelhouse(xr_a, WELL_IN_R, IN_Y + 0.05, WELL_R, D['z_bot'] + 0.04))
     # front: the lower arm from the knuckle's foot back to two pivots on the crossmember (the strut is the
@@ -383,8 +381,8 @@ def interior(ex):
     bx, by, bz = BATTERY
     C.extend(K.box_buf((bx - 0.20, by - 0.12, bz - 0.004), (bx + 0.20, by + 0.12, bz + 0.012), 'steel', 0.004, 1))
     C.extend(K.box_buf((bx - 0.20, by - 0.12, bz + 0.012), (bx - 0.19, by + 0.12, bz + 0.05), 'steel', 0.002, 1))
-    # the horn's bracket on the nose's inside behind the louvres
-    C.extend(K.box_buf((D['xf'] - 0.06, -0.34, 0.76), (D['xf'] - 0.045, -0.26, 0.85), 'steel', 0.003, 1))
+    # the horn's bracket tucked under the front floor pan (never piercing nose or footwell)
+    C.extend(K.box_buf((D['xf'] - 0.46, -0.34, 0.49), (D['xf'] - 0.42, -0.26, PAN_Z - 0.006), 'steel', 0.003, 1))
     # interior mirror on the header, sun visors
     mx = float(S.FRONT.to3d(np.array([[0.0, D['ws_head'] - 0.06]]))[0][0, 0]) - 0.05
     mp = np.array([mx, 0.0, D['ws_head'] - 0.08])
@@ -398,21 +396,23 @@ def interior(ex):
     # (nothing built in: an empty shell, as Nomad Drive's campers are - its floor, walls, ceiling and lamps; what one
     # lives with is what the player puts in, docs/V3/plan/finish.md section 19 step 7. The dinette, the galley, the
     # lockers over both walls, the fridge's cabinet and the bed on its platform are gone)
-    # the wood floor from the engine deck's front to the cab: between the rear wheels' humps behind their front, wall to
-    # wall ahead of it (on the right without the entry door's stairwell)
+    # the wood floor from the engine deck's front to the cab: seamless full-width slabs with zero bevel grooves
     wy = WELL_IN_R - 0.006
     hr = WELL_R + 0.015
     wx = hump_front(D['ax_r'], hr) - 0.01
-    L.extend(K.box_buf((FIREWALL_X + 0.02, 0.0, FLOOR_Z - 0.03), (ROOM_FRONT_X - 0.02, wy, FLOOR_Z), 'wood', 0.004, 1))
-    C.extend(K.box_buf((wx, wy, FLOOR_Z - 0.03), (ROOM_FRONT_X - 0.02, FLOOR_Y, FLOOR_Z), 'wood', 0.004, 1))
-    xa, xb, y_in, _ = well_span()
-    C.extend(STP.floor_round(wx, ROOM_FRONT_X - 0.02, wy, FLOOR_Y, FLOOR_Z - 0.03, FLOOR_Z, 'wood', (xa, xb, y_in, IN_Y + 0.1), 0.004).mirrored())
+    sxa, sxb, y_in, yf_w = well_span()
+    C.extend(K.box_buf((FIREWALL_X + 0.02, -wy, FLOOR_Z - 0.03), (wx + 0.002, wy, FLOOR_Z), 'wood', 0.0, 1))
+    C.extend(STP.floor_round(wx, ROOM_FRONT_X - 0.02, -FLOOR_Y, FLOOR_Y, FLOOR_Z - 0.03, FLOOR_Z, 'wood',
+                             (sxa + 0.004, sxb - 0.004, -FLOOR_Y - 0.1, -y_in), bevel=0.0))
+    # crisp aluminium edging framing the stairwell cutout flush with the wood floor (right side, -y)
+    for (ex0, ex1) in ((sxa, sxa + 0.016), (sxb - 0.016, sxb)):
+        C.extend(K.box_buf((ex0, -(yf_w - 0.055), FLOOR_Z - 0.026), (ex1, -(y_in - 0.028), FLOOR_Z + 0.002), 'alu', 0.002, 1))
     # the rear wheels' humps (their wells, the dampers' tops in them) from the engine deck's front forward, carpeted as
     # the front wheels' are
-    L.extend(well_hump(D['ax_r'], hr, wy, IN_Y + 0.01, FIREWALL_X + 0.02, 'fabric'))
+    L.extend(well_hump(D['ax_r'], hr, wy, FLOOR_Y, FIREWALL_X + 0.02, 'fabric'))
     # the deck over the engine at the back (carpeted), and its front from the floor up to it, wall to wall
-    L.extend(K.box_buf((FIREWALL_X, 0.0, FLOOR_Z - 0.005), (FIREWALL_X + 0.02, IN_Y, DECK_Z - 0.005), 'wood', 0.006, 1))
-    L.extend(K.prism_buf(corner_plan(D['xr'] + 0.03, FIREWALL_X + 0.02, 0.0, IN_Y + 0.01, 'R', D['rho_r'] - 0.06), DECK_Z - 0.02, DECK_Z, 'fabric', 0.008, 2))
+    C.extend(K.box_buf((FIREWALL_X, -FLOOR_Y, FLOOR_Z - 0.005), (FIREWALL_X + 0.02, FLOOR_Y, DECK_Z - 0.005), 'wood', 0.004, 1))
+    L.extend(K.prism_buf(corner_plan(D['xr'] + 0.03, FIREWALL_X + 0.02, 0.0, FLOOR_Y, 'R', D['rho_r'] - 0.04), DECK_Z - 0.02, DECK_Z, 'fabric', 0.003, 1))
     # ---------------------------------------------------------------- the lamps in the ceiling
     for lx in (1.65, -0.70, -3.00):
         c = np.array([lx, 0.0, CEIL_Z])

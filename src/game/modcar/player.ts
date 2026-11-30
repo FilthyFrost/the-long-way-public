@@ -30,7 +30,8 @@ import { installSeconds, partDef, TYRE_SWAP_S } from '../../core/modcar/parts';
 import { CAN_NOZZLES, DEFAULT_NOZZLE, nozzleOf, SPRAY_TIERS, sprayLeft, sprayTier, type SprayResult } from '../../core/modcar/paint';
 import { paintHex } from '../../core/modcar/palette';
 import { compare, perfWith, quickPerf } from '../../core/modcar/stats';
-import { canStack, countOf, itemDef, itemMass, mergeStacks, putInside, roomInside, setFreshRate, settleItem, splitStack, stackMax, stampFresh, itemVeil, type DrinkLiquid, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
+import { countOf, itemDef, itemMass, putInside, roomInside, setFreshRate, settleItem, stampFresh, itemVeil, type DrinkLiquid, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
+import { BAIT_MAX_USES, baitUsesLeft, SPOON_MAX_USES } from '../../core/v3/fishing/lite/items';
 import { BUFF_WORTH } from '../../core/v3/cooking/buffs';
 import { cleanerOf, liquidOf, pour, pourTank, siphon, siphonTank, siphonUse, tankLitres, tankUse, TOOL_INFO, toolCoolantRatio, toolName, toolUse, wearCleaner, type Cleaner, type FuelTank, type LiquidKind, type Tool } from '../../core/modcar/tools';
 import { engineHeatOf } from '../../core/modcar/systems';
@@ -892,22 +893,7 @@ export class ModPlayer {
     if (this.handsTakeIn()) {
       const s = this.slots;
       const now = itemNow();
-      const max = stackMax(it.item);
-      // onto the stacks of its sort
-      if (max > 1) {
-        for (let i = 0; i < s.length && left > 0; i++) {
-          const h = s[i];
-          if (h?.kind !== 'item' || h.item === it || h.item === not || !canStack(h.item, it, now)) continue;
-          const k = Math.min(left, max - countOf(h.item));
-          if (k <= 0) continue;
-          if (!this.goes) {
-            this.goes = 1;
-            this.goesSlot = i;
-          }
-          left -= k;
-        }
-      }
-      // into the things that hold its sort (each asked about all of it: what one would take does not depend on how many are offered)
+      // into the things that hold its sort (open containers like fishing creel or rod bait slot; global zero-stacking means no stack merge)
       for (let i = 0; i < s.length && left > 0; i++) {
         const h = s[i];
         // (not one that is opened to be put into — a nightstand's drawer: ItemDef.holds.shut)
@@ -921,7 +907,7 @@ export class ModPlayer {
         left -= k;
       }
     }
-    // a free slot takes all that is left
+    // a free slot takes the single item
     if (left > 0) {
       const slot = this.freeSlot();
       if (slot >= 0) {
@@ -969,12 +955,6 @@ export class ModPlayer {
       settleThing(it, now, false);
       let left = countOf(it);
       if (left <= 0) return 0;
-      if (stackMax(it.item) > 1) {
-        for (let i = 0; i < s.length && left > 0; i++) {
-          const x = s[i];
-          if (x?.kind === 'item' && x.item !== not) left = mergeStacks(x.item, it, now);
-        }
-      }
       for (let i = 0; i < s.length && left > 0; i++) {
         const x = s[i];
         if (x?.kind === 'item' && x.item !== not && itemDef(x.item.item).holds && !itemDef(x.item.item).holds!.shut) left = putInside(x.item, it, now);
@@ -995,15 +975,11 @@ export class ModPlayer {
   }
 
   /**
-   * One of what is in a slot, out of the hands for good (eaten, taken, used up): the thing itself when it is
-   * the last one (the slot is then empty), else one taken off the stack, which stays in its slot. null: no
-   * such thing there.
+   * Take the single item out of a slot for good (eaten, taken, used up). Global zero-stacking: always empties the slot.
    */
   takeOne(slot: number): ItemInstance | null {
     const h = this.slots[slot];
     if (h?.kind !== 'item') return null;
-    const one = splitStack(h.item, 1);
-    if (one) return one;
     this.slots[slot] = null;
     return h.item;
   }
@@ -3718,8 +3694,20 @@ export class ModPlayer {
       const spray = t?.kind === 'spray' ? { value: sprayLeft(t), max: SPRAY_TIERS[sprayTier(t)].capacity, tone: 'good' as Tone, colour: hexCss(paintHex(t.colour ?? 0)) } : undefined;
       // (a thing that holds things: how full it is, as on its card)
       const holds = h.kind === 'item' ? itemDef(h.item.item).holds : undefined;
+      const baitMax = h.kind === 'item' ? BAIT_MAX_USES[h.item.item] : undefined;
+      const baitFill =
+        h.kind === 'item' && h.item.item === 'bait_spoon'
+          ? { value: h.item.state?.lureUses ?? SPOON_MAX_USES, max: SPOON_MAX_USES, tone: 'good' as Tone }
+          : h.kind === 'item' && baitMax
+            ? {
+                value: baitUsesLeft(h.item),
+                max: baitMax,
+                tone: (baitUsesLeft(h.item) > baitMax * 0.4 ? 'good' : baitUsesLeft(h.item) > baitMax * 0.15 ? 'mid' : 'bad') as Tone,
+              }
+            : undefined;
       const fill =
         spray ??
+        baitFill ??
         (t && liquid
           ? {
               value: t.litres ?? 0,

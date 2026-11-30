@@ -25,9 +25,9 @@
 import * as THREE from 'three';
 import { GLSL_COMMON, GLSL_FRAGMENT_PARS, GLSL_VERTEX_PARS, globals } from '../../../../render/shaderlib';
 
-/** where the plants grow in, from where one stands (m): gone beyond the first, whole within the second */
-export const FADE_FAR = 45;
-export const FADE_NEAR = 35;
+/** where the plants grow in, from where one stands (m): clearly visible from 52–65 m while driving along the road */
+export const FADE_FAR = 65;
+export const FADE_NEAR = 52;
 /** how long a plant takes to grow in when it comes to show, and to shrink away when it is picked (s) */
 export const GROW_S = 0.5;
 export const SHRINK_S = 1 / 3;
@@ -64,6 +64,8 @@ export function forageMaterial(): THREE.ShaderMaterial {
       varying float vTone;
       varying float vGlow;
       varying vec3 vStar;
+      varying vec3 vLocal;
+      varying float vSpot;
       void main() {
         float uHint = uState.x;
         float uMark = uState.y;
@@ -78,6 +80,8 @@ export function forageMaterial(): THREE.ShaderMaterial {
         vGlow = 0.0;
         vTone = 1.0;
         vAlbedo = vec3(1.0);
+        vLocal = position;
+        vSpot = 0.0;
         if (aInfo.z < -0.5) {
           // the glint: a square over the point, turned to the camera; gone beyond the hint distance, and once picked
           float reach = max(uHint, uMark * 400.0);
@@ -110,6 +114,8 @@ export function forageMaterial(): THREE.ShaderMaterial {
           vAlbedo = aInfo.x < -0.5 ? color : mix(iTintA, iTintB, clamp(aInfo.x, 0.0, 1.0));
           vTone = aInfo.x < -0.5 ? 1.0 : dot(color, vec3(0.3333));
           vGlow = iData.y;
+          // detect fly agaric red-cap / snow-white-stem palette directly (aInfo.x < 0.25 exclusively selects all 4 cap domes)
+          vSpot = (iTintA.r > 0.65 && iTintA.g < 0.08 && iTintB.b > 0.72) && aInfo.x < 0.25 ? 1.0 : 0.0;
         }
         vPos = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world;
@@ -124,6 +130,8 @@ export function forageMaterial(): THREE.ShaderMaterial {
       varying float vTone;
       varying float vGlow;
       varying vec3 vStar;
+      varying vec3 vLocal;
+      varying float vSpot;
       void main() {
         #include <logdepthbuf_fragment>
         if (vStar.z > 0.002) {
@@ -146,17 +154,27 @@ export function forageMaterial(): THREE.ShaderMaterial {
         float facing = dot(n, L);
         float dab = rtNoiseAt(rtWorldXZ(vPos) * 1.0 + vPos.y * vec2(0.71, -0.53), 0.9).r - 0.5;
         float tone = 0.5 + 0.36 * facing + (vTone - 1.0) * 1.1 + dab * 0.2 - (1.0 - sh) * 0.3;
+        vec3 baseCol = vAlbedo;
+        // crisp storybook snow-white polka dots on fly agaric red caps
+        if (vSpot > 0.5) {
+          vec3 gp = vLocal * 6.8;
+          vec3 cell = floor(gp);
+          vec3 f = fract(gp) - 0.5;
+          vec3 h = fract(sin(vec3(dot(cell, vec3(127.1, 311.7, 74.7)), dot(cell, vec3(269.5, 183.3, 246.1)), dot(cell, vec3(113.5, 271.9, 124.6)))) * 43758.5453) - 0.5;
+          float dSpot = length(f - h * 0.42);
+          float dotMask = 1.0 - smoothstep(0.18, 0.24, dSpot);
+          baseCol = mix(baseCol, vec3(0.96, 0.94, 0.89), dotMask);
+        }
         // three steps of the plant's own colour: a shade that leans to the sky, the colour, a light that leans to the sun
-        vec3 shade = vAlbedo * vec3(0.5, 0.6, 0.78);
-        vec3 light = min(vAlbedo * vec3(1.22, 1.15, 0.96) + 0.02, vec3(0.94));
-        vec3 albedo = mix(shade, vAlbedo, smoothstep(0.3, 0.42, tone));
+        vec3 shade = baseCol * vec3(0.56, 0.64, 0.8);
+        vec3 light = min(baseCol * vec3(1.22, 1.15, 0.98) + 0.02, vec3(0.96));
+        vec3 albedo = mix(shade, baseCol, smoothstep(0.3, 0.42, tone));
         albedo = mix(albedo, light, smoothstep(0.62, 0.74, tone));
         // snow lies on what looks up, where it lies on the country
         albedo = mix(albedo, vec3(0.88, 0.92, 0.97), smoothstep(0.35, 0.75, n.y) * uWeather.y * 0.8);
         float lit = smoothstep(-0.1, 0.45, facing) * sh;
-        // (the light of the leaves of trees, a quarter less of it: these are the plants' own colours, not the
-        // dark greens of a wood, and pale ones — a shell, a white cap — would stand whiter than the sand they lie on)
-        vec3 col = albedo * (uSkyColor * 0.9 + uBounceColor * 0.5 + uSunColor * mix(0.05, 0.36, lit)) * 0.76;
+        // full vibrant lighting (removed old 0.76 darkening factor so forage plants pop crisply against roadside grass)
+        vec3 col = albedo * (uSkyColor * 0.92 + uBounceColor * 0.52 + uSunColor * mix(0.08, 0.42, lit));
         col += rtHeadlight(albedo, n, vPos);
         // kinds that glow: lit from within by night, a slow breath. Most where the model is painted lightest (the
         // caps' rims), a little down the stems and into the hollows: a glow laid evenly over the whole turns it one

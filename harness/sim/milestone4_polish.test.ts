@@ -818,7 +818,7 @@ describe('Milestone 4 · P4-1: Key Unification, Anti-Misclick & Ergonomics', () 
     expect(await keptMask('vehA:body', 1, 1)).not.toBeNull();
     expect(await keptMask('vehB:body', 1, 2)).not.toBeNull();
 
-    const validSave = JSON.stringify({ v: 1, vehicles: [{ build: stockBuild('sedan'), x: 0, z: 0, yaw: 0 }], loose: [] });
+    const validSave = JSON.stringify({ v: 2, vehicles: [{ build: stockBuild('sedan'), x: 0, z: 0, yaw: 0 }], loose: [] });
     expect(importSlot(1, validSave)).toBeNull();
     // Flush microtask queue so async IndexedDB forgetMasks completes
     await new Promise((r) => setTimeout(r, 20));

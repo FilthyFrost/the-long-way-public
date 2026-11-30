@@ -625,7 +625,7 @@ export function reserveItemUids(uids: readonly string[]): void {
  */
 export function newItem(id: string, o: Partial<ItemInstance> = {}): ItemInstance {
   const d = itemDef(id);
-  return {
+  const inst: ItemInstance = {
     uid: nextUid(),
     item: id,
     ...(d.drink ? { litres: d.drink.empty ? 0 : d.drink.litres } : {}),
@@ -633,14 +633,18 @@ export function newItem(id: string, o: Partial<ItemInstance> = {}): ItemInstance
     ...(d.perish ? { fresh: 1 } : {}),
     ...o,
   };
+  // Global zero-stacking invariant: every item instance is strictly a single item (never n > 1).
+  if (inst.n !== undefined && inst.n >= 1) delete inst.n;
+  return inst;
 }
 
-/** the most one stack may ever hold, whatever a kind says */
+/** the most one stack may ever hold (global zero-stacking invariant: 1) */
 export const MAX_COUNT = 9999;
 
-/** how many a stack of this kind holds (1: it does not stack) */
+/** how many a stack of this kind holds (global zero-stacking: always 1) */
 export function stackMax(id: string): number {
-  return itemDef(id).stack ?? 1;
+  itemDef(id);
+  return 1;
 }
 
 /** how many this one is (a stack counts its count) */
@@ -1086,120 +1090,23 @@ function stableJson(v: unknown): string {
 const STATE_DEPTH = 12;
 
 /**
- * The same JSON value: objects whatever the order of their keys, a key that holds undefined as good as absent
- * (as stableJson has it). Compared in place, nothing made: this is asked while the player looks at things.
+ * Global zero-stacking invariant: items never merge into stacks.
  */
-function sameJson(a: unknown, b: unknown, depth: number): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || depth > STATE_DEPTH) return false;
-  const arr = Array.isArray(a);
-  if (arr !== Array.isArray(b)) return false;
-  if (arr) {
-    const x = a as unknown[];
-    const y = b as unknown[];
-    if (x.length !== y.length) return false;
-    for (let i = 0; i < x.length; i++) if (!sameJson(x[i] ?? null, y[i] ?? null, depth + 1)) return false;
-    return true;
-  }
-  const x = a as Record<string, unknown>;
-  const y = b as Record<string, unknown>;
-  let n = 0;
-  for (const k in x) {
-    const v = x[k];
-    if (v === undefined) continue;
-    n++;
-    const w = y[k];
-    if (w === undefined || !sameJson(v, w, depth + 1)) return false;
-  }
-  for (const k in y) if (y[k] !== undefined) n--;
-  return n === 0;
-}
-
-const NO_STATE: ItemState = Object.freeze({});
-
-function sameState(a: ItemState | undefined, b: ItemState | undefined): boolean {
-  return a === b || sameJson(a ?? NO_STATE, b ?? NO_STATE, 0);
-}
-
-/** the same sort of thing, apart from how fresh: the same kind, a kind that stacks, nothing inside, no level of their own (litres, blows left), the same colour, quality and state */
-function sameSort(a: ItemInstance, b: ItemInstance): boolean {
-  if (a === b || a.item !== b.item) return false;
-  if ((itemDef(a.item).stack ?? 1) <= 1) return false;
-  if (a.inside !== undefined || b.inside !== undefined) return false;
-  if (a.litres !== undefined || b.litres !== undefined || a.uses !== undefined || b.uses !== undefined) return false;
-  if (a.tint !== b.tint || a.q !== b.q || !!a.opened !== !!b.opened) return false;
-  return a.state === b.state || sameState(a.state, b.state);
-}
-
-/** about as fresh as each other at the time FR[0] (STACK_FRESH_TOL), each read at its own rate; a turned one only with turned ones */
-function freshClose(a: ItemInstance, b: ItemInstance): boolean {
-  if ((a.fresh === undefined) !== (b.fresh === undefined)) return false;
-  if (a.fresh === undefined) return true;
-  freshInto(a, 1);
-  freshInto(b, 2);
-  const fa = FR[1];
-  const fb = FR[2];
-  if ((fa <= 0) !== (fb <= 0)) return false;
-  return Math.abs(fa - fb) <= STACK_FRESH_TOL;
+export function canStack(_a: ItemInstance, _b: ItemInstance, _nowS: number): boolean {
+  return false;
 }
 
 /**
- * May these two be one stack? (Not whether there is room: mergeStacks says how many fit.) The same kind, a
- * kind that stacks, nothing inside, no level of their own (litres, blows left), the same colour, quality and
- * state, going off at the same rate and about as fresh (STACK_FRESH_TOL; a turned one only with turned ones).
+ * Global zero-stacking invariant: no items merge onto `into`.
+ * Returns how many remain unmerged in `from` (0 if `from` was already empty/used up, else countOf(from)).
  */
-export function canStack(a: ItemInstance, b: ItemInstance, nowS: number): boolean {
-  // (a stack used up is no stack: nothing joins it, and it joins nothing)
-  FR[0] = nowS;
-  return (a.n ?? 1) > 0 && (b.n ?? 1) > 0 && sameSort(a, b) && (a.fk ?? 1) === (b.fk ?? 1) && freshClose(a, b);
-}
-
-/** move k of `from` onto `into` (the caller has checked that they stack and that k fit) */
-function mergeSome(into: ItemInstance, from: ItemInstance, k: number, nowS: number): void {
-  const na = countOf(into);
-  if (into.fresh !== undefined) {
-    const fi = freshNow(into, nowS);
-    const ff = freshNow(from, nowS);
-    const p = fi <= 0 && ff <= 0 ? itemDef(into.item).perish : undefined;
-    if (p) {
-      // two turned ones: one that ran out at the mean, by count, of the moments the two did (what they
-      // become is counted from then: the same as settling each first and putting them together after)
-      const ti = into.t0 === undefined ? undefined : ranOutAt(into, p.hours);
-      const tf = from.t0 === undefined ? undefined : ranOutAt(from, p.hours);
-      into.fresh = 0;
-      if (ti !== undefined && tf !== undefined) into.t0 = (ti * na + tf * k) / (na + k);
-      else if (tf !== undefined) into.t0 = tf;
-      else if (ti !== undefined) into.t0 = ti;
-    } else {
-      // the mean by count: no freshness is made or lost by putting things together
-      into.fresh = (fi * na + ff * k) / (na + k);
-      // (two that have not started are one that has not started; and a time it is written as of is never moved back)
-      if ((into.t0 !== undefined || from.t0 !== undefined) && !(into.t0 !== undefined && into.t0 > nowS)) into.t0 = nowS;
-    }
-  }
-  setCount(into, na + k);
-  setCount(from, countOf(from) - k);
-}
-
-/**
- * Move as many of `from` as fit onto the stack `into`. Returns how many are left in `from`: when 0, `from`
- * is used up (its count reads 0) and whoever holds it drops it. Nothing moves when they do not stack.
- */
-export function mergeStacks(into: ItemInstance, from: ItemInstance, nowS: number): number {
+export function mergeStacks(_into: ItemInstance, from: ItemInstance, _nowS: number): number {
   const left = countOf(from);
-  if (left <= 0) return 0;
-  if (!canStack(into, from, nowS)) return left;
-  const room = stackMax(into.item) - countOf(into);
-  if (room <= 0) return left;
-  const k = Math.min(room, left);
-  mergeSome(into, from, k, nowS);
-  return left - k;
+  return left > 0 ? left : 0;
 }
 
 /**
- * Take k off a stack as a new stack (a new uid). null when k is not a whole number from 1 to one less than
- * what there is (to take all of it, take the thing itself), and for a thing with things in it, which is one
- * of a kind.
+ * Take k off a stack as a new stack (a new uid). With global zero-stacking, every valid item has count 1, so null.
  */
 export function splitStack(inst: ItemInstance, k: number): ItemInstance | null {
   const n = countOf(inst);
@@ -1268,30 +1175,16 @@ export function roomInside(box: ItemInstance, inst: ItemInstance, nowS: number):
   }
   // (what is in it already is not put in again)
   for (let i = 0; i < used; i++) if (list![i] === inst) return 0;
-  if (used < h.slots) return can;
-  // no free slot: only what fits onto stacks it would join (as if it were at the box's rate already)
-  let room = 0;
-  for (let i = 0; i < used && room < can; i++) {
-    const s = list![i];
-    if (stacksInside(s, inst)) room += Math.max(0, stackMax(s.item) - countOf(s));
-  }
-  return Math.min(can, room);
-}
-
-/** canStack, at the time FR[0], for a thing about to join a stack inside a box: its own rate is not compared, since it takes the box's as it goes in */
-function stacksInside(s: ItemInstance, inst: ItemInstance): boolean {
-  return sameSort(s, inst) && freshClose(s, inst);
+  return used < h.slots ? can : 0;
 }
 
 /**
- * Put a thing into a box: onto the stacks inside that it joins first, then into a free slot. Returns how many
- * are left outside: 0 when it is all in (then either `inst` itself is in box.inside, or it was used up onto
- * stacks and its count reads 0: drop it either way); otherwise `inst` stays with that count. What goes in
- * goes off at the box's rate from now.
+ * Put a thing into a box (into a free slot; global zero-stacking means items never merge onto existing slots).
+ * Returns how many are left outside: 0 when it is all in; otherwise `inst` stays with that count.
  */
 export function putInside(box: ItemInstance, inst: ItemInstance, nowS: number): number {
   const total = countOf(inst);
-  let can = roomInside(box, inst, nowS);
+  const can = roomInside(box, inst, nowS);
   if (can <= 0) return total;
   const h = itemDef(box.item).holds!;
   const k = boxDecay(box);
@@ -1299,17 +1192,6 @@ export function putInside(box: ItemInstance, inst: ItemInstance, nowS: number): 
   const out = inst.fk ?? 1;
   setFreshRate(inst, nowS, k);
   let left = total;
-  for (let i = 0; i < list.length && can > 0 && left > 0; i++) {
-    const s = list[i];
-    // (the time is said again each round: what was asked in between asked at this same time, but need not have)
-    FR[0] = nowS;
-    if (!stacksInside(s, inst)) continue;
-    const m = Math.min(stackMax(s.item) - countOf(s), can, left);
-    if (m <= 0) continue;
-    mergeSome(s, inst, m, nowS);
-    left -= m;
-    can -= m;
-  }
   if (left > 0 && can > 0 && list.length < h.slots) {
     if (can >= left) {
       list.push(inst);
@@ -1438,18 +1320,13 @@ function cleaned(raw: unknown, loss: LoadLoss, inner: boolean): ItemInstance | n
   if (d.id !== r.item) inst.item = d.id;
   const n = r.n;
   if (n !== undefined) {
-    // (no number at all: one thing, as a thing without a count is)
-    if (typeof n !== 'number' || n !== n) delete inst.n;
-    else if (n < 1) {
+    if (typeof n === 'number' && !Number.isNaN(n) && n < 1) {
       // a stack used up: gone (what such a thing claims to hold is not read back either)
       if (Array.isArray(r.inside)) for (const x of r.inside) loss.unknown += lostCount(x, 1);
       return null;
-    } else {
-      const k = Math.min(Math.floor(n), MAX_COUNT);
-      // (written only when it is more than one; a thing that holds things is one of a kind)
-      if (k === 1 || d.holds) delete inst.n;
-      else inst.n = k;
     }
+    // Global zero-stacking invariant: strip any count field cleanly so no zombie stacks can exist.
+    delete inst.n;
   }
   // a level of its own, as its kind has one
   if (r.litres !== undefined) {

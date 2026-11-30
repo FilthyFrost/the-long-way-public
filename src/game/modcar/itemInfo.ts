@@ -12,7 +12,7 @@
  */
 import { DEVICE_BLURB, FRAME_BLURB, PART_BLURB, SCRAPER_BLURB, SPRAY_BLURB, TOOL_BLURB } from '../../core/modcar/blurbs';
 import { partSalvage, toolSalvage } from '../../core/modcar/crafting';
-import { countOf, freshNow, freshStage, insideMass, itemCat, itemDef, itemMass, itemName, itemVeil, MATERIALS, MATERIAL_IDS, salvageOf, type DrinkLiquid, type FreshStage, type ItemCat, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
+import { countOf, freshNow, freshStage, insideMass, itemCat, itemDef, itemMass, itemName, itemVeil, MATERIALS, MATERIAL_IDS, salvageOf, stackMax, type DrinkLiquid, type FreshStage, type ItemCat, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
 import { BRAKE_HEAT, heatKindOf } from '../../core/modcar/brakeHeat';
 import { mountsFor } from '../../core/modcar/build';
 import { boostedCurve } from '../../core/modcar/derive';
@@ -28,6 +28,7 @@ import { crankProblems, driveProblems, runProblems, warnings } from '../../core/
 import { quickPerf, type StatLine } from '../../core/modcar/stats';
 import { engineHeatOf, HEAT_SHUTDOWN, HEAT_UNLOCK } from '../../core/modcar/systems';
 import { SCRAPERS, TOOL_INFO, toolCoolantRatio, toolName, type Tool } from '../../core/modcar/tools';
+import { BAIT_MAX_USES, baitUsesLeft, SPOON_MAX_USES } from '../../core/v3/fishing/lite/items';
 import { itemCoolantRatio } from '../../core/v3/nd/water';
 import type { Category, FuelType, PartDef, PartInstance, Text } from '../../core/modcar/types';
 import type { GarageDevice } from './garageStub';
@@ -778,7 +779,7 @@ function addLines(list: ItemCardLines[] | undefined, of: string, inst: ItemInsta
 export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard {
   const d = itemDef(inst.item);
   const n = countOf(inst);
-  const stacks = (d.stack ?? 1) > 1;
+  const stacks = stackMax(inst.item) > 1;
   const isConsumable =
     d.cat === 'food' ||
     d.cat === 'drink' ||
@@ -930,7 +931,14 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
         const st: FreshStage = xd.perish ? freshStage(freshNow(x, nowS)) : 0;
         // (a kind the player does not know yet goes by the name it goes by everywhere: the veil of items.ts)
         const xn = (itemVeil(x.item) ?? xd.name).zh;
-        card.rows.push({ value: `×${countOf(x)}`, label: st >= 2 ? `${xn}（${FRESH_WORD[st].zh}）` : xn, ...(st >= 2 ? { tone: 'bad' as const } : {}) });
+        const baitMax = BAIT_MAX_USES[x.item];
+        const qtyVal =
+          x.item === 'bait_spoon'
+            ? `${x.state?.lureUses ?? SPOON_MAX_USES}/${SPOON_MAX_USES} 次`
+            : baitMax
+              ? `${baitUsesLeft(x)}/${baitMax} 次`
+              : `×${countOf(x)}`;
+        card.rows.push({ value: qtyVal, label: st >= 2 ? `${xn}（${FRESH_WORD[st].zh}）` : xn, ...(st >= 2 ? { tone: 'bad' as const } : {}) });
       }
       if (ins.length > INSIDE_ROWS) card.rows.push({ value: `+${ins.length - INSIDE_ROWS}`, label: '还有别的' });
     } else card.notes.push({ text: '空的', tone: 'info' });
@@ -984,7 +992,7 @@ export function itemCardKept(inst: ItemInstance, nowS: number, t: number): ItemC
   const litres = inst.litres ?? -1;
   const cr = d.drink && litres > 0.005 ? itemCoolantRatio(inst) : 0;
   const coolant = cr > 1e-4 ? Math.max(1, Math.min(100, Math.round(cr * 100))) : 0;
-  const uses = inst.uses ?? -1;
+  const uses = inst.uses ?? inst.state?.baitUses ?? inst.state?.lureUses ?? -1;
   const q = inst.q ?? 0;
   const fresh = d.perish ? Math.round(freshNow(inst, nowS) * 50) : -1;
   const ins = inst.inside;

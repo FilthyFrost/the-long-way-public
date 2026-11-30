@@ -372,12 +372,12 @@ describe('a bowl', () => {
 });
 
 describe('the board', () => {
-  it('takes one thing that can be cut (or growable crop for seed-saving), and cuts it in three strokes', () => {
+  it('takes one thing that can be cut, and cuts it in three strokes', () => {
     const board = newItem(BOARD);
     expect(chop(board)).toBe(0);
     expect(board.state).toBeUndefined();
-    // rice is growable -> allowed on board for seed-saving; shrimp/milk are not cuttable or growable
-    expect(boardLack(board, { id: 'rice' })).toBeNull();
+    // Round 4 #1: seed-saving removed — only choppable ingredients go on the board
+    expect(boardLack(board, { id: 'rice' })).toBe('nocut');
     expect(boardLack(board, { id: 'shrimp' })).toBe('nocut');
     expect(boardLack(board, { id: 'tomato', cut: 1 })).toBe('cutalready');
     expect(boardLack(board, { id: 'forage_whatever' })).toBe('nocut');

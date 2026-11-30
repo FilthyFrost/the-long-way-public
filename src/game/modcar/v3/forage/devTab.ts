@@ -19,7 +19,7 @@ import { TerrainPoint, type World } from '../../../../core/world/terrain';
 import type { GameContext } from '../../kernel/context';
 import type { DevButton, DevTab } from '../../kernel/devTabs';
 import { learn, progress } from '../progress/api';
-import { BASKET, FORAGE_CAT_ORDER, FORAGE_DOMAIN, FORAGE_SKILL_ID, KNIFE } from './content';
+import { BASKET, FORAGE_CAT_ORDER, FORAGE_DOMAIN, FORAGE_SKILL_ID } from './content';
 import { KIND_INDEX, nameNow } from './knowledge';
 import { MARK_M, type Forage } from './system';
 
@@ -37,7 +37,7 @@ const WHEN_ZH = (k: (typeof FORAGE_KINDS)[number]): string => {
 /** the forage kinds a region's flora table can grow: what its trees, shrubs and ground plants bear */
 export function kindsOfTable(t: FloraTable): string[] {
   const out = new Set<string>();
-  for (const rules of [t.trees, t.shrubs, t.ground]) {
+  for (const rules of [t.trees, t.shrubs, t.ground, ...(t.brush ? [t.brush] : [])]) {
     for (const r of rules) {
       const b = plantDef(r.plant).bears;
       if (b) out.add(b.forage);
@@ -180,7 +180,7 @@ export function forageTab(forage: Forage, game: () => GameContext | null): DevTa
           say(left > 0 ? `${itemDef(id).name.zh}：手上拿不下，放在脚边了。` : `${itemDef(id).name.zh}到手了。`);
         },
       });
-      pane.buttons([KNIFE, BASKET].map(one));
+      pane.buttons([BASKET].map(one));
       for (const cat of FORAGE_CAT_ORDER) {
         const kinds = FORAGE_KINDS.filter((k) => k.cat === cat);
         if (!kinds.length) continue;
@@ -188,7 +188,7 @@ export function forageTab(forage: Forage, game: () => GameContext | null): DevTa
         pane.buttons(
           kinds.map((k) => ({
             label: k.name.zh,
-            tip: `<b>${k.name.zh}</b> ${k.name.en} · ${RARITY_ZH[k.rarity]}${WHEN_ZH(k) ? ` · ${WHEN_ZH(k)}` : ''}<br>${k.blurb}<br>${k.where.zh}<br>一株 ${k.yield[0]}–${k.yield[1]} 份 · ${k.regrowDays} 天长回来${k.tool ? ' · 采集小刀加成' : ''}`,
+            tip: `<b>${k.name.zh}</b> ${k.name.en} · ${RARITY_ZH[k.rarity]}${WHEN_ZH(k) ? ` · ${WHEN_ZH(k)}` : ''}<br>${k.blurb}<br>${k.where.zh}<br>一株 ${k.yield[0]}–${k.yield[1]} 份 · ${k.regrowDays} 天长回来`,
             click: () => {
               const ctx = need();
               if (!ctx) return;

@@ -831,10 +831,10 @@
   }
  },
  "triangles": {
-  "BODY": 25222,
+  "BODY": 25604,
   "FUEL_CAP": 480,
   "GLASS": 1190,
-  "INTERIOR": 8871,
+  "INTERIOR": 11279,
   "KNUCKLE_hub_FL": 372,
   "KNUCKLE_hub_FR": 372,
   "KNUCKLE_hub_RL": 372,
@@ -847,15 +847,15 @@
   "PG_door_FR": 124,
   "PG_door_side": 140,
   "PG_trunk": 180,
-  "P_door_FL": 2336,
-  "P_door_FR": 2336,
-  "P_door_side": 2817,
+  "P_door_FL": 2386,
+  "P_door_FR": 2386,
+  "P_door_side": 2867,
   "P_hood": 2246,
-  "P_trunk": 3302,
+  "P_trunk": 3354,
   "UNDER": 4072,
   "WIPER_L": 194,
   "WIPER_R": 194,
-  "total": 55516
+  "total": 58508
  },
  "units": "metres, game frame (+x forward, +y up, +z right)",
  "wipers": {

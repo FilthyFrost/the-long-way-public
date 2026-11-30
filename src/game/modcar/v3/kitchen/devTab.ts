@@ -76,15 +76,15 @@ export function layKitchen(ctx: GameContext): number {
   put(stove, 1.2, 0);
   put(newItem(BOARD), 1.1, -0.52);
   put(newItem(SPICE), 1.42, 0.45);
-  put(newItem(PLATE, { n: 4 }), 0.85, 0.42);
-  put(newItem(BOWL, { n: 4 }), 0.85, 0.68);
+  put(newItem(PLATE), 0.85, 0.42);
+  put(newItem(BOWL), 0.85, 0.68);
   put(newItem(VESSEL.boil), 1.68, -0.5);
   put(newItem(VESSEL.mix), 1.68, -0.1);
   put(newItem(GAS), 1.62, 0.3);
   put(stockedCooler(), 2.1, 0.9);
   // golden ingredients to hand, nearest one
   const pantry = ['beef', 'butter', 'tomato', 'egg', 'potato', 'chili', 'honey'];
-  pantry.forEach((id, i) => put(newItem(ingItem(id), { n: 3 }), 0.62, -0.75 + i * 0.2));
+  pantry.forEach((id, i) => put(newItem(ingItem(id)), 0.62, -0.75 + i * 0.2));
   return n;
 }
 
@@ -128,13 +128,13 @@ export async function layKitchenInHome(ctx: GameContext, v: ModVehicle): Promise
     [newItem(SPICE), 0.4, 0.05, room],
   ];
   const onTable: readonly [ItemInstance, number, number, number][] = [
-    [newItem(PLATE, { n: 4 }), -0.2, 0.17, 0],
-    [newItem(BOWL, { n: 4 }), 0.02, 0.17, 0],
-    [newItem(ingItem('tomato'), { n: 3 }), -0.28, -0.05, 0],
-    [newItem(ingItem('egg'), { n: 3 }), -0.14, -0.05, 0],
-    [newItem(ingItem('potato'), { n: 3 }), 0.0, -0.05, 0],
-    [newItem(ingItem('beef'), { n: 3 }), 0.14, -0.05, 0],
-    [newItem(ingItem('lettuce'), { n: 3 }), 0.28, -0.05, 0],
+    [newItem(PLATE), -0.2, 0.17, 0],
+    [newItem(BOWL), 0.02, 0.17, 0],
+    [newItem(ingItem('tomato')), -0.28, -0.05, 0],
+    [newItem(ingItem('egg')), -0.14, -0.05, 0],
+    [newItem(ingItem('potato')), 0.0, -0.05, 0],
+    [newItem(ingItem('beef')), 0.14, -0.05, 0],
+    [newItem(ingItem('lettuce')), 0.28, -0.05, 0],
   ];
   const onFloor: readonly [ItemInstance, number, number, number][] = [
     [newItem(VESSEL.boil), -1.0, 0.55, room],
@@ -178,7 +178,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
     title: '厨房',
     order: 45,
     sub: '做饭（烹饪系统）',
-    hint: '拿着东西看哪里能放，哪里就有它的投影：点左键放下 / 下锅 / 装盘，对着锅和案板点左键操作，案板长按左键留种，按住 E 端起锅或拿回食材。',
+    hint: '拿着东西看哪里能放，哪里就有它的投影：点左键放下 / 下锅 / 装盘，对着锅和案板点左键操作，按住 E 端起锅或拿回食材。',
     build(pane) {
       const say = pane.message();
       const ctx0 = (): GameContext | null => {
@@ -244,7 +244,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
         click: () => {
           const ctx = ctx0();
           if (!ctx) return;
-          give(ctx, newItem(r.id, r.stack ? { n: 2 } : {}));
+          give(ctx, newItem(r.id));
           say(`给了${r.name.zh}。`);
         },
       }));
@@ -269,12 +269,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
             const ctx = ctx0();
             if (!ctx) return;
             const id = ingItem(f.id);
-            const maxStack = itemDef(id).stack ?? 1;
-            if (maxStack <= 1) {
-              for (let i = 0; i < many; i++) give(ctx, newItem(id));
-            } else {
-              give(ctx, newItem(id, many > 1 ? { n: many } : {}));
-            }
+            for (let i = 0; i < many; i++) give(ctx, newItem(id));
             say(`给了${f.zh} ×${many}。`);
           },
         }));

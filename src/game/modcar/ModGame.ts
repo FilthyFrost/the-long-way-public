@@ -115,7 +115,7 @@ import './scheduleCards';
 import { HeldThing } from './held';
 import { Radio, stationLabel } from './radio';
 import { soundTab, type SoundStatus } from './soundTab';
-import { clearSave, writeSave, type SaveV1, type SavedLoose } from './save';
+import { clearSave, SAVE_VERSION, writeSave, type SaveV1, type SavedLoose } from './save';
 import { freshNow, hasItem, itemDef, itemMass, itemModelOf, itemPaint, newItem, perishEnv, rebaseAllFresh, setPerishEnv, stepPerishBand, type PerishBand } from '../../core/modcar/items';
 import { setItemClock } from './itemTime';
 import { setItemCardFault } from './itemInfo';
@@ -1406,18 +1406,25 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.matHud.show(d, this.stock);
   }
 
+  /** grace timestamp (ms) after closing workbench to let synchronous pointer-lock finish without flickering the pause prompt */
+  private benchRelockUntil = 0;
+
   /** the bench has the view and the mouse; given back */
   private benchMode(on: boolean): void {
     const canvas = this.core.renderer.domElement;
     this.player.aside = on;
     if (on) {
+      this.input.pendingRelock = false;
+      this.benchRelockUntil = 0;
       if (document.pointerLockElement === canvas) document.exitPointerLock();
       this.input.lockable = false;
       this.ui.showHelp(false);
       this.player.use = null;
     } else {
-      // (back to looking about: the next click takes the mouse again, the pause card says so)
+      // Immediately recapture pointer lock synchronously on E / leave-button exit (Round 4 #9)
       this.input.lockable = true;
+      this.benchRelockUntil = performance.now() + 450;
+      this.restorePointerAfterTab(true);
     }
   }
 
@@ -1754,7 +1761,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    * (the foraging knife and basket are the forage system's, at one's feet). No other vehicle.
    */
   private layStart(parts: boolean, take: (where: string) => { x: number; y: number; z: number; yaw: number } | undefined): void {
-    const lay = (inst: KitPart['inst'], x: number, y: number, z: number, yaw: number): void => void this.loose.addPart(inst, x, y + 0.4, z, yaw);
+    const lay = (inst: KitPart['inst'], x: number, y: number, z: number, yaw: number): void => {
+      const l = this.loose.addPart(inst, x, y, z, yaw);
+      this.loose.seat(l, y, y <= 0.01, y > 0.01);
+    };
     if (parts) {
       for (const k of startParts(this.rough)) {
         const at = START_SPOTS[k.mount];
@@ -1766,15 +1776,19 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       }
     }
     // Pillar 3: 100% WYSIWYG Starter Garage — all baked fake props stripped; every visible object on the shelves,
-    // bench, windowsills, and floor is a real pickupable, usable, or recyclable item (~80-110 total scrap balanced for Ch1).
+    // bench, windowsills, and floor is seated cleanly on its exact shelf board / surface with horizontal centering.
     const putTool = (where: string, t: Tool): void => {
       const sp = take(where);
-      if (sp) this.loose.addTool(t, sp.x, sp.y + 0.15, sp.z, sp.yaw);
+      if (!sp) return;
+      const l = this.loose.addTool(t, sp.x, sp.y, sp.z, sp.yaw);
+      this.loose.seat(l, sp.y, sp.y <= 0.01, sp.y > 0.01);
     };
     const putItem = (where: string, id: string): void => {
       if (!hasItem(id)) return;
       const sp = take(where) ?? take('shelf') ?? take('bench') ?? take('floor');
-      if (sp) this.loose.addItem(newItem(id), sp.x, sp.y + 0.15, sp.z, sp.yaw);
+      if (!sp) return;
+      const l = this.loose.addItem(newItem(id), sp.x, sp.y, sp.z, sp.yaw);
+      this.loose.seat(l, sp.y, sp.y <= 0.01, sp.y > 0.01);
     };
     // Petrol jerrycan + recyclable steel drums where the fake drums used to stand
     putTool('cans', newTool('jerrycan', { fuel: 'petrol', litres: 20 }));
@@ -1801,10 +1815,16 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         [3.55, -2.72, -0.25],
         [2.95, -3.75, 0.1],
       ];
-      START_JUNK.forEach((id, i) => this.loose.addItem(newItem(id), pile[i][0], 0.3, pile[i][1], pile[i][2]));
+      START_JUNK.forEach((id, i) => {
+        const l = this.loose.addItem(newItem(id), pile[i][0], 0, pile[i][1], pile[i][2]);
+        this.loose.seat(l, 0, true, false);
+      });
       for (const id of ['junk_record', 'nd_vinyl_04', 'nd_vinyl_09', 'nd_tape_01', 'nd_tape_08']) putItem('shelf', id);
       const deckSp = take('shelf') ?? take('bench') ?? take('floor');
-      if (deckSp) this.loose.addPart(newInstance('radio_tape'), deckSp.x, deckSp.y + 0.15, deckSp.z, deckSp.yaw);
+      if (deckSp) {
+        const l = this.loose.addPart(newInstance('radio_tape'), deckSp.x, deckSp.y, deckSp.z, deckSp.yaw);
+        this.loose.seat(l, deckSp.y, deckSp.y <= 0.01, deckSp.y > 0.01);
+      }
     }
   }
 
@@ -2562,14 +2582,21 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
   }
 
-  private restorePointerAfterTab(): void {
+  private restorePointerAfterTab(armPending = false): void {
     if (this.params.shot || !this.played || !this.input.lockable || this.menu.isOpen || this.dev?.open || this.benchWs?.open || this.deadT >= 0) return;
     const canvas = this.core.renderer.domElement;
-    if (document.pointerLockElement === canvas) return;
+    if (document.pointerLockElement === canvas) {
+      this.input.pendingRelock = false;
+      return;
+    }
+    if (armPending) this.input.pendingRelock = true;
     try {
-      void (canvas.requestPointerLock?.() as unknown as Promise<void> | undefined)?.catch?.(() => {});
+      const p = canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      p?.catch?.(() => {
+        if (armPending && this.input.lockable && !this.menu.isOpen) this.input.pendingRelock = true;
+      });
     } catch {
-      /* click will recapture */
+      if (armPending && this.input.lockable && !this.menu.isOpen) this.input.pendingRelock = true;
     }
   }
 
@@ -3110,7 +3137,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       return { part: l.part ?? undefined, tool: l.tool ?? undefined, item: l.item ?? undefined, x: l.x, y: l.y, z: l.z, yaw: l.yaw, ...(r && on >= 0 ? { on, pos: r.pos.toArray(), rot: r.rot.toArray(), ...(l.stow ? { zone: l.stow } : {}), ...(l.lie ? { lie: l.lie } : {}) } : {}) };
     });
     const s: SaveV1 = {
-      v: 1,
+      v: SAVE_VERSION,
       at: Date.now(),
       place: this.place,
       hour: this.env.clock.hourAt(this.time),
@@ -5067,9 +5094,29 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       /* none */
     }
     this.helpDue = !this.params.shot && !seen;
+    // Capture-phase bench keyboard guard (Round 4 #9): E exits & synchronously relocks pointer before InputManager sees KeyE; Escape is strictly consumed while bench is open.
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
+        if (!this.benchWs?.open || this.menu.isOpen) return;
+        if (e.repeat) {
+          if (e.code === 'Escape' || e.code === 'KeyE' || e.code === 'Tab') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+          return;
+        }
+        if (this.benchWs.key(e.code)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
     window.addEventListener('keydown', (e) => {
       if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
-      // at the bench: its list and its blows have the keys
+      // at the bench: its list and its blows have the keys (fallback if dispatched directly)
       if (this.benchWs?.open && !this.menu.isOpen && !e.repeat && this.benchWs.key(e.code)) {
         e.preventDefault();
         return;
@@ -8660,7 +8707,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // (all done: the list goes, and does not come back)
     if (now >= 0) this.ui.showList(this.boardTitle(steps, now), steps.map((s, i) => ({ text: s.text, done: s.done, now: i === now })));
     else this.ui.showList(null, []);
-    this.ui.showPause(!this.params.shot && !this.input.locked && !this.pad.name && !this.ui.helpShown && !this.dev?.open && !this.benchWs?.open && !this.listV && this.tabAt < 0 && this.deadT < 0 && !this.menu.isOpen);
+    const relockGrace = performance.now() < this.benchRelockUntil;
+    this.ui.showPause(!this.params.shot && !this.input.locked && !relockGrace && !this.pad.name && !this.ui.helpShown && !this.dev?.open && !this.benchWs?.open && !this.listV && this.tabAt < 0 && this.deadT < 0 && !this.menu.isOpen);
     if (this.equipOpen) this.ui.showMarker(null);
     else this.updateMarker();
   }

@@ -21,7 +21,8 @@ import { itemDef, newItem, putInside, stackMax, stampFresh, type ItemInstance, t
 import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, plannedKeptV8, PLACES_KEEP, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
 import { pumpInto, tankRoomOf, type FuelTank, type Tool } from '../../core/modcar/tools';
 import type { FuelType, PartInstance, Text } from '../../core/modcar/types';
-import { SITE_SLOT, type Site, type SiteContainer, type SiteLoose, type SiteObject } from '../../core/world/sites';
+import { SITE_SLOT, shelfBoards, type Site, type SiteContainer, type SiteLoose, type SiteObject } from '../../core/world/sites';
+import { partDef } from '../../core/modcar/parts';
 import { ROADSIDE_GENERATOR, stepGenerator } from '../../core/modcar/workshop';
 import { solidWithin } from '../../core/world/solids';
 import { fitToPlaces, heldBackUntil, placesPlan, scheduleOf, SitePlanner, THEME_WAIT_M, type PlannedFind, type PlanPlace, type ScheduledThing } from '../../core/modcar/schedule';
@@ -147,11 +148,7 @@ export function comesAlive(site: Site): boolean {
 export function heldOfFound(f: Found): NonNullable<Held> {
   if ('item' in f) {
     const o: Partial<ItemInstance> = {};
-    // (never more than its kind stacks to: one instance is one stack)
-    if (f.n !== undefined && f.n > 1) {
-      const n = Math.min(Math.floor(f.n), stackMax(f.item));
-      if (n > 1) o.n = n;
-    }
+    // Global zero-stacking: every item instance is strictly a single item (stackMax === 1).
     if (f.q !== undefined) o.q = f.q;
     if (f.litres !== undefined) o.litres = f.litres;
     // (its own copy: no two things share one state)
@@ -162,6 +159,17 @@ export function heldOfFound(f: Found): NonNullable<Held> {
   }
   if ('tool' in f) return { kind: 'tool', tool: f.tool };
   return { kind: 'part', inst: f.part };
+}
+
+/** Expand a multi-count Found (`f.n > 1`) into `n` independent single-item Held instances (zero-stacking). */
+export function heldsOfFound(f: Found): NonNullable<Held>[] {
+  if ('item' in f && f.n !== undefined && f.n > 1) {
+    const count = Math.min(6, Math.floor(f.n));
+    const out: NonNullable<Held>[] = [];
+    for (let i = 0; i < count; i++) out.push(heldOfFound({ ...f, n: 1 }));
+    return out;
+  }
+  return [heldOfFound(f)];
 }
 
 export function savedOf(h: NonNullable<Held>): SavedThing {
@@ -621,7 +629,6 @@ export class Places {
     const held = this.heldBack();
     const spawned: { t: SiteLoose; h: NonNullable<Held> }[] = [];
     for (const t of site.loose) {
-      if (this.taken.has(t.id)) continue;
       // (one of the new things not yet: the plan gives its first — at the first place of its sort within THEME_WAIT_M of
       // where it is due — a building's own wait for it: docs/V3/plan/growth.md §六 3)
       const until = held.get(t.item);
@@ -632,7 +639,54 @@ export class Places {
       if (this.heldNow(foundKey(f), site.s)) continue;
       // (a piece of a set whose main thing has not been picked up yet: not yet)
       if (this.host.withheld?.(foundKey(f))) continue;
-      spawned.push({ t, h: heldOfFound(f) });
+      const expanded = heldsOfFound(f);
+      if (expanded.length === 1) {
+        if (!this.taken.has(t.id)) spawned.push({ t, h: expanded[0] });
+        continue;
+      }
+      // Find any supporting furniture surface so expanded items line up lengthwise within its bounds instead of random yaw scatter
+      let ux = Math.cos(t.yaw);
+      let uz = Math.sin(t.yaw);
+      let sup: { x: number; z: number; c: number; s: number; maxU: number } | null = null;
+      for (const o of site.objects ?? []) {
+        if (o.kind !== 'shelf' && o.kind !== 'counter' && o.kind !== 'table' && o.kind !== 'ktable' && o.kind !== 'bench' && o.kind !== 'desk') continue;
+        const topY = o.kind === 'shelf' ? o.y + Math.max(0.12, o.h - 0.04) : o.y + o.h;
+        if (Math.abs(topY - t.y) > 0.16 && !(o.kind === 'shelf' && t.y >= o.y && t.y <= o.y + o.h + 0.08)) continue;
+        const c = Math.cos(o.yaw);
+        const s = Math.sin(o.yaw);
+        const dx = t.x - o.x;
+        const dz = t.z - o.z;
+        const lu = dx * c + dz * s;
+        const lv = -dx * s + dz * c;
+        if (Math.abs(lu) <= o.w / 2 + 0.08 && Math.abs(lv) <= o.d / 2 + 0.08) {
+          ux = c;
+          uz = s;
+          sup = { x: o.x, z: o.z, c, s, maxU: Math.max(0.05, o.w / 2 - 0.08) };
+          break;
+        }
+      }
+      const step = sup ? Math.min(0.15, (sup.maxU * 2) / Math.max(1, expanded.length - 1)) : 0.15;
+      const halfSpan = (expanded.length - 1) * 0.5 * step;
+      let baseX = t.x;
+      let baseZ = t.z;
+      if (sup) {
+        const dx = t.x - sup.x;
+        const dz = t.z - sup.z;
+        const lu = dx * sup.c + dz * sup.s;
+        const lv = -dx * sup.s + dz * sup.c;
+        const lim = Math.max(0, sup.maxU - halfSpan);
+        const baseLu = Math.max(-lim, Math.min(lim, lu));
+        baseX = sup.x + sup.c * baseLu - sup.s * lv;
+        baseZ = sup.z + sup.s * baseLu + sup.c * lv;
+      }
+      for (let ei = 0; ei < expanded.length; ei++) {
+        const eid = ei === 0 ? t.id : `${t.id}#${ei}`;
+        if (this.taken.has(eid)) continue;
+        const off = (ei - (expanded.length - 1) * 0.5) * step;
+        const ox = baseX + ux * off;
+        const oz = baseZ + uz * off;
+        spawned.push({ t: { ...t, id: eid, x: ox, z: oz }, h: expanded[ei] });
+      }
     }
     // Synchronously collect deterministic support planes (solids, object tops, and post-filter spawned furniture)
     const supports = this.collectSupports(site, spawned);
@@ -645,7 +699,8 @@ export class Places {
       if (h.kind === 'item' && !OPEN_SHELF_FURN.has(h.item.item)) this.fillInside(h.item, t.id, site);
       const l = h.kind === 'part' ? L.addPart(h.inst, t.x, seatY, t.z, t.yaw) : h.kind === 'tool' ? L.addTool(h.tool, t.x, seatY, t.z, t.yaw) : L.addItem(h.item, t.x, seatY, t.z, t.yaw);
       // (it lies where it lies: on the ground — as it is drawn — on a counter, on a pump; its lowest point on it, whatever its model's origin)
-      L.seat(l, seatY, Math.abs(seatY - ground) < 0.06);
+      const onGround = Math.abs(seatY - ground) < 0.06;
+      L.seat(l, seatY, onGround, !onGround);
       lp.loose.set(t.id, { l, x: t.x, y: seatY, z: t.z });
       this.owned.set(l, { site: site.id, id: t.id });
       // (open/glazed nd-home shelves: spawn visible interior loot as places-owned MergedCar loose items, 0 drive-past leaks)
@@ -670,6 +725,14 @@ export class Places {
         continue;
       }
       if (o.kind === 'prefab' || o.kind === 'canopy' || o.kind === 'fence' || o.kind === 'rail' || o.kind === 'line' || o.kind === 'signpole' || o.kind === 'board') continue;
+      if (o.kind === 'shelf') {
+        const c = Math.cos(o.yaw);
+        const s = Math.sin(o.yaw);
+        for (const by of shelfBoards(o.h)) {
+          out.push({ x: o.x, z: o.z, hx: o.w / 2, hz: o.d / 2, c, s, y: o.y + by, isDeck: false });
+        }
+        continue;
+      }
       out.push({
         x: o.x,
         z: o.z,
@@ -741,23 +804,28 @@ export class Places {
     if (!def.holds && !closedRooms.length) return;
     const found = insideFound(box.item, site.sort, hashId(id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.(), this.host.fuelType?.());
     if (!found?.length) return;
+    const expanded = found.flatMap(heldsOfFound).filter((h): h is { kind: 'item'; item: ItemInstance } => h.kind === 'item');
     const carried: Carried[] = [];
-    const perRoom = new Array<number>(closedRooms.length).fill(0);
-    for (let i = 0; i < found.length; i++) {
-      const h = heldOfFound(found[i]);
-      if (h.kind !== 'item') continue;
+    const perRoomItems: ItemInstance[][] = closedRooms.map(() => []);
+    for (let i = 0; i < expanded.length; i++) {
+      const it = expanded[i].item;
       // For dual-storage nd_kitchen_stand: put first small item in drawer (`holds`), rest in closed cupboard bays
-      const toDrawer = !!def.holds && (!closedRooms.length || (i === 0 && itemDef(h.item.item).mass <= 0.6));
+      const toDrawer = !!def.holds && (!closedRooms.length || (i === 0 && itemDef(it.item).mass <= 0.6));
       if (toDrawer) {
-        putInside(box, h.item, itemNow());
+        putInside(box, it, itemNow());
       } else if (closedRooms.length) {
-        const ri = i % closedRooms.length;
-        const r = closedRooms[ri];
-        const slotIdx = perRoom[ri]++;
-        const span = Math.max(0.08, r.z[1] - r.z[0] - 0.18);
-        const lz = r.z[0] + 0.09 + ((slotIdx + 0.5) / Math.max(1, Math.min(3, found.length))) * span;
-        const lx = (r.x[0] + r.x[1]) * 0.5;
-        carried.push({ item: h.item, at: [lx, r.y + 0.002, Math.max(r.z[0] + 0.07, Math.min(r.z[1] - 0.07, lz))], yaw: 0 });
+        perRoomItems[i % closedRooms.length].push(it);
+      }
+    }
+    for (let ri = 0; ri < closedRooms.length; ri++) {
+      const r = closedRooms[ri];
+      const list = perRoomItems[ri];
+      const count = list.length;
+      const span = Math.max(0.08, r.z[1] - r.z[0] - 0.16);
+      const lx = (r.x[0] + r.x[1]) * 0.5;
+      for (let slotIdx = 0; slotIdx < count; slotIdx++) {
+        const lz = r.z[0] + 0.08 + ((slotIdx + 0.5) / count) * span;
+        carried.push({ item: list[slotIdx], at: [lx, r.y + 0.002, Math.max(r.z[0] + 0.07, Math.min(r.z[1] - 0.07, lz))], yaw: 0 });
       }
     }
     if (carried.length) (box.state ??= {}).carried = carried;
@@ -765,35 +833,43 @@ export class Places {
 
   /**
    * Populate open/glazed nd-home shelves (nd_bookshelf, nd_top_cabinet) with visible places-owned Loose items
-   * (static, MergedCar-batched, auto-removed on places.go() with 0 drive-past leaks, auto-stashed if furniture is picked up).
+   * (static, MergedCar-batched, evenly spaced per shelf, GLB-centered via seat(..., true), `shut` behind closed glass doors).
    */
   private spawnOpenShelfLoot(lp: LivePlace, site: Site, box: ItemInstance, t: SiteLoose, baseY: number): void {
     const shelfRooms = roomsOf(box.item).filter((r) => !r.top);
     if (!shelfRooms.length) return;
     const found = insideFound(box.item, site.sort, hashId(t.id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.(), this.host.fuelType?.());
     if (!found?.length) return;
+    const expanded = found.flatMap(heldsOfFound).filter((h): h is { kind: 'item'; item: ItemInstance } => h.kind === 'item');
     const c = Math.cos(t.yaw);
     const s = Math.sin(t.yaw);
     const L = this.host.loose;
-    const perRoom = new Array<number>(shelfRooms.length).fill(0);
-    for (let k = 0; k < found.length; k++) {
+    const perRoom: { cid: string; item: ItemInstance }[][] = shelfRooms.map(() => []);
+    for (let k = 0; k < expanded.length; k++) {
       const cid = `${t.id}/in${k}`;
       if (this.taken.has(cid)) continue;
-      const ch = heldOfFound(found[k]);
-      if (ch.kind !== 'item') continue;
-      const ri = k % shelfRooms.length;
+      perRoom[k % shelfRooms.length].push({ cid, item: expanded[k].item });
+    }
+    for (let ri = 0; ri < shelfRooms.length; ri++) {
       const r = shelfRooms[ri];
-      const slotIdx = perRoom[ri]++;
-      const span = Math.max(0.1, r.z[1] - r.z[0] - 0.18);
-      const lz = Math.max(r.z[0] + 0.08, Math.min(r.z[1] - 0.08, r.z[0] + 0.09 + ((slotIdx + 0.5) / Math.max(1, Math.min(3, found.length))) * span));
+      const list = perRoom[ri];
+      const count = list.length;
+      if (!count) continue;
+      const span = Math.max(0.1, r.z[1] - r.z[0] - 0.16);
       const lx = (r.x[0] + r.x[1]) * 0.5;
-      const wx = t.x + lx * c - lz * s;
-      const wz = t.z + lx * s + lz * c;
-      const wy = baseY + r.y;
-      const cl = L.addItem(ch.item, wx, wy, wz, t.yaw);
-      L.seat(cl, wy, false);
-      lp.loose.set(cid, { l: cl, x: wx, y: wy, z: wz });
-      this.owned.set(cl, { site: site.id, id: cid });
+      const shutDoor = !!(r.behind && r.behind.length > 0);
+      for (let slotIdx = 0; slotIdx < count; slotIdx++) {
+        const { cid, item } = list[slotIdx];
+        const lz = Math.max(r.z[0] + 0.08, Math.min(r.z[1] - 0.08, r.z[0] + 0.08 + ((slotIdx + 0.5) / count) * span));
+        const wx = t.x + lx * c - lz * s;
+        const wz = t.z + lx * s + lz * c;
+        const wy = baseY + r.y;
+        const cl = L.addItem(item, wx, wy, wz, t.yaw);
+        L.seat(cl, wy, false, true);
+        if (shutDoor) cl.shut = true;
+        lp.loose.set(cid, { l: cl, x: wx, y: wy, z: wz });
+        this.owned.set(cl, { site: site.id, id: cid });
+      }
     }
   }
 
@@ -894,7 +970,7 @@ export class Places {
     // (… nor, in a world of version 7, a new thing of the plan's before its first is due: nothing of a chapter before it)
     // (and more or less of what one lives on by what one is short of as one comes: needs.ts)
     const factors = this.host.supply?.();
-    const own = ownFound(pc.c, pc.site.s, pc.site.sort, this.rules(), this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key) ?? false), factors, this.host.fuelType?.()).map(heldOfFound);
+    const own = ownFound(pc.c, pc.site.s, pc.site.sort, this.rules(), this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key) ?? false), factors, this.host.fuelType?.()).flatMap(heldsOfFound);
     // (a place's finds shared among its own boxes, each in the one with the most room for it: the same way every time)
     const finds = this.findsOf(pc.site);
     if (!finds.length) return own;
@@ -1150,8 +1226,8 @@ export class Places {
     const c = pc.c;
     const o = host.origin;
     const things: LayoutThing[] = boxes.map((b) => ({ ways: waysOf(b ?? ROUGH) }));
-    // its places: the drawn ones, else its own top (or the ground by a bigger thing) as the world has it
-    const rooms: LayoutRoom[] = slots.length ? slots.map((s) => ({ width: s.width, depth: s.depth, clear: s.clear })) : [{ width: Math.max(0.3, 2 * c.hx * 0.85), depth: Math.max(0.3, 2 * c.hz * 0.85), clear: c.solid ? Math.max(0.3, c.h - c.shelf + 0.6) : 1.2 }];
+    // its places: the drawn ones, else its own full ND_BOXES / procedural dimensions (no 0.85x shrink!)
+    const rooms: LayoutRoom[] = slots.length ? slots.map((s) => ({ width: s.width, depth: s.depth, clear: s.clear })) : [{ width: Math.max(0.3, 2 * c.hx), depth: Math.max(0.3, 2 * c.hz), clear: c.solid ? Math.max(0.3, c.h - c.shelf + 0.6) : 1.2 }];
     const where = layOut(things, rooms);
     const open = this.openNow.has(pc.id);
     // the frame of each place: its origin and axes in the world (along it, into it, up)
@@ -1168,23 +1244,33 @@ export class Places {
         az.set(e[8], e[9], e[10]).normalize();
         return;
       }
-      // (the world's own box: along it (cos yaw, sin yaw), its front across it)
+      // (the world's own box: along it (cos yaw, sin yaw), its front across it along -v = (+sin yaw, 0, -cos yaw))
       at.set(c.x, c.y + c.shelf, c.z);
       az.set(Math.cos(c.yaw), 0, Math.sin(c.yaw));
-      ax.set(-Math.sin(c.yaw), 0, Math.cos(c.yaw));
+      ax.set(Math.sin(c.yaw), 0, -Math.cos(c.yaw));
     };
+    const OVERSIZED_SHELF_CATS = new Set(['engine', 'gearbox', 'exhaust', 'bumperFront', 'bumperRear', 'hood', 'roof', 'fuelTank', 'seat', 'armor']);
+    const OVERSIZED_SHELF_ITEMS = new Set(['junk_barrel', 'nd_barrel', 'nd_fridge', 'nd_sofa', 'nd_sofa_2', 'nd_cot', 'nd_table', 'nd_workbench']);
     const q = new THREE.Quaternion();
     const qf = new THREE.Quaternion();
     const p = new THREE.Vector3();
+    let floorIdx = 0;
     for (let i = 0; i < list.length; i++) {
       const h = list[i];
       const w = where[i];
       const b = boxes[i] ?? ROUGH;
       const way = WAYS[w.way] ?? WAYS[0];
       const size = things[i].ways[w.way] ?? things[i].ways[0];
-      // Keep oversized meme toilet seat off narrow shelves (place on floor in front instead)
-      const narrowShelf = (c.kind === 'shelf' || c.kind === 'garage') && (rooms[0]?.depth ?? 2 * c.hz) <= 0.55;
-      const forceFloor = narrowShelf && h.kind === 'part' && h.inst.part === 'seat_toilet';
+      // Strict physical & semantic gating on shallow shelves: route oversized vehicle parts / drums to workshop floor/table spots
+      const targetRoom = w.room >= 0 ? rooms[w.room] : rooms[0];
+      const shallowShelf = (c.kind === 'shelf' || c.kind === 'garage') && (targetRoom?.depth ?? 2 * c.hz) <= 0.55;
+      const partCat = h.kind === 'part' ? partDef(h.inst.part)?.cat : undefined;
+      const tooDeepOrTall = shallowShelf && targetRoom !== undefined && (size.d > targetRoom.depth * 1.15 || size.h > targetRoom.clear);
+      const forceFloor =
+        shallowShelf &&
+        (tooDeepOrTall ||
+          (partCat !== undefined && OVERSIZED_SHELF_CATS.has(partCat)) ||
+          (h.kind === 'item' && OVERSIZED_SHELF_ITEMS.has(h.item.item)));
       let slot: ContainerSlot | null = null;
       if (w.room >= 0 && !forceFloor) {
         frameOf(w.room);
@@ -1194,32 +1280,49 @@ export class Places {
         const out = size.d > room.depth ? (size.d - room.depth) / 2 : 0;
         at.addScaledVector(az, w.along).addScaledVector(ax, out);
       } else {
-        // on the floor before it: clear of the container face by >= 0.26 m and validated against nearby wall/fixture solids
+        // Route oversized items to a clean nearby table/bench top or open workshop floor spot (clear of walls & fixtures)
         frameOf(0);
         const depth = Math.max(slots[0]?.depth ?? 0, 2 * c.hz);
-        const baseOut = depth / 2 + size.d / 2 + 0.26;
+        const baseOut = depth / 2 + size.d / 2 + 0.32;
         const baseX = at.x;
         const baseZ = at.z;
-        const rCheck = Math.max(0.18, Math.max(size.w, size.d) * 0.45);
-        const blocked = (px: number, pz: number): boolean => {
+        const rCheck = Math.max(0.22, Math.max(size.w, size.d) * 0.48);
+        const blocked = (px: number, pz: number, py = c.y): boolean => {
           for (const sd of pc.site.solids) {
-            if (sd.floor || sd.y1 <= c.y + 0.05 || sd.y0 >= c.y + Math.max(0.35, size.h)) continue;
+            if (sd.floor || sd.y1 <= py + 0.05 || sd.y0 >= py + Math.max(0.35, size.h)) continue;
             if (solidWithin(sd, px, pz, rCheck)) return true;
           }
           return false;
         };
         let picked = false;
-        for (const [df, da] of [[0, 0], [0, 0.35], [0, -0.35], [0.18, 0], [0.18, 0.55], [0.18, -0.55]] as const) {
-          const px = baseX + ax.x * (baseOut + df) + az.x * (w.along + da);
-          const pz = baseZ + ax.z * (baseOut + df) + az.z * (w.along + da);
-          if (!blocked(px, pz)) {
-            at.set(px, c.y, pz);
-            picked = true;
-            break;
+        const spread = (floorIdx++ % 5 - 2) * 0.55;
+        // Prefer a nearby large table/bench inside the same site if the object fits on it
+        if (!picked && size.w <= 1.2 && size.d <= 0.75) {
+          for (const obj of pc.site.objects) {
+            if (obj.kind !== 'table' && obj.kind !== 'ktable' && obj.kind !== 'bench') continue;
+            if (Math.hypot(obj.x - c.x, obj.z - c.z) > 6 || obj.d < size.d * 0.9 || obj.w < size.w * 0.9) continue;
+            const tx = obj.x + Math.cos(obj.yaw) * Math.max(-obj.w * 0.3, Math.min(obj.w * 0.3, spread * 0.4));
+            const tz = obj.z + Math.sin(obj.yaw) * Math.max(-obj.w * 0.3, Math.min(obj.w * 0.3, spread * 0.4));
+            if (!blocked(tx, tz, obj.y + obj.h)) {
+              at.set(tx, obj.y + obj.h, tz);
+              picked = true;
+              break;
+            }
           }
         }
         if (!picked) {
-          at.set(baseX + ax.x * baseOut + az.x * w.along, c.y, baseZ + ax.z * baseOut + az.z * w.along);
+          for (const [df, da] of [[0, spread], [0, 0], [0, 0.45], [0, -0.45], [0.25, spread], [0.25, 0.65], [0.25, -0.65], [0.55, 0]] as const) {
+            const px = baseX + ax.x * (baseOut + df) + az.x * (w.along + da);
+            const pz = baseZ + ax.z * (baseOut + df) + az.z * (w.along + da);
+            if (!blocked(px, pz)) {
+              at.set(px, c.y, pz);
+              picked = true;
+              break;
+            }
+          }
+        }
+        if (!picked) {
+          at.set(baseX + ax.x * baseOut + az.x * (w.along + spread * 0.5), c.y, baseZ + ax.z * baseOut + az.z * (w.along + spread * 0.5));
         }
       }
       // facing out of the container (its own +x along the place's), a quarter round if it was turned to fit

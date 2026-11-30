@@ -152,7 +152,7 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: ND_MUG, cat: kitchen, name: { zh: '搪瓷杯', en: 'Enamel mug' }, stars: 1, mass: 0.3, carry: 'small', salvage: { scrap: 1 }, blurb: '一个搪瓷马克杯。', paint: 0x3e7f96, paint2: 0xf1ece0, drink: { litres: 0.35, liquid: 'coffee', rate: 0.1, empty: true } },
     // (frying, Nomad Drive's stoves, pans and meat: the kitchen's — docs/V3/plan/growth.md §三)
     // ---------------------------------------------------------------- the garden
-    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下种子浇水晒太阳慢慢挂果（1500–2100 秒），摘完自 25% 处复结。', paint: 0xc0673f, paint2: 0xe8d6b0 },
+    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下种子浇水晒太阳慢慢挂果（1500–2100 秒），一次性收获后整株消失，需重新播种。', paint: 0xc0673f, paint2: 0xe8d6b0 },
     { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '三格木质种植箱，可同时种三棵作物；蒸发较单盆快 25%，适合放车顶或露天日照处。', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
     ...CROP_IDS.map(
       (id): ItemRow => {
@@ -166,7 +166,7 @@ export function ndItemRows(kitchen: string): ItemRow[] {
           carry: 'small',
           salvage: {},
           model: 'nd_seed_packet',
-          blurb: `一包${CROP_INFO[id].zh}种子，种在花盆里浇水晒太阳，一次收获${['', '一', '两', '三', '四'][CROP_INFO[id].bears]}${unit}，摘完还会再结！`,
+          blurb: `一包${CROP_INFO[id].zh}种子，种在花盆里浇水晒太阳，一次性收获${['', '一', '两', '三', '四'][CROP_INFO[id].bears]}${unit}，采完需重新播种。`,
           paint: CROP_INFO[id].paint,
           paint2: 0xf1e6c8,
         };

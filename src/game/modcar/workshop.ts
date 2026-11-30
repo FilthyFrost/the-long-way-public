@@ -283,6 +283,54 @@ interface Tally {
 
 /** how far over the thing the hammer's rings float (m): the thing shows under them, the head lands on it */
 const BUBBLE_LIFT = 0.075;
+/** Workbench anvil clearance envelope under overhead lamp (0.495 m) and pegboard depth (0.388 m) */
+export const BENCH_PREVIEW_MAX = { w: 0.85, h: 0.48, d: 0.36 } as const;
+
+export interface BenchPreviewLayout {
+  readonly scale: number;
+  readonly scaledW: number;
+  readonly scaledH: number;
+  readonly scaledD: number;
+  readonly radius: number;
+  readonly frontHits: boolean;
+  readonly camDist: number;
+  readonly camLift: number;
+}
+
+/**
+ * Pure sizing & framing layout for a workbench crafting preview ghost (Round 4 #7):
+ * - Oversized items (e.g. nd_fridge, nd_workbench, nd_cot) scale proportionally into the anvil envelope
+ *   while finished crafted items still spawn at 1:1 true scale.
+ * - Tall previews (scaledH > 0.28 m) place strike bubbles across their camera-facing upper slope.
+ */
+export function computeBenchPreviewLayout(rawW: number, rawH: number, rawD: number): BenchPreviewLayout {
+  const w = Math.max(0.02, rawW);
+  const h = Math.max(0.02, rawH);
+  const d = Math.max(0.02, rawD);
+  const scale = Math.min(1, BENCH_PREVIEW_MAX.h / h, BENCH_PREVIEW_MAX.d / d, BENCH_PREVIEW_MAX.w / w);
+  const scaledW = w * scale;
+  const scaledH = h * scale;
+  const scaledD = d * scale;
+  const radius = 0.5 * Math.hypot(scaledW, scaledH, scaledD);
+  const frontHits = scaledH > 0.28;
+  const camDist = Math.max(0.66, Math.min(1.45, radius * 2.35));
+  const camLift = Math.max(0.42, Math.min(0.92, scaledH * 0.65));
+  return { scale, scaledW, scaledH, scaledD, radius, frontHits, camDist, camLift };
+}
+
+/** Clamp a projected NDC point safely inside the visible clickable viewport (|x| <= 0.85, |y| <= 0.80). */
+export function clampBubbleNdc(x: number, y: number, z: number): { x: number; y: number } {
+  let nx = x;
+  let ny = y;
+  if (z > 1) {
+    nx = -nx;
+    ny = -ny;
+  }
+  return {
+    x: Math.max(-0.85, Math.min(0.85, Number.isFinite(nx) ? nx : 0)),
+    y: Math.max(-0.8, Math.min(0.8, Number.isFinite(ny) ? ny : 0)),
+  };
+}
 
 /** what is being made at the bench */
 interface Job {
@@ -290,8 +338,11 @@ interface Job {
   hits: number;
   /** the blows struck, and the bubbles still to strike (their points on the ghost, render space) */
   struck: number;
-  bubbles: { at: THREE.Vector3; el: HTMLButtonElement; done: boolean }[];
+  bubbles: { at: THREE.Vector3; el: HTMLButtonElement; done: boolean; front?: boolean }[];
   ghost: THREE.Object3D | null;
+  /** dynamic framing envelope of the scaled preview on the anvil (render space) */
+  previewCenter: THREE.Vector3 | null;
+  previewLayout: BenchPreviewLayout | null;
   /** the blow under way: which bubble, how far (s); −1 none */
   blow: number;
   blowT: number;
@@ -1001,10 +1052,17 @@ export class Workshop {
   }
 
   /** a label at a point of the scene (render space), raised by dy screen px */
-  private placeLabel(el: HTMLElement, p: THREE.Vector3, dy: number, minTop = 0): void {
+  private placeLabel(el: HTMLElement, p: THREE.Vector3, dy: number, minTop = 0, clampNdc = false): void {
     const cam = this.host.camera;
     const s = this.host.ui.hudScale;
     const q = this.v3.copy(p).project(cam);
+    if (clampNdc) {
+      const c = clampBubbleNdc(q.x, q.y, q.z);
+      el.style.display = '';
+      el.style.left = `${(((c.x + 1) / 2) * window.innerWidth) / s}px`;
+      el.style.top = `${Math.max(minTop, (((1 - c.y) / 2) * window.innerHeight) / s + dy)}px`;
+      return;
+    }
     const behind = q.z > 1;
     el.style.display = behind ? 'none' : '';
     el.style.left = `${(((q.x + 1) / 2) * window.innerWidth) / s}px`;
@@ -1061,6 +1119,19 @@ export class Workshop {
   benchView(eye: THREE.Vector3, at: THREE.Vector3): void {
     this.bm.mark('M_eye', eye, [0.67, 1.47, 0]);
     this.bm.mark('M_craft', at, [0.05, 0.92, 0]);
+    const j = this.job;
+    if (j?.previewCenter && j.previewLayout) {
+      const lay = j.previewLayout;
+      const fwd = this.v1.subVectors(eye, at);
+      fwd.y = 0;
+      if (fwd.lengthSq() < 1e-6) fwd.set(Math.cos(this.plan.bench.heading), 0, Math.sin(this.plan.bench.heading));
+      else fwd.normalize();
+      const plateY = at.y;
+      at.copy(j.previewCenter);
+      eye.copy(at).addScaledVector(fwd, lay.camDist);
+      eye.y = Math.min(plateY + 1.35, at.y + lay.camLift);
+      return;
+    }
     at.y += 0.06;
   }
 
@@ -1088,12 +1159,17 @@ export class Workshop {
     this.host.stockChanged(delta);
     this.ui.hide();
     const n = hits(r.cost);
-    this.job = { recipe: r, hits: n, struck: 0, bubbles: [], ghost: null, blow: -1, blowT: 0, finish: -1, given: false };
+    this.job = { recipe: r, hits: n, struck: 0, bubbles: [], ghost: null, previewCenter: null, previewLayout: null, blow: -1, blowT: 0, finish: -1, given: false };
     const job = this.job;
     this.host.sound('craft_start', 0.8);
-    // the places to strike: along the plate at once, onto the ghost's top when its model is in
+    // the places to strike: along the plate at once, onto the ghost's top or front-upper face when its model is in
     const plate = this.bm.mark('M_craft', new THREE.Vector3(), [0.05, 0.92, 0]);
-    const side = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -this.plan.bench.heading);
+    const eyeMark = this.bm.mark('M_eye', new THREE.Vector3(), [0.67, 1.47, 0]);
+    const benchFwd = new THREE.Vector3().subVectors(eyeMark, plate);
+    benchFwd.y = 0;
+    if (benchFwd.lengthSq() < 1e-6) benchFwd.set(Math.cos(this.plan.bench.heading), 0, Math.sin(this.plan.bench.heading));
+    else benchFwd.normalize();
+    const side = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -this.plan.bench.heading).normalize();
     for (let i = 0; i < n; i++) {
       const t = n === 1 ? 0 : (i / (n - 1) - 0.5) * 0.24;
       const p = plate.clone().addScaledVector(side, t);
@@ -1108,31 +1184,70 @@ export class Workshop {
       this.hud.appendChild(el);
       job.bubbles.push({ at: p, el, done: false });
     }
-    // the ghost of the thing on the plate
+    // the ghost of the thing on the plate (large items proportionally fit the anvil clearance envelope; real finish spawns 1:1)
     const h = heldOfMakes(r.makes);
     void this.host.loose.objectFor(h).then((obj) => {
       if (this.job !== job || job.given) return;
       applyGhost(obj, 'empty', true);
       const g = new THREE.Group();
-      g.add(obj);
-      const at = this.rootLocal(this.bm.mark('M_craft', this.v1, [0.05, 0.92, 0]));
+      const pivot = new THREE.Group();
+      pivot.add(obj);
+      g.add(pivot);
+      const plateRender = this.bm.mark('M_craft', new THREE.Vector3(), [0.05, 0.92, 0]);
+      const at = this.rootLocal(plateRender.clone());
       g.position.copy(at);
       g.rotation.y = -this.plan.bench.heading + Math.PI / 2;
       this.host.root.add(g);
       job.ghost = g;
       g.updateMatrixWorld(true);
+      // Measure raw object extents in its rotated preview frame (width along bench side, depth along benchFwd, height along Y)
+      obj.updateMatrixWorld(true);
+      const rawBox = new THREE.Box3().setFromObject(pivot);
+      const rawSize = rawBox.getSize(new THREE.Vector3());
+      // Since g is rotated +PI/2 from bm.root (where benchFwd = +X, side = +Z), pivot's local X lies along bench side (W) and local Z lies along benchFwd (D)
+      const invG = g.matrixWorld.clone().invert();
+      const localBox = rawBox.clone().applyMatrix4(invG);
+      const localSize = localBox.getSize(new THREE.Vector3());
+      const localCenter = localBox.getCenter(new THREE.Vector3());
+      const layout = computeBenchPreviewLayout(localSize.x || rawSize.x, localSize.y || rawSize.y, localSize.z || rawSize.z);
+      pivot.scale.setScalar(layout.scale);
+      pivot.position.set(
+        -localCenter.x * layout.scale,
+        -localBox.min.y * layout.scale,
+        -localCenter.z * layout.scale,
+      );
+      g.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(g);
-      const size = box.getSize(this.v2);
-      const c = box.getCenter(this.v3);
-      const along = size.x >= size.z ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
-      // (spread over most of its length, never closer than a hand's width: a small thing still has room for three)
-      const len = Math.max(size.x, size.z, 0.4);
-      job.bubbles.forEach((b, i) => {
-        if (b.done) return;
-        const t = n === 1 ? 0 : (i / (n - 1) - 0.5) * 0.6;
-        b.at.copy(c).addScaledVector(along, t * len);
-        b.at.y = box.max.y + BUBBLE_LIFT;
-      });
+      const c = box.getCenter(new THREE.Vector3());
+      job.previewCenter = c.clone();
+      job.previewLayout = layout;
+      if (layout.frontHits) {
+        // Tall / large object: place strike bubbles on camera-facing upper slope so every target stays clearly visible
+        const frontDist = layout.scaledD * 0.5 + 0.025;
+        const spreadW = Math.max(0.28, Math.min(0.68, layout.scaledW * 0.72));
+        job.bubbles.forEach((b, i) => {
+          if (b.done) return;
+          const u = n === 1 ? 0 : i / (n - 1) - 0.5;
+          const yFrac = 0.72 + 0.14 * (1 - Math.abs(u) * 2);
+          b.front = true;
+          b.at
+            .copy(c)
+            .addScaledVector(side, u * spreadW)
+            .addScaledVector(benchFwd, frontDist);
+          b.at.y = box.min.y + layout.scaledH * yFrac;
+        });
+      } else {
+        const size = box.getSize(this.v2);
+        const along = size.x >= size.z ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+        const len = Math.max(size.x, size.z, 0.4);
+        job.bubbles.forEach((b, i) => {
+          if (b.done) return;
+          const t = n === 1 ? 0 : (i / (n - 1) - 0.5) * 0.6;
+          b.front = false;
+          b.at.copy(c).addScaledVector(along, t * len);
+          b.at.y = box.max.y + BUBBLE_LIFT;
+        });
+      }
     });
   }
 
@@ -1148,7 +1263,7 @@ export class Workshop {
     this.host.sound('hammer_swing', 0.7);
   }
 
-  /** a key while the bench is open (true: used) */
+  /** a key while the bench is open (true: used). Only E exits (Escape is blocked so browser never breaks pointer lock). */
   key(code: string): boolean {
     if (!this.open) return false;
     if (this.job) {
@@ -1156,12 +1271,17 @@ export class Workshop {
         this.strike();
         return true;
       }
-      return code === 'Escape';
+      return code === 'Escape' || code === 'Tab';
     }
-    if (code === 'Escape' || code === 'KeyE' || code === 'Tab') {
+    if (code === 'KeyE') {
       this.closeBench();
       return true;
     }
+    if (code === 'Escape') {
+      this.host.flash('按 E 离开工作台');
+      return true;
+    }
+    if (code === 'Tab') return true;
     return this.ui.key(code);
   }
 
@@ -1173,7 +1293,7 @@ export class Workshop {
       if (this.hammer) this.hammer.visible = false;
       return;
     }
-    for (const b of j.bubbles) if (!b.done) this.placeLabel(b.el, b.at, 0);
+    for (const b of j.bubbles) if (!b.done) this.placeLabel(b.el, b.at, 0, 24, true);
     this.stepHammer(dt, j);
     if (j.finish >= 0) {
       j.finish += dt;
@@ -1235,9 +1355,9 @@ export class Workshop {
       const b = j.bubbles[j.blow];
       const t = j.blowT;
       const up = this.v2.set(0.2, 0.08, -0.42).applyQuaternion(cam.quaternion).add(cam.position);
-      // (the head lands on the thing under the bubble: the hammer a little back towards the eye from it)
+      // (the head lands on the thing under/behind the bubble: the hammer a little back towards the eye from it)
       const on = this.v4.copy(b.at);
-      on.y -= BUBBLE_LIFT;
+      if (!b.front) on.y -= BUBBLE_LIFT;
       const hit = this.v3.copy(on).add(new THREE.Vector3().subVectors(cam.position, on).normalize().multiplyScalar(0.05));
       if (t < CRAFT.windup) {
         const k = t / CRAFT.windup;
@@ -1254,7 +1374,7 @@ export class Workshop {
           j.struck++;
           this.shake = 1;
           const w = this.worldOf(b.at.clone());
-          w.y -= BUBBLE_LIFT;
+          if (!b.front) w.y -= BUBBLE_LIFT;
           this.host.sparks(w.x, w.y, w.z, 14);
           const mat = j.recipe.makes.kind === 'tool' && j.recipe.makes.tool === 'scraper' && (j.recipe.makes.tier ?? 1) === 1 ? 'plastic' : SOFT_MADE.has(j.recipe.id) ? 'wood' : 'metal';
           this.host.sound(`hammer_hit_${mat}`);

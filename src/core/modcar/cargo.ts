@@ -185,9 +185,9 @@ export const CARGO_ZONES: Record<string, readonly CargoZone[]> = {
   // humps in it), the dash; the walls under the ceiling's roll — its back 1.1 m longer since docs/V3/plan/finish.md
   // §18. The rack on its roof is the roof mount's)
   camel: [
-    W('cabin', '车厢', 'Cabin', [-6.108, 1.68], [-1.185, 1.185], 0.84, 2.84, 'large', 0, ['door_side', 'trunk']),
+    W('cabin', '车厢', 'Cabin', [-6.108, 1.5], [-1.185, 1.185], 0.9, 2.84, 'large', 0, ['door_side', 'trunk']),
     D([2.68, 2.88], [-1.0, 1.0], 1.46, 1.68, ['door_side']),
-    { ...Z('wall', '墙上', 'On the wall', [-6.1, 1.72], [-1.19, 1.19], 1.5, 2.55, 'medium', 9, ['door_side', 'trunk']), wall: true, put: '挂到墙上' },
+    { ...Z('wall', '墙上', 'On the wall', [-6.1, 1.54], [-1.19, 1.19], 1.5, 2.55, 'medium', 9, ['door_side', 'trunk']), wall: true, put: '挂到墙上' },
   ],
   // (the Tadpole's box, a room one walks into since docs/V3/plan/finish.md §十一 1: 3.00 × 1.70 m between its linings and
   // from its door's inner face to its front wall's, the door the way in, and the walls with a rail high along each to

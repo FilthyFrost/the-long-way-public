@@ -126,7 +126,7 @@ describe('modcar · a gamepad', () => {
     tap(p, h, 15);
     tap(p, h, 0);
     tap(p, h, 1);
-    expect(log).toEqual(['bench:ArrowDown', 'bench:ArrowRight', 'bench:Space', 'bench:Escape']);
+    expect(log).toEqual(['bench:ArrowDown', 'bench:ArrowRight', 'bench:Space', 'bench:KeyE']);
   });
 
   it('a trigger counts once it is past half way; the right stick moves a scrubbing tool, past its dead zone', () => {

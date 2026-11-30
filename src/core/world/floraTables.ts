@@ -314,10 +314,11 @@ export const FLORA: Record<string, FloraTable> = {
 /** the table of a region: its own, else its kin's; with what is foraged from the ground grown into it (floraForage.ts) */
 export function floraTableOf(id: string, kin: string): FloraTable {
   const own = FLORA[id] ? id : FLORA[kin] ? kin : 'plains';
-  const key = own + '/' + id;
+  const key = own + '/' + id + '/' + kin;
   let t = GROWN.get(key);
   if (!t) {
-    t = FLORA[own].earth ? FLORA[own] : withForage(id, FLORA[own]);
+    // Include earth: true regions (5 km+ dynamic chapters) so wild forage spawns across the entire 0–4,000 km route!
+    t = withForage(id, FLORA[own], kin);
     GROWN.set(key, t);
   }
   return t;

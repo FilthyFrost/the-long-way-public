@@ -40,7 +40,7 @@ import { clearSave, loadSave, worldOfSave } from './save';
 import { loadLoss, loadRefusal, lossWords } from './save';
 import { clearRestores } from './restore';
 import { forgetMasks } from './grimeStore';
-import { activeSlot } from './slots';
+import { activeSlot, purgeLegacySaves } from './slots';
 import { wreckSpots } from './wrecks';
 import { isRare, rollFound, rollWreck } from '../../core/modcar/wrecks';
 import { lootRules } from '../../core/modcar/loot';
@@ -87,6 +87,8 @@ setFloraKit(q.get('flora') !== 'm5');
 CrownView.bakeAtOnce = !!fresh.shot;
 CrownView.uniqueTrees = q.get('unique') !== '0';
 const own = fresh.shot || ['start', 'build', 'project', 'garage'].some((k) => q.has(k));
+// Wipe pre-Round-4 v1 saves cleanly before attempting to read a v2 save
+purgeLegacySaves();
 // (?new=1: the save cleared above, a new game kept from here on)
 const save = own || q.has('new') ? null : loadSave();
 // (things of kinds this build does not have — a system that is not in it, a kind renamed since — were left out

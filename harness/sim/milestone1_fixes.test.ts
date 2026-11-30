@@ -974,7 +974,7 @@ describe('M1 · 1.6 pure cassette deck unification & Gesture G1', () => {
     };
 
     const save: SaveV1 = {
-      v: 1,
+      v: 2,
       at: 1_794_000_000_000,
       place: 'garage',
       hour: 10,
@@ -1101,6 +1101,23 @@ describe('M1 · 1.6 pure cassette deck unification & Gesture G1', () => {
       (game.ctx.vehicles as ModVehicle[]).push(v);
       game.seated = v;
       (game.ctx.cockpit as { aimed: MountDef | null }).aimed = radioMount;
+      const stowed: { v: ModVehicle; zone: string; item: ItemInstance }[] = [];
+      (game.ctx.cargo as unknown as Record<string, unknown>).spotIn = (_veh: ModVehicle, zid: string) =>
+        zid === 'dash' ? { zone: { id: 'dash' }, spot: { x: 0.4, y: 0.9, z: 0.2, yaw: 0 } } : null;
+      (game.ctx.cargo as unknown as Record<string, unknown>).stow = (veh: ModVehicle, zone: { id: string }, _spot: unknown, held: { item: ItemInstance }) => {
+        stowed.push({ v: veh, zone: zone.id, item: held.item });
+        const l = { item: held.item, on: veh } as never;
+        (game.ctx.loose.list as unknown[]).push(l);
+        return l;
+      };
+      (game.ctx.loose as unknown as Record<string, unknown>).addItem = (item: ItemInstance) => {
+        const l = { item, on: null } as never;
+        (game.ctx.loose.list as unknown[]).push(l);
+        return l;
+      };
+      (game.ctx.loose as unknown as Record<string, unknown>).ride = (l: { on: unknown }, veh: ModVehicle) => {
+        l.on = veh;
+      };
       return {
         sys,
         game,
@@ -1109,6 +1126,7 @@ describe('M1 · 1.6 pure cassette deck unification & Gesture G1', () => {
         radioInst,
         slots,
         flash,
+        stowed,
         setSel: (n: number) => { sel = n; },
         setTarget: (t: typeof target) => { target = t; },
         player,
@@ -1148,10 +1166,10 @@ describe('M1 · 1.6 pure cassette deck unification & Gesture G1', () => {
       expect(pCard.rows.some((r) => r.value === `${DECK.start} / ${DECK.steps}`)).toBe(true);
     });
 
-    it('loaded deck: tap play/pause, hold 0.4s ring/grace/heldUid-cancel/eject/swap, wheel auto-on/off, and outside PartUse', async () => {
+    it('loaded deck: tap play/pause, hold 0.4s ring/grace/heldUid-cancel/eject-to-cabin/swap, wheel auto-on/off, and outside PartUse', async () => {
       const env = setupDeckTest();
       await env.game.start();
-      const { sys, game, v, radioMount, radioInst, slots, flash, setSel, setTarget } = env;
+      const { sys, game, v, radioMount, radioInst, slots, stowed, setSel, setTarget } = env;
       const tape1 = newItem('nd_tape_01');
       const tape2 = newItem('nd_tape_02');
       slots[0] = { kind: 'item', item: tape1 };
@@ -1175,7 +1193,7 @@ describe('M1 · 1.6 pure cassette deck unification & Gesture G1', () => {
       expect(v.radioOn).toBe(true);
       expect(game.sounds).toContain('tape_power_on');
 
-      // Hold with ring > 0 after 0.15s + 0.2s hover-loss grace on empty space
+      // Hold with ring > 0 after 0.15s + 0.2s hover-loss grace on empty space -> ejects directly into vehicle cabin (Round 4 #8)
       sys.use.press!(v, radioMount, false);
       game.frame(0.2);
       expect(sys.use.ring!(v, radioMount)).toBeGreaterThan(0);
@@ -1183,14 +1201,16 @@ describe('M1 · 1.6 pure cassette deck unification & Gesture G1', () => {
       (game.ctx.cockpit as { aimed: MountDef | null }).aimed = null;
       game.frame(0.12);
       (game.ctx.cockpit as { aimed: MountDef | null }).aimed = radioMount;
-      game.frame(0.22); // reaches >= 0.4s -> ejects!
+      game.frame(0.22); // reaches >= 0.4s -> ejects into cabin!
       expect(radioInst.tape).toBeUndefined();
       expect(v.radioOn).toBe(false);
-      expect(slots.some((s) => s?.item === tape1)).toBe(true);
+      expect(slots.some((s) => s?.item === tape1)).toBe(false);
+      expect(stowed.some((s) => s.v === v && s.item === tape1)).toBe(true);
       expect(game.sounds).toContain('tape_eject');
 
       // Re-insert tape1, then test heldUid switch cancels hold cleanly
-      setSel(slots.findIndex((s) => s?.item === tape1));
+      slots[0] = { kind: 'item', item: tape1 };
+      setSel(0);
       sys.use.press!(v, radioMount, false);
       sys.use.release!(v);
       slots[1] = { kind: 'item', item: tape2 };
@@ -1202,29 +1222,36 @@ describe('M1 · 1.6 pure cassette deck unification & Gesture G1', () => {
       expect(radioInst.tape).toBe(tape1);
       sys.use.release!(v);
 
-      // Hold 0.4s while holding tape2 -> swaps in place
+      // Hold 0.4s while holding tape2 -> inserts tape2 and drops previous tape1 into cabin
+      stowed.length = 0;
       setSel(1);
       game.sounds.length = 0;
       sys.use.press!(v, radioMount, false);
       game.frame(0.2);
       game.frame(0.25);
       expect(radioInst.tape).toBe(tape2);
-      expect(slots[1]?.item).toBe(tape1);
+      expect(slots[1]).toBeNull();
+      expect(stowed.some((s) => s.v === v && s.item === tape1)).toBe(true);
       expect(game.sounds).toContain('tape_insert');
       sys.use.release!(v);
 
-      // Full-hands eject guard: MUST NOT clear radioOn or inst.tape when no free slot
+      // Full-hands eject (Round 4 #8): ALWAYS succeeds even when all 4 hand slots are occupied!
+      stowed.length = 0;
       slots[0] = { kind: 'item', item: newItem('drink_water') };
       slots[1] = { kind: 'item', item: tape1 };
       slots[2] = { kind: 'item', item: newItem('drink_water') };
       slots[3] = { kind: 'item', item: newItem('drink_water') };
       setSel(0); // non-tape item -> intent is 'eject'
-      flash.length = 0;
       sys.use.press!(v, radioMount, false);
       game.frame(0.45);
-      expect(radioInst.tape).toBe(tape2);
-      expect(v.radioOn).toBe(true);
-      expect(flash).toContain('手满了');
+      expect(radioInst.tape).toBeUndefined();
+      expect(v.radioOn).toBe(false);
+      expect(stowed.some((s) => s.v === v && s.item === tape2)).toBe(true);
+      sys.use.release!(v);
+
+      // Re-insert tape1 so wheel volume auto-on/off can be tested cleanly
+      setSel(1);
+      sys.use.press!(v, radioMount, false);
       sys.use.release!(v);
       slots[0] = null;
 

@@ -17,7 +17,6 @@ import { WAYS, type Way } from './dishes';
 import { BOARD, BOWL, dishItem, GAS, GAS_FULL, HOB, PLATE, SPICE, STOVE, STOVE2, VESSEL, WAY_OF, type KitState, type Portion, type PotState } from './items';
 import { FOOD_LOOK } from './looks';
 import { FOOD, SEASONINGS } from './pantry';
-import { CROP_INFO, ND_SEEDS, type CropId } from '../nd/items';
 
 // ------------------------------------------------------------------ numbers
 
@@ -603,27 +602,12 @@ export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick, needB
 
 export type BoardLack = 'busy' | 'nocut' | 'cutalready';
 
-/** can this portion go on the board: what stops it, or null (growable crops like rice also fit for seed-saving) */
+/** can this portion go on the board: what stops it, or null (only choppable ingredients; seed saving removed) */
 export function boardLack(board: ItemInstance, p: Portion): BoardLack | null {
   if (kitOf(board).food) return 'busy';
-  const growable = p.id in CROP_INFO;
-  if (!FOOD[p.id] || (!FOOD_LOOK[p.id]?.chop && !growable)) return 'nocut';
+  if (!FOOD[p.id] || !FOOD_LOOK[p.id]?.chop) return 'nocut';
   if (p.cut) return 'cutalready';
   return null;
-}
-
-/** extract one seed packet from an uncut growable crop lying on the board (null if none/not growable) */
-export function saveSeeds(board: ItemInstance): string | null {
-  const s = kitState(board);
-  const f = s.food;
-  if (!f || f.cut || !(f.id in CROP_INFO)) {
-    tidy(board);
-    return null;
-  }
-  const seedId = ND_SEEDS[f.id as CropId];
-  delete s.food;
-  tidy(board);
-  return seedId;
 }
 
 export function boardPut(board: ItemInstance, p: Portion): boolean {

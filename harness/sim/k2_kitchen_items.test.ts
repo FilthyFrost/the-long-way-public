@@ -84,8 +84,8 @@ describe('the kitchen: its things in the catalogue', () => {
     for (const id of [STOVE, GAS, BOARD, PLATE, BOWL]) expect(hasItem(id), id).toBe(true);
     // 12 core cookware items (3 core vessels: pan, pot, bowl + stoves/board/plates/bowls/spice/cooler/gas)
     expect(COOKWARE_ITEMS.length).toBe(12);
-    // plates and bowls stack; what has a state of its own does not
-    expect(itemDef(PLATE).stack).toBe(6);
+    // Round 4 #1: global zero-stacking — plates, bowls, stoves, and gas canisters are all single-slot items
+    expect(itemDef(PLATE).stack).toBeUndefined();
     expect(itemDef(STOVE).stack).toBeUndefined();
     expect(itemDef(GAS).stack).toBeUndefined();
   });

@@ -10,6 +10,7 @@
  * without it, one made up for the tape. Heard full within 4 m of the deck, nothing past 25 m, through the body from
  * outside it as the radio is. Which tapes have been put in is kept (this module's save).
  */
+import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import type { SaveSlice } from '../../../../core/kernel/slices';
 import type { ItemInstance } from '../../../../core/modcar/items';
@@ -20,6 +21,7 @@ import type { CockpitUse } from '../../cockpit';
 import type { Action } from '../../hudItems';
 import type { ItemCard } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
+import type { Loose } from '../../loose';
 import type { PartUse } from '../../player';
 import { renderSong, songTitle, type Song } from '../../radio';
 import { archiveUrl, soundArchive } from '../../soundArchive';
@@ -446,14 +448,59 @@ export class NdTape implements System<GameContext> {
     };
   }
 
-  /** a tape from the hands into the deck (the one in it, if any, into the hands in its place) */
+  /**
+   * Drop an ejected or swapped cassette directly inside the vehicle cabin (Round 4 #8):
+   * Priority: interior zones only ('dash' -> 'pass' -> 'cabin' -> 'rear' -> 'nook') -> safe interior riding fallback.
+   * Never drops into exterior pickup beds or closed trunks, never requires a free hand slot, and always binds `riding` onto `v`.
+   */
+  dropTapeIntoVehicle(v: ModVehicle, _inst: PartInstance, item: ItemInstance): Loose {
+    const ctx = this.ctx!;
+    const held = { kind: 'item' as const, item };
+    const radio = radioOf(v);
+    const mpos = radio?.m.pos;
+    const near = mpos ? { x: mpos.x, z: mpos.z } : null;
+    for (const zid of ['dash', 'pass', 'cabin', 'rear', 'nook'] as const) {
+      const hit = ctx.cargo.spotIn?.(v, zid, held, near);
+      if (hit) return ctx.cargo.stow(v, hit.zone, hit.spot, held);
+    }
+    // Extreme full-cabin fallback: ride safely inside cab ahead of passenger/dash (rhino overhead radio y=2.476 drops to ~1.25 m)
+    const fx = (mpos ? mpos.x : 0.4) - 0.16;
+    const fy = mpos ? (mpos.y > 1.8 ? 1.25 : Math.max(0.55, mpos.y - 0.12)) : 0.85;
+    const fz = mpos ? mpos.z + (Math.abs(mpos.z) < 0.15 ? 0.22 : -Math.sign(mpos.z) * 0.12) : 0.22;
+    const pos = new THREE.Vector3(fx, fy, fz);
+    const rot = new THREE.Quaternion();
+    let wx = v.sim.px + fx;
+    let wy = v.sim.py + fy;
+    let wz = v.sim.pz + fz;
+    const model = v.view?.model;
+    const root = v.view?.root;
+    if (model && root) {
+      model.updateMatrixWorld(true);
+      root.updateMatrixWorld(true);
+      model.updateMatrix();
+      const localMat = new THREE.Matrix4().makeTranslation(fx, fy, fz);
+      const inRoot = new THREE.Matrix4().multiplyMatrices(model.matrix, localMat);
+      inRoot.decompose(pos, rot, new THREE.Vector3());
+      const w = new THREE.Vector3().copy(pos).applyMatrix4(root.matrixWorld);
+      const o = ctx.core.origin;
+      wx = w.x + o.x;
+      wy = w.y + o.y;
+      wz = w.z + o.z;
+    }
+    const l = ctx.loose.addItem(item, wx, wy, wz);
+    ctx.loose.ride?.(l, v, { pos, rot });
+    ctx.cargo.weigh?.(v);
+    return l;
+  }
+
+  /** a tape from the hands into the deck (any previous tape drops cleanly inside the vehicle cabin) */
   private insert(v: ModVehicle, inst: PartInstance, item: ItemInstance): void {
     const ctx = this.ctx!;
     const pl = ctx.player;
     const i = pl.slots.findIndex((h) => h?.kind === 'item' && h.item === item);
     if (i < 0) return;
     const old = inst.tape;
-    pl.slots[i] = old ? { kind: 'item', item: old } : null;
+    pl.slots[i] = null;
     inst.tape = item;
     inst.tapeAt = 0;
     if (volOf(inst) <= 0) inst.vol = DECK.start;
@@ -461,6 +508,7 @@ export class NdTape implements System<GameContext> {
     v.radioOn = hasPower;
     const st = this.lids.get(inst);
     if (st) st.slide = 0;
+    if (old) this.dropTapeIntoVehicle(v, inst, old);
     ctx.sound('tape_insert', 0.7);
     const t = tapeOf(item.item)!;
     const first = !this.had.has(t.id);
@@ -472,22 +520,20 @@ export class NdTape implements System<GameContext> {
     }
   }
 
-  /** the tape out of the deck into a free hand */
+  /** the tape out of the deck directly into the vehicle interior (works even with completely full hands) */
   private eject(v: ModVehicle, inst: PartInstance): void {
     const ctx = this.ctx!;
     const item = inst.tape;
     if (!item) return;
-    const pl = ctx.player;
-    const free = pl.freeSlot();
-    if (free < 0) return void ctx.player.flashWhy('手满了');
-    pl.slots[free] = { kind: 'item', item };
-    pl.sel = free;
     delete inst.tape;
     delete inst.tapeAt;
     v.radioOn = false;
     const st = this.lids.get(inst);
     if (st) st.slide = 1;
+    this.dropTapeIntoVehicle(v, inst, item);
     ctx.sound('tape_eject', 0.7);
+    const title = tapeOf(item.item)?.title;
+    ctx.ui.say(title ? `已退带《${title}》至车内` : '已退带至车内', 1.8);
   }
 
   // ------------------------------------------------------------------ every frame

@@ -64,8 +64,10 @@ const CSS = `
 .mc-craft .det button.go { width: 100%; padding: 10px 14px; border-radius: 12px; border: 3px solid var(--ink); background: #e9c14a; color: var(--ink); box-shadow: 0 4px 0 var(--ink); font: 800 16px inherit; cursor: pointer; }
 .mc-craft .det button.go:hover { background: #f2d061; }
 .mc-craft .det button.go:disabled { background: rgba(255,255,255,0.12); color: var(--tx-3); border-color: rgba(239,230,211,0.35); box-shadow: none; cursor: default; }
-.mc-craft .ft { display: flex; justify-content: space-between; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--tx-2); }
+.mc-craft .ft { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--tx-2); }
 .mc-craft .ft b { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; margin: 0 3px; padding: 0 5px; border-radius: 6px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); font: 700 11.5px/1 var(--key-font); }
+.mc-craft .ft button.leave { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px 3px 6px; border-radius: 8px; border: 2px solid var(--ink); background: #f6f2ea; color: var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 12.5px inherit; cursor: pointer; }
+.mc-craft .ft button.leave:hover { background: #e9c14a; }
 `;
 
 /** the materials' little pictures: a cog for scrap, a chip with its legs for components (in their colours) */
@@ -203,7 +205,7 @@ export class CraftUi {
             : ''
         }</div>
       </div>
-      <div class="ft"><span><b>W</b><b>S</b> 选 · <b>Enter</b> 制作</span><span><b>Esc</b> / <b>E</b> 离开</span></div>`;
+      <div class="ft"><span><b>W</b><b>S</b> 选 · <b>Enter</b> 制作</span><button type="button" class="leave">离开 (E)</button></div>`;
     const list = this.el.querySelector('.list') as HTMLElement;
     list.scrollTop = listScroll;
     // (the picked one kept in sight)
@@ -216,6 +218,7 @@ export class CraftUi {
       }),
     );
     this.el.querySelector('button.go')?.addEventListener('click', () => this.make());
+    this.el.querySelector('button.leave')?.addEventListener('click', () => this.host.close());
   }
 
   private costPlain(cost: Recipe['cost']): string {

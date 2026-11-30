@@ -25,7 +25,7 @@ import { loadRefusal, loadSave, worldOfSave, writeSave, type SaveV1 } from '../.
 import { modcarWorld, modcarWorldOptions } from '../../src/game/modcar/seamless';
 import { rehome, savedWorldOf, stampWorld, WORLD_CHANGED, worldMoved } from '../../src/game/modcar/worldSave';
 
-const KEY = 'modcar.save.v1';
+const KEY = 'modcar.save.v2';
 const SEED = 4711;
 
 /** the world the save is read into: the game's own, version 2, as this build makes it */
@@ -52,7 +52,7 @@ function byRoad(w: World, x: number, z: number): { s: number; d: number; h: numb
 function roadSave(more: Partial<SaveV1> = {}): SaveV1 {
   const car = inLane(then, 12_345);
   return {
-    v: 1,
+    v: 2,
     at: 1_794_000_000_000,
     place: 'road',
     hour: 14.25,
@@ -166,7 +166,7 @@ describe('a save and its world, through save.ts', () => {
     expect(loadSave()).toBeNull();
     expect(loadRefusal()).not.toBeNull();
     // a save that is no save at all is set aside without words, as before
-    store.set(KEY, '{"v":1}');
+    store.set(KEY, '{"v":2}');
     expect(loadSave()).toBeNull();
     expect(loadRefusal()).toBeNull();
   });

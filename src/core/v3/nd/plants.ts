@@ -207,8 +207,9 @@ export function fruitsLeft(p: ItemInstance, bed = 0): number[] {
 }
 
 /**
- * A fruit picked (its number): the kind of thing it is, null if it is not there. Picked bare, the plant is half grown
- * again and will bear once more
+ * A fruit picked (its number): the kind of thing it is, null if it is not there.
+ * Single-harvest rule (Round 4): once the last fruit on the bed is picked, the whole plant disappears (uprooted)
+ * while the soil keeps its remaining water so the player can sow fresh seeds scavenged from buildings.
  */
 export function pick(p: ItemInstance, i: number, bed = 0): string | null {
   const s = st(p, bed);
@@ -216,9 +217,7 @@ export function pick(p: ItemInstance, i: number, bed = 0): string | null {
   const kind = ND_FRUIT[s.crop];
   s.left &= ~(1 << i);
   if (!s.left) {
-    delete s.left;
-    s.grown = growSOf(s.crop) * POT.again;
-    s.borne = (s.borne ?? 0) + 1;
+    uproot(p, bed);
   }
   return kind;
 }

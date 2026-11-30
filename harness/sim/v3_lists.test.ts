@@ -146,14 +146,14 @@ describe.each(MAKES)('a box as a list source, with %s', (_name, hands) => {
     p.slots[0] = item(box);
     const src = boxSource(host, box);
     expect(src.near()).toBe(true);
-    expect(src.rows().map((r) => r.name)).toEqual(['试验莓 ×5']);
+    expect(src.rows().map((r) => r.name)).toEqual(['试验莓']);
     const v0 = src.version();
     expect(src.takeAt(0)).toBe(true);
     expect(src.version()).not.toBe(v0);
     expect(box.inside).toBeUndefined();
     expect(inSlot(p, 0)).toBe(box);
     expect(inSlot(p, 1)?.item).toBe('tl_berry');
-    expect(countOf(inSlot(p, 1)!)).toBe(5);
+    expect(countOf(inSlot(p, 1)!)).toBe(1);
     // out of the box it goes off as in the open air again
     expect(inSlot(p, 1)!.fk).toBeUndefined();
     // (the thing taken out is in the hands: its slot is the one selected)
@@ -203,7 +203,7 @@ describe.each(MAKES)('a box as a list source, with %s', (_name, hands) => {
     expect(l.touched).toBeUndefined();
     expect(src.takeAt(0)).toBe(true);
     expect(box.inside).toBeUndefined();
-    expect(countOf(inSlot(p, p.sel)!)).toBe(4);
+    expect(countOf(inSlot(p, p.sel)!)).toBe(1);
     // (it rides in a vehicle: lighter by four berries, weighed again; and it has changed where it lies)
     expect(weighed).toEqual([car]);
     expect(l.touched).toBe(true);
@@ -215,118 +215,107 @@ describe.each(MAKES)('a box as a list source, with %s', (_name, hands) => {
     expect(src.near()).toBe(false);
   });
 
-  it('takes the thing in the hands in: as much as goes, never itself, never what it does not hold', () => {
+  it('takes the thing in the hands in: single items up to slot cap, never itself, never what it does not hold', () => {
     const p = hands();
     const { host, said } = hostOf(p);
-    const box = basketWith(10);
+    const box = basketWith(1);
     p.slots[0] = item(box);
     const src = boxSource(host, box);
-    const five = item(berries(5));
-    // (0.5 kg in it, 1 kg at most: ten more berries by weight, two onto the stack and the rest into the free slot)
-    expect(src.room!(five)).toBe(5);
+    const one = item(berries(1));
+    // (1 of 2 slots filled: 1 more single item fits)
+    expect(src.room!(one)).toBe(1);
     const v0 = src.version();
-    expect(src.put!(five)).toBe(0);
-    expect(itemSig(box)).toBe('tl_basket[tl_berry*12,tl_berry*3]');
+    expect(src.put!(one)).toBe(0);
+    expect(itemSig(box)).toBe('tl_basket[tl_berry,tl_berry]');
     expect(src.version()).not.toBe(v0);
-    const eight = item(berries(8));
-    expect(src.room!(eight)).toBe(5);
-    // (asked again with nothing changed: the same answer, which the box source does not work out twice)
-    expect(src.room!(eight)).toBe(5);
-    const v1 = src.version();
-    expect(src.put!(eight)).toBe(3);
-    expect(countOf((eight as { item: ItemInstance }).item)).toBe(3);
-    expect(itemSig(box)).toBe('tl_basket[tl_berry*12,tl_berry*8]');
-    // (the same things in it, more of one: its version says so)
-    expect(src.version()).not.toBe(v1);
-    // the same thing, fewer of it, the box fuller: asked afresh, and now none would go
-    expect(src.room!(eight)).toBe(0);
+    // both slots full now: none fits
+    const third = item(berries(1));
+    expect(src.room!(third)).toBe(0);
+    expect(src.room!(third)).toBe(0);
+    expect(src.put!(third)).toBe(1);
+    expect(countOf((third as { item: ItemInstance }).item)).toBe(1);
+    expect(itemSig(box)).toBe('tl_basket[tl_berry,tl_berry]');
     // itself (said: bring the thing to put in into the hands first), and a kind it does not hold (said too)
     expect(src.room!(item(box))).toBe(0);
     expect(src.put!(item(box))).toBe(1);
     const chips = item(newItem('food_chips'));
     expect(src.room!(chips)).toBe(0);
     expect(src.put!(chips)).toBe(1);
-    expect(said.length).toBe(2);
-    expect(itemSig(box)).toBe('tl_basket[tl_berry*12,tl_berry*8]');
+    // three refusals said: full box, itself, and unaccepted kind
+    expect(said.length).toBe(3);
+    expect(itemSig(box)).toBe('tl_basket[tl_berry,tl_berry]');
   });
 });
 
 describe('a box as a list source: what it says of itself from frame to frame', () => {
-  it('its room for the held thing is asked afresh when the thing is fewer or has become another kind, with the box as it was', () => {
+  it('its room for the held thing is asked afresh when the box fills or empties, or the held thing changes kind', () => {
     const p = new PlainHands();
     const { host } = hostOf(p);
-    // (two slots, both taken; 0.75 kg of the one it bears)
-    const box = basketWith(12, 3);
+    // (two slots, one taken)
+    const box = basketWith(1);
     p.slots[0] = item(box);
     const src = boxSource(host, box);
-    const stack = berries(8);
-    const held = item(stack);
-    // five more by weight, onto the stack of three
-    expect(src.room!(held)).toBe(5);
-    // three of the eight eaten meanwhile: no more than there are
-    stack.n = 3;
-    expect(src.room!(held)).toBe(3);
-    // the box fuller by another way (four more onto its stack of three: 0.95 kg): one more is all it bears
-    box.inside![1].n = 7;
+    const berry = berries(1);
+    const held = item(berry);
     expect(src.room!(held)).toBe(1);
-    box.inside![1].n = 3;
-    expect(src.room!(held)).toBe(3);
-    // and those three gone off in the hand: mush joins no stack of berries, and no slot is free
-    stack.item = 'tl_mush';
-    delete stack.fresh;
-    delete stack.t0;
+    // fill the second slot directly: box now full -> room drops to 0
+    box.inside!.push(berries(1));
+    expect(src.room!(held)).toBe(0);
+    box.inside!.pop();
+    expect(src.room!(held)).toBe(1);
+    // changed into a kind the box rejects -> 0
+    berry.item = 'food_chips';
+    delete berry.fresh;
+    delete berry.t0;
     expect(src.room!(held)).toBe(0);
   });
 
   it('its version is another when a thing in it has become another kind under it, whoever settled it', () => {
     const p = new PlainHands();
     const { host } = hostOf(p);
-    const box = basketWith(5);
+    const box = basketWith(1);
     p.slots[0] = item(box);
     const src = boxSource(host, box);
-    expect(src.rows().map((r) => r.name)).toEqual(['试验莓 ×5']);
+    expect(src.rows().map((r) => r.name)).toEqual(['试验莓']);
     const v0 = src.version();
     expect(src.version()).toBe(v0);
-    // (as the hands do every frame to what they hold: the same instance, the same count, another kind)
+    // (as the hands do every frame to what they hold: the same instance, another kind)
     const x = box.inside![0];
     x.item = 'tl_mush';
     delete x.fresh;
     delete x.t0;
     delete x.fk;
     expect(src.version()).not.toBe(v0);
-    expect(src.rows().map((r) => r.name)).toEqual(['烂莓 ×5']);
-    // and when a thing in it is another thing that reads the same (as many of the same kind: picked at another time, it turns at another)
+    expect(src.rows().map((r) => r.name)).toEqual(['烂莓']);
+    // and when a thing in it is another thing that reads the same
     const v1 = src.version();
-    box.inside![0] = newItem('tl_mush', { n: 5 });
+    box.inside![0] = newItem('tl_mush');
     expect(src.version()).not.toBe(v1);
   });
 });
 
 describe('a box as a list source, with the real hands', () => {
-  it('gives what the hands have room for and keeps the rest in its row', () => {
+  it('gives an item into a free hand slot and refuses when all hand slots are full (Round 4 #1 single-item)', () => {
     const p = realHands();
     const { host, sounds } = hostOf(p);
-    const box = basketWith(5, newItem('tl_berry', { n: 7, t0: 0, q: 2 }));
+    const box = basketWith(1, newItem('tl_berry', { t0: 0, q: 2 }));
     p.slots[0] = item(box);
-    p.slots[1] = item(berries(10));
     const src = boxSource(host, box);
     src.rows();
-    const first = box.inside![0].uid;
+    const second = box.inside![1].uid;
     expect(src.takeAt(0)).toBe(true);
-    // two onto the stack in the other hand (out of the box they go off as it does, and join it); three stay, in the same row, at the box's rate
-    expect(countOf(inSlot(p, 1)!)).toBe(12);
-    expect(itemSig(box)).toBe('tl_basket[tl_berry*3,tl_berry*7|q2]');
-    expect(box.inside![0].uid).toBe(first);
+    expect(countOf(inSlot(p, 1)!)).toBe(1);
+    expect(itemSig(box)).toBe('tl_basket[tl_berry|q2]');
+    expect(box.inside![0].uid).toBe(second);
     expect(box.inside![0].fk).toBe(0.5);
     expect(inSlot(p, 0)).toBe(box);
-    // (what was picked up weighs two berries; nothing came to sit in a slot of its own: the hands are as they were)
-    expect(sounds).toEqual([['pickup', expect.closeTo(0.1, 9)]]);
-    expect(p.sel).toBe(0);
-    // the stack in the hand is full now: nothing more comes out, and the box is as it was
+    expect(sounds).toEqual([['pickup', expect.closeTo(0.05, 9)]]);
+    expect(p.sel).toBe(1);
+    // both hands full now: nothing more comes out, and the box is as it was
     const sig = itemSig(box);
     expect(src.takeAt(0)).toBe(false);
     expect(itemSig(box)).toBe(sig);
-    expect(box.inside![0].uid).toBe(first);
+    expect(box.inside![0].uid).toBe(second);
     expect(box.inside![0].fk).toBe(0.5);
   });
 
@@ -372,17 +361,17 @@ describe.each(MAKES)('the lists of a vehicle and of a place, with %s', (_name, h
     const names = src.rows().map((r) => r.name);
     expect(names.length).toBe(2);
     const v0 = src.version();
-    const at = names.indexOf('试验莓 ×5');
+    const at = names.indexOf('试验莓');
     expect(src.takeAt(at)).toBe(true);
     expect(inSlot(p, 1)).toBe(stack);
-    expect(countOf(stack)).toBe(5);
+    expect(countOf(stack)).toBe(1);
     expect(p.sel).toBe(1);
     // gone from the vehicle (the other thing rides on, the one lying elsewhere lies on), weighed again, and the list knows
     expect(loose.map((l) => l.item!.item)).toEqual(['junk_mug', 'junk_mug']);
     expect(weighed).toEqual([car]);
     expect(src.version()).not.toBe(v0);
     expect(src.rows().length).toBe(1);
-    expect(sounds).toEqual([['pickup', expect.closeTo(0.25, 9)]]);
+    expect(sounds).toEqual([['pickup', expect.closeTo(0.05, 9)]]);
     // both hands full now: the other thing stays where it rides, and it is said
     expect(src.takeAt(0)).toBe(false);
     expect(loose.length).toBe(2);
@@ -395,11 +384,11 @@ describe.each(MAKES)('the lists of a vehicle and of a place, with %s', (_name, h
     const { host, sounds } = hostOf(p);
     const pc = aCupboard();
     const mug = newItem('junk_mug');
-    const stack = berries(4);
+    const stack = berries(1);
     pc.contents = [item(mug), item(stack)];
     const src = placeSource(host, pc);
     expect(src.near()).toBe(true);
-    expect(src.rows().map((r) => r.name)).toEqual([expect.any(String), '试验莓 ×4']);
+    expect(src.rows().map((r) => r.name)).toEqual([expect.any(String), '试验莓']);
     const rev = pc.rev;
     const v0 = src.version();
     expect(src.takeAt(1)).toBe(true);
@@ -408,7 +397,7 @@ describe.each(MAKES)('the lists of a vehicle and of a place, with %s', (_name, h
     expect(pc.contents.map((h) => (h.kind === 'item' ? h.item : null))).toEqual([mug]);
     expect(pc.rev).toBeGreaterThan(rev);
     expect(src.version()).not.toBe(v0);
-    expect(sounds).toEqual([['pickup', expect.closeTo(0.2, 9)]]);
+    expect(sounds).toEqual([['pickup', expect.closeTo(0.05, 9)]]);
     // out of reach of it: the list would shut
     p.walker.x = 5;
     expect(src.near()).toBe(false);
@@ -416,55 +405,43 @@ describe.each(MAKES)('the lists of a vehicle and of a place, with %s', (_name, h
 });
 
 describe('the lists of a vehicle and of a place, with the real hands', () => {
-  it('a stack only partly taken stays where it was, fewer, is weighed again and is touched by it', () => {
+  it('with full hands, taking from a vehicle leaves the single item untouched where it rides (Round 4 #1)', () => {
     const p = realHands();
-    const { host, loose, weighed } = hostOf(p);
-    p.slots[0] = item(berries(10));
+    const { host, loose } = hostOf(p);
+    p.slots[0] = item(berries(1));
     p.slots[1] = item(newItem('food_chips'));
     const car = aCar();
     (host.vehicles as unknown[]).push(car);
-    const stack = berries(5);
-    const l = lying(stack, 0, car);
+    const single = berries(1);
+    const l = lying(single, 0, car);
     loose.push(l);
     const src = vehicleSource(host, car as never);
-    expect(src.rows().map((r) => r.name)).toEqual(['试验莓 ×5']);
-    expect(src.takeAt(0)).toBe(true);
-    expect(countOf(stack)).toBe(3);
-    expect(countOf(inSlot(p, 0)!)).toBe(12);
-    expect(loose.length).toBe(1);
-    expect(weighed).toEqual([car]);
-    expect(l.touched).toBe(true);
-    expect(src.rows().map((r) => r.name)).toEqual(['试验莓 ×3']);
-    // the hands are full: nothing goes, the thing stays
+    expect(src.rows().map((r) => r.name)).toEqual(['试验莓']);
     expect(src.takeAt(0)).toBe(false);
     expect(loose.length).toBe(1);
-    expect(countOf(stack)).toBe(3);
+    expect(countOf(single)).toBe(1);
   });
 
-  it('the same in a cupboard: what is left is kept as it stands', () => {
+  it('the same in a cupboard: full hands leave the single item untouched', () => {
     const p = realHands();
     const { host } = hostOf(p);
-    p.slots[0] = item(berries(11));
+    p.slots[0] = item(berries(1));
     p.slots[1] = item(newItem('food_chips'));
     const pc = aCupboard();
-    pc.contents = [item(berries(4)), item(newItem('junk_mug'))];
+    pc.contents = [item(berries(1)), item(newItem('junk_mug'))];
     const src = placeSource(host, pc);
     expect(src.rows().length).toBe(2);
-    const rev = pc.rev;
-    expect(src.takeAt(0)).toBe(true);
+    expect(src.takeAt(0)).toBe(false);
     expect(pc.contents.length).toBe(2);
-    expect(countOf((pc.contents[0] as { item: ItemInstance }).item)).toBe(3);
-    expect(pc.rev).toBeGreaterThan(rev);
   });
 
-  it('the hand-over a source of any make uses: how many did not go, said when none did, the slot selected when all did', () => {
+  it('the hand-over a source of any make uses: single item goes into free slot, refuses when full', () => {
     const p = realHands();
     const { host, said } = hostOf(p);
-    p.slots[0] = item(berries(10));
-    const more = item(berries(5));
-    // two onto the stack, the other three into the free slot with the instance itself: all of it went, and its slot is the one selected
+    p.slots[0] = item(berries(1));
+    const more = item(berries(1));
     expect(intoHands(host, more)).toBe(0);
-    expect(countOf(inSlot(p, 0)!)).toBe(12);
+    expect(countOf(inSlot(p, 0)!)).toBe(1);
     expect(inSlot(p, 1)).toBe((more as { item: ItemInstance }).item);
     expect(p.sel).toBe(1);
     const none = item(newItem('junk_mug'));
@@ -505,10 +482,10 @@ describe('an open list and the time', () => {
         expect(list.rows(src)[0].name).toContain('试验莓');
         expect(list.view.rev).toBe(rev);
       }
-      // a second past: the list notices by itself, the row is what the berries have become, with their count
+      // a second past: the list notices by itself, the row is what the berry has become
       world.worldSeconds = at + 1;
       expect(turned(thing, at + 1)).toBe(true);
-      expect(list.rows(src)[0].name).toBe(`烂莓 ×${countOf(thing)}`);
+      expect(list.rows(src)[0].name).toBe('烂莓');
       expect(thing.item).toBe('tl_mush');
       expect(list.view.rev).toBe(rev + 1);
       // and there it rests: nothing more to notice
@@ -525,20 +502,20 @@ describe('what the list asks of its source every frame it is open', () => {
   it('allocates nothing: whether it is still within reach, whether what is in it has changed, how much of the thing in the hands would go in', () => {
     const p = new PlainHands();
     const { host, loose } = hostOf(p);
-    const box = basketWith(5, newItem('tl_berry', { n: 7, t0: 0, q: 2 }));
+    const box = basketWith(1);
     p.slots[0] = item(box);
-    const held = item(berries(4));
+    const held = item(berries(1));
     p.slots[1] = held;
     const inHand = boxSource(host, box);
-    const other = basketWith(3);
+    const other = basketWith(1);
     loose.push(lying(other, 1));
     const onGround = boxSource(host, other);
     const car = aCar();
     (host.vehicles as unknown[]).push(car);
-    loose.push(lying(berries(2), 0, car));
+    loose.push(lying(berries(1), 0, car));
     const inCar = vehicleSource(host, car as never);
     const pc = aCupboard();
-    pc.contents = [item(berries(4))];
+    pc.contents = [item(berries(1))];
     const inCupboard = placeSource(host, pc);
     const all = [inHand, onGround, inCar, inCupboard];
     // (nothing stands at a whole number of metres in the game)
@@ -562,7 +539,7 @@ describe('what the list asks of its source every frame it is open', () => {
       sum += inHand.room!(held) + inCar.load!();
     };
     expect(inHand.near() && onGround.near() && inCar.near() && inCupboard.near()).toBe(true);
-    expect(inHand.room!(held)).toBe(4);
+    expect(inHand.room!(held)).toBe(1);
     expect(heapGrowth(ask)).toBeLessThan(ALLOCATES / 4);
     expect(sum).toBeGreaterThan(0);
     // and the same asked as the game asks it: through the guard that catches what a source throws, by the open list's own frame
@@ -573,8 +550,8 @@ describe('what the list asks of its source every frame it is open', () => {
       for (let i = 0; i < guarded.length; i++) sum += lists[i].frame(guarded[i], 0, held);
     };
     frame();
-    expect(lists[0].view.put).toBe('试验莓 ×4');
-    expect(lists.map((l) => l.view.rows.length)).toEqual([2, 1, 1, 1]);
+    expect(lists[0].view.put).toBe('试验莓');
+    expect(lists.map((l) => l.view.rows.length)).toEqual([1, 1, 1, 1]);
     expect(heapGrowth(frame)).toBeLessThan(ALLOCATES / 4);
     expect(told).toEqual([]);
   });
@@ -624,18 +601,18 @@ describe('a source that throws', () => {
     expect(told).toEqual([`冰箱 ${member}: boom`]);
     expect(g.near()).toBe(false);
     // from then on: no rows, nothing taken, none of the held thing put in, and its name still there for the list's last frame
-    expect(askAll()).toEqual([false, 0, 0, 0, false, 0, 4, '冰箱']);
+    expect(askAll()).toEqual([false, 0, 0, 0, false, 0, 1, '冰箱']);
     expect(told.length).toBe(1);
     expect(first.length).toBe(8);
-    expect(countOf((held as { item: ItemInstance }).item)).toBe(4);
+    expect(countOf((held as { item: ItemInstance }).item)).toBe(1);
   });
 
   it('a put that throws says that none of the held thing went in: the hand keeps it', () => {
     const told: string[] = [];
     const g = guardedSource({ ...sound(), put: boom } as ListSource, (title, asked) => void told.push(`${title} ${asked}`));
-    const stack = berries(4);
+    const stack = berries(1);
     // (asked first of all, with the source still sound: what the throw itself answers)
-    expect(g.put!(item(stack))).toBe(4);
+    expect(g.put!(item(stack))).toBe(1);
     expect(g.put!(item(newItem('junk_mug')))).toBe(1);
     expect(told).toEqual(['冰箱 put']);
     // and through the open list's own G: the hand is not emptied
@@ -804,30 +781,27 @@ describe('the open list (what the game keeps of it from frame to frame)', () => 
     // the box itself in the hands: nothing to put in
     expect(list.frame(src, 5, p.slots[0])).toBe(0);
     expect(list.view).toMatchObject({ title: '试验篮', head: '试验篮里的东西', take: '拿出来', sel: 0, put: '', cap: { slots: 2, maxKg: 1 } });
-    expect(list.view.rows.map((r) => r.name)).toEqual(['试验莓 ×10']);
-    expect(list.view.load).toBeCloseTo(0.5);
-    // berries in the hands: all of them would go; more than would go: said how many
-    const five = item(berries(5));
-    list.frame(src, 0, five);
-    expect(list.view.put).toBe('试验莓 ×5');
-    const twelve = item(berries(12));
-    list.frame(src, 0, twelve);
-    expect(list.view.put).toBe('试验莓 ×12（放得下 10 个）');
+    expect(list.view.rows.map((r) => r.name)).toEqual(['试验莓']);
+    expect(list.view.load).toBeCloseTo(0.05);
+    // a single berry in the hands: fits into the remaining slot
+    const one = item(berries(1));
+    list.frame(src, 0, one);
+    expect(list.view.put).toBe('试验莓');
     // a thing it does not hold, and empty hands: no line
     list.frame(src, 0, item(newItem('food_chips')));
     expect(list.view.put).toBe('');
     list.frame(src, 0, null);
     expect(list.view.put).toBe('');
-    // the held thing turns in the hands (the same thing in the same slot, another kind: the hands settle it where it is): the line says what it is now
-    const old = berries(3);
+    // the held thing turns in the hands: the line says what it is now
+    const old = berries(1);
     const held = item(old);
     list.frame(src, 0, held);
-    expect(list.view.put).toBe('试验莓 ×3');
+    expect(list.view.put).toBe('试验莓');
     old.item = 'tl_mush';
     delete old.fresh;
     delete old.t0;
     list.frame(src, 0, held);
-    expect(list.view.put).toBe('烂莓 ×3');
+    expect(list.view.put).toBe('烂莓');
     // out of reach: the list shuts
     p.slots[0] = null;
     expect(list.frame(src, 0, held)).toBe(-1);
@@ -835,16 +809,17 @@ describe('the open list (what the game keeps of it from frame to frame)', () => 
 });
 
 describe('a found thing coming into the world', () => {
-  it('is one plain thing as it always was, or the stack, quality and state its Found says, its freshness starting now', () => {
+  it('is one plain thing as it always was, or quality and state its Found says (single item under Round 4 #1), its freshness starting now', () => {
     world.worldSeconds = 7200;
     const plain = heldOfFound({ item: 'food_chips' }) as { kind: 'item'; item: ItemInstance };
     expect(Object.keys(plain.item).sort()).toEqual(['item', 'uid']);
     const state = { marked: true };
     const f = heldOfFound({ item: 'tl_berry', n: 5, q: 3, state: state as never }) as { kind: 'item'; item: ItemInstance };
-    expect(f.item).toMatchObject({ item: 'tl_berry', n: 5, q: 3, fresh: 1, t0: 7200, state: { marked: true } });
+    expect(f.item).toMatchObject({ item: 'tl_berry', q: 3, fresh: 1, t0: 7200, state: { marked: true } });
+    expect(f.item.n).toBeUndefined();
     expect(f.item.state).not.toBe(state);
-    // never more than one stack of it
-    expect(countOf((heldOfFound({ item: 'tl_berry', n: 99 }) as { item: ItemInstance }).item)).toBe(12);
+    // strictly single-item regardless of Found.n
+    expect(countOf((heldOfFound({ item: 'tl_berry', n: 99 }) as { item: ItemInstance }).item)).toBe(1);
     expect((heldOfFound({ item: 'tl_berry', n: 1 }) as { item: ItemInstance }).item.n).toBeUndefined();
   });
 });

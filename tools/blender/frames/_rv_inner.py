@@ -60,51 +60,70 @@ def side_pt(x, z, level=0.0):
 # ============================================================================================ cab door
 def door_card(ex):
     b = K.Buf()
-    x0, x1 = D['fd_rear'] + 0.03, D['fd_front'] - 0.04
-    z0, z1 = D['door_bot'] + 0.30, 1.30
-    loop = K.ccw(K.rounded_poly(np.array([(x0, z0), (x1, z0), (x1, z1), (x0, z1)]), [0.03, 0.03, 0.02, 0.02], 0.05, arc_step=0.012))
-    g = K.grid_points(x0, x1, z0, z1, 0.09, dt=0.09)
-    card = K.OffsetChart(S.SIDE_L, -0.10)
-    V, N, T = K.mesh_region(card, [K.Loop(K.resample_keep(loop, 0.05))], [], g, spacing=0.09)
+    x0, x1 = D['fd_rear'] + 0.006, D['fd_front'] - 0.005
+    # z_top = 1.345 stays strictly below lower-body top fillet (top_z(1.80) - r_top = 1.352) so SIDE_L raycasts never overshoot over the hood;
+    # the remaining 35 mm up to belt_z = 1.38 is bridged cleanly by the inner sill sweep in door_extras()
+    z_bot, z_top = D['door_bot'] + 0.005, 1.345
+    xa, za, R = D['ax_f'], D['hub_z'], D['door_notch_r'] + 0.006
+    zn = za + math.sqrt(max(0.0, R * R - (x1 - xa) ** 2))
+    xe = xa - math.sqrt(max(0.0, R * R - (z_bot - za) ** 2))
+    a1 = math.atan2(z_bot - za, xe - xa)
+    a0 = math.atan2(zn - za, x1 - xa)
+    aa = np.linspace(a1, a0, 16)
+    arc = np.stack([xa + R * np.cos(aa), za + R * np.sin(aa)], 1)
+    pts = np.vstack([[(x0, z_bot)], arc, [(x1, z_top), (x0, z_top)]])
+    radii = np.zeros(len(pts))
+    radii[0] = 0.02
+    radii[1] = 0.025
+    radii[len(arc)] = 0.025
+    radii[-2] = 0.015
+    radii[-1] = 0.015
+    loop = K.ccw(K.rounded_poly(pts, radii, 0.04, arc_step=0.010))
+    g = K.grid_points(x0, x1, z_bot, z_top, 0.08, dt=0.08)
+    # -0.105 stands 5 mm proud of the outer door skin's -0.10 rolled-edge hem to completely eliminate coplanar cream/black Z-fighting
+    card = K.OffsetChart(S.SIDE_L, -0.105)
+    V, N, T = K.mesh_region(card, [K.Loop(K.resample_keep(loop, 0.04))], [], g, spacing=0.08)
     b.add(V, -N, T, 'plastic_int')
     P, Nn = card.to3d(loop)
-    V, N, Tr = K.roll_edge(P, -Nn, side_out(P, Nn), 0.004, 0.012, 0.0, 2, closed=True)
+    V, N, Tr = K.roll_edge(P, -Nn, side_out(P, Nn), 0.004, 0.008, 0.0, 2, closed=True)
     b.add(V, N, Tr, 'plastic_int')
-    # lower part of the door (round the arch notch): a plain inner panel
-    lo = K.ccw(K.rounded_poly(np.array([(x0, D['door_bot'] + 0.03), (1.44, D['door_bot'] + 0.03), (1.44, z0 - 0.01), (x0, z0 - 0.01)]),
-                              [0.02] * 4, 0.05, arc_step=0.012))
-    g = K.grid_points(x0, 1.44, D['door_bot'], z0, 0.09, dt=0.09)
-    V, N, T = K.mesh_region(card, [K.Loop(K.resample_keep(lo, 0.05))], [], g, spacing=0.09)
-    b.add(V, -N, T, 'plastic_int')
     # armrest pull, window crank, handle
-    xs = np.linspace(x0 + 0.12, x1 - 0.22, 5)
+    xs = np.linspace(x0 + 0.14, x1 - 0.24, 5)
     P, Nn = card.to3d(np.stack([xs, np.full(len(xs), 1.16)], 1))
     prof = K.round_profile(np.array([(0.0, -0.022), (0.05, -0.026), (0.06, 0.0), (0.045, 0.026), (0.0, 0.026)]), 0.01, 2)
     V, N, Tr = K.sweep(P, (0, 0, 1), prof, closed=False)
     b.add(V, N, Tr, 'plastic_int')
-    pc, nc = side_pt(x0 + 0.30, 1.10, -0.10)
+    pc, nc = side_pt(x0 + 0.32, 1.10, -0.105)
     inward = -nc
     b.extend(K.cyl_buf(pc, pc + inward * 0.02, 0.022, 'chrome', 14))
     end = pc + inward * 0.02 + np.array([0.0, 0.0, -0.07])
     b.extend(K.tube_buf(np.array([pc + inward * 0.02, end]), 0.006, 'chrome', 6))
     b.extend(K.cyl_buf(end, end + inward * 0.04, 0.012, 'plastic_int', 10))
-    ph, nh = side_pt(x1 - 0.14, 1.22, -0.10)
+    ph, nh = side_pt(x1 - 0.16, 1.22, -0.105)
     b.extend(K.box_buf(ph + (-0.05, -0.012, -0.012), ph + (0.05, 0.0, 0.012), 'chrome', 0.004, 2))
     return b
 
 
 def door_extras(ex):
-    """Belt moulding (window seal) on the door, outside pull handle and key, hinges."""
+    """Belt moulding (window seal) on the door, inner plastic window sill sealing the belt, outside handle and hinges."""
     b = K.Buf()
     jl = ex.jl
     xa, xb = D['fd_front'] - 0.004, D['fd_rear'] + 0.004
     uv, P, NL, NG, _ = jl.between(float(S.u_of_x(xa)), float(S.u_of_x(xb)))
-    P = K.resample(P, 0.06, closed=False)
+    P = K.resample(P, 0.05, closed=False)
     prof = K.round_profile(np.array([(0.012, -0.002), (0.012, 0.007), (0.002, 0.015), (-0.010, 0.015), (-0.012, 0.004), (-0.012, -0.002)]), 0.004, 1)
     V, N, Tr = K.sweep(P, (0, 0, 1), prof, closed=False)
     b.add(V, N, Tr, 'trim')
     for e in (0, -1):
         b.extend(K.fill_loop(V.reshape(len(P), -1, 3)[e], (np.sign(P[e, 0] - P[-1 - e, 0]), 0, 0), 'trim'))
+    # inner window sill (plastic_int) neatly bridging from door_card top (z = 1.345, y = 0.880) up to the belt line (z = 1.38, y = 0.946)
+    Pin = P.copy()
+    Pin[:, 1] -= 0.042
+    sprof = K.round_profile(np.array([(0.036, -0.056), (0.034, 0.004), (0.010, 0.010), (-0.034, 0.004), (-0.036, -0.056)]), 0.006, 1)
+    V, N, Tr = K.sweep(Pin + np.array([0.0, 0.0, -0.004]), (0, 0, 1), sprof, closed=False)
+    b.add(V, N, Tr, 'plastic_int')
+    for e in (0, -1):
+        b.extend(K.fill_loop(V.reshape(len(P), -1, 3)[e], (np.sign(P[e, 0] - P[-1 - e, 0]), 0, 0), 'plastic_int'))
     xh, zh = D['fd_rear'] + 0.15, 1.27
     ph, nh = side_pt(xh, zh)
     b.extend(K.box_buf((-0.07, -0.007, -0.02), (0.07, 0.0015, 0.02), 'trim', 0.004, 2, xf=K.mat4_trs(ph)))
@@ -131,7 +150,8 @@ def door_frame_inner(ex):
         holes.append(K.Loop(S.CG.to2d(P)))
     us = np.linspace(0, S.G_GUIDE.length, 200)
     pts, sp = S.grid_from(us, S.g_t_samples())
-    V, N, T = K.mesh_region(S.CG, [K.Loop(loop)], holes, pts, spacing=sp, level=-0.035)
+    # -0.038 sits 3 mm proud of doorG's -0.035 rolled-edge hem so A/B-pillar inner faces never Z-fight
+    V, N, T = K.mesh_region(S.CG, [K.Loop(loop)], holes, pts, spacing=sp, level=-0.038)
     return K.Buf().add(V, -N, T, 'paint')
 
 
@@ -351,11 +371,11 @@ HL_Y = 0.884             # behind the cab, the box front's cheeks either side of
 def cab_headliner():
     b = K.Buf()
     xb = D['bx_f']
-    ys, yr, zr = 0.80, 0.838, 2.068
+    ys, yr, zr = 0.80, 0.855, 2.046
     # the field over the cab, and over the seats' backs behind it
     b.extend(quad_sheet((xb, 0.0, HL_Z), (HL_XF - xb, 0, 0), (0, ys, 0), 6, 4, (0, 0, -1), 'fabric'))
     b.extend(K.box_buf((HL_X0, 0.0, HL_Z), (xb, HL_Y, HL_Z + 0.008), 'fabric', 0.002, 1))
-    # the rolls down onto the door frames' tops (the rail's trim stood 10 cm tall between the doors and the bunk)
+    # the rolls down onto the door frames' tops (reaching z = 2.046 below rail_z = 2.06 to seal the 17 mm top lintel)
     th = np.linspace(0.0, 0.5 * PI, 7)
     sec = np.stack([ys + (yr - ys) * np.sin(th), zr + (HL_Z - zr) * np.cos(th)], 1)
     xs = np.linspace(xb, HL_XF, 7)
@@ -364,6 +384,8 @@ def cab_headliner():
     Vr, Nr, Tr, _ = roll.arrays()
     s = np.where((-Vr[:, 1] * Nr[:, 1] + (1.7 - Vr[:, 2]) * Nr[:, 2]) < 0, -1.0, 1.0)[:, None]
     b.add(Vr, Nr * s, Tr, 'fabric')
+    # top door lintel lining strip sealing z = 2.052..2.078 between door frame top and cab header
+    b.extend(K.box_buf((xb, 0.835, 2.052), (HL_XF + 0.02, 0.882, 2.078), 'plastic_int', 0.003, 1))
     # the rolls' back ends closed, out to the cheeks: a header over the B pillars
     end = np.vstack([sec, [(HL_Y, zr), (HL_Y, HL_Z)]])
     b.extend(K.fill_loop(np.stack([np.full(len(end), xb - 0.001), end[:, 0], end[:, 1]], 1), (-1, 0, 0), 'fabric'))
@@ -371,25 +393,26 @@ def cab_headliner():
 
 
 def b_pillar_trim():
-    """The B pillar's inner face (left half): the pillar between the cab door's rear edge and the box stood open on
-    its inner side - below the belt all of it, above it the greenhouse's trim began 3 cm ahead of the seal where the
-    cab meets the box - so from the driver's seat two black posts showed on her left with the outside between them
-    (and from the room a green line down the cab's back corner). A black trim from the sill to the rail, 3.5 cm in
-    from the cab's side as the greenhouse's trim is, joins the seal to that trim (above the belt) and to the door's
-    rear edge (below it); its back closed out to the box's side (the box front's wall was hollow behind its cheek)."""
+    """The B pillar's inner face (left half): seals the pillar between the cab door's rear edge and the box without
+    clipping past the closed door jamb (fd_rear + 0.001), plus an inward return to the door card depth (-0.106) so the
+    door shut-line is 100% opaque from every interior angle."""
     b = K.Buf()
     xr, xb = D['bx_f'] - 0.024, D['belt_z']     # (from the box front's cheek, 1 mm behind its face)
-    for z0, z1, x1, side in ((0.70, xb, D['fd_rear'] - 0.003, lambda z: S.side_w(0.97, z)),
-                             (xb, D['rail_z'] + 0.01, 0.983, lambda z: S.g_side_w(z))):
+    x_jamb = D['fd_rear'] + 0.001
+    for z0, z1, side, inner_off in ((0.64, xb, lambda z: S.side_w(0.97, z), 0.106),
+                                    (xb, D['rail_z'] + 0.015, lambda z: S.g_side_w(z), 0.038)):
         zs = np.linspace(z0, z1, 8)
-        w = np.array([float(side(z)) for z in zs]) - 0.0335
-        V = np.array([(x, wi, z) for z, wi in zip(zs, w) for x in (xr, x1)])
+        w = np.array([float(side(z)) for z in zs]) - inner_off
+        V = np.array([(x, wi, z) for z, wi in zip(zs, w) for x in (xr, x_jamb)])
         b.add(V, np.tile((0.0, -1.0, 0.0), (len(V), 1)), K.grid_tris(len(zs), 2), 'plastic_int')
         V = np.array([(xr, y, z) for z, wi in zip(zs, w) for y in (wi, D['bw'] - 0.004)])
         b.add(V, np.tile((-1.0, 0.0, 0.0), (len(V), 1)), K.grid_tris(len(zs), 2), 'plastic_int')
+        # front return face closing the step between the inner B-pillar face and the outer door opening
+        V = np.array([(x_jamb, y, z) for z, wi in zip(zs, w) for y in (wi, float(side(z)) - 0.0335)])
+        b.add(V, np.tile((1.0, 0.0, 0.0), (len(V), 1)), K.grid_tris(len(zs), 2), 'plastic_int')
     # the step at the belt (the greenhouse stands in from the lower body)
-    w0, w1 = float(S.g_side_w(xb)) - 0.0335, float(S.side_w(0.97, xb)) - 0.0335
-    b.extend(quad_sheet((xr, w0, xb), (0.983 - xr, 0, 0), (0, w1 - w0, 0), 1, 1, (0, 0, 1), 'plastic_int'))
+    w0, w1 = float(S.g_side_w(xb)) - 0.038, float(S.side_w(0.97, xb)) - 0.106
+    b.extend(quad_sheet((xr, min(w0, w1), xb), (x_jamb - xr, 0, 0), (0, abs(w1 - w0), 0), 1, 1, (0, 0, 1), 'plastic_int'))
     return b
 
 

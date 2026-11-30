@@ -142,7 +142,7 @@ describe('forage module: what a step costs', () => {
       void itemName(unknown);
       void itemName(chips);
     };
-    expect(itemName(unknown)).toBe('不认识的蘑菇');
+    expect(itemName(unknown)).toBe('毒蝇伞');
     expect(heapGrowth(names)).toBeLessThan(ALLOCATES / 4);
     setSkillLevel(r.ctx, 'forage', 3);
     expect(heapGrowth(names)).toBeLessThan(ALLOCATES / 4);

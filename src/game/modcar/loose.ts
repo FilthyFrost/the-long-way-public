@@ -79,6 +79,12 @@ export interface Loose {
   seat?: number;
   seatLow?: number;
   seatHow?: 'fell' | 'laid' | 'given';
+  /** when true, seat()/reseat() deducts the model's horizontal center (cx, cz) about (seatX, seatZ) so shelf items stay centered */
+  seatCenter?: boolean;
+  seatX?: number;
+  seatZ?: number;
+  seatCx?: number;
+  seatCz?: number;
   /** the thing it lies on (a chest's lid, a table's top): taken away or let fall, this one comes down too */
   under?: Loose | null;
   /** seconds since it came to rest, for a little while (whoever drew it falling sets it straight as it lands: its shape is looked at again) */
@@ -166,6 +172,13 @@ export interface Riding {
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const LIE_Z = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
 const LIE_X = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+
+/** AABB of a local ThingBox after applying a flat-lying tilt (LIE_Z: +90° Z, LIE_X: -90° X). */
+function lieBox(b: ThingBox, lie?: 'x' | 'z'): ThingBox {
+  if (lie === 'z') return { minX: -b.maxY, maxX: -b.minY, minY: b.minX, maxY: b.maxX, minZ: b.minZ, maxZ: b.maxZ };
+  if (lie === 'x') return { minX: b.minX, maxX: b.maxX, minY: b.minZ, maxY: b.maxZ, minZ: -b.maxY, maxZ: -b.minY };
+  return b;
+}
 const LAMP_OFF = new THREE.Color(0, 0, 0);
 
 const toolMats = new Map<string, THREE.MeshStandardMaterial>();
@@ -674,24 +687,25 @@ export class LooseThings {
     return this.outlineBuf;
   }
 
-  /** light up the thing the mark is on (null = none); or a look of a system's own (`owner`: a thing drawn in an open container, v3/nd-store) */
+  /** light up the thing the mark is on (null = none); or a look of a system's own (`owner`: a thing drawn in an open container, v3/nd-store, or a vessel atop a stove) */
   highlight(l: Loose | null, owner = ''): void {
     this.highlighted = l; this.highlightedOwner = owner;
-    const id = l ? (this.mergeIds.get(l.uid) ?? -1) : -1;
+    // When an explicit sub-owner is requested (e.g. vessel atop stove), suppress lighting the parent loose stove underneath
+    const id = l && !owner ? (this.mergeIds.get(l.uid) ?? -1) : -1;
     if (id !== this.litId) {
       this.mergedLook?.setHighlight(id > 0 ? id : null);
       this.litId = id;
     }
-    let own = !!l && id < 0;
+    let own = !!l && !owner && id < 0;
     for (const m of this.matteMerges.values()) {
-      const mid = l ? (m.ids.get(l.uid) ?? -1) : -1;
+      const mid = l && !owner ? (m.ids.get(l.uid) ?? -1) : -1;
       if (mid > 0) own = false;
       if (mid !== m.lit) {
         m.look.setHighlight(mid > 0 ? mid : null);
         m.lit = mid;
       }
     }
-    this.mats.highlight(l && own ? ownerOf(l) : owner);
+    this.mats.highlight(owner || (l && own ? ownerOf(l) : ''));
   }
 
   private unmerge(): void {
@@ -975,16 +989,33 @@ export class LooseThings {
    * ground (`ground`: the ground as drawn is found under it, as for a thing let fall — never moved aside) or on a counter,
    * a shelf, a pump of its own (the height kept); set on it again as its model comes in.
    */
-  seat(l: Loose, y: number, ground = false): void {
+  seat(l: Loose, y: number, ground = false, center = false): void {
     this.rest(l);
     const box = this.snugBoxOf(l) ?? POINT;
     if (ground) {
+      l.seatCenter = false;
       this.settleOn(l, box, this.supportFor(box, l.x, l.z, l.yaw, y + 0.3, l), 'laid');
       return;
     }
     l.seat = y;
     l.seatLow = box.minY;
     l.seatHow = 'given';
+    if (center) {
+      l.seatCenter = true;
+      l.seatX = l.x;
+      l.seatZ = l.z;
+      const lb = lieBox(box, l.lie);
+      const cx = (lb.minX + lb.maxX) / 2;
+      const cz = (lb.minZ + lb.maxZ) / 2;
+      l.seatCx = cx;
+      l.seatCz = cz;
+      l.x = l.seatX - Math.cos(l.yaw) * cx + Math.sin(l.yaw) * cz;
+      l.z = l.seatZ - Math.sin(l.yaw) * cx - Math.cos(l.yaw) * cz;
+      l.y = y + REST_GAP - lb.minY;
+      l.seatLow = lb.minY;
+      return;
+    }
+    l.seatCenter = false;
     l.y = y + REST_GAP - box.minY;
   }
 
@@ -1335,7 +1366,16 @@ export class LooseThings {
   private reshaped(l: Loose): void {
     if (!l.resting || l.fly || l.seat === undefined) return;
     const box = this.snugBoxOf(l) ?? POINT;
-    if (l.seatLow !== undefined && Math.abs(box.minY - l.seatLow) < 5e-4 && l.seatHow !== 'fell') return;
+    const lb = l.seatCenter ? lieBox(box, l.lie) : box;
+    const cx = l.seatCenter ? (lb.minX + lb.maxX) / 2 : 0;
+    const cz = l.seatCenter ? (lb.minZ + lb.maxZ) / 2 : 0;
+    if (
+      l.seatLow !== undefined &&
+      Math.abs(lb.minY - l.seatLow) < 5e-4 &&
+      (!l.seatCenter || (Math.abs(cx - (l.seatCx ?? 0)) < 5e-4 && Math.abs(cz - (l.seatCz ?? 0)) < 5e-4)) &&
+      l.seatHow !== 'fell'
+    )
+      return;
     this.reseat(l, box);
     if (l.seatHow === 'fell' && this.blockerAt(box, l.x, l.y, l.z, l.yaw, l, l.under ?? null, l.riding?.on ?? null)) this.land(l, box, this.supportFor(box, l.x, l.z, l.yaw, l.y + box.minY + 0.05, l));
     this.reseatAbove(l);
@@ -1344,8 +1384,20 @@ export class LooseThings {
   /** set on its surface again (found again under it — from `fromY` down, by default just over where it lay — unless it was given) */
   private reseat(l: Loose, box: ThingBox, fromY = l.seat! + 0.05): void {
     if (l.seatHow === 'given') {
-      l.seatLow = box.minY;
-      l.y = l.seat! + REST_GAP - box.minY;
+      if (l.seatCenter && l.seatX !== undefined && l.seatZ !== undefined) {
+        const lb = lieBox(box, l.lie);
+        const cx = (lb.minX + lb.maxX) / 2;
+        const cz = (lb.minZ + lb.maxZ) / 2;
+        l.seatCx = cx;
+        l.seatCz = cz;
+        l.seatLow = lb.minY;
+        l.x = l.seatX - Math.cos(l.yaw) * cx + Math.sin(l.yaw) * cz;
+        l.z = l.seatZ - Math.sin(l.yaw) * cx - Math.cos(l.yaw) * cz;
+        l.y = l.seat! + REST_GAP - lb.minY;
+      } else {
+        l.seatLow = box.minY;
+        l.y = l.seat! + REST_GAP - box.minY;
+      }
       if (l.riding) this.ride(l, l.riding.on);
       return;
     }

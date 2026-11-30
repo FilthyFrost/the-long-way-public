@@ -284,7 +284,8 @@ describe('items: the open catalogue', () => {
       row({ id: 'tx_edge_3', perish: { hours: 0.001, into: 'tx_edge_4' }, stack: 1 }),
     ]);
     expect(ITEMS.length).toBe(n + 3);
-    expect(stackMax('tx_edge_1')).toBe(MAX_COUNT);
+    // Round 4 #1: global zero-stacking caps every registered item to stackMax === 1
+    expect(stackMax('tx_edge_1')).toBe(1);
     expect(stackMax('tx_edge_2')).toBe(1);
     // … which the catalogue's own check then reports until it is there
     expect(itemCatalogueProblems()).toContain('item tx_edge_3: turns into tx_edge_4, which does not exist');
@@ -343,189 +344,87 @@ describe('items: what a seed holds does not change when kinds are registered', (
 
 // ------------------------------------------------------------------ stacks
 
-describe('items: stacks', () => {
-  it('counts, weighs, names and recycles a stack as so many', () => {
+describe('items: global zero-stacking invariant (Round 4 #1)', () => {
+  it('counts, weighs, names and recycles every live item as a single unit (countOf === 1)', () => {
     const a = newItem('tx_jerky', { n: 5 });
-    expect(countOf(a)).toBe(5);
+    expect(countOf(a)).toBe(1);
+    expect(a.n).toBeUndefined();
     expect(countOf(newItem('tx_jerky'))).toBe(1);
-    expect(stackMax('tx_jerky')).toBe(8);
+    expect(stackMax('tx_jerky')).toBe(1);
     expect(stackMax('food_chips')).toBe(1);
     expect(() => stackMax('nope')).toThrow(/no item nope/);
-    expect(itemMass(a)).toBeCloseTo(0.5, 12);
-    expect(salvageOf(a)).toEqual({ scrap: 10 });
-    expect(itemName(a)).toBe('试·jerky ×5');
-    expect(itemName(a, 'en')).toBe('jerky ×5');
+    expect(itemMass(a)).toBeCloseTo(0.1, 12);
+    expect(salvageOf(a)).toEqual({ scrap: 2 });
+    expect(itemName(a)).toBe('试·jerky');
+    expect(itemName(a, 'en')).toBe('jerky');
     expect(itemName(newItem('tx_jerky'))).toBe('试·jerky');
-    expect(itemSig(a)).toBe('tx_jerky*5');
+    expect(itemSig(a)).toBe('tx_jerky');
     // a box weighs and recycles with what is in it, and its signature shows it
     const box = newItem('tx_cool');
     expect(putInside(box, a, 0)).toBe(0);
     expect(putInside(box, newItem('drink_water', { litres: 1.2 }), 0)).toBe(0);
-    expect(itemMass(box)).toBeCloseTo(2 + 0.5 + 0.2 + 1.2, 12);
-    expect(insideMass(box)).toBeCloseTo(0.5 + 0.2 + 1.2, 12);
-    // (the box itself one, the five jerky two each; drink_water is a beverage and yields 0 scrap)
-    expect(salvageOf(box)).toEqual({ scrap: 1 + 10 });
-    expect(itemSig(box)).toBe('tx_cool[tx_jerky*5,drink_water|l1.20]');
+    expect(itemMass(box)).toBeCloseTo(2 + 0.1 + 0.2 + 1.2, 12);
+    expect(insideMass(box)).toBeCloseTo(0.1 + 0.2 + 1.2, 12);
+    // (the box itself one, the single jerky two; drink_water is a beverage and yields 0 scrap)
+    expect(salvageOf(box)).toEqual({ scrap: 1 + 2 });
+    expect(itemSig(box)).toBe('tx_cool[tx_jerky,drink_water|l1.20]');
     const seen: string[] = [];
     forEachItem(box, (x, holder) => seen.push(`${x.item}${holder ? ` in ${holder.item}` : ''}`));
     expect(seen).toEqual(['tx_cool', 'tx_jerky in tx_cool', 'drink_water in tx_cool']);
   });
 
-  it('says which two may be one stack', () => {
-    const j = (o: Partial<ItemInstance> = {}): ItemInstance => newItem('tx_jerky', { n: 2, ...o });
-    const b = (o: Partial<ItemInstance> = {}): ItemInstance => newItem('tx_berry', { n: 2, t0: 0, ...o });
-    expect(canStack(j(), j(), 0)).toBe(true);
-    // not with itself, not another kind, not a kind that does not stack
+  it('canStack is always false for every pair of items', () => {
+    const j = (o: Partial<ItemInstance> = {}): ItemInstance => newItem('tx_jerky', { ...o });
+    const b = (o: Partial<ItemInstance> = {}): ItemInstance => newItem('tx_berry', { t0: 0, ...o });
+    expect(canStack(j(), j(), 0)).toBe(false);
     const one = j();
     expect(canStack(one, one, 0)).toBe(false);
     expect(canStack(j(), newItem('tx_nut'), 0)).toBe(false);
     expect(canStack(newItem('food_chips'), newItem('food_chips'), 0)).toBe(false);
-    // colour, quality, opened, state
-    expect(canStack(j({ tint: 0xff0000 }), j(), 0)).toBe(false);
-    expect(canStack(j({ tint: 0xff0000 }), j({ tint: 0xff0000 }), 0)).toBe(true);
-    expect(canStack(j({ q: 3 }), j({ q: 4 }), 0)).toBe(false);
-    expect(canStack(j({ q: 3 }), j(), 0)).toBe(false);
-    expect(canStack(j({ q: 3 }), j({ q: 3 }), 0)).toBe(true);
-    expect(canStack(j({ opened: true }), j(), 0)).toBe(false);
-    expect(canStack(j({ opened: false }), j(), 0)).toBe(true);
-    const st = (s: unknown): ItemInstance => newItem('tx_page', { n: 1, state: s as ItemInstance['state'] });
-    expect(canStack(st({ page: 3, marks: [1, { deep: true }] }), st({ marks: [1, { deep: true }], page: 3 }), 0)).toBe(true);
-    expect(canStack(st({ page: 3 }), st({ page: 4 }), 0)).toBe(false);
-    expect(canStack(st({ page: 3 }), st({ page: 3, torn: true }), 0)).toBe(false);
-    expect(canStack(st({ page: 3, torn: true }), st({ page: 3 }), 0)).toBe(false);
-    expect(canStack(st({ marks: [1, 2] }), st({ marks: [1, 2, 3] }), 0)).toBe(false);
-    expect(canStack(st({ marks: [1, 2] }), st({ marks: { 0: 1, 1: 2 } }), 0)).toBe(false);
-    expect(canStack(st({ page: null }), st({ page: 0 }), 0)).toBe(false);
-    // (no state, an empty one and one whose only key holds nothing are the same; so JSON has it too)
-    expect(canStack(st({}), newItem('tx_page'), 0)).toBe(true);
-    expect(canStack(st({ page: undefined }), st({}), 0)).toBe(true);
-    expect(canStack(st({ a: { b: undefined } }), st({ a: {} }), 0)).toBe(true);
-    // a level of its own, or things inside: one of a kind
-    expect(canStack(j({ litres: 0.2 }), j({ litres: 0.2 }), 0)).toBe(false);
-    expect(canStack(j({ uses: 1 }), j(), 0)).toBe(false);
-    expect(canStack(j({ inside: [] }), j(), 0)).toBe(false);
-    // freshness: about as fresh, at the same rate; a turned one only with turned ones; one that goes off not with one that carries no freshness
-    expect(canStack(b(), b({ fresh: 1 - STACK_FRESH_TOL + 0.01 }), 0)).toBe(true);
-    expect(canStack(b(), b({ fresh: 1 - STACK_FRESH_TOL - 0.01 }), 0)).toBe(false);
-    expect(canStack(b(), b({ t0: -5 * H }), 0)).toBe(true);
-    expect(canStack(b(), b({ t0: -7 * H }), 0)).toBe(false);
-    expect(canStack(b({ fk: 0.5 }), b(), 0)).toBe(false);
-    expect(canStack(b({ fk: 0.5 }), b({ fk: 0.5 }), 0)).toBe(true);
-    expect(canStack(b({ fk: 1 }), b(), 0)).toBe(true);
-    expect(canStack(b({ fresh: 0 }), b({ fresh: 0.1 }), 0)).toBe(false);
-    expect(canStack(b({ fresh: 0 }), b({ t0: -30 * H }), 0)).toBe(true);
-    const bare = b();
-    delete bare.fresh;
-    expect(canStack(bare, b(), 0)).toBe(false);
-    // one not started stacks with one that has, read as it stands
-    expect(canStack(newItem('tx_berry'), b(), 0)).toBe(true);
-    // a stack used up is no stack
+    expect(canStack(j({ tint: 0xff0000 }), j({ tint: 0xff0000 }), 0)).toBe(false);
+    expect(canStack(j({ q: 3 }), j({ q: 3 }), 0)).toBe(false);
+    expect(canStack(b(), b(), 0)).toBe(false);
+    expect(canStack(newItem('tx_berry'), b(), 0)).toBe(false);
     expect(canStack(j({ n: 0 }), j(), 0)).toBe(false);
-    expect(canStack(j(), j({ n: 0 }), 0)).toBe(false);
   });
 
-  it('merges as many as fit and says how many are left', () => {
-    const a = newItem('tx_jerky', { n: 6 });
-    const b = newItem('tx_jerky', { n: 5 });
-    expect(mergeStacks(a, b, 0)).toBe(3);
-    expect([a.n, b.n]).toEqual([8, 3]);
-    // full: nothing moves
-    expect(mergeStacks(a, b, 0)).toBe(3);
-    expect([a.n, b.n]).toEqual([8, 3]);
-    // all of it: the one taken from reads 0, and one is written as no count at all
-    const c = newItem('tx_jerky', { n: 2 });
-    expect(mergeStacks(c, b, 0)).toBe(0);
-    expect(countOf(b)).toBe(0);
-    expect(b.n).toBe(0);
-    expect(countOf(c)).toBe(5);
-    const d = newItem('tx_jerky');
-    const e = newItem('tx_jerky', { n: 2 });
-    expect(mergeStacks(d, e, 0)).toBe(0);
-    expect(d.n).toBe(3);
-    // what does not stack does not move; a stack used up gives nothing and takes nothing
-    const nut = newItem('tx_nut', { n: 3 });
-    expect(mergeStacks(c, nut, 0)).toBe(3);
-    expect([countOf(c), countOf(nut)]).toEqual([5, 3]);
-    expect(mergeStacks(c, b, 0)).toBe(0);
-    expect(countOf(c)).toBe(5);
-    expect(mergeStacks(b, c, 0)).toBe(5);
-    expect([countOf(b), countOf(c)]).toEqual([0, 5]);
-    expect(mergeStacks(c, c, 0)).toBe(5);
-    expect(countOf(c)).toBe(5);
-    expect(mergeStacks(c, newItem('tx_jerky', { n: -4 }), 0)).toBe(0);
-    expect(countOf(c)).toBe(5);
+  it('mergeStacks leaves both single items intact and returns unmerged remainder count', () => {
+    const a = newItem('tx_jerky');
+    const b = newItem('tx_jerky');
+    expect(mergeStacks(a, b, 0)).toBe(1);
+    expect([countOf(a), countOf(b)]).toEqual([1, 1]);
+    const nut = newItem('tx_nut');
+    expect(mergeStacks(a, nut, 0)).toBe(1);
+    expect([countOf(a), countOf(nut)]).toEqual([1, 1]);
+    const empty = newItem('tx_jerky', { n: 0 });
+    expect(mergeStacks(a, empty, 0)).toBe(0);
+    expect(mergeStacks(empty, a, 0)).toBe(1);
+    expect(mergeStacks(a, a, 0)).toBe(1);
+    expect(mergeStacks(a, newItem('tx_jerky', { n: -4 }), 0)).toBe(0);
+    expect(countOf(a)).toBe(1);
   });
 
-  it('a merged stack is as fresh as the two were, by count, from now', () => {
-    const a = newItem('tx_berry', { n: 3, t0: 0 });
-    const b = newItem('tx_berry', { n: 9, t0: 2 * H });
+  it('mergeStacks does not alter freshness of either single item', () => {
+    const a = newItem('tx_berry', { t0: 0 });
+    const b = newItem('tx_berry', { t0: 2 * H });
     const now = 6 * H;
     const fa = freshNow(a, now);
     const fb = freshNow(b, now);
     expect([fa, fb]).toEqual([0.75, 1 - 4 / 24]);
-    expect(mergeStacks(a, b, now)).toBe(0);
-    expect(countOf(a)).toBe(12);
-    expect(a.t0).toBe(now);
-    expect(freshNow(a, now)).toBeCloseTo((3 * fa + 9 * fb) / 12, 12);
-    expect(freshNow(a, now + 3 * H)).toBeCloseTo((3 * fa + 9 * fb) / 12 - 3 / 24, 12);
-    // a part of it: what is left behind is as fresh as it was
-    const c = newItem('tx_berry', { n: 10, t0: 0 });
-    const d = newItem('tx_berry', { n: 10, t0: 3 * H });
-    expect(mergeStacks(c, d, now)).toBe(8);
-    expect([countOf(c), countOf(d)]).toEqual([12, 8]);
-    expect(freshNow(c, now)).toBeCloseTo((10 * 0.75 + 2 * 0.875) / 12, 12);
-    expect(freshNow(d, now)).toBe(0.875);
-    expect(d.t0).toBe(3 * H);
-    // two that have not started are one that has not started; one that has starts the other
-    const e = newItem('tx_berry', { n: 2, fresh: 0.9 });
-    const f = newItem('tx_berry', { n: 2, fresh: 0.7 });
-    expect(mergeStacks(e, f, now)).toBe(0);
-    expect(e.t0).toBeUndefined();
-    expect(e.fresh).toBeCloseTo(0.8, 12);
-    expect(freshNow(e, now + 100 * H)).toBeCloseTo(0.8, 12);
-    const g = newItem('tx_berry', { n: 4, t0: now });
-    expect(mergeStacks(e, g, now)).toBe(0);
-    expect(e.t0).toBe(now);
-    expect(freshNow(e, now)).toBeCloseTo(0.9, 12);
-    // two turned ones are one turned one
-    const h = newItem('tx_berry', { n: 2, t0: -99 * H });
-    const i = newItem('tx_berry', { n: 2, fresh: 0 });
-    expect(mergeStacks(h, i, now)).toBe(0);
-    expect(freshNow(h, now)).toBe(0);
-    expect(turned(h, now)).toBe(true);
+    expect(mergeStacks(a, b, now)).toBe(1);
+    expect([countOf(a), countOf(b)]).toEqual([1, 1]);
+    expect(freshNow(a, now)).toBe(fa);
+    expect(freshNow(b, now)).toBe(fb);
   });
 
-  it('splits a stack into two that are the same, and only so', () => {
-    const a = newItem('tx_page', { n: 5, q: 4, tint: 0x112233, state: { page: 3, marks: [1] } as ItemInstance['state'] });
-    for (const k of [0, -1, 5, 6, 2.5, NaN, Infinity]) expect(splitStack(a, k), String(k)).toBeNull();
-    expect(countOf(a)).toBe(5);
-    const b = splitStack(a, 2)!;
-    expect([countOf(a), countOf(b)]).toEqual([3, 2]);
-    expect(b.uid).not.toBe(a.uid);
-    expect({ ...b, uid: '', n: 0 }).toEqual({ ...a, uid: '', n: 0 });
-    // (its state is its own: changing one does not change the other)
-    (b.state as { marks: number[] }).marks.push(2);
-    expect((a.state as { marks: number[] }).marks).toEqual([1]);
-    expect(canStack(a, b, 0)).toBe(false);
-    (b.state as { marks: number[] }).marks.pop();
-    expect(mergeStacks(a, b, 0)).toBe(0);
-    expect(countOf(a)).toBe(5);
-    // down to one each, and one cannot be split
-    const c = newItem('tx_jerky', { n: 2 });
-    const d = splitStack(c, 1)!;
-    expect([c.n, d.n]).toEqual([undefined, undefined]);
-    expect(splitStack(c, 1)).toBeNull();
+  it('splitStack returns null for single items and invalid split requests', () => {
+    const a = newItem('tx_page', { q: 4, tint: 0x112233, state: { page: 3, marks: [1] } as ItemInstance['state'] });
+    for (const k of [0, -1, 1, 2, 2.5, NaN, Infinity]) expect(splitStack(a, k), String(k)).toBeNull();
+    expect(countOf(a)).toBe(1);
     expect(splitStack(newItem('tx_jerky', { n: 0 }), 1)).toBeNull();
-    // the two halves of a stack that goes off are as fresh as each other for ever after
-    const e = newItem('tx_berry', { n: 6, t0: 0, fk: 0.5 });
-    const f = splitStack(e, 4)!;
-    expect(freshNow(f, 12 * H)).toBe(freshNow(e, 12 * H));
-    expect(freshNow(f, 12 * H)).toBe(0.75);
-    // a thing with things in it is one of a kind, whatever its count claims
-    const box = newItem('tx_cool', { n: 3 });
-    putInside(box, newItem('tx_nut', { n: 4 }), 0);
+    const box = newItem('tx_cool');
+    putInside(box, newItem('tx_nut'), 0);
     expect(splitStack(box, 1)).toBeNull();
-    expect(countOf(box)).toBe(3);
   });
 });
 
@@ -552,94 +451,71 @@ describe('items: things that hold things', () => {
     // what is no box takes nothing; a thing that has things in it goes into nothing
     expect(accepts(newItem('food_chips'), newItem('tx_nut'))).toBe(false);
     expect(roomInside(newItem('food_chips'), newItem('tx_nut'), 0)).toBe(0);
-    expect(putInside(newItem('food_chips'), newItem('tx_nut', { n: 3 }), 0)).toBe(3);
+    expect(putInside(newItem('food_chips'), newItem('tx_nut'), 0)).toBe(1);
     const odd = newItem('tx_nut', { inside: [newItem('tx_nut')] });
     expect(accepts(cool, odd)).toBe(false);
   });
 
-  it('by slots: onto the stacks it joins first, then into a free slot', () => {
+  it('by slots: one single item per free slot up to slot cap', () => {
     const box = newItem('tx_basket');
-    expect(putInside(box, newItem('tx_nut', { n: 15 }), 0)).toBe(0);
-    expect(putInside(box, newItem('tx_nut', { n: 15 }), 0)).toBe(0);
-    // (fifteen went onto the first as far as twenty, the other ten into a slot of their own)
-    expect(box.inside!.map((x) => countOf(x))).toEqual([20, 10]);
-    expect(putInside(box, newItem('tx_few', { n: 5 }), 0)).toBe(0);
-    expect(box.inside!.map((x) => `${x.item}*${countOf(x)}`)).toEqual(['tx_nut*20', 'tx_nut*10', 'tx_few*5']);
-    // no slot left: only what fits onto the stacks it joins
-    const more = newItem('tx_nut', { n: 15 });
-    expect(roomInside(box, more, 0)).toBe(10);
-    expect(putInside(box, more, 0)).toBe(5);
-    expect(countOf(more)).toBe(5);
-    expect(box.inside!.map((x) => countOf(x))).toEqual([20, 20, 5]);
+    expect(putInside(box, newItem('tx_nut'), 0)).toBe(0);
+    expect(putInside(box, newItem('tx_nut'), 0)).toBe(0);
+    expect(box.inside!.map((x) => countOf(x))).toEqual([1, 1]);
+    expect(putInside(box, newItem('tx_few'), 0)).toBe(0);
+    expect(box.inside!.map((x) => `${x.item}*${countOf(x)}`)).toEqual(['tx_nut*1', 'tx_nut*1', 'tx_few*1']);
+    // all 3 slots full: no room left
+    const more = newItem('tx_nut');
     expect(roomInside(box, more, 0)).toBe(0);
-    expect(putInside(box, more, 0)).toBe(5);
+    expect(putInside(box, more, 0)).toBe(1);
+    expect(countOf(more)).toBe(1);
     expect(roomInside(box, newItem('tx_berry'), 0)).toBe(0);
     // what is in it already is not put in again
     const first = box.inside![0];
     expect(roomInside(box, first, 0)).toBe(0);
-    expect(putInside(box, first, 0)).toBe(20);
+    expect(putInside(box, first, 0)).toBe(1);
     expect(box.inside!.length).toBe(3);
-    // a stack used up goes nowhere
+    // a used-up item (n: 0) goes nowhere
     expect(putInside(box, newItem('tx_few', { n: 0 }), 0)).toBe(0);
     expect(box.inside!.length).toBe(3);
   });
 
-  it('by weight: as many as the box still bears, the rest stays outside as it was', () => {
+  it('by weight: respects maxKg and keeps freshness rate inside/outside', () => {
     const box = newItem('tx_basket');
-    // 1 kg of berries at 50 g: twenty, in two slots of twelve and eight
-    const a = newItem('tx_berry', { n: 12, t0: 0 });
-    const b = newItem('tx_berry', { n: 12, t0: 0 });
-    expect(roomInside(box, a, 0)).toBe(12);
+    const a = newItem('tx_berry', { t0: 0 });
+    const b = newItem('tx_berry', { t0: 0 });
+    expect(roomInside(box, a, 0)).toBe(1);
     expect(putInside(box, a, 0)).toBe(0);
     expect(box.inside![0]).toBe(a);
-    expect(roomInside(box, b, 0)).toBe(8);
-    expect(putInside(box, b, 0)).toBe(4);
-    expect(countOf(b)).toBe(4);
-    expect(box.inside!.map((x) => countOf(x))).toEqual([12, 8]);
-    expect(box.inside![1].uid).not.toBe(b.uid);
-    expect(insideMass(box)).toBeCloseTo(1, 9);
-    // (what stays outside goes off in the open air as before; what went in at the box's rate)
+    expect(a.fk).toBe(0.5);
+    expect(freshNow(a, 12 * H)).toBe(0.75);
     expect(b.fk).toBeUndefined();
     expect(freshNow(b, 12 * H)).toBe(0.5);
-    expect(box.inside![1].fk).toBe(0.5);
-    expect(freshNow(box.inside![1], 12 * H)).toBe(0.75);
-    // full by weight: not one nut more, though a slot is free
-    expect(roomInside(box, newItem('tx_nut', { n: 3 }), 0)).toBe(0);
-    // one stack out: room for fifty grams' worth again
-    const out = takeInside(box, 1, 0)!;
-    expect(countOf(out)).toBe(8);
-    expect(roomInside(box, newItem('tx_nut', { n: 20 }), 0)).toBe(20);
-    expect(roomInside(box, newItem('tx_nut', { n: 20, t0: 0 }), 0)).toBe(20);
     // a thing heavier than the box bears does not go in at all; one that weighs nothing always does
     const cool = newItem('tx_cool');
     expect(roomInside(cool, newItem('junk_tv'), 0)).toBe(0);
     expect(roomInside(cool, newItem('junk_chair'), 0)).toBe(1);
-    expect(roomInside(cool, newItem('tx_edge_1', { n: 9000 }), 0)).toBe(9000);
+    expect(roomInside(cool, newItem('tx_edge_1'), 0)).toBe(1);
   });
 
-  it('takes a thing out, or some of a stack, and nothing for a wrong question', () => {
+  it('takes a single item out whole, and nothing for a wrong question', () => {
     const box = newItem('tx_basket');
-    putInside(box, newItem('tx_nut', { n: 10 }), 0);
-    putInside(box, newItem('tx_berry', { n: 6, t0: 0 }), 0);
+    putInside(box, newItem('tx_nut'), 0);
+    putInside(box, newItem('tx_berry', { t0: 0 }), 0);
     for (const [i, k] of [[-1, undefined], [2, undefined], [0.5, undefined], [NaN, undefined], [0, 0], [0, -2], [0, 1.5], [0, NaN]] as [number, number | undefined][]) expect(takeInside(box, i, 0, k), `${i} ${k}`).toBeNull();
-    expect(box.inside!.map((x) => countOf(x))).toEqual([10, 6]);
-    const three = takeInside(box, 0, 0, 3)!;
-    expect([countOf(three), countOf(box.inside![0])]).toEqual([3, 7]);
-    expect(three.uid).not.toBe(box.inside![0].uid);
-    // all there is, or more than there is: the thing itself
-    const rest = box.inside![0];
-    expect(takeInside(box, 0, 0, 99)).toBe(rest);
+    expect(box.inside!.map((x) => countOf(x))).toEqual([1, 1]);
+    const nut = box.inside![0];
+    expect(takeInside(box, 0, 0, 99)).toBe(nut);
     expect(box.inside!.length).toBe(1);
-    const berries = box.inside![0];
-    expect(takeInside(box, 0, 6 * H, 6)).toBe(berries);
+    const berry = box.inside![0];
+    expect(takeInside(box, 0, 6 * H, 1)).toBe(berry);
     // (empty is written as no list at all)
     expect(box.inside).toBeUndefined();
     expect('inside' in box).toBe(false);
     expect(takeInside(box, 0, 0)).toBeNull();
     // out in the open air it goes off at the full rate from then
-    expect(berries.fk).toBeUndefined();
-    expect(freshNow(berries, 6 * H)).toBe(0.875);
-    expect(freshNow(berries, 12 * H)).toBe(0.625);
+    expect(berry.fk).toBeUndefined();
+    expect(freshNow(berry, 6 * H)).toBe(0.875);
+    expect(freshNow(berry, 12 * H)).toBe(0.625);
   });
 
   it('never loses or makes one: random put, take, merge, split and settle', () => {
@@ -774,34 +650,27 @@ describe('items: things that hold things', () => {
       for (const b of boxes) while (b.inside) free.push(takeInside(b, 0, now)!);
       check('emptying the boxes');
     }
-    // (the sequences did what they were meant to try)
+    // (the sequences did what they were meant to try; merges/partial/overMax stay strictly 0 under Round 4 #1)
     expect(puts).toBeGreaterThan(500);
-    expect(partial).toBeGreaterThan(50);
+    expect(partial).toBe(0);
     expect(refused).toBeGreaterThan(200);
-    expect(merges).toBeGreaterThan(100);
+    expect(merges).toBe(0);
     expect(settled).toBeGreaterThan(100);
-    expect(overMax).toBeGreaterThan(5);
+    expect(overMax).toBe(0);
   });
 
-  it('a stack over its kind’s maximum (what it turned into stacks smaller) loses nothing', () => {
-    const a = newItem('tx_fade', { n: 12, t0: 0 });
+  it('a turned item stays single-unit (count 1, stackMax 1) and enters boxes cleanly', () => {
+    const a = newItem('tx_fade', { t0: 0 });
     expect(settleItem(a, 11 * H)).toBe(true);
-    expect([a.item, countOf(a), stackMax(a.item)]).toEqual(['tx_few', 12, 5]);
-    // nothing joins it, it gives what another has room for, and it can be taken apart
-    const b = newItem('tx_few', { n: 2 });
-    expect(mergeStacks(a, b, 11 * H)).toBe(2);
-    expect(mergeStacks(b, a, 11 * H)).toBe(9);
-    expect([countOf(a), countOf(b)]).toEqual([9, 5]);
-    const c = splitStack(a, 4)!;
-    expect([countOf(a), countOf(c)]).toEqual([5, 4]);
-    // whole into a free slot, and nothing more onto it there
-    const big = newItem('tx_fade', { n: 12, t0: 0 });
-    settleItem(big, 11 * H);
+    expect([a.item, countOf(a), stackMax(a.item)]).toEqual(['tx_few', 1, 1]);
+    const b = newItem('tx_few');
+    expect(mergeStacks(a, b, 11 * H)).toBe(1);
+    expect(splitStack(a, 1)).toBeNull();
     const box = newItem('tx_cool');
-    expect(roomInside(box, big, 11 * H)).toBe(12);
-    expect(putInside(box, big, 11 * H)).toBe(0);
-    expect(putInside(box, newItem('tx_few', { n: 3 }), 11 * H)).toBe(0);
-    expect(box.inside!.map((x) => countOf(x))).toEqual([12, 3]);
+    expect(roomInside(box, a, 11 * H)).toBe(1);
+    expect(putInside(box, a, 11 * H)).toBe(0);
+    expect(putInside(box, b, 11 * H)).toBe(0);
+    expect(box.inside!.map((x) => countOf(x))).toEqual([1, 1]);
   });
 });
 
@@ -969,8 +838,8 @@ describe('items: freshness', () => {
     expect(settleItem(early, 23.9 * H)).toBe(false);
     expect(early.item).toBe('tx_berry');
     expect(settleItem(early, 30 * H)).toBe(true);
-    // (the same thing, the same count, nothing else of what it was)
-    expect(early).toEqual({ uid: early.uid, item: 'tx_mush', n: 5, fresh: 1, t0: 24 * H });
+    // (the same single item, nothing else of what it was)
+    expect(early).toEqual({ uid: early.uid, item: 'tx_mush', fresh: 1, t0: 24 * H });
     expect(settleItem(early, 30 * H)).toBe(false);
     expect(settleItem(late, 33 * H)).toBe(true);
     expect(late.t0).toBe(24 * H);
@@ -982,13 +851,13 @@ describe('items: freshness', () => {
     expect(late.item).toBe('tx_mush');
     // in a box it goes on at the box's rate: turned at 48 h, and what it became has gone off at that rate since
     const box = newItem('tx_basket');
-    const inBox = newItem('tx_berry', { n: 2, t0: 0 });
+    const inBox = newItem('tx_berry', { t0: 0 });
     putInside(box, inBox, 0);
     expect(settleItem(inBox, 47 * H)).toBe(false);
     expect(settleItem(inBox, 54 * H)).toBe(true);
     expect(inBox).toMatchObject({ item: 'tx_mush', t0: 48 * H, fk: 0.5 });
     expect(freshNow(inBox, 54 * H)).toBe(0.75);
-    expect(itemSig(box)).toBe('tx_basket[tx_mush*2]');
+    expect(itemSig(box)).toBe('tx_basket[tx_mush]');
     // where nothing goes off, nothing turns
     const cool = newItem('tx_cool');
     const kept = newItem('tx_berry', { t0: 0 });
@@ -999,7 +868,7 @@ describe('items: freshness', () => {
     expect(settleItem(never, 5 * H)).toBe(true);
     expect(never).toEqual({ uid: never.uid, item: 'tx_mush', fresh: 1 });
     // brought up to date after it turned, as often as one likes, in and out of a box: the moment it ran out stays
-    const moved = newItem('tx_berry', { n: 3, t0: 0 });
+    const moved = newItem('tx_berry', { t0: 0 });
     rebaseFresh(moved, 30 * H);
     expect(moved).toMatchObject({ fresh: 0, t0: 24 * H });
     rebaseFresh(moved, 31 * H);
@@ -1007,19 +876,7 @@ describe('items: freshness', () => {
     expect(takeInside(cool, 1, 35 * H)).toBe(moved);
     expect(moved).toMatchObject({ fresh: 0, t0: 24 * H });
     expect(settleItem(moved, 35 * H)).toBe(true);
-    expect(moved).toEqual({ uid: moved.uid, item: 'tx_mush', n: 3, fresh: 1, t0: 24 * H });
-    // two turned stacks made one ran out at the mean of their moments, by count: the same mush as when each
-    // is settled first and the two are put together after
-    const mergedFirst = newItem('tx_berry', { n: 2, t0: 0 });
-    expect(mergeStacks(mergedFirst, newItem('tx_berry', { n: 6, t0: 2 * H }), 29 * H)).toBe(0);
-    expect(mergedFirst).toMatchObject({ n: 8, fresh: 0, t0: 25.5 * H });
-    expect(settleItem(mergedFirst, 30 * H)).toBe(true);
-    const settledFirst = newItem('tx_berry', { n: 2, t0: 0 });
-    const second = newItem('tx_berry', { n: 6, t0: 2 * H });
-    expect([settleItem(settledFirst, 30 * H), settleItem(second, 30 * H)]).toEqual([true, true]);
-    expect(mergeStacks(settledFirst, second, 30 * H)).toBe(0);
-    for (const at of [30 * H, 33 * H]) expect(freshNow(mergedFirst, at)).toBeCloseTo(freshNow(settledFirst, at), 12);
-    expect(freshNow(mergedFirst, 30 * H)).toBeCloseTo(0.625, 12);
+    expect(moved).toEqual({ uid: moved.uid, item: 'tx_mush', fresh: 1, t0: 24 * H });
     // a kind that says nothing stays what it is, turned
     const mush = newItem('tx_mush', { t0: 0 });
     expect(settleItem(mush, 99 * H)).toBe(false);
@@ -1096,24 +953,16 @@ describe('items: reading a thing back from a save', () => {
     }
   });
 
-  it('a count: used up is gone, no number is one, a fraction is rounded down, too many is the most there may be', () => {
+  it('a count: used up is gone, any positive number normalizes to single unit (Round 4 #1)', () => {
     const of = (n: unknown, item = 'tx_nut'): ItemInstance | null => clean({ uid: 'i1', item, n })[0];
     // a stack used up never comes back as one thing
     for (const n of [0, -1, -3.5, 0.5, 0.999, -Infinity, -0]) expect(of(n), String(n)).toBeNull();
     for (const n of [0, -1]) expect(clean({ uid: 'i1', item: 'tx_nut', n })[1]).toBe(0);
-    // no number at all: one thing
-    for (const n of ['5', null, true, {}, [3], NaN]) expect(of(n), String(n)).toEqual({ uid: 'i1', item: 'tx_nut' });
-    expect(of(1)).toEqual({ uid: 'i1', item: 'tx_nut' });
-    expect(of(2)!.n).toBe(2);
-    expect(of(2.9)!.n).toBe(2);
-    expect(of(1.9)).toEqual({ uid: 'i1', item: 'tx_nut' });
-    expect(of(MAX_COUNT)!.n).toBe(MAX_COUNT);
-    expect(of(MAX_COUNT + 1)!.n).toBe(MAX_COUNT);
-    expect(of(1e300)!.n).toBe(MAX_COUNT);
-    expect(of(Infinity)!.n).toBe(MAX_COUNT);
-    // over its kind's maximum, and on a kind that does not stack: kept (a build may have changed the kind)
-    expect(of(60)!.n).toBe(60);
-    expect(of(4, 'food_chips')!.n).toBe(4);
+    // no number or any positive count normalizes cleanly to single item (n stripped)
+    for (const n of ['5', null, true, {}, [3], NaN, 1, 2, 2.9, 1.9, MAX_COUNT, MAX_COUNT + 1, 1e300, Infinity, 60]) {
+      expect(of(n), String(n)).toEqual({ uid: 'i1', item: 'tx_nut' });
+    }
+    expect(of(4, 'food_chips')).toEqual({ uid: 'i1', item: 'food_chips' });
     // a thing that holds things is one of a kind
     expect(of(4, 'tx_basket')).toEqual({ uid: 'i1', item: 'tx_basket' });
     // used up with things in it: gone, and what it claimed to hold is counted
@@ -1184,7 +1033,7 @@ describe('items: reading a thing back from a save', () => {
       item: 'tx_basket',
       inside: [{ uid: 'i2', item: 'tx_berry', n: 3, fresh: 9 }, { uid: 'i3', item: 'gone', n: 4 }, 'junk', null, 7, { uid: 'i4', item: 'tx_nut', n: 0 }, { uid: 'i5', item: 'tx_nut', n: 2, q: 9 }],
     });
-    expect(box).toEqual({ uid: 'i1', item: 'tx_basket', inside: [{ uid: 'i2', item: 'tx_berry', n: 3, fresh: 1 }, { uid: 'i5', item: 'tx_nut', n: 2 }] });
+    expect(box).toEqual({ uid: 'i1', item: 'tx_basket', inside: [{ uid: 'i2', item: 'tx_berry', fresh: 1 }, { uid: 'i5', item: 'tx_nut' }] });
     expect(lost).toBe(4);
     // all of it unknown: no list is left
     expect(clean({ uid: 'i1', item: 'tx_basket', inside: [{ uid: 'i3', item: 'gone' }] })).toEqual([{ uid: 'i1', item: 'tx_basket' }, 1]);
@@ -1285,18 +1134,17 @@ describe('items: reading a thing back from a save', () => {
 describe('items: uids', () => {
   const num = (x: ItemInstance): number => parseInt(x.uid.slice(1), 36);
 
-  it('new things are numbered past everything reserved, and a split is a new thing', () => {
-    const a = newItem('tx_nut', { n: 4 });
+  it('new things are numbered past everything reserved', () => {
+    const a = newItem('tx_nut');
     expect(a.uid).toMatch(/^i[0-9a-z]+$/);
     const far = num(a) + 5000;
     reserveItemUids([`i${far.toString(36)}`, `i${(far - 7).toString(36)}`, 'i1', 'x999999', '', 'i', 'I9', 'i-5', 'i1.5', 7 as unknown as string]);
     const b = newItem('tx_nut');
     expect(num(b)).toBe(far + 1);
-    const c = splitStack(a, 1)!;
-    expect(num(c)).toBe(far + 2);
+    expect(splitStack(a, 1)).toBeNull();
     // reserving what is behind changes nothing
     reserveItemUids(['i2', a.uid]);
-    expect(num(newItem('tx_nut'))).toBe(far + 3);
+    expect(num(newItem('tx_nut'))).toBe(far + 2);
   });
 
   it('a uid whose number no counter could reach is passed over: the counter goes on counting', () => {
@@ -1339,9 +1187,9 @@ describe('items: what is asked every frame allocates nothing of its own', () => 
     const pageB = newItem('tx_page', { n: 1, state: { marks: [1, 2, { deep: true }], page: 3 } as ItemInstance['state'] });
     const chips = newItem('food_chips');
     const berry = itemDef('tx_berry');
-    // (the questions have answers: none of them is asked of nothing)
-    expect([roomInside(basket, berries, 5000), roomInside(full, nuts, 5000), roomInside(fullOfBerries, berries, 5000), roomInside(cool, pageB, 5000)]).toEqual([4, 3, 5, 1]);
-    expect([canStack(berries, others, 5000), canStack(pageA, pageB, 5000), accepts(basket, berries)]).toEqual([true, true, true]);
+    // (the questions have answers: none of them is asked of nothing; Round 4 #1 single-item semantics)
+    expect([roomInside(basket, berries, 5000), roomInside(full, nuts, 5000), roomInside(fullOfBerries, berries, 5000), roomInside(cool, pageB, 5000)]).toEqual([1, 0, 0, 0]);
+    expect([canStack(berries, others, 5000), canStack(pageA, pageB, 5000), accepts(basket, berries)]).toEqual([false, false, true]);
 
     /** bytes a call that a question leaves on the heap, asked at a time that moves on with every call */
     const left = (ask: () => void, tick: () => void): number =>

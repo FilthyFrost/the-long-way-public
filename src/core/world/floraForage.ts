@@ -144,8 +144,99 @@ const LOCAL: Readonly<Record<string, readonly string[]>> = {
   bamboo_sea: ['bamboo_cane', 'reed'],
 };
 
-export function withForage(region: string, table: FloraTable): FloraTable {
+/**
+ * Roadside shoulder & building-perimeter conspicuous forage band (7.5–22 m from road centre):
+ * ensures players stopping at roadside houses, cabins, farms, camps, motels & stations spot lush
+ * berry bushes, mushroom clusters, herbs and greens right outside the fence without hiking deep off-road.
+ */
+const ROADSIDE_BAND: Band = [7.5, 22];
+
+/** species allowed on dry open roadside shoulders without requiring deep canopy or water */
+const ROADSIDE_GROUND_OK: ReadonlySet<string> = new Set([
+  'dandelion_plant',
+  'shepherds_purse_plant',
+  'purslane_plant',
+  'nettle_plant',
+  'burdock_plant',
+  'potato_plant',
+  'coriander_plant',
+  'mint_plant',
+  'chili_plant',
+  'perilla_plant',
+  'chamomile_plant',
+  'morel_plant',
+  'porcini_plant',
+  'chanterelle_plant',
+  'fly_agaric_plant',
+]);
+
+const ROADSIDE_SHRUB_OK: ReadonlySet<string> = new Set(['berry_bush', 'rose_bush', 'prickly_pear', 'grape_vine']);
+
+export function withForage(region: string, table: FloraTable, kin?: string): FloraTable {
   const profileId = routeProfileId(region);
+  // Emergent Earth regions (5 km+, table.earth === true) resolve their forage suite from their aliased
+  // ecological template / kin + live climate (eco.wood, eco.moist, cover.bare) while preserving all native trees/shrubs/brush.
+  if (table.earth) {
+    // Pure ice or salt pans remain barren
+    if (table.cover.bare >= 0.95) return table;
+    const matchRegion = LOCAL[profileId] ? profileId : kin && LOCAL[kin] ? kin : 'plains';
+    const arid = table.cover.bare >= 0.55 || table.eco.moist < 0.22;
+    const wooded = table.eco.wood >= 0.14;
+    const moist = table.eco.moist >= 0.32;
+
+    const shrubs: FloraRule[] = [...table.shrubs];
+    const ground: FloraRule[] = [...table.ground];
+    const hasShrub = (p: string): boolean => shrubs.some((r) => r.plant === p && !!r.road);
+    const hasGround = (p: string): boolean => ground.some((r) => r.plant === p && !!r.road);
+
+    // 1. Native biome ground rows (forest floor, meadow, stream banks)
+    const matched = ROWS.filter((row) => row.regions.includes(matchRegion));
+    for (const row of matched) {
+      ground.push({ plant: row.plant, perHa: row.perHa, grove: row.grove, ...row.niche });
+    }
+
+    // 2. Climate-appropriate conspicuous roadside & building-perimeter clusters (7.5–22 m from road)
+    if (arid) {
+      if (!hasShrub('prickly_pear')) shrubs.push({ plant: 'prickly_pear', perHa: 24, road: ROADSIDE_BAND, slope: b(0, 0.45) });
+      for (const [plant, perHa] of [
+        ['purslane_plant', 22],
+        ['dandelion_plant', 16],
+        ['shepherds_purse_plant', 14],
+        ['chamomile_plant', 14],
+        ['burdock_plant', 10],
+      ] as const) {
+        if (!hasGround(plant)) ground.push({ plant, perHa, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
+      }
+    } else {
+      if (!hasShrub('berry_bush')) shrubs.push({ plant: 'berry_bush', perHa: 30, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 45 });
+      if (!hasShrub('rose_bush')) shrubs.push({ plant: 'rose_bush', perHa: 16, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 50 });
+      const vergeGreens: readonly [string, number][] = [
+        ['dandelion_plant', 20],
+        ['shepherds_purse_plant', 16],
+        ['chamomile_plant', 16],
+        ['mint_plant', moist ? 20 : 12],
+        ['burdock_plant', 12],
+        ['morel_plant', 12],
+        ['chili_plant', 10],
+        ['coriander_plant', 12],
+      ];
+      for (const [plant, perHa] of vergeGreens) {
+        if (!hasGround(plant)) ground.push({ plant, perHa, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
+      }
+      if (wooded || moist) {
+        for (const [plant, perHa] of [
+          ['porcini_plant', 20],
+          ['chanterelle_plant', 22],
+          ['fly_agaric_plant', 10],
+          ['nettle_plant', 12],
+        ] as const) {
+          if (!hasGround(plant)) ground.push({ plant, perHa, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
+        }
+      }
+    }
+    return { ...table, shrubs, ground };
+  }
+
   const profile: RoadLife | undefined = (ROAD_LIFE as Readonly<Partial<Record<string, RoadLife>>>)[profileId];
   const allowed = new Set(LOCAL[region]);
   const extra: FloraRule[] = [];
@@ -178,7 +269,20 @@ export function withForage(region: string, table: FloraTable): FloraTable {
     for (const rule of extra) {
       if (plantDef(rule.plant).layer === name && !rules.some(r => r.plant === rule.plant)) rules.push(rule);
     }
-    return rules;
+    // Add conspicuous roadside shoulder (7.5–22 m) clusters strictly from species already belonging to this region
+    const roadsideExtra: FloraRule[] = [];
+    const seen = new Set<string>();
+    for (const rule of rules) {
+      if (seen.has(rule.plant)) continue;
+      if (name === 'shrub' && ROADSIDE_SHRUB_OK.has(rule.plant)) {
+        seen.add(rule.plant);
+        roadsideExtra.push({ plant: rule.plant, perHa: 10, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 45 });
+      } else if (name === 'ground' && ROADSIDE_GROUND_OK.has(rule.plant)) {
+        seen.add(rule.plant);
+        roadsideExtra.push({ plant: rule.plant, perHa: 6, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
+      }
+    }
+    return roadsideExtra.length ? [...rules, ...roadsideExtra] : rules;
   }
   return { ...table, trees: layer(table.trees, 'tree'), shrubs: layer(table.shrubs, 'shrub'),
     ground: layer([...additions, ...table.ground], 'ground') };

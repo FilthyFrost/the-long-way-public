@@ -16,15 +16,14 @@ import type { SkillDef } from '../../../../core/v3/progress/types';
 export const FORAGE_SKILL_ID = 'forage';
 export const FORAGE_DOMAIN = 'forage';
 
-/** the tools: in the hotbar they help (never a gate): rules.ts PickBonus */
+/** the basket for carrying wild forage (bare-hand harvesting needs no knife) */
 export const KNIFE = 'forage_knife';
 export const BASKET = 'forage_basket';
 
-/** retired legacy tool ids (migrated into KNIFE on save load) */
-export const RETIRED_FORAGE_TOOLS = ['forage_trowel', 'forage_sickle'] as const;
+/** retired legacy tool ids (migrated cleanly on save load) */
+export const RETIRED_FORAGE_TOOLS = ['forage_knife', 'forage_trowel', 'forage_sickle'] as const;
 
 export const TOOL_ROWS: readonly ItemRow[] = [
-  { id: KNIFE, cat: 'gear', name: { zh: '采集小刀', en: 'Foraging knife' }, stars: 1, mass: 0.15, carry: 'small', tags: ['forage_tool'], model: 'forage_knife', paint: 0xb9bfc4, paint2: 0x7a4a2a, blurb: '采蘑菇、挖根茎、割芦苇全靠这把小刀。带在快捷栏里就行：切口干净多一星，挖根和割草还多得一份。' },
   {
     id: BASKET,
     cat: 'gear',
@@ -37,7 +36,7 @@ export const TOOL_ROWS: readonly ItemRow[] = [
     model: 'forage_basket',
     paint: 0xc8a05c,
     paint2: 0x8a6a3c,
-    blurb: '藤编的篮子，通风。装十二叠野货，里面的东西坏得慢一半。',
+    blurb: '藤编的篮子，通风。装十二份野货，里面的东西坏得慢一半。',
   },
 ];
 
@@ -73,9 +72,9 @@ export const FORAGE_SKILL: SkillDef = {
  */
 export const KNOWN_FROM: Readonly<Record<Rarity, number>> = { common: 3, uncommon: 6, rare: 9, legendary: Infinity };
 
-/** how far off a point glints (m): as it comes, and with the perk forage_glow */
-export const HINT_M = 8;
-export const HINT_GLOW_M = 16;
+/** how far off a point glints (m): generous roadside spot distance, and further with forage_glow */
+export const HINT_M = 18;
+export const HINT_GLOW_M = 28;
 
 /** the line on the card of a kind the player does not know */
 export const UNKNOWN_BLURB = '还不认识。';

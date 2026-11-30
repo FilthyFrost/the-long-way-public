@@ -294,9 +294,9 @@ export class VehicleWalkSolids implements SolidSource {
       // Rear axle & engine decks are now part of ABOARD.turtle.areas so player walks & stands seamlessly all the way aft
       roomX0 = Math.min(roomX0, -3.28);
     } else if (fid === 'camel') {
-      // Completely flat 0.84 m floor (wheel humps removed); seal front cab floor & side console cleanly with zero gaps
-      this.emit(1.68, 2.76, 0.58, 0.84, -1.18, 0.62, true, this.tagFloor);
-      this.emit(1.74, 2.76, 0.84, 1.65, -1.18, -0.06, false, this.tagWall);
+      // Completely flat 0.90 m floor (wheel humps removed); seal front cab floor & side console cleanly with zero gaps
+      this.emit(1.5, 2.76, 0.6, 0.9, -1.18, 0.62, true, this.tagFloor);
+      this.emit(1.54, 2.76, 0.9, 1.65, -1.18, -0.06, false, this.tagWall);
     }
 
     // 2. Doorway stairwell treads, exterior steps, ND invisible entry plate, and EntryAssistZone
@@ -341,6 +341,11 @@ export class VehicleWalkSolids implements SolidSource {
       if (open && !st.out) {
         emitTread(0, 0.34, 0.2);
         maxOutS = Math.max(maxOutS, 0.34);
+      }
+
+      // Camel rear trunk door steps start cleanly behind bumperRear (sill = 0.52, x = -6.32); emit threshold bridge across bumper gap
+      if (open && fid === 'camel' && door.mount === 'trunk') {
+        this.emit(-6.34, -6.06, 0.48, 0.72, -0.46, 0.46, true, this.tagStep);
       }
 
       // EntryAssistZone covering exterior approach + doorway treads so uneven terrain raises step-up to 0.70 m

@@ -20,7 +20,7 @@ import { pushRestore, restorePoints, useRestore } from '../../src/game/modcar/re
 import { backInTheWorld, forEachSavedItem, loadLoss, loadSave, lossWords, writableSave, writeSave, type SaveV1, type SavedLoose } from '../../src/game/modcar/save';
 import { FakeGame } from './v3/fakeGame';
 
-const KEY = 'modcar.save.v1';
+const KEY = 'modcar.save.v2';
 const H = 3600;
 
 registerItemCat({ id: 'ts', name: { zh: '存档试验', en: 'Save trial' } });
@@ -50,7 +50,7 @@ const basketOf = (...inside: ItemInstance[]): ItemInstance => newItem('ts_basket
 /** a game in the yard as the game wrote it before any of this: no counts, nothing inside anything, no clock */
 function oldSave(): SaveV1 {
   return {
-    v: 1,
+    v: 2,
     at: 1_794_000_000_000,
     place: 'garage',
     hour: 14.25,
@@ -153,8 +153,8 @@ describe('things through the save', () => {
     const { text, back } = through(s);
     expect(back).toEqual(JSON.parse(text));
     expect(loadLoss().unknown).toBe(0);
-    // the selected slot still holds the basket, with a full stack and three in it
-    expect(itemSig(back!.hands![back!.sel!]!.item!)).toBe('ts_basket[ts_berry*12,ts_jerky*3]');
+    // the selected slot still holds the basket, with single items (Round 4 #1 zero-stacking)
+    expect(itemSig(back!.hands![back!.sel!]!.item!)).toBe('ts_basket[ts_berry,ts_jerky]');
     // read by a game that takes the save up: its clock is the save's, and every thing is as fresh as it was
     const next = await new FakeGame([], back).start();
     expect(itemNow()).toBe(now);
@@ -203,9 +203,10 @@ describe('things through the save', () => {
 
     const back = loadSave()!;
     expect(back).not.toBeNull();
-    // 4 + 6 + 1 in the hands, 12 + 1 + (1 + 5 + 3) + (1 + 2) lying about and riding, 2 + 7 in the wreck, 5 + 1 at the places
-    expect(loadLoss()).toEqual({ unknown: 4 + 6 + 1 + 12 + 1 + 9 + 3 + 2 + 7 + 5 + 1, kinds: ['gone_box', 'gone_thing'] });
-    expect(lossWords(loadLoss().unknown, loadLoss().kinds)).toEqual({ zh: '有 51 件认不出的东西没能读回来', en: '51 things of kinds this build does not have were not read back (gone_box, gone_thing)' });
+    // 4 + 6 + 1 in the hands, 12 + 1 + (1 + 1 + 3) + (1 + 2) lying about and riding, 2 + 7 in the wreck, 5 + 1 at the places
+    // (known ts_jerky inside gone_box is single-item count 1 under global zero-stacking)
+    expect(loadLoss()).toEqual({ unknown: 4 + 6 + 1 + 12 + 1 + 5 + 3 + 2 + 7 + 5 + 1, kinds: ['gone_box', 'gone_thing'] });
+    expect(lossWords(loadLoss().unknown, loadLoss().kinds)).toEqual({ zh: '有 47 件认不出的东西没能读回来', en: '47 things of kinds this build does not have were not read back (gone_box, gone_thing)' });
     expect(lossWords(1)).toEqual({ zh: '有 1 件认不出的东西没能读回来', en: '1 thing of kinds this build does not have was not read back' });
     // what the save should be now: the same, without them
     const want = structuredClone(orig);
@@ -223,7 +224,7 @@ describe('things through the save', () => {
     expect(back.sel).toBe(1);
     expect(back.hands).toHaveLength(4);
     expect(back.hands![back.sel!]).toBeNull();
-    expect(itemSig(back.hands![2]!.item!)).toBe('ts_basket[ts_berry*3,ts_jerky*2]');
+    expect(itemSig(back.hands![2]!.item!)).toBe('ts_basket[ts_berry,ts_jerky]');
     expect(JSON.stringify(back)).not.toContain('gone_');
     // the save was not set aside, and what is read is what the game goes on with: written again, they stay out
     expect(storage.store.has(`${KEY}.unread`)).toBe(false);
@@ -289,7 +290,9 @@ describe('things through the save', () => {
     const back = through(s).back!;
     // made after the load: past every one of them
     expect(num(newItem('ts_jerky').uid)).toBe(far + 7);
-    expect(num(splitStack(back.hands![1]!.item!.inside![1], 1)!.uid)).toBe(far + 8);
+    // Round 4 #1: single items do not split; next allocated item uid advances past far + 7
+    expect(splitStack(back.hands![1]!.item!.inside![1], 1)).toBeNull();
+    expect(num(newItem('ts_berry').uid)).toBe(far + 8);
     expect(num(newTool('oilcan').uid)).toBe(far + 10);
     expect(num(newInstance('bat_std').uid)).toBeGreaterThan(far + 8);
     const all = new Set<string>();
@@ -381,9 +384,9 @@ describe('things through the save', () => {
     // the game's own things are as they were, to the last one
     expect(JSON.stringify(s)).toBe(live);
     expect(withDead.inside).toBe(insideBefore);
-    expect(withDead.inside!.map((x) => countOf(x))).toEqual([0, 3]);
+    expect(withDead.inside!.map((x) => countOf(x))).toEqual([0, 1]);
     // what was written: the same without them — the hotbar's slot emptied, the lists shorter, the baskets without them, no backpack
-    expect(back!.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, 'ts_basket[ts_jerky*3]', 'ts_jerky*2', 'ts_basket']);
+    expect(back!.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, 'ts_basket[ts_jerky]', 'ts_jerky', 'ts_basket']);
     expect(back!.loose).toHaveLength(oldSave().loose.length);
     expect(back!.wrecks!.kept['w:12:0'].loose).toHaveLength(3);
     expect(back!.places!.left['c:7']).toHaveLength(3);
@@ -392,8 +395,8 @@ describe('things through the save', () => {
     // a restore point is written the same way
     pushRestore(s);
     expect(JSON.stringify(s)).toBe(live);
-    expect(storage.store.get('modcar.restore.v1')).not.toContain('"n":0');
-    expect(restorePoints()[0].save.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, 'ts_basket[ts_jerky*3]', 'ts_jerky*2', 'ts_basket']);
+    expect(storage.store.get('modcar.restore.v2')).not.toContain('"n":0');
+    expect(restorePoints()[0].save.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, 'ts_basket[ts_jerky]', 'ts_jerky', 'ts_basket']);
     // and one that slipped into a save's text all the same is not read back as one thing
     const raw = JSON.parse(text) as SaveV1;
     raw.hands![0] = { item: { uid: 'i9z', item: 'ts_jerky', n: 0 } as ItemInstance };
@@ -401,29 +404,29 @@ describe('things through the save', () => {
     storage.store.set(KEY, JSON.stringify(raw));
     const again = loadSave()!;
     expect(again.hands![0]).toBeNull();
-    expect(itemSig(again.hands![1]!.item!)).toBe('ts_basket[ts_jerky*3]');
+    expect(itemSig(again.hands![1]!.item!)).toBe('ts_basket[ts_jerky]');
     expect(loadLoss().unknown).toBe(0);
   });
 
   it('restore points go the same way: one written by a build with more kinds is read tolerantly when it is gone on from', () => {
     const s = oldSave();
-    s.hands = [{ item: newItem('ts_jerky', { n: 2 }) }, { item: basketOf(newItem('ts_berry', { n: 2, t0: 0 })) }];
+    s.hands = [{ item: newItem('ts_jerky') }, { item: basketOf(newItem('ts_berry', { t0: 0 })) }];
     pushRestore(s);
     // (the same point as a build with one more kind wrote it)
     const points = restorePoints();
     points[0].save.hands![0] = { item: gone('i9r', { n: 3 }) };
     points[0].save.hands![1]!.item!.inside!.push(gone('i9s', { n: 2 }));
-    storage.store.set('modcar.restore.v1', JSON.stringify(points));
+    storage.store.set('modcar.restore.v2', JSON.stringify(points));
     expect(useRestore(0)).toBe(true);
     const back = loadSave()!;
     expect(loadLoss()).toEqual({ unknown: 5, kinds: ['gone_thing'] });
-    expect(back.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, 'ts_basket[ts_berry*2]']);
+    expect(back.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, 'ts_basket[ts_berry]']);
     expect(back.vehicles).toHaveLength(2);
   });
 
   it('holders that are not what they should be cost neither the save nor the game its footing', () => {
     const s = oldSave() as unknown as Record<string, unknown> & SaveV1;
-    const good = (): ItemInstance => newItem('ts_jerky', { n: 2 });
+    const good = (): ItemInstance => newItem('ts_jerky');
     s.loose.push(
       null as unknown as SavedLoose,
       7 as unknown as SavedLoose,
@@ -452,12 +455,12 @@ describe('things through the save', () => {
     // what is left is what the game can take: every entry holds one thing, the hotbar's slots a thing or nothing
     expect(back.loose).toHaveLength(n + 3);
     for (const l of back.loose) expect([l.part, l.tool, l.item].filter((x) => x !== undefined)).toHaveLength(1);
-    expect(back.loose.slice(n).map((l) => (l.part ? 'part' : l.tool ? 'tool' : itemSig(l.item!)))).toEqual(['part', 'tool', 'ts_jerky*2']);
-    expect(back.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, null, null, null, 'ts_jerky*2']);
+    expect(back.loose.slice(n).map((l) => (l.part ? 'part' : l.tool ? 'tool' : itemSig(l.item!)))).toEqual(['part', 'tool', 'ts_jerky']);
+    expect(back.hands!.map((h) => (h ? itemSig(h.item!) : null))).toEqual([null, null, null, null, 'ts_jerky']);
     expect('pack' in back).toBe(false);
     expect(back.wrecks!.kept['w:12:0'].loose).toEqual([]);
     expect(Object.keys(back.places!.left).sort()).toEqual(['c:7', 'c:8']);
-    expect(back.places!.left['c:8'].map((t) => itemSig(t.item!))).toEqual(['ts_jerky*2']);
+    expect(back.places!.left['c:8'].map((t) => itemSig(t.item!))).toEqual(['ts_jerky']);
     // (nothing of a kind this build does not have was read: the one in a slot with a part was never the slot's thing)
     expect(loadLoss().unknown).toBe(0);
     // hands that are no list at all: none

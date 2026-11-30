@@ -558,7 +558,7 @@ export class NdGarden implements System<GameContext>, InteractSource {
       const at = ctx.player.slots.indexOf(h);
       if (at >= 0) ctx.player.sel = at;
     }
-    if (!fruitsLeft(p.item, p.bed).length) ctx.player.flashWhy('摘完了 · 还会再结');
+    if (!fruitsLeft(p.item, p.bed).length) ctx.player.flashWhy('摘完了 · 可重新播种');
   }
 
   // ------------------------------------------------------------------ DevTab & harness helpers

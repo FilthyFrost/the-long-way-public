@@ -16,7 +16,7 @@ import { frameDef } from '../../src/core/modcar/frames';
 import { rollFound } from '../../src/core/modcar/wrecks';
 import { loadSave, type SaveV1 } from '../../src/game/modcar/save';
 
-const KEY = 'modcar.save.v1';
+const KEY = 'modcar.save.v2';
 
 describe('F8: rooms on wheels', () => {
   it('the Tadpole and the Snail are walked into by their rear doors; no way into them from a seat; found in any colours still', () => {
@@ -114,8 +114,7 @@ describe('F8: a save from before a vehicle was made anew inside', () => {
   it('the frames made anew inside say so; the rest are as they were first made', () => {
     // (the Whale and the Old Elephant three times: opened up, then lengthened with the Camel and the Turtle — docs/V3/
     // plan/finish.md §18 — then emptied with the Turtle, §十九 step 7)
-    for (const id of ['rv', 'elephant', 'turtle']) expect(roomRev(id), id).toBe(3);
-    expect(roomRev('camel')).toBe(2);
+    for (const id of ['rv', 'elephant', 'turtle', 'camel']) expect(roomRev(id), id).toBe(3);
     for (const id of ['trailer', 'snail']) expect(roomRev(id), id).toBe(1);
     for (const id of ['sedan', 'pickup', 'van', 'moto']) expect(roomRev(id), id).toBe(0);
   });
@@ -132,7 +131,7 @@ describe('F8: a save from before a vehicle was made anew inside', () => {
     const bench2 = newInstance('seat_bench');
     (kept.parts as Record<string, unknown>).seat_rear = bench2;
     const s: SaveV1 = {
-      v: 1,
+      v: 2,
       at: 1_794_000_000_000,
       place: 'garage',
       hour: 12,

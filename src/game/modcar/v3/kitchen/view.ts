@@ -1,16 +1,11 @@
 /**
  * What is drawn of the kitchen over the things' own models (docs/V3/plan/cooking.md §4, §5): the canister in the
- * stove's bay and the vessel on its burner, what is in a vessel (each portion as it went in — whole, or in its
- * prepared shape — browning as it cooks, a soup's surface in a pot), what lies on the board, the flame, the ring of
- * doneness round a vessel's rim, a burst when a dish comes out; the things' own moving pieces set to what they are
- * doing (the bay's cover, the lever, the knob, a lid lifted while one looks in, the knife at work); and the ghosts of
- * the thing in the hands wherever it can go.
- *
- * Each thing's additions are a group of their own under the loose things' root that copies the thing's place every
- * frame (the things lying still are merged into a mesh per material: loose.ts). They are painted as the things
- * themselves are (the loose things' looks); a vessel's contents are merged into a mesh per material, so a pan of five
- * things is a handful of draw calls. Only the flame, the ring and the burst are lights of their own: held at what
- * they look like on screen whatever the eye's exposure.
+ * stove's bay and the vessel on its burner, what is in a vessel (each portion as its own lightweight node — smooth
+ * per-frame browning with zero merge-rebuild stutter, sizzling micro-jitter, hot-oil sheen, simmering soup bubbles,
+ * and an exaggerated 4-phase cartoon big wok-toss synced to the 0.31 s grate knock), what lies on the board, the
+ * flame/coil kept strictly below the pan bottom, a flat horizontal burner glow disc on the pressed tray, a clean
+ * Option-A cartoon progress gauge +16 cm above the rim with a bouncing "翻炒!" badge and perfect-doneness sparkles,
+ * and non-xray ghosts when aiming at a vessel.
  */
 import * as THREE from 'three';
 import { itemDef, itemPaint, newItem } from '../../../../core/modcar/items';
@@ -21,12 +16,11 @@ import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
 import { FOOD } from '../../../../core/v3/kitchen/pantry';
 import { applyGhost } from '../../../render/carMaterials';
 import { globals } from '../../../render/shaderlib';
-import { MergedCar } from '../../../render/carMerge';
 import { cloneModel, itemGlb } from '../../assets';
 import type { GameContext } from '../../kernel/context';
 import { applyMaterials, type CarMaterials, type LookOf } from '../../materials';
 import { KitDevice, STEAMER_LIFT, type GhostAt, type Kitchen, type Unit } from './system';
-import { addLight, Glow, spot, Vapour } from './vapour';
+import { addLight, alphaBlend, Glow, spot, Vapour } from './vapour';
 
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
 const ease = (x: number): number => {
@@ -40,20 +34,35 @@ const approach = (v: number, to: number, dt: number, k: number): number => to + 
 const FOOD_GLOSS = 0.22;
 /** how a vessel stands on the burner: turned about its upright so that a handle or a spout points to the cook's left */
 const ON_STOVE_YAW: Readonly<Record<string, number>> = { kit_pan: -0.6 };
-/** the room each vessel has for what is in it: generous pan/pot cell budgets so remodeled ingredients & beef slices never shrink to tiny dots (#29) */
+/**
+ * Compact interior packing per cooking way: fry uses r = 0.052 so even large remodeled ingredients stay cleanly inside
+ * the pan's 0.102 m flat bottom with zero wall clipping.
+ */
 const ROOM: Readonly<Record<Way, { r: number; cell: number; lift: number; liquid: number; liquidR: number }>> = {
-  fry: { r: 0.068, cell: 0.145, lift: 0.0, liquid: 0, liquidR: 0 },
-  boil: { r: 0.056, cell: 0.12, lift: 0.052, liquid: 0.072, liquidR: 0.108 },
-  mix: { r: 0.062, cell: 0.13, lift: 0.005, liquid: 0, liquidR: 0 },
+  fry: { r: 0.052, cell: 0.118, lift: 0.002, liquid: 0, liquidR: 0 },
+  boil: { r: 0.048, cell: 0.11, lift: 0.048, liquid: 0.072, liquidR: 0.104 },
+  mix: { r: 0.054, cell: 0.118, lift: 0.005, liquid: 0, liquidR: 0 },
 };
-/** the stove's knob against its model (4 cm across there), and its ring's colours: the flame off, low, high */
+/** vessel rim heights (m) used to place the +16 cm floating cartoon progress gauge cleanly clear of handles and food */
+const VESSEL_RIM_Y: Readonly<Record<string, number>> = {
+  kit_pan: 0.047,
+  kit_pot: 0.131,
+  kit_bowl: 0.091,
+};
+/** the stove's knob against its model (4 cm across there), and its Cel indicator dot's colours */
 const KNOB_SCALE = 1.6;
-const KNOB_OFF = 0x4a4f56;
-const KNOB_LOW = 0xf2b84a;
-const KNOB_HIGH = 0xff4a22;
+const KNOB_OFF = 0x3b4048;
+const KNOB_LOW = 0xf5b83d;
+const KNOB_HIGH = 0xff4726;
 
-/** the doneness the ring runs to */
+/** the doneness the gauge runs to */
 const RING_MAX = 1.8;
+/** total duration (s) of the 4-phase exaggerated cartoon big wok-toss (synced to the 0.31 s pan-on-grate strike) */
+const TOSS_DUR = 0.58;
+/** grate knock instant (s) matching foley.ts toss() average slide duration */
+const TOSS_HIT_T = 0.31;
+/** max food portions in one vessel (matches POT_MAX) */
+const MAX_FOOD_SLOTS = 5;
 
 // ------------------------------------------------------------------ colours
 
@@ -76,13 +85,99 @@ function cooked(hex: number, id: string, way: Way, done: number, over: number, b
   let c = hex;
   if (WAYS[way].heats) {
     const flesh = f ? f.group === 'meat' || f.tags.includes('fish') : false;
-    if (flesh) c = mix(c, dry ? 0x8a4a22 : 0xb08868, 0.7 * t);
+    if (flesh) c = mix(c, dry ? 0x8a4a22 : 0xb08868, 0.72 * t);
     else if (f?.tags.includes('shell')) c = mix(c, 0xe8502a, 0.55 * t);
     else if (f?.group === 'egg') c = mix(c, 0xf6c838, 0.25 * t);
-    else c = mix(c, dry ? 0x9a7436 : 0xd8c890, (dry ? 0.24 : 0.1) * t);
+    else c = mix(c, dry ? 0x9a7436 : 0xd8c890, (dry ? 0.28 : 0.1) * t);
     if (done > over) c = mix(c, 0x1c1814, 0.9 * clamp01((done - over) / Math.max(0.05, burnt - over)));
   }
   return c;
+}
+
+// ------------------------------------------------------------------ shared cartoon canvas textures (created once)
+
+let starTex: THREE.CanvasTexture | null = null;
+function starSpot(): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  if (starTex) return starTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, 64, 64);
+  g.translate(32, 32);
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const r = i % 2 === 0 ? 27 : 9;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) g.moveTo(x, y);
+    else g.lineTo(x, y);
+  }
+  g.closePath();
+  g.fillStyle = '#fff5a8';
+  g.fill();
+  g.lineWidth = 3.5;
+  g.strokeStyle = '#ffae1a';
+  g.stroke();
+  starTex = new THREE.CanvasTexture(c);
+  starTex.colorSpace = THREE.SRGBColorSpace;
+  return starTex;
+}
+
+const badgeCache = new Map<string, THREE.CanvasTexture>();
+function stirBadgeTex(label: string): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const cached = badgeCache.get(label);
+  if (cached) return cached;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 112;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, c.width, c.height);
+  // speech pill with little bottom pointer triangle & bold black Cel outline
+  const rx = 28;
+  const x0 = 14;
+  const y0 = 10;
+  const w = 228;
+  const h = 76;
+  const cx = c.width / 2;
+  g.beginPath();
+  g.moveTo(x0 + rx, y0);
+  g.lineTo(x0 + w - rx, y0);
+  g.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + rx);
+  g.lineTo(x0 + w, y0 + h - rx);
+  g.quadraticCurveTo(x0 + w, y0 + h, x0 + w - rx, y0 + h);
+  g.lineTo(cx + 15, y0 + h);
+  g.lineTo(cx, y0 + h + 18);
+  g.lineTo(cx - 15, y0 + h);
+  g.lineTo(x0 + rx, y0 + h);
+  g.quadraticCurveTo(x0, y0 + h, x0, y0 + h - rx);
+  g.lineTo(x0, y0 + rx);
+  g.quadraticCurveTo(x0, y0, x0 + rx, y0);
+  g.closePath();
+  g.fillStyle = '#ffe04a';
+  g.fill();
+  // subtle cream highlight strip along top
+  g.save();
+  g.clip();
+  g.fillStyle = 'rgba(255, 255, 255, 0.42)';
+  g.fillRect(x0, y0, w, 24);
+  g.restore();
+  g.lineWidth = 8;
+  g.lineJoin = 'round';
+  g.strokeStyle = '#1b1612';
+  g.stroke();
+  // crisp bold Chinese label
+  g.fillStyle = '#1b1612';
+  g.font = '900 44px "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(label, cx, y0 + h * 0.52);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  badgeCache.set(label, tex);
+  return tex;
 }
 
 // ------------------------------------------------------------------ a model in its colours
@@ -162,174 +257,917 @@ function portionLook(p: Portion): { model: string; paint: number; paint2: number
   return { model: `food_${p.id}`, paint: look.paint, paint2: look.paint2 };
 }
 
-const liquidGeo = new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2);
-const liquidMat = new THREE.MeshStandardMaterial();
-liquidMat.name = 'paint';
+interface FoodSlot {
+  readonly root: THREE.Group;
+  readonly owner: string;
+  model: THREE.Object3D | null;
+  itemKey: string;
+  loadSeq: number;
+  id: string;
+  basePaint: number;
+  basePaint2: number;
+  lastPaint: number;
+  lastPaint2: number;
+  readonly basePos: THREE.Vector3;
+  baseYaw: number;
+  baseScale: number;
+  /** half height (m) so rotating 180° flips cleanly in place on the pan bottom */
+  halfH: number;
+  /** cumulative flipped orientation retained across tosses (rad) */
+  flipZ: number;
+  /** half-turns added on the active toss (1 = 180°, 2 = 360°) */
+  tossTurns: number;
+  readonly seed: number;
+  active: boolean;
+}
 
+export interface TossPose {
+  dx: number;
+  dy: number;
+  rz: number;
+}
+
+const discGeo = new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2);
+const bubbleGeo = new THREE.RingGeometry(0.58, 1, 14).rotateX(-Math.PI / 2);
+
+/**
+ * Lightweight individual food-piece container inside a vessel:
+ * - 1–5 independent transform nodes (zero MergedCar async rebuild stutter)
+ * - Continuous smooth Maillard/searing uniform updates every frame
+ * - Full 4-phase 0.58 s cartoon big wok-toss with staggered 15–22 cm launch, 180°–360° flips, squash & stretch,
+ *   and retained flipped orientation after landing
+ * - Subtle high-frequency sizzling micro-jitter & glossy hot-oil film while frying
+ * - Liquid broth disc + cartoon simmering bubbles when boiling
+ */
 class Contents {
   readonly group = new THREE.Group();
-  private key = '';
-  private merged: MergedCar | null = null;
-  private sources: THREE.Group | null = null;
-  private building = '';
-  private readonly v = new THREE.Vector3();
-  private readonly box = new THREE.Box3();
+  private readonly slots: FoodSlot[] = [];
   private readonly size = new THREE.Vector3();
+  private readonly posBuf = new THREE.Vector3();
+  private activeCount = 0;
+  private way: Way | null = null;
+  private lastTossCommitted = 0;
+  // hot-oil sheen disc (frying pan)
+  private readonly oilMesh: THREE.Mesh;
+  private readonly oilMat: THREE.ShaderMaterial;
+  // soup broth surface + cartoon simmering bubbles (soup pot)
+  private readonly liquidMesh: THREE.Mesh;
+  private readonly liquidMat: THREE.ShaderMaterial;
+  private readonly bubblesGroup = new THREE.Group();
+  private readonly bubbles: THREE.Mesh[] = [];
+  private readonly bubbleMat: THREE.MeshBasicMaterial;
+  private readonly tmpCol = new THREE.Color();
 
   constructor(
     private readonly mats: CarMaterials,
     private readonly owner: string,
   ) {
     this.group.name = 'kitchen:contents';
+    for (let k = 0; k < MAX_FOOD_SLOTS; k++) {
+      const root = new THREE.Group();
+      root.visible = false;
+      this.group.add(root);
+      this.slots.push({
+        root,
+        owner: `${owner}:i${k}`,
+        model: null,
+        itemKey: '',
+        loadSeq: 0,
+        id: '',
+        basePaint: 0xffffff,
+        basePaint2: 0xffffff,
+        lastPaint: -1,
+        lastPaint2: -1,
+        basePos: new THREE.Vector3(),
+        baseYaw: k * 2.1 + 0.4,
+        baseScale: 1,
+        halfH: 0.015,
+        flipZ: 0,
+        tossTurns: k % 2 === 0 ? 1 : 2,
+        seed: (k + 1) * 1.6180339,
+        active: false,
+      });
+    }
+    // hot-oil glossy sheen disc inside the frying pan bottom
+    this.oilMat = alphaBlend(
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 }, uHeat: { value: 0 } },
+        toneMapped: false,
+        vertexShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          varying vec2 vP;
+          void main() {
+            vP = position.xz;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
+          varying vec2 vP;
+          uniform float uTime;
+          uniform float uHeat;
+          void main() {
+            #include <logdepthbuf_fragment>
+            float r = length(vP);
+            float edge = 1.0 - smoothstep(0.68, 1.0, r);
+            float rip = 0.5 + 0.5 * sin(r * 26.0 - uTime * 7.5 + sin(atan(vP.y, vP.x) * 3.0 + uTime * 2.4));
+            float spec = smoothstep(0.74, 0.96, rip) * uHeat;
+            vec3 col = mix(vec3(0.85, 0.56, 0.14), vec3(1.0, 0.95, 0.72), spec * 0.75);
+            float a = edge * (0.24 + 0.22 * uHeat + 0.28 * spec);
+            if (a < 0.01) discard;
+            gl_FragColor = vec4(col, a);
+          }`,
+      }),
+    );
+    this.oilMesh = new THREE.Mesh(discGeo, this.oilMat);
+    this.oilMesh.name = 'kitchen:oil';
+    this.oilMesh.position.y = 0.0018;
+    this.oilMesh.scale.setScalar(0.088);
+    this.oilMesh.renderOrder = 4;
+    this.oilMesh.visible = false;
+    this.group.add(this.oilMesh);
+
+    // soup broth surface disc
+    this.liquidMat = alphaBlend(
+      new THREE.ShaderMaterial({
+        uniforms: { uColor: { value: new THREE.Color(0xd9c9a0) }, uTime: { value: 0 }, uBoil: { value: 0 } },
+        vertexShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          varying vec2 vP;
+          void main() {
+            vP = position.xz;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
+          varying vec2 vP;
+          uniform vec3 uColor;
+          uniform float uTime;
+          uniform float uBoil;
+          void main() {
+            #include <logdepthbuf_fragment>
+            float r = length(vP);
+            float rim = smoothstep(0.75, 0.98, r);
+            float wave = 0.5 + 0.5 * sin(r * 18.0 - uTime * (2.5 + 5.0 * uBoil));
+            vec3 col = uColor * (0.94 + 0.08 * wave) + vec3(0.16, 0.14, 0.11) * rim;
+            gl_FragColor = vec4(col, 0.94);
+          }`,
+      }),
+    );
+    this.liquidMesh = new THREE.Mesh(discGeo, this.liquidMat);
+    this.liquidMesh.name = 'kitchen:liquid';
+    this.liquidMesh.renderOrder = 4;
+    this.liquidMesh.visible = false;
+    this.group.add(this.liquidMesh);
+
+    // 10 lightweight cartoon simmering bubbles on the soup surface
+    this.bubbleMat = alphaBlend(new THREE.MeshBasicMaterial({ color: 0xfff8e6, toneMapped: false, side: THREE.DoubleSide }));
+    this.bubblesGroup.name = 'kitchen:bubbles';
+    this.bubblesGroup.visible = false;
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.Mesh(bubbleGeo, this.bubbleMat);
+      m.renderOrder = 5;
+      this.bubblesGroup.add(m);
+      this.bubbles.push(m);
+    }
+    this.group.add(this.bubblesGroup);
   }
 
-  /** bring it up to what the vessel holds now (made again only when that, or its colour, has changed) */
-  set(way: Way | null, items: readonly Portion[] | null, done: number, bands: readonly number[]): void {
+  /** sync slot models & smooth per-frame Maillard/searing colours (zero merge rebuild, zero heap alloc on steady frames) */
+  set(way: Way | null, items: readonly Portion[] | null, done: number, bands: readonly number[], lit: boolean, t: number): void {
     const room = way ? ROOM[way] : null;
     if (!way || !room || !items || !items.length || room.cell === 0) {
-      if (this.key) this.clear();
+      if (this.activeCount > 0 || this.way !== null) this.clear();
       return;
     }
-    // (its colour moves a step at a time: a merge is made again some dozen times over a pot's cooking)
-    const bucket = WAYS[way].heats ? Math.floor(Math.min(done, RING_MAX) / 0.1) : 0;
-    let key = `${way}|${bucket}`;
-    for (const p of items) key += `|${p.id}${p.cut ? '*' : ''}`;
-    if (key === this.key || key === this.building) return;
-    this.building = key;
-    const looks = items.map(portionLook);
-    void Promise.all(looks.map((l) => itemGlb(l.model))).then((models) => {
-      if (this.building !== key) return;
-      this.building = '';
-      this.clear();
-      this.key = key;
-      const src = new THREE.Group();
-      this.group.add(src);
-      const entries: { id: number; object: THREE.Object3D; look: { paint: number; paint2: number } }[] = [];
-      const shade = bucket * 0.1 + 0.05;
-      let sum = 0;
-      let liquid = 0xd9c9a0;
-      for (let k = 0; k < items.length; k++) {
-        const m = models[k];
-        if (!m) continue;
-        const o = cloneModel(m);
-        m.box.getSize(this.size);
-        const s = Math.min(1, room.cell / Math.max(0.01, this.size.x, this.size.z), (room.cell * 0.9) / Math.max(0.01, this.size.y));
-        o.scale.setScalar(s);
-        slotOf(k, items.length, room.r, this.v);
-        o.position.set(this.v.x, room.lift, this.v.z);
-        o.rotation.y = k * 2.1 + 0.4;
-        src.add(o);
-        const paint = cooked(looks[k].paint, items[k].id, way, shade, bands[2], bands[3]);
-        const paint2 = cooked(looks[k].paint2, items[k].id, way, shade, bands[2], bands[3]);
-        entries.push({ id: k + 1, object: o, look: { paint, paint2 } });
-        liquid = mix(liquid, paint, 1 / (++sum + 1.5));
+    this.way = way;
+    const n = Math.min(MAX_FOOD_SLOTS, items.length);
+    this.activeCount = n;
+    let sum = 0;
+    let liquidHex = 0xd9c9a0;
+    const over = bands[2] ?? 1.15;
+    const burnt = bands[3] ?? 1.4;
+    for (let k = 0; k < MAX_FOOD_SLOTS; k++) {
+      const s = this.slots[k];
+      if (k >= n) {
+        if (s.active) this.clearSlot(s);
+        continue;
       }
-      if (room.liquid > 0) {
-        const disc = new THREE.Mesh(liquidGeo, liquidMat);
-        disc.scale.setScalar(room.liquidR);
-        disc.position.y = room.liquid;
-        src.add(disc);
-        entries.push({ id: items.length + 1, object: disc, look: { paint: cooked(liquid, '', way, shade * 0.4, bands[2], bands[3]), paint2: liquid } });
+      const p = items[k];
+      const look = portionLook(p);
+      const key = `${way}|${p.id}${p.cut ? '*' : ''}|${n}`;
+      slotOf(k, n, room.r, this.posBuf);
+      s.basePos.set(this.posBuf.x, room.lift, this.posBuf.z);
+      s.id = p.id;
+      s.basePaint = look.paint;
+      s.basePaint2 = look.paint2;
+      s.active = true;
+      const paint = cooked(look.paint, p.id, way, done, over, burnt);
+      const paint2 = cooked(look.paint2, p.id, way, done, over, burnt);
+      liquidHex = mix(liquidHex, paint, 1 / (++sum + 1.5));
+
+      if (key !== s.itemKey) {
+        s.itemKey = key;
+        s.loadSeq++;
+        const seq = s.loadSeq;
+        if (s.model) {
+          s.model.removeFromParent();
+          s.model = null;
+        }
+        s.lastPaint = paint;
+        s.lastPaint2 = paint2;
+        const carLook = this.mats.look(s.owner, { paint, paint2, matte: FOOD_GLOSS });
+        void itemGlb(look.model).then((m) => {
+          if (!m || s.loadSeq !== seq || !s.active) return;
+          const o = cloneModel(m);
+          m.box.getSize(this.size);
+          const sc = Math.min(1, room.cell / Math.max(0.01, this.size.x, this.size.z), (room.cell * 0.88) / Math.max(0.01, this.size.y));
+          s.baseScale = sc;
+          s.halfH = Math.max(0.008, this.size.y * 0.5 * sc);
+          o.scale.setScalar(sc);
+          // center on its own 3D bbox so 180°/360° flips rotate cleanly around body centre without sinking through pan bottom
+          const cx = (m.box.min.x + m.box.max.x) * 0.5;
+          const cy = (m.box.min.y + m.box.max.y) * 0.5;
+          const cz = (m.box.min.z + m.box.max.z) * 0.5;
+          o.position.set(-cx * sc, -cy * sc, -cz * sc);
+          applyMaterials(o, carLook);
+          s.root.add(o);
+          s.model = o;
+          s.root.visible = true;
+        });
+      } else if (paint !== s.lastPaint || paint2 !== s.lastPaint2) {
+        s.lastPaint = paint;
+        s.lastPaint2 = paint2;
+        this.mats.set(s.owner, { paint, paint2, matte: FOOD_GLOSS });
       }
-      if (!entries.length) return;
-      this.group.updateMatrixWorld(true);
-      const merged = new MergedCar(this.group, entries, () => false);
-      this.group.add(merged.group);
-      applyMaterials(merged.group, this.mats.look(this.owner, { paint: 0xffffff, paint2: 0xffffff, matte: FOOD_GLOSS }), true);
-      this.merged = merged;
-      this.sources = src;
-      src.visible = false;
-    });
+      s.root.visible = !!s.model;
+    }
+
+    // hot-oil glossy sheen in frying pan
+    const showOil = way === 'fry' && n > 0 && (lit || done > 0.04);
+    this.oilMesh.visible = showOil;
+    if (showOil) {
+      this.oilMat.uniforms.uTime.value = t;
+      this.oilMat.uniforms.uHeat.value = lit ? 1 : 0.3;
+    }
+
+    // soup broth surface & simmering bubbles in boiling pot
+    const showLiq = room.liquid > 0 && n > 0;
+    this.liquidMesh.visible = showLiq;
+    if (showLiq) {
+      this.liquidMesh.position.y = room.liquid;
+      this.liquidMesh.scale.setScalar(room.liquidR);
+      this.tmpCol.setHex(cooked(liquidHex, '', way, done * 0.35, over, burnt));
+      this.liquidMat.uniforms.uColor.value.copy(this.tmpCol);
+      this.liquidMat.uniforms.uTime.value = t;
+      this.liquidMat.uniforms.uBoil.value = lit ? clamp01(0.35 + done * 0.7) : 0;
+    }
+    const showBubbles = showLiq && lit && done > 0.05;
+    this.bubblesGroup.visible = showBubbles;
+    if (showBubbles) {
+      const rate = 1.2 + 1.4 * clamp01(done);
+      for (let i = 0; i < this.bubbles.length; i++) {
+        const b = this.bubbles[i];
+        const age = ((t * rate * (0.75 + 0.08 * (i % 4)) + i * 0.37) % 1 + 1) % 1;
+        const a = i * 2.39996 + Math.floor(t * rate + i) * 0.7;
+        const rr = room.liquidR * 0.72 * Math.sqrt(((i * 0.618 + 0.13) % 1));
+        b.position.set(Math.cos(a) * rr, room.liquid + 0.002 + age * 0.006, Math.sin(a) * rr);
+        const sc = 0.005 + 0.013 * Math.sin(age * Math.PI);
+        b.scale.setScalar(sc);
+        b.visible = age < 0.92;
+      }
+    }
+  }
+
+  /**
+   * Animate pan & individual food nodes:
+   * - Fry stir -> 4-phase 0.58 s exaggerated cartoon big wok-toss synced to 0.31 s grate strike
+   * - Boil stir -> smooth swirling broth vortex
+   * - Mix stir -> lively salad toss hop
+   * - Active frying -> subtle high-frequency sizzling micro-jitter
+   */
+  animate(way: Way | null, lit: boolean, stirT: number, addT: number, t: number, tossCount: number, outPan: TossPose): void {
+    outPan.dx = 0;
+    outPan.dy = 0;
+    outPan.rz = 0;
+    // commit flipped orientation as soon as a fry toss finishes (or when a new toss supersedes)
+    if (tossCount > this.lastTossCommitted && (stirT >= TOSS_DUR || way !== 'fry')) {
+      if (way === 'fry') {
+        for (let k = 0; k < this.activeCount; k++) {
+          const s = this.slots[k];
+          s.flipZ = (s.flipZ + s.tossTurns * Math.PI) % (Math.PI * 2);
+          s.tossTurns = ((k + tossCount) % 2 === 0) ? 1 : 2;
+        }
+      }
+      this.lastTossCommitted = tossCount;
+    }
+
+    const n = this.activeCount;
+    if (n === 0 || !way) return;
+
+    const dropBounce = addT < 0.28 ? Math.sin((addT / 0.28) * Math.PI) : 0;
+
+    if (way === 'fry' && stirT < TOSS_DUR) {
+      // ---- 4-phase exaggerated cartoon big wok-toss (pan handle at +X, far lip at -X) ----
+      if (stirT < 0.10) {
+        // Phase 1 (0.00–0.10 s): anticipation pull-back (-2.5 cm forward = +0.025 X) & nose dip (-6° = +0.105 rz)
+        const u = ease(stirT / 0.10);
+        outPan.dx = 0.025 * u;
+        outPan.dy = -0.006 * u;
+        outPan.rz = 0.105 * u;
+      } else if (stirT < 0.22) {
+        // Phase 2a (0.10–0.22 s): rapid whip forward (+4.5 cm = -0.045 X), lift +3.4 cm, pitch nose UP +22° (-0.384 rz)
+        const u = ease((stirT - 0.10) / 0.12);
+        outPan.dx = 0.025 + (-0.045 - 0.025) * u;
+        outPan.dy = -0.006 + (0.034 + 0.006) * u;
+        outPan.rz = 0.105 + (-0.384 - 0.105) * u;
+      } else if (stirT < TOSS_HIT_T) {
+        // Phase 2b -> Catch slam (0.22–0.31 s): pan snaps cleanly onto burner grate at EXACTLY 0.31 s
+        const u = ease((stirT - 0.22) / (TOSS_HIT_T - 0.22));
+        outPan.dx = -0.045 * (1 - u);
+        outPan.dy = 0.034 * (1 - u);
+        outPan.rz = -0.384 * (1 - u);
+      } else {
+        // Phase 4 (0.31–0.58 s): damped bounce on grate (-4° -> +2° -> 0°)
+        const dtHit = stirT - TOSS_HIT_T;
+        const decay = Math.exp(-dtHit * 13.5);
+        outPan.rz = decay * Math.sin(dtHit * 36.0) * 0.072;
+        outPan.dy = Math.abs(Math.sin(dtHit * 36.0)) * 0.004 * decay;
+      }
+
+      // Per-ingredient staggered high ballistic launch (15–22 cm = 3.5–5× pan wall!) + 180°–360° flip
+      for (let k = 0; k < n; k++) {
+        const s = this.slots[k];
+        const t0 = 0.115 + k * 0.015;
+        const dur = 0.275 + (k % 3) * 0.022;
+        const peakH = 0.155 + (k % 3) * 0.032; // 15.5 cm, 18.7 cm, 21.9 cm!
+        const landEnd = t0 + dur + 0.105;
+
+        const restY = s.basePos.y + s.halfH;
+        if (stirT < t0) {
+          // Anticipation squash (1.14, 0.80, 1.14)
+          const u = ease(stirT / Math.max(0.01, t0));
+          const sy = 1 - 0.20 * u;
+          s.root.position.set(s.basePos.x, s.basePos.y + s.halfH * sy, s.basePos.z);
+          s.root.rotation.set(0, s.baseYaw, s.flipZ);
+          s.root.scale.set(1 + 0.14 * u, sy, 1 + 0.14 * u);
+        } else if (stirT < t0 + dur) {
+          // Airborne high somersault + vertical stretch (0.84, 1.26, 0.84)
+          const u = (stirT - t0) / dur;
+          const arc = 4 * u * (1 - u);
+          const spread = 1 + 0.22 * Math.sin(u * Math.PI);
+          const scoopX = -0.026 * Math.sin(u * Math.PI);
+          s.root.position.set(s.basePos.x * spread + scoopX, restY + arc * peakH, s.basePos.z * spread);
+          const spin = ease(u) * s.tossTurns * Math.PI;
+          const wobble = 0.45 * Math.sin(u * Math.PI) * (k % 2 === 0 ? 1 : -1);
+          s.root.rotation.set(wobble, s.baseYaw + 0.4 * u, s.flipZ + spin);
+          const stretch = Math.abs(1 - 2 * u);
+          s.root.scale.set(1 - 0.16 * stretch, 1 + 0.26 * stretch, 1 - 0.16 * stretch);
+        } else if (stirT < landEnd) {
+          // Snappy landing squash & rebound retaining flipped orientation
+          const lu = (stirT - (t0 + dur)) / 0.105;
+          const sq = Math.sin(lu * Math.PI) * Math.exp(-lu * 2.0);
+          const sy = 1 - 0.24 * sq;
+          const hop = lu > 0.48 ? Math.sin(((lu - 0.48) / 0.52) * Math.PI) * 0.008 : 0;
+          s.root.position.set(s.basePos.x, s.basePos.y + s.halfH * sy + hop, s.basePos.z);
+          s.root.rotation.set(0, s.baseYaw + 0.4, s.flipZ + s.tossTurns * Math.PI);
+          s.root.scale.set(1 + 0.18 * sq, sy, 1 + 0.18 * sq);
+        } else {
+          s.root.position.set(s.basePos.x, restY, s.basePos.z);
+          s.root.rotation.set(0, s.baseYaw + 0.4, s.flipZ + s.tossTurns * Math.PI);
+          s.root.scale.set(1, 1, 1);
+        }
+      }
+      return;
+    }
+
+    if (way === 'boil' && stirT < 0.55) {
+      const u = ease(stirT / 0.55);
+      const ang = u * Math.PI * 1.15;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const bob = Math.sin(u * Math.PI) * 0.012;
+      for (let k = 0; k < n; k++) {
+        const s = this.slots[k];
+        const bx = s.basePos.x;
+        const bz = s.basePos.z;
+        s.root.position.set(bx * ca - bz * sa, s.basePos.y + s.halfH + bob * (0.7 + 0.3 * (k % 2)), bx * sa + bz * ca);
+        s.root.rotation.set(0.14 * Math.sin(u * Math.PI), s.baseYaw + ang, s.flipZ);
+        s.root.scale.set(1, 1, 1);
+      }
+      return;
+    }
+
+    if (way === 'mix' && stirT < 0.45) {
+      const u = stirT / 0.45;
+      const arc = 4 * u * (1 - u);
+      for (let k = 0; k < n; k++) {
+        const s = this.slots[k];
+        s.root.position.set(s.basePos.x, s.basePos.y + s.halfH + arc * (0.065 + 0.015 * (k % 2)), s.basePos.z);
+        s.root.rotation.set(0.5 * Math.sin(u * Math.PI), s.baseYaw + u * 1.4, s.flipZ + u * Math.PI);
+        s.root.scale.set(1, 1, 1);
+      }
+      return;
+    }
+
+    // Idle / active heating: subtle high-frequency sizzling micro-jitter when frying, gentle float when boiling
+    for (let k = 0; k < n; k++) {
+      const s = this.slots[k];
+      let jx = 0;
+      let jy = 0;
+      let jz = 0;
+      let jrx = 0;
+      if (lit && way === 'fry') {
+        const wave = Math.sin(t * 29.0 + s.seed * 17.0) * Math.sin(t * 17.3 + s.seed * 9.0);
+        jy = Math.max(0, wave) * 0.0024;
+        jx = Math.sin(t * 23.0 + s.seed * 11.0) * 0.0008;
+        jz = Math.cos(t * 21.0 + s.seed * 13.0) * 0.0008;
+        jrx = wave * 0.032;
+      } else if (lit && way === 'boil') {
+        jy = Math.sin(t * 4.5 + s.seed * 5.0) * 0.003;
+        jrx = Math.sin(t * 3.1 + s.seed * 7.0) * 0.04;
+      }
+      const scXZ = 1 + 0.07 * dropBounce;
+      const scY = 1 - 0.10 * dropBounce;
+      s.root.position.set(s.basePos.x + jx, s.basePos.y + s.halfH * scY + jy + 0.014 * dropBounce, s.basePos.z + jz);
+      s.root.rotation.set(jrx, s.baseYaw, s.flipZ);
+      s.root.scale.set(scXZ, scY, scXZ);
+    }
   }
 
   frame(): void {
-    if (this.merged) this.mats.setFrameOf(this.owner, this.group.matrixWorld);
+    for (let k = 0; k < this.activeCount; k++) {
+      const s = this.slots[k];
+      if (s.active && s.model) this.mats.setFrameOf(s.owner, s.root.matrixWorld);
+    }
+  }
+
+  private clearSlot(s: FoodSlot): void {
+    s.active = false;
+    s.itemKey = '';
+    s.loadSeq++;
+    s.lastPaint = -1;
+    s.lastPaint2 = -1;
+    s.flipZ = 0;
+    s.root.visible = false;
+    if (s.model) {
+      s.model.removeFromParent();
+      s.model = null;
+    }
+    this.mats.drop(s.owner);
   }
 
   private clear(): void {
-    this.key = '';
-    if (this.merged) {
-      this.merged.group.removeFromParent();
-      this.merged.dispose();
-      this.merged = null;
-    }
-    this.sources?.removeFromParent();
-    this.sources = null;
+    for (const s of this.slots) this.clearSlot(s);
+    this.activeCount = 0;
+    this.way = null;
+    this.oilMesh.visible = false;
+    this.liquidMesh.visible = false;
+    this.bubblesGroup.visible = false;
   }
 
   dispose(): void {
-    this.building = '';
     this.clear();
+    this.oilMesh.removeFromParent();
+    this.oilMat.dispose();
+    this.liquidMesh.removeFromParent();
+    this.liquidMat.dispose();
+    this.bubblesGroup.removeFromParent();
+    this.bubbleMat.dispose();
     this.group.removeFromParent();
-    this.mats.drop(this.owner);
   }
 }
 
-// ------------------------------------------------------------------ lights of their own
+// ------------------------------------------------------------------ Option A: Clean floating cartoon progress gauge
 
-/** the ring of doneness round a vessel's rim: raw, nearly, just right, over, burnt, and where the pot is */
-class Ring {
-  readonly mesh: THREE.Mesh;
-  private readonly u = {
+const quadGeo = new THREE.PlaneGeometry(1, 1);
+
+/**
+ * Option A: Clean bold-black-outlined cartoon capsule progress bar floating +16 cm above the vessel rim.
+ * - Warm cream track + highlighted golden-green sweet-spot (right) band + smooth single-color progress fill
+ * - Cheerful bouncing cartoon "翻炒!" / "搅一搅!" speech badge popping above the bar when asksStir is true
+ * - Warm golden aura + rising 4-point cartoon golden sparkles when in the perfect (right) zone
+ * - Zero pan-handle intersection, zero strobing full ring, preserves frame ink alpha & log depth!
+ */
+class CookGauge {
+  readonly group = new THREE.Group();
+  private readonly barMesh: THREE.Mesh;
+  private readonly barMat: THREE.ShaderMaterial;
+  private readonly badgeMesh: THREE.Mesh;
+  private readonly badgeMat: THREE.ShaderMaterial;
+  private readonly sparkles: THREE.Points;
+  private readonly sparkleMat: THREE.PointsMaterial;
+  private badgeLabel = '';
+  private readonly uBar = {
     uDone: { value: 0 },
     uBands: { value: new THREE.Vector4(0.6, 0.85, 1.15, 1.4) },
     uGain: { value: 1 },
-    uAsk: { value: 0 },
+    uRight: { value: 0 },
     uTime: { value: 0 },
+    uSize: { value: new THREE.Vector2(0.24, 0.046) },
+  };
+  private readonly uBadge = {
+    uMap: { value: null as THREE.Texture | null },
+    uGain: { value: 1 },
+    uSize: { value: new THREE.Vector2(0.155, 0.068) },
+    uOffsetY: { value: 0.056 },
+    uTilt: { value: 0 },
+    uSquash: { value: new THREE.Vector2(1, 1) },
   };
 
   constructor() {
-    // (half as thick again as it was: read at a glance from where one stands — docs/V3/plan/finish.md §八 6)
-    const g = new THREE.RingGeometry(0.82, 1, 48, 1).rotateX(-Math.PI / 2);
-    const m = new THREE.ShaderMaterial({
-      uniforms: this.u,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-      vertexShader: 'varying vec3 vP; void main() { vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `
-        varying vec3 vP;
-        uniform float uDone; uniform vec4 uBands; uniform float uGain; uniform float uAsk; uniform float uTime;
-        void main() {
-          // round from the back, by the cook's left, to the back again
-          float f = fract(atan(vP.z, -vP.x) / 6.2831853 + 1.0);
-          float d = f * ${RING_MAX.toFixed(2)};
-          vec3 c = d < uBands.x ? vec3(0.72, 0.78, 0.84) : d < uBands.y ? vec3(1.0, 0.82, 0.25) : d < uBands.z ? vec3(0.3, 0.92, 0.42) : d < uBands.w ? vec3(1.0, 0.5, 0.15) : vec3(0.85, 0.14, 0.1);
-          float past = step(d, uDone);
-          float a = mix(0.42, 1.0, past);
-          c *= mix(0.42, 1.15, past);
-          // where the pot is: a bright tick; blinking when it asks to be stirred
-          float tick = smoothstep(0.035, 0.012, abs(d - uDone));
-          float blink = 0.5 + 0.5 * sin(uTime * 9.0);
-          c = mix(c, vec3(1.0), tick * mix(1.0, blink, uAsk));
-          a = max(a, tick);
-          c += vec3(1.0, 0.9, 0.5) * uAsk * blink * 0.35;
-          gl_FragColor = vec4(c * uGain, a);
-        }`,
-    });
-    this.mesh = new THREE.Mesh(g, m);
-    this.mesh.name = 'kitchen:ring';
+    this.group.name = 'kitchen:gauge';
+    this.group.visible = false;
+
+    // 1. Clean camera-facing capsule progress bar with bold Cel black outline
+    this.barMat = alphaBlend(
+      new THREE.ShaderMaterial({
+        uniforms: this.uBar,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+        vertexShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          uniform vec2 uSize;
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+            mv.xy += position.xy * uSize;
+            gl_Position = projectionMatrix * mv;
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
+          varying vec2 vUv;
+          uniform float uDone;
+          uniform vec4 uBands;
+          uniform float uGain;
+          uniform float uRight;
+          uniform float uTime;
+          void main() {
+            #include <logdepthbuf_fragment>
+            // capsule SDF in aspect-corrected space (aspect = 0.24 / 0.046 ≈ 5.2)
+            float aspect = 5.2;
+            vec2 p = vec2((vUv.x - 0.5) * aspect, vUv.y - 0.5);
+            float halfL = aspect * 0.5 - 0.5;
+            vec2 q = vec2(max(abs(p.x) - halfL, 0.0), p.y);
+            float dist = length(q);
+
+            // outer golden glow when in the sweet spot (right)
+            float outer = 0.44;
+            float border = 0.34;
+            if (dist > 0.50) discard;
+            if (dist > outer) {
+              float g = (1.0 - smoothstep(outer, 0.50, dist)) * uRight * (0.65 + 0.35 * sin(uTime * 6.0));
+              if (g < 0.02) discard;
+              gl_FragColor = vec4(vec3(1.0, 0.86, 0.28) * uGain, g * 0.85);
+              return;
+            }
+            // bold black Cel outline
+            if (dist > border) {
+              vec3 ink = mix(vec3(0.09, 0.08, 0.07), vec3(0.32, 0.20, 0.03), uRight * 0.35);
+              gl_FragColor = vec4(ink * uGain, 1.0);
+              return;
+            }
+
+            // normalized progress along track [0..1]
+            float fx = clamp((vUv.x - 0.06) / 0.88, 0.0, 1.0);
+            float maxD = ${RING_MAX.toFixed(2)};
+            float prog = clamp(uDone / maxD, 0.0, 1.0);
+            float bNear = uBands.y / maxD;
+            float bOver = uBands.z / maxD;
+
+            // warm cream base track + golden-green sweet-spot highlight band
+            vec3 track = vec3(0.95, 0.91, 0.82);
+            float inSweet = step(bNear, fx) * step(fx, bOver);
+            track = mix(track, vec3(0.76, 0.95, 0.62), inSweet * 0.82);
+
+            // single clean fill color keyed to current doneness phase
+            vec3 fillCol = uDone < uBands.x ? vec3(0.95, 0.76, 0.32)
+                         : uDone < uBands.y ? vec3(0.98, 0.60, 0.20)
+                         : uDone < uBands.z ? vec3(0.26, 0.86, 0.42)
+                         : uDone < uBands.w ? vec3(0.95, 0.38, 0.14)
+                         : vec3(0.76, 0.14, 0.12);
+            float filled = smoothstep(prog + 0.008, prog - 0.008, fx);
+            vec3 col = mix(track, fillCol, filled);
+
+            // crisp Cel glossy top band inside track
+            float shine = smoothstep(0.12, 0.24, vUv.y - 0.5) * (1.0 - smoothstep(0.24, 0.32, vUv.y - 0.5));
+            col += vec3(0.18) * shine;
+
+            // clean sweet-spot boundary ticks
+            float tickL = 1.0 - smoothstep(0.004, 0.011, abs(fx - bNear));
+            float tickR = 1.0 - smoothstep(0.004, 0.011, abs(fx - bOver));
+            col = mix(col, vec3(0.16, 0.32, 0.12), max(tickL, tickR) * 0.72);
+
+            // crisp white-bordered pointer at current progress
+            float ptr = 1.0 - smoothstep(0.012, 0.022, abs(fx - prog));
+            col = mix(col, vec3(1.0, 0.99, 0.95), ptr * 0.92);
+
+            gl_FragColor = vec4(col * uGain, 1.0);
+          }`,
+      }),
+    );
+    this.barMesh = new THREE.Mesh(quadGeo, this.barMat);
+    this.barMesh.name = 'kitchen:gauge-bar';
+    this.barMesh.frustumCulled = false;
+    this.barMesh.renderOrder = 14;
+    this.group.add(this.barMesh);
+
+    // 2. Cheerful bouncing cartoon "翻炒!" speech pill above the gauge
+    this.badgeMat = alphaBlend(
+      new THREE.ShaderMaterial({
+        uniforms: this.uBadge,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+        vertexShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
+          uniform vec2 uSize;
+          uniform float uOffsetY;
+          uniform float uTilt;
+          uniform vec2 uSquash;
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            vec2 lp = position.xy * uSize * uSquash;
+            float c = cos(uTilt);
+            float s = sin(uTilt);
+            vec2 rp = vec2(lp.x * c - lp.y * s, lp.x * s + lp.y * c);
+            vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+            mv.xy += rp + vec2(0.0, uOffsetY);
+            gl_Position = projectionMatrix * mv;
+            #include <logdepthbuf_vertex>
+          }`,
+        fragmentShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
+          varying vec2 vUv;
+          uniform sampler2D uMap;
+          uniform float uGain;
+          void main() {
+            #include <logdepthbuf_fragment>
+            vec4 tex = texture2D(uMap, vUv);
+            if (tex.a < 0.04) discard;
+            gl_FragColor = vec4(tex.rgb * uGain, tex.a);
+          }`,
+      }),
+    );
+    this.badgeMesh = new THREE.Mesh(quadGeo, this.badgeMat);
+    this.badgeMesh.name = 'kitchen:stir-badge';
+    this.badgeMesh.frustumCulled = false;
+    this.badgeMesh.renderOrder = 15;
+    this.badgeMesh.visible = false;
+    this.group.add(this.badgeMesh);
+
+    // 3. Rising cartoon golden sparkles when food enters the perfect (right) zone
+    const count = 8;
+    const pos = new Float32Array(count * 3);
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.sparkleMat = addLight(
+      new THREE.PointsMaterial({
+        size: 0.036,
+        sizeAttenuation: true,
+        color: 0xffe46b,
+        toneMapped: false,
+        map: starSpot(),
+        alphaTest: 0.05,
+      }),
+    );
+    this.sparkles = new THREE.Points(sg, this.sparkleMat);
+    this.sparkles.name = 'kitchen:right-sparkles';
+    this.sparkles.frustumCulled = false;
+    this.sparkles.renderOrder = 15;
+    this.sparkles.visible = false;
+    this.group.add(this.sparkles);
+  }
+
+  set(done: number, bands: readonly number[], ask: boolean, right: boolean, way: Way, gain: number, t: number): void {
+    this.uBar.uDone.value = Math.min(done, RING_MAX);
+    this.uBar.uBands.value.set(bands[0], bands[1], bands[2], bands[3]);
+    this.uBar.uGain.value = gain;
+    this.uBar.uRight.value = right ? 1 : 0;
+    this.uBar.uTime.value = t;
+
+    // bouncing "翻炒!" / "搅一搅!" badge
+    if (ask) {
+      const label = way === 'boil' ? '搅一搅!' : '翻炒!';
+      if (label !== this.badgeLabel) {
+        this.badgeLabel = label;
+        this.uBadge.uMap.value = stirBadgeTex(label);
+      }
+      this.badgeMesh.visible = !!this.uBadge.uMap.value;
+      if (this.badgeMesh.visible) {
+        const hop = Math.abs(Math.sin(t * 6.8));
+        const sq = 1 - Math.exp(-hop * 4.5);
+        this.uBadge.uOffsetY.value = 0.054 + hop * 0.028;
+        this.uBadge.uTilt.value = Math.sin(t * 6.8) * 0.11;
+        this.uBadge.uSquash.value.set(1.12 - 0.18 * sq, 0.88 + 0.18 * sq);
+        this.uBadge.uGain.value = gain;
+      }
+    } else {
+      this.badgeMesh.visible = false;
+    }
+
+    // rising golden sparkles in sweet spot
+    this.sparkles.visible = right;
+    if (right) {
+      const a = this.sparkles.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < a.count; i++) {
+        const age = ((t * 0.85 + i / a.count) % 1 + 1) % 1;
+        const ang = i * 2.39996 + t * 0.8;
+        const rad = 0.065 + 0.065 * Math.sin(age * Math.PI + i);
+        a.setXYZ(i, Math.cos(ang) * rad, -0.07 + age * 0.17, Math.sin(ang) * rad);
+      }
+      a.needsUpdate = true;
+      this.sparkleMat.opacity = Math.min(1, 0.9 * gain);
+    }
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    this.barMat.dispose();
+    this.badgeMat.dispose();
+    this.sparkles.geometry.dispose();
+    this.sparkleMat.dispose();
+  }
+}
+
+// ------------------------------------------------------------------ Wok-toss cartoon FX (rim flare, oil sparks, steam ring)
+
+/** 0.22 s stylized Cel orange-gold rim flare leaping from the pan's far (-X) lip on wok-toss */
+class WokFlare {
+  readonly mesh: THREE.Mesh;
+  private readonly mat: THREE.MeshBasicMaterial;
+  private t = -1;
+
+  constructor() {
+    const tongues = 9;
+    const pos: number[] = [];
+    const col: number[] = [];
+    for (let i = 0; i < tongues; i++) {
+      // fan around the pan's far lip (-X: angle π ± 0.44π)
+      const u = i / (tongues - 1) - 0.5;
+      const a = Math.PI + u * Math.PI * 0.88;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const r0 = 0.108;
+      const r1 = 0.148 + 0.022 * Math.cos(u * Math.PI);
+      const h = 0.105 + 0.042 * Math.cos(u * Math.PI * 1.4);
+      const w = 0.024;
+      const bx = ca * r0;
+      const bz = sa * r0;
+      // outer orange-gold Cel flame lick
+      pos.push(bx - sa * w, 0.036, bz + ca * w, bx + sa * w, 0.036, bz - ca * w, ca * r1, 0.04 + h, sa * r1);
+      col.push(1.0, 0.88, 0.35, 1.0, 0.88, 0.35, 1.0, 0.32, 0.04);
+      // bright creamy-yellow inner tongue
+      const w2 = 0.013;
+      const r2 = 0.126;
+      pos.push(bx - sa * w2, 0.038, bz + ca * w2, bx + sa * w2, 0.038, bz - ca * w2, ca * r2, 0.04 + h * 0.58, sa * r2);
+      col.push(1.0, 0.98, 0.82, 1.0, 0.98, 0.82, 1.0, 0.72, 0.14);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    this.mat = addLight(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, toneMapped: false }));
+    this.mesh = new THREE.Mesh(g, this.mat);
+    this.mesh.name = 'kitchen:wok-flare';
     this.mesh.renderOrder = 12;
     this.mesh.visible = false;
   }
 
-  set(done: number, bands: readonly number[], ask: boolean, gain: number, t: number): void {
-    this.u.uDone.value = Math.min(done, RING_MAX);
-    this.u.uBands.value.set(bands[0], bands[1], bands[2], bands[3]);
-    this.u.uAsk.value = ask ? 1 : 0;
-    this.u.uGain.value = gain;
-    this.u.uTime.value = t;
+  fire(): void {
+    this.t = 0;
+  }
+
+  update(dt: number, gain: number): void {
+    if (this.t < 0) return;
+    this.t += dt;
+    const life = 0.22;
+    if (this.t >= life) {
+      this.t = -1;
+      this.mesh.visible = false;
+      return;
+    }
+    this.mesh.visible = true;
+    const k = this.t / life;
+    const env = k < 0.28 ? ease(k / 0.28) : 1 - ease((k - 0.28) / 0.72);
+    this.mesh.scale.set(0.82 + 0.32 * env, 0.35 + 0.95 * env, 0.82 + 0.32 * env);
+    this.mat.opacity = env * Math.min(1.4, gain);
   }
 
   dispose(): void {
     this.mesh.removeFromParent();
     this.mesh.geometry.dispose();
-    (this.mesh.material as THREE.Material).dispose();
+    this.mat.dispose();
   }
 }
 
-/** a ring of little blue flames under the vessel */
+/** 14 bright cartoon golden oil sparks/droplets + fluffy expanding white steam ring on wok-toss */
+class TossFX {
+  readonly group = new THREE.Group();
+  private readonly sparks: THREE.Points;
+  private readonly sparkMat: THREE.PointsMaterial;
+  private readonly steam: THREE.Points;
+  private readonly steamMat: THREE.PointsMaterial;
+  private readonly sparkDirs: number[] = [];
+  private readonly steamAngles: number[] = [];
+  private t = -1;
+
+  constructor() {
+    this.group.name = 'kitchen:toss-fx';
+    const ns = 14;
+    const sPos = new Float32Array(ns * 3);
+    for (let i = 0; i < ns; i++) {
+      const a = (Math.PI * 2 * i) / ns + 0.27 * ((i * 5) % 3);
+      const spd = 0.28 + 0.18 * ((i * 7) % 5) / 4;
+      this.sparkDirs.push(Math.cos(a) * spd, 0.55 + 0.42 * ((i * 3) % 4) / 3, Math.sin(a) * spd);
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+    this.sparkMat = addLight(new THREE.PointsMaterial({ size: 0.028, sizeAttenuation: true, color: 0xffd242, toneMapped: false, map: spot(), alphaTest: 0.02 }));
+    this.sparks = new THREE.Points(sg, this.sparkMat);
+    this.sparks.frustumCulled = false;
+    this.sparks.renderOrder = 13;
+    this.group.add(this.sparks);
+
+    const nr = 12;
+    const rPos = new Float32Array(nr * 3);
+    for (let i = 0; i < nr; i++) this.steamAngles.push((Math.PI * 2 * i) / nr);
+    const rg = new THREE.BufferGeometry();
+    rg.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+    this.steamMat = alphaBlend(new THREE.PointsMaterial({ size: 0.075, sizeAttenuation: true, color: 0xfffcf5, toneMapped: false, map: spot(), alphaTest: 0.02 }));
+    this.steam = new THREE.Points(rg, this.steamMat);
+    this.steam.frustumCulled = false;
+    this.steam.renderOrder = 11;
+    this.group.add(this.steam);
+
+    this.group.visible = false;
+  }
+
+  fire(): void {
+    this.t = 0;
+  }
+
+  update(dt: number, gain: number): void {
+    if (this.t < 0) return;
+    this.t += dt;
+    const life = 0.45;
+    if (this.t >= life) {
+      this.t = -1;
+      this.group.visible = false;
+      return;
+    }
+    this.group.visible = true;
+    const sLife = 0.40;
+    const sk = clamp01(this.t / sLife);
+    this.sparks.visible = this.t < sLife;
+    if (this.sparks.visible) {
+      const a = this.sparks.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < a.count; i++) {
+        const vx = this.sparkDirs[i * 3];
+        const vy = this.sparkDirs[i * 3 + 1];
+        const vz = this.sparkDirs[i * 3 + 2];
+        const tt = this.t;
+        a.setXYZ(i, vx * tt - 0.02 * sk, 0.03 + vy * tt - 1.55 * tt * tt, vz * tt);
+      }
+      a.needsUpdate = true;
+      this.sparkMat.opacity = (1 - sk * sk) * Math.min(1.2, gain);
+    }
+
+    const rk = this.t / life;
+    const ra = this.steam.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const rad = 0.088 + 0.105 * ease(rk);
+    const y = 0.045 + 0.165 * Math.pow(rk, 0.72);
+    for (let i = 0; i < ra.count; i++) {
+      const ang = this.steamAngles[i] + rk * 0.4;
+      ra.setXYZ(i, Math.cos(ang) * rad, y + 0.012 * Math.sin(i * 2.1 + rk * 6.0), Math.sin(ang) * rad);
+    }
+    ra.needsUpdate = true;
+    this.steamMat.size = 0.058 + 0.068 * rk;
+    this.steamMat.opacity = Math.sin(Math.min(1, rk * 1.4) * Math.PI * 0.5) * (1 - rk) * 0.62;
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    this.sparks.geometry.dispose();
+    this.sparkMat.dispose();
+    this.steam.geometry.dispose();
+    this.steamMat.dispose();
+  }
+}
+
+// ------------------------------------------------------------------ burner flames & coils (strictly beneath pan bottom)
+
+/** a ring of little blue flames at the burner ports (0.110 m): tips stay strictly < 0.119 m below pan bottom (0.121 m) */
 class Flame {
   readonly mesh: THREE.Mesh;
   private readonly mat: THREE.MeshBasicMaterial;
@@ -345,16 +1183,16 @@ class Flame {
       const a = (Math.PI * 2 * i) / n;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
-      const r0 = 0.024;
-      // a tongue: two points at the ports, its tip out and up (under a pan the flame spreads along its bottom)
+      const r0 = 0.028;
+      // tongue flares outward from burner port at y=0 (0.110 m world) to tip y=0.0072 (<= 0.1185 m < 0.121 m pan bottom!)
       const bx = ca * r0;
       const bz = sa * r0;
-      const w = 0.0075;
-      pos.push(bx - sa * w, 0, bz + ca * w, bx + sa * w, 0, bz - ca * w, ca * 0.07, 0.026, sa * 0.07);
-      col.push(0.55, 0.9, 1.0, 0.55, 0.9, 1.0, 0.1, 0.22, 0.95);
-      // and its bright inner cone
-      const w2 = 0.004;
-      pos.push(bx - sa * w2, 0.001, bz + ca * w2, bx + sa * w2, 0.001, bz - ca * w2, ca * 0.036, 0.012, sa * 0.036);
+      const w = 0.007;
+      pos.push(bx - sa * w, 0, bz + ca * w, bx + sa * w, 0, bz - ca * w, ca * 0.068, 0.0072, sa * 0.068);
+      col.push(0.55, 0.9, 1.0, 0.55, 0.9, 1.0, 0.1, 0.24, 0.98);
+      // bright inner cone
+      const w2 = 0.0038;
+      pos.push(bx - sa * w2, 0.0006, bz + ca * w2, bx + sa * w2, 0.0006, bz - ca * w2, ca * 0.044, 0.0042, sa * 0.044);
       col.push(0.85, 0.97, 1.0, 0.85, 0.97, 1.0, 0.35, 0.65, 1.0);
     }
     const g = new THREE.BufferGeometry();
@@ -363,26 +1201,25 @@ class Flame {
     this.mat = addLight(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, toneMapped: false }));
     this.mesh = new THREE.Mesh(g, this.mat);
     this.mesh.name = 'kitchen:flame';
-    this.mesh.renderOrder = 11;
+    this.mesh.renderOrder = 7;
     this.mesh.visible = false;
   }
 
-  /** how far it burns now (0 out … 1 high), easing to the knob */
   get lit(): number {
     return this.level;
   }
 
-  /** covered: a vessel on the burner (the tongues spread under it; with nothing there they stand up, narrower) */
+  /** covered: a vessel on the burner (tongues hug under pan bottom < 0.119 m; uncovered they stand taller) */
   set(fire: number, low: boolean, gain: number, t: number, dt: number, covered: boolean): void {
     this.level = approach(this.level, fire === 2 ? 1 : fire === 1 ? 0.55 : 0, dt, 9);
     this.mesh.visible = this.level > 0.03;
-    this.flick = 0.86 + 0.14 * Math.sin(t * 31) * Math.sin(t * 17.3 + 1.3) + (low ? 0.3 * Math.sin(t * 6.1) * Math.sin(t * 2.7) : 0);
+    this.flick = 0.88 + 0.12 * Math.sin(t * 31) * Math.sin(t * 17.3 + 1.3) + (low ? 0.24 * Math.sin(t * 6.1) * Math.sin(t * 2.7) : 0);
     if (!this.mesh.visible) return;
-    const xz = (covered ? 1 : 0.62) * (0.75 + 0.25 * this.level);
-    this.mesh.scale.set(xz, this.level * Math.max(0.3, this.flick) * (covered ? 1 : 2.1), xz);
+    const xz = (covered ? 1.0 : 0.66) * (0.78 + 0.22 * this.level);
+    const sy = covered ? Math.min(1.06, this.level * Math.max(0.35, this.flick)) : this.level * Math.max(0.4, this.flick) * 2.6;
+    this.mesh.scale.set(xz, sy, xz);
     this.mesh.rotation.y = t * 0.7;
-    // (a canister nearly empty burns yellow)
-    this.mat.color.setRGB(gain * (low ? 1.6 : 1.15), gain * (low ? 1.1 : 1.15), gain * (low ? 0.5 : 1.15));
+    this.mat.color.setRGB(gain * (low ? 1.55 : 1.15), gain * (low ? 1.08 : 1.15), gain * (low ? 0.48 : 1.15));
   }
 
   dispose(): void {
@@ -392,12 +1229,11 @@ class Flame {
   }
 }
 
-/** a hob's plate heating: its three rings glowing red, slow to come and slow to go (the flame's shape for the view) */
+/** a hob's plate heating: its three rings glowing red, with no aggressive polygonOffset bleeding through pans */
 class Coil {
   readonly mesh: THREE.Mesh;
   private readonly mat: THREE.MeshBasicMaterial;
   private level = 0;
-  /** (steady: no flicker) */
   readonly flick = 1;
 
   constructor() {
@@ -422,24 +1258,19 @@ class Coil {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setIndex(idx);
-    this.mat = addLight(new THREE.MeshBasicMaterial({ color: 0xff4a12, side: THREE.DoubleSide, toneMapped: false, transparent: true, depthWrite: false }));
-    this.mat.polygonOffset = true;
-    this.mat.polygonOffsetFactor = -2;
-    this.mat.polygonOffsetUnits = -2;
+    this.mat = addLight(new THREE.MeshBasicMaterial({ color: 0xff4a12, side: THREE.DoubleSide, toneMapped: false }));
     this.mesh = new THREE.Mesh(g, this.mat);
     this.mesh.name = 'kitchen:coil';
-    this.mesh.renderOrder = 11;
+    this.mesh.renderOrder = 7;
     this.mesh.visible = false;
   }
 
-  /** how hot it is now (0 cold … 1 high) */
   get lit(): number {
     return this.level;
   }
 
   set(fire: number, _low: boolean, gain: number, _t: number, dt: number): void {
     const want = fire === 2 ? 1 : fire === 1 ? 0.6 : 0;
-    // (an element heats in a few seconds and cools slower)
     this.level = approach(this.level, want, dt, want > this.level ? 0.9 : 0.45);
     this.mesh.visible = this.level > 0.03;
     if (!this.mesh.visible) return;
@@ -471,7 +1302,6 @@ class Burst {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    // (round, soft-edged sparks: a point is a square without its spot)
     this.mat = addLight(new THREE.PointsMaterial({ size: 0.02, sizeAttenuation: true, toneMapped: false, map: spot(), alphaTest: 0.01 }));
     this.points = new THREE.Points(g, this.mat);
     this.points.name = 'kitchen:burst';
@@ -511,44 +1341,75 @@ class Burst {
   }
 }
 
+// ------------------------------------------------------------------ Cel-styled stove knob indicator dot
+
+const dotRimGeo = new THREE.CircleGeometry(0.0082, 18).rotateY(Math.PI / 2);
+const dotFillGeo = new THREE.CircleGeometry(0.0058, 18).rotateY(Math.PI / 2);
+const dotRimMat = new THREE.MeshBasicMaterial({ color: 0x181512, toneMapped: false });
+
+class KnobDot {
+  readonly group = new THREE.Group();
+  private readonly fillMat: THREE.MeshBasicMaterial;
+
+  constructor() {
+    this.group.name = 'kitchen:knob-dot';
+    const rim = new THREE.Mesh(dotRimGeo, dotRimMat);
+    this.fillMat = new THREE.MeshBasicMaterial({ color: KNOB_OFF, toneMapped: false });
+    const fill = new THREE.Mesh(dotFillGeo, this.fillMat);
+    fill.position.x = 0.0008;
+    this.group.add(rim, fill);
+  }
+
+  set(fire: number): void {
+    this.fillMat.color.setHex(fire === 2 ? KNOB_HIGH : fire === 1 ? KNOB_LOW : KNOB_OFF);
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    this.fillMat.dispose();
+  }
+}
+
 // ------------------------------------------------------------------ one thing's additions
 
 class UnitView {
   readonly group = new THREE.Group();
-  /** the thing's own model as it was last looked into (its moving pieces found again when it is another) */
   private own: THREE.Object3D | null = null;
   private cover: THREE.Object3D | null = null;
   private lever: THREE.Object3D | null = null;
   private knob: THREE.Object3D | null = null;
-  private knobRing: THREE.Mesh | null = null;
+  private knobDot: KnobDot | null = null;
   private ownLid: THREE.Object3D | null = null;
   private knife: THREE.Object3D | null = null;
   private readonly knifeRest = new THREE.Vector3();
   private readonly lidRest = new THREE.Vector3();
   private lidR = 0.1;
   private vesselLidR = 0.1;
-  private readonly mPot = new THREE.Vector3(0, 0.119, 0.068);
-  private readonly mFlame = new THREE.Vector3(0, 0.12, 0.068);
+  private readonly mPot = new THREE.Vector3(0, 0.121, 0.068);
+  private readonly mFlame = new THREE.Vector3(0, 0.110, 0.068);
   private readonly mCan = new THREE.Vector3(-0.012, 0.056, -0.122);
   private readonly mFood = new THREE.Vector3(0, 0.01, 0);
   // what is added
   private can: Model | null = null;
   private vessel: Model | null = null;
   private vesselKind = '';
-  /** the pot of water under the steamer, its lid off */
   private base: Model | null = null;
   private baseKind = '';
   private vesselLid: THREE.Object3D | null = null;
   private readonly vesselLidRest = new THREE.Vector3();
   /** the vessel's own frame: on a stove, on the burner and turned; a vessel by itself, the thing's */
   private readonly holder = new THREE.Group();
+  /** inner pivot for wok-toss pan tilt/offset so gauge & vapour stay steady on the burner frame */
+  private readonly panPivot = new THREE.Group();
   private readonly contents: Contents;
-  private ring: Ring | null = null;
+  private gauge: CookGauge | null = null;
+  private wokFlare: WokFlare | null = null;
+  private tossFx: TossFX | null = null;
+  private tossFxFired = false;
   private flame: Flame | Coil | null = null;
   private glow: Glow | null = null;
   private burst: Burst | null = null;
   private vapour: Vapour | null = null;
-  /** the vapour now: how much, how sooty, how much of it steam (kept as it dies down off the flame) */
   private vapAmt = 0;
   private vapDark = 0;
   private vapSteam = 1;
@@ -568,6 +1429,7 @@ class UnitView {
   private knifeAt = 0;
   private seen = { chopped: 0, stirred: 0, added: 0 };
   private said = 0;
+  private readonly tossPose: TossPose = { dx: 0, dy: 0, rz: 0 };
 
   constructor(
     private readonly view: KitchenView,
@@ -575,39 +1437,40 @@ class UnitView {
   ) {
     this.group.name = `kitchen:${unit.key}`;
     this.group.add(this.holder);
+    this.holder.add(this.panPivot);
     this.contents = new Contents(view.mats, `kitchen:${unit.key}:pot`);
-    this.holder.add(this.contents.group);
+    this.panPivot.add(this.contents.group);
     this.seen.chopped = unit.chopped;
     this.seen.stirred = unit.stirred;
     this.seen.added = unit.added;
   }
 
-  /** the thing's own model looked into: its moving pieces and its places (again when the model is another) */
+  /** standalone vessel subtree for Frame silhouette outline (prevents stove outline slicing through the pan) */
+  get vesselObj(): THREE.Object3D | undefined {
+    return this.vessel?.obj;
+  }
+
+  /** stove knob mover subtree for clean knob-only outline */
+  get knobObj(): THREE.Object3D | undefined {
+    return this.knob ?? undefined;
+  }
+
   private resolve(): void {
     const obj = this.unit.loose.obj;
     const own = obj.children[0] ?? null;
     if (own === this.own) return;
     this.own = own;
-    // (a two-burner stove's second burner: its own pieces and places, named with _B — tools/blender/items/cookware.py;
-    // not _1, which a loaded mesh of several materials calls its first piece)
     const sx = this.unit.burner > 0 ? '_B' : '';
     this.cover = obj.getObjectByName(`COVER${sx}`) ?? null;
     this.lever = obj.getObjectByName(`LEVER${sx}`) ?? null;
     this.knob = obj.getObjectByName(`KNOB_fire${sx}`) ?? null;
-    // (the knob bigger than it is modelled, 4 cm to some 6.5 — docs/V3/plan/finish.md §八 6 — and a ring round it
-    // that says how high the flame is: dark off, amber low, red high)
     if (this.knob) {
       this.knob.scale.setScalar(KNOB_SCALE);
-      this.knobRing?.removeFromParent();
-      const box = new THREE.Box3().setFromObject(this.knob);
-      const size = box.getSize(new THREE.Vector3());
-      // (in the stove's own frame the knob's axis is x, its face to the front: the ring round it in y–z)
-      const r = (Math.max(size.y, size.z) / 2) * 1.12;
-      this.knobRing = new THREE.Mesh(new THREE.TorusGeometry(Math.max(0.02, r), 0.0045, 8, 28).rotateY(Math.PI / 2), new THREE.MeshBasicMaterial({ color: KNOB_OFF, toneMapped: false }));
-      this.knobRing.name = 'kitchen:knob-ring';
-      this.knobRing.position.copy(this.knob.position);
-      this.knobRing.position.x += 0.004;
-      this.knob.parent?.add(this.knobRing);
+      this.knobDot?.dispose();
+      this.knobDot = new KnobDot();
+      // flush Cel indicator dot cleanly on the flat vertical front panel beside the knob (below 0.070 top bevel on all stoves & hob)
+      this.knobDot.group.position.set(0.1362, this.knob.position.y + 0.012, this.knob.position.z + 0.034);
+      this.knob.parent?.add(this.knobDot.group);
     }
     this.ownLid = obj.getObjectByName('LID') ?? null;
     this.knife = obj.getObjectByName('P_knife') ?? null;
@@ -643,6 +1506,7 @@ class UnitView {
     if (u.stirred !== this.seen.stirred) {
       this.seen.stirred = u.stirred;
       this.stirT = 0;
+      this.tossFxFired = false;
       this.touchT = 0;
     }
     if (u.added !== this.seen.added) {
@@ -671,7 +1535,8 @@ class UnitView {
         this.vesselKind = v ?? '';
         if (v) {
           const p = itemPaint(newItem(v));
-          this.vessel = new Model(mats, `kitchen:${l.uid}:vessel`, itemDef(v).model, p, (m) => {
+          // use u.key (not l.uid) so kit_stove2's left & right burners never collide material owners!
+          this.vessel = new Model(mats, `kitchen:${u.key}:vessel`, itemDef(v).model, p, (m) => {
             this.vesselLid = m.node('LID');
             if (this.vesselLid) {
               this.vesselLidRest.copy(this.vesselLid.position);
@@ -680,7 +1545,7 @@ class UnitView {
             const f = m.node('M_food');
             if (f) this.contents.group.position.copy(f.position);
           });
-          this.holder.add(this.vessel.obj);
+          this.panPivot.add(this.vessel.obj);
         }
       }
       // (the steamer on the pot of water it stands on)
@@ -690,9 +1555,9 @@ class UnitView {
         this.base = null;
         this.baseKind = under;
         if (under) {
-          this.base = new Model(mats, `kitchen:${l.uid}:base`, itemDef(under).model, itemPaint(newItem(under)), (m) => {
-            const lid = m.node('LID');
-            if (lid) lid.visible = false;
+          this.base = new Model(mats, `kitchen:${u.key}:base`, itemDef(under).model, itemPaint(newItem(under)), (m) => {
+            const baseLid = m.node('LID');
+            if (baseLid) baseLid.visible = false;
           });
           this.group.add(this.base.obj);
         }
@@ -703,58 +1568,85 @@ class UnitView {
       }
       this.holder.position.copy(this.mPot);
       if (under) this.holder.position.y += STEAMER_LIFT;
-      // (turned as it was set down there held out — nd-place's slot — else as the button sets it on)
       this.holder.rotation.y = v ? (kitOf(it).onYaw ?? ON_STOVE_YAW[v] ?? 0) : 0;
       lid = this.vesselLid;
       lidRest = this.vesselLidRest;
       lidR = this.vesselLidR;
-      this.vessel?.frame();
     } else if (u.kind === 'vessel') {
+      this.holder.position.set(0, 0, 0);
+      this.holder.rotation.set(0, 0, 0);
       this.contents.group.position.copy(this.mFood);
       lid = this.ownLid;
     }
+
     if (u.kind === 'stove' || u.kind === 'vessel') {
       const way = v ? WAY_OF[v] : null;
       const pot = potOf(it);
       const bands = bandsOf(it);
       const done = pot?.done ?? 0;
-      this.contents.set(way, pot?.items ?? null, done, bands);
-      this.contents.frame();
-      // a toss, a stir, something dropped in: what is in the vessel jumps
-      const jump = this.stirT < 0.45 ? Math.sin((this.stirT / 0.45) * Math.PI) : 0;
-      const drop = this.addT < 0.3 ? Math.sin((this.addT / 0.3) * Math.PI) : 0;
-      const g = this.contents.group;
-      g.rotation.y = 0.9 * jump;
-      g.scale.setScalar(1 + 0.06 * drop);
+      const lit = u.kind === 'stove' && fireOf(it) > 0;
       const baseY = u.kind === 'stove' ? (this.vessel?.node('M_food')?.position.y ?? 0.008) : this.mFood.y;
-      g.position.y = baseY + 0.03 * jump + 0.012 * drop;
+      this.contents.group.position.y = baseY;
+      this.contents.set(way, pot?.items ?? null, done, bands, lit, t);
+      this.contents.animate(way, lit, this.stirT, this.addT, t, this.seen.stirred, this.tossPose);
+
+      // apply 4-phase big wok-toss motion to the pan (stove vessel pivot)
+      if (u.kind === 'stove') {
+        this.panPivot.position.set(this.tossPose.dx, this.tossPose.dy, 0);
+        this.panPivot.rotation.set(0, 0, this.tossPose.rz);
+        this.vessel?.frame();
+      } else {
+        this.panPivot.position.set(0, 0, 0);
+        this.panPivot.rotation.set(0, 0, 0);
+      }
+      this.contents.frame();
+
+      // Phase 3 wok-toss cartoon FX: Cel rim flare + golden oil sparks + fluffy white steam ring at launch (t >= 0.12 s)
+      if (way === 'fry' && this.stirT >= 0.115 && this.stirT < 0.25 && !this.tossFxFired) {
+        this.tossFxFired = true;
+        if (lit) {
+          if (!this.wokFlare) {
+            this.wokFlare = new WokFlare();
+            this.holder.add(this.wokFlare.mesh);
+          }
+          this.wokFlare.fire();
+        }
+        if (!this.tossFx) {
+          this.tossFx = new TossFX();
+          this.holder.add(this.tossFx.group);
+        }
+        this.tossFx.fire();
+      }
+      this.wokFlare?.update(dt, gain);
+      this.tossFx?.update(dt, gain);
+
       // the lid lifted while one looks in, or puts something in
       const open = !!lid && !!way && (marked || ghosted || this.touchT < 1.4);
       this.lidUp = approach(this.lidUp, open ? 1 : 0, dt, 9);
       if (lid) {
-        // (tipped up on the rim's far side, as a hand would hold it: its far edge stays where it was)
         const a = 1.05 * this.lidUp;
         lid.position.set(lidRest.x - lidR * (1 - Math.cos(a)), lidRest.y + lidR * Math.sin(a), lidRest.z);
         lid.rotation.z = a;
       }
-      // the ring of doneness
+
+      // Option A: clean cartoon floating progress gauge +16 cm above vessel rim
       const heats = !!way && WAYS[way].heats;
-      const show = heats && !!pot && pot.items.length > 0 && !pot.out && (done > 0 || (u.kind === 'stove' && fireOf(it) > 0));
-      if (show && !this.ring) {
-        this.ring = new Ring();
-        this.holder.add(this.ring.mesh);
+      const showGauge = heats && !!pot && pot.items.length > 0 && !pot.out && (done > 0 || lit);
+      if (showGauge && !this.gauge) {
+        this.gauge = new CookGauge();
+        this.holder.add(this.gauge.group);
       }
-      if (this.ring) {
-        this.ring.mesh.visible = show;
-        if (show && v) {
-          const R = v === 'kit_pan' ? 0.158 : 0.152;
-          this.ring.mesh.scale.setScalar(R);
-          this.ring.mesh.position.y = v === 'kit_pan' ? 0.05 : 0.11;
-          this.ring.set(done, bands, asksStir(it), gain, t);
+      if (this.gauge) {
+        this.gauge.group.visible = showGauge;
+        if (showGauge && v && way) {
+          const rimY = VESSEL_RIM_Y[v] ?? 0.09;
+          this.gauge.group.position.set(0, rimY + 0.16, 0);
+          const ph = phaseOf(it);
+          this.gauge.set(done, bands, asksStir(it), ph === 'right', way, gain, t);
         }
       }
+
       // steam off a pot of water; a frying pan's haze, greying as it goes over, black when it burns; dying down off the flame
-      const lit = u.kind === 'stove' && fireOf(it) > 0;
       let want = 0;
       if (heats && pot && pot.items.length > 0 && !pot.out) {
         const ph = phaseOf(it);
@@ -777,8 +1669,7 @@ class UnitView {
         this.holder.add(this.vapour.mesh);
       }
       if (this.vapour) {
-        const c = this.contents.group.position;
-        this.vapour.mesh.position.set(c.x, c.y + 0.035, c.z);
+        this.vapour.mesh.position.set(0, baseY + 0.035, 0);
         this.vapour.set(this.vapAmt, this.vapDark, this.vapSteam, l.riding ? 0 : 1);
       }
       // a dish came out
@@ -800,7 +1691,6 @@ class UnitView {
     const it = u.item;
     const mats = this.view.mats;
     const has = hasCanister(it);
-    // the canister changed: the cover up, the lever up, the old one out, the new one in, the lever down, the cover shut
     if (u.swap) {
       this.swapT = 0;
       this.swapOld = u.swap.old;
@@ -815,11 +1705,10 @@ class UnitView {
     if (this.swapT >= 0) {
       const s = this.swapT;
       this.swapT += dt;
-      // (each sound once, as the movement reaches it)
-      const cue = (bit: number, at: number, name: string, gain = 1): void => {
+      const cue = (bit: number, at: number, name: string, g = 1): void => {
         if (s < at || this.said & bit) return;
         this.said |= bit;
-        this.view.ctx.sound(name, gain);
+        this.view.ctx.sound(name, g);
       };
       cue(1, 0, 'stove_cover_open');
       let a = 0.5;
@@ -836,7 +1725,6 @@ class UnitView {
         a += 0.45;
       }
       if (this.swapPut) {
-        // (slid in over the last half of the push: seated as it ends)
         cue(8, a + 0.25, 'canister_in');
         if (s >= a) {
           show = true;
@@ -859,7 +1747,7 @@ class UnitView {
     const fire = fireOf(it);
     this.knobA = approach(this.knobA, fire === 2 ? -2.0 : fire === 1 ? -1.0 : 0, dt, 14);
     if (this.knob) this.knob.rotation.x = this.knobA;
-    if (this.knobRing) (this.knobRing.material as THREE.MeshBasicMaterial).color.setHex(fire === 2 ? KNOB_HIGH : fire === 1 ? KNOB_LOW : KNOB_OFF);
+    this.knobDot?.set(fire);
     // the canister lying in the bay, its valve to the front
     if (show && !this.can) {
       this.can = new Model(mats, `kitchen:${u.key}:can`, itemDef(GAS).model, itemPaint(newItem(GAS)));
@@ -873,27 +1761,25 @@ class UnitView {
         this.can.frame();
       }
     }
-    // the flame
+    // the flame / electric coil: placed at exact nozzle/element height strictly below pan bottom (0.121 m)
     const hob = electric(it);
     if (fire && !this.flame) {
       this.flame = hob ? new Coil() : new Flame();
       this.group.add(this.flame.mesh);
     }
     if (this.flame) {
-      // (a hob's plate glows on its rings, a hair over it; a hob is never low on gas: its light the warm one)
       const low = hob || gasOf(it) < GAS_LOW;
-      this.flame.mesh.position.set(this.mFlame.x, this.mFlame.y - (hob ? 0 : 0.03), this.mFlame.z);
+      this.flame.mesh.position.set(this.mFlame.x, this.mFlame.y, this.mFlame.z);
       this.flame.set(fire, low, gain, t, dt, !!vesselOf(it));
-      // its light: a halo round the burner, a pool on what the stove stands on (stronger as night falls)
+      // horizontal burner glow disc flat on pressed tray at y = 0.096 m (2.5 cm below pan bottom!)
       if (!this.glow) {
         this.glow = new Glow();
         this.group.add(this.glow.halo, this.glow.pool);
       }
-      this.glow.halo.position.set(this.mFlame.x, this.mFlame.y - 0.005, this.mFlame.z);
-      this.glow.halo.scale.setScalar(0.4);
-      // (the pool on what the stove stands on, round the burner)
+      this.glow.halo.position.set(this.mFlame.x, hob ? this.mFlame.y - 0.001 : 0.096, this.mFlame.z);
+      this.glow.halo.scale.setScalar(0.26);
       this.glow.pool.position.set(this.mFlame.x, 0.003, this.mFlame.z);
-      this.glow.pool.scale.setScalar(1.1);
+      this.glow.pool.scale.setScalar(1.0);
       this.glow.set(this.flame.lit * (hob ? 0.45 : 1), globals.uWeather.value.w, this.view.exposure, low, this.flame.flick);
     }
   }
@@ -908,18 +1794,16 @@ class UnitView {
       this.boardFood = null;
       if (f) {
         const pl = portionLook(f);
-        this.boardFood = new Model(this.view.mats, `kitchen:${u.loose.uid}:food`, pl.model, { paint: pl.paint, paint2: pl.paint2, matte: FOOD_GLOSS });
+        this.boardFood = new Model(this.view.mats, `kitchen:${u.key}:food`, pl.model, { paint: pl.paint, paint2: pl.paint2, matte: FOOD_GLOSS });
         this.group.add(this.boardFood.obj);
       }
     }
-    // a stroke: the knife down and up, what lies there squashed a little
     const stroke = this.chopT < 0.26 ? Math.sin((this.chopT / 0.26) * Math.PI) : 0;
     if (this.boardFood) {
       this.boardFood.obj.position.copy(this.mFood);
       this.boardFood.obj.scale.set(1 + 0.08 * stroke, 1 - 0.14 * stroke, 1 + 0.08 * stroke);
       this.boardFood.frame();
     }
-    // the knife over what is to be cut, and back along the board's edge when there is nothing to cut
     const work = !!f && !f.cut;
     this.knifeAt = approach(this.knifeAt, work || this.chopT < 0.4 ? 1 : 0, dt, 11);
     if (this.knife) {
@@ -943,7 +1827,6 @@ class UnitView {
       obj.rotation.y = ON_STOVE_YAW[item] ?? 0;
     } else if (u.kind === 'board') obj.position.copy(this.mFood);
     else {
-      // into the vessel: over its middle, small enough to go in
       const v = vesselOf(u.item);
       const room = v ? ROOM[WAY_OF[v]] : ROOM.fry;
       const c = this.contents.group;
@@ -954,7 +1837,6 @@ class UnitView {
   }
 
   dispose(): void {
-    // (the thing's own pieces as they were: it may lie there still, as another kind)
     if (this.cover) this.cover.rotation.z = 0;
     if (this.knob) this.knob.rotation.x = 0;
     if (this.lever) this.lever.rotation.z = 0;
@@ -966,12 +1848,15 @@ class UnitView {
       this.knife.position.copy(this.knifeRest);
       this.knife.rotation.x = 0;
     }
+    this.knobDot?.dispose();
     this.can?.dispose();
     this.vessel?.dispose();
     this.base?.dispose();
     this.boardFood?.dispose();
     this.contents.dispose();
-    this.ring?.dispose();
+    this.gauge?.dispose();
+    this.wokFlare?.dispose();
+    this.tossFx?.dispose();
     this.flame?.dispose();
     this.glow?.dispose();
     this.burst?.dispose();
@@ -997,8 +1882,8 @@ export class KitchenView {
   private readonly keep = new Set<string>();
   private readonly sizes = new Map<string, number>();
   private readonly v3 = new THREE.Vector3();
+  private readonly heldPose: TossPose = { dx: 0, dy: 0, rz: 0 };
   private t = 0;
-  /** what is in the vessel in the hands, hung on its model there (null: none made yet); hung now */
   private heldPot: Contents | null = null;
   private heldHung = false;
 
@@ -1009,6 +1894,18 @@ export class KitchenView {
     this.root.name = 'kitchen';
     this.mats = ctx.loose.mats;
     ctx.loose.root.add(this.root);
+  }
+
+  /**
+   * Outline only the specific target piece: aiming at a pan/pot on a stove outlines ONLY vessel.obj so the stove's
+   * white silhouette never slices through the pan; aiming at the knob outlines ONLY the knob.
+   */
+  outlineOf(d: KitDevice): THREE.Object3D | undefined {
+    const uv = this.views.get(d.unit);
+    if (!uv) return undefined;
+    if (d.part === 'top' && vesselOf(d.unit.item)) return uv.vesselObj;
+    if (d.part === 'knob') return uv.knobObj;
+    return undefined;
   }
 
   /** how big an item's model is across (m; a guess until its file is in) */
@@ -1025,13 +1922,11 @@ export class KitchenView {
     return 0.1;
   }
 
-  /** how far the eye is opened up now (core.exposure) */
   exposure = 1;
 
   update(dt: number): void {
     const ctx = this.ctx;
     this.t += dt;
-    // (what glows is held at what it looks like on screen whatever the eye's exposure)
     this.exposure = ctx.core.exposure ?? 1;
     const gain = 1 / Math.max(0.05, this.exposure);
     const target = ctx.player.target;
@@ -1074,13 +1969,13 @@ export class KitchenView {
         ctx.heldThing.hang(c.group);
         this.heldHung = true;
       }
-      c.set(WAY_OF[v], pot.items, pot.done ?? 0, bandsOf(h.item));
+      c.set(WAY_OF[v], pot.items, pot.done ?? 0, bandsOf(h.item), false, this.t);
+      c.animate(WAY_OF[v], false, 9, 9, this.t, 0, this.heldPose);
       c.frame();
     } else if (this.heldHung && this.heldPot) {
-      // (only what was hung here is taken off: the camera hangs its own)
       ctx.heldThing.hang(null);
       this.heldHung = false;
-      this.heldPot.set(null, null, 0, []);
+      this.heldPot.set(null, null, 0, [], false, this.t);
     }
   }
 
@@ -1100,12 +1995,13 @@ export class KitchenView {
         void itemGlb(itemDef(g.item).model).then((m) => {
           if (!m || this.ghosts.get(key) !== made) return;
           const c = cloneModel(m);
-          applyGhost(c, made.kind, made.focused);
+          // disable xray pass so cooking placement ghosts never bleed through pan/stove walls
+          applyGhost(c, made.kind, made.focused, false);
           made.model = c;
           made.obj.add(c);
         });
       }
-      if (o.model && (o.focused !== g.focused || o.kind !== kind)) applyGhost(o.model, kind, g.focused);
+      if (o.model && (o.focused !== g.focused || o.kind !== kind)) applyGhost(o.model, kind, g.focused, false);
       o.focused = g.focused;
       o.kind = kind;
       const uv = g.unit ? this.views.get(g.unit) : null;
@@ -1137,4 +2033,3 @@ export class KitchenView {
     this.root.removeFromParent();
   }
 }
-

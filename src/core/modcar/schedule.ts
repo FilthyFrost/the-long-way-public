@@ -217,9 +217,9 @@ export const SCHEDULE_V7: readonly ScheduleEntry[] = [
   { id: 'coffee', thing: I('nd_coffee_machine'), novelty: true, chapter: 3, firstKm: [31, 35], everyKm: [22, 30], kit: 'coffee', themes: HOME },
   { id: 'stove', thing: I('kit_stove'), novelty: true, chapter: 3, firstKm: [38.5, 42.5], everyKm: [22, 30], kit: 'cooking', themes: [...HOME, ...CAMP] },
   { id: 'cooler', thing: I('kit_cooler'), novelty: true, chapter: 3, firstKm: [45.5, 48.5], everyKm: [40, 60], themes: [...HOME, ...CAMP, 'shop'] },
-  // ---- chapter 4, to the 75th: the garden; a knife and a basket for what grows wild; the grinder
+  // ---- chapter 4, to the 75th: the garden; a basket for what grows wild (bare-hand harvest, knife retired); the grinder
   { id: 'pot', thing: I('nd_plant_pot'), novelty: true, chapter: 4, firstKm: [50.5, 54.5], everyKm: [22, 30], kit: 'garden', themes: HOME },
-  { id: 'forage', thing: I('forage_knife'), novelty: true, chapter: 4, firstKm: [58, 62], everyKm: [40, 60], themes: [...HOME, ...CAMP], with: [{ thing: I('forage_basket'), chance: 1 }] },
+  { id: 'forage', thing: I('forage_basket'), novelty: true, chapter: 4, firstKm: [58, 62], everyKm: [40, 60], themes: [...HOME, ...CAMP] },
   { id: 'grinder', thing: I('nd_grinder'), novelty: true, chapter: 4, firstKm: [66, 72], everyKm: [22, 30], kit: 'refit', themes: WORKSHOP },
   // ---- chapter 5, to the 105th: fishing; the metal detector; the spoon
   { id: 'rod', thing: I('rod_willow'), novelty: true, chapter: 5, firstKm: [76, 81], everyKm: [22, 30], kit: 'fishing', themes: ['jetty', 'camp'] },

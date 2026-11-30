@@ -164,7 +164,7 @@ describe('F7: the garden\'s seeds', () => {
     for (const id of CROP_IDS) expect(kitHeld(st, ND_SEEDS[id]), id).toBe(id === 'potato');
   });
 
-  it('a packet now and then in a kitchen\'s cupboard and a desk\'s drawer from the garden\'s chapter on — one thing more, not one of its picks; the plainer ones first', async () => {
+  it('a packet now and then in a kitchen\'s cupboard and a desk\'s drawer from 0 km on (Round 4 #1 consumable seeds) — one thing more, not one of its picks; the plainer ones first', async () => {
     const { CROP_INFO } = await import('../../src/core/v3/nd/items');
     const seeds = (i: string): boolean => i.startsWith('nd_seeds_');
     const stars = (i: string): number => CROP_INFO[i.slice(9) as keyof typeof CROP_INFO].stars;
@@ -174,28 +174,25 @@ describe('F7: the garden\'s seeds', () => {
         for (let seed = 1; seed <= 2500; seed++) out.push(...items(rollContainer(kind, seed, s, 'house', rules)).filter(seeds));
         return out;
       };
-      expect(at(40_000).length, kind).toBe(0);
+      // Unlocked from 0 km in v7+ so players scavenge & hoard seeds; still absent in v6
+      expect(at(0).length, kind).toBeGreaterThan(150);
       expect(at(80_000, LOOT_V6).length, kind).toBe(0);
-      const near = at(60_000);
+      const near = at(10_000);
       const far = at(240_000);
       expect(near.length, kind).toBeGreaterThan(150);
       expect(near.length, kind).toBeLessThan(700);
       const mean = (l: string[]): number => l.reduce((a, i) => a + stars(i), 0) / l.length;
       expect(mean(far)).toBeGreaterThan(mean(near));
-      // (what it held besides is what it held: its picks as they were before the packet)
-      for (let seed = 1; seed <= 300; seed++) {
-        const before = items(rollContainer(kind, seed, 40_000, 'house', LOOT_V7));
-        expect(before.some(seeds)).toBe(false);
-      }
     }
   });
 
-  it('a packet left on a house\'s mailbox: seeds of the garden\'s from the 50th kilometre on, the same every time; none before, none in a world made before', () => {
+  it('a packet left on a house\'s mailbox: seeds of the garden\'s from 0 km on in v7+, the same every time; none in a world made before', () => {
     let n = 0;
     for (let seed = 1; seed <= 300; seed++) {
       const f = looseFound('plot.seeds', seed, 70_000, 'house', LOOT_V7);
       expect(f).toEqual(looseFound('plot.seeds', seed, 70_000, 'house', LOOT_V7));
-      expect(looseFound('plot.seeds', seed, 30_000, 'house', LOOT_V7)).toBeNull();
+      const early = looseFound('plot.seeds', seed, 5_000, 'house', LOOT_V7);
+      expect(early && 'item' in early && early.item.startsWith('nd_seeds_')).toBe(true);
       expect(looseFound('plot.seeds', seed, 70_000, 'house', LOOT_V6)).toBeNull();
       if (f && 'item' in f && f.item.startsWith('nd_seeds_')) n++;
     }

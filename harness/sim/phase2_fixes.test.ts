@@ -32,11 +32,11 @@ describe('Playtest Round 2 Phase 2 regressions', () => {
     expect(frameDef('turtle').body.top).toBeGreaterThan(2.55);
   });
 
-  it('#10 Camel rear floor is completely flat at 0.84 m with zero wheel humps', () => {
+  it('#10 Camel rear floor is completely flat at 0.90 m with zero wheel humps', () => {
     const ab = ABOARD.camel;
     const room = ab.areas.find((a) => a.name === 'room');
     expect(room).toBeTruthy();
-    expect(room!.floor).toBeCloseTo(0.84, 3);
+    expect(room!.floor).toBeCloseTo(0.9, 3);
     expect(room!.z0).toBeLessThanOrEqual(-1.1);
     expect(room!.z1).toBeGreaterThanOrEqual(1.1);
     // Single uninterrupted wall-to-wall area across the rear wheel axle (-2.85 m)

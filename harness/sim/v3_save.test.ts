@@ -15,7 +15,7 @@ import { newItem } from '../../src/core/modcar/items';
 import { pushRestore, restorePoints } from '../../src/game/modcar/restore';
 import { clearSave, loadSave, writeSave, type SaveV1 } from '../../src/game/modcar/save';
 
-const KEY = 'modcar.save.v1';
+const KEY = 'modcar.save.v2';
 
 /** the browser's storage, as much of it as save.ts uses; `room`: how many characters it holds before it refuses more */
 function fakeStorage(): { store: Map<string, string>; room: number; api: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> } {
@@ -40,7 +40,7 @@ function fakeStorage(): { store: Map<string, string>; room: number; api: Pick<St
 /** a game in the yard as the game writes it today, without the kernel's parts: two vehicles, things lying about, something in the hands */
 function plainSave(): SaveV1 {
   return {
-    v: 1,
+    v: 2,
     at: 1_794_000_000_000,
     place: 'garage',
     hour: 14.25,

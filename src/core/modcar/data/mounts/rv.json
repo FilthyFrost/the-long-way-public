@@ -849,7 +849,7 @@
   "BODY": 61287,
   "FUEL_CAP": 406,
   "GLASS": 1778,
-  "INTERIOR": 20187,
+  "INTERIOR": 20331,
   "KNUCKLE_hub_FL": 456,
   "KNUCKLE_hub_FR": 456,
   "KNUCKLE_hub_RL": 412,
@@ -861,15 +861,15 @@
   "PG_door_FL": 159,
   "PG_door_FR": 159,
   "PG_door_side": 150,
-  "P_door_FL": 4760,
-  "P_door_FR": 4760,
-  "P_door_side": 5010,
+  "P_door_FL": 5319,
+  "P_door_FR": 5319,
+  "P_door_side": 4999,
   "P_hood": 4112,
   "P_trunk": 933,
   "UNDER": 3824,
   "WIPER_L": 194,
   "WIPER_R": 194,
-  "total": 109849
+  "total": 111100
  },
  "units": "metres, game frame (+x forward, +y up, +z right)",
  "wipers": {

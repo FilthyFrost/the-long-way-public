@@ -71,17 +71,53 @@ declare module '../../../modcar/items' {
     rod?: RodItemState;
     /** remaining uses on a spoon lure (default SPOON_MAX_USES = 15; breaks at 0) */
     lureUses?: number;
+    /** remaining uses on a single consumable bait pack (BAIT_MAX_USES; discarded at 0) */
+    baitUses?: number;
   }
 }
 
 export const SPOON_MAX_USES = 15;
+
+/** Single-item internal use counts for consumable baits (global zero-stacking). */
+export const BAIT_MAX_USES: Readonly<Record<string, number>> = {
+  bait_worm: 15,
+  bait_bread: 12,
+  bait_shrimp: 10,
+  bait_squid_strip: 10,
+  bait_stardust: 10,
+};
+
+export function baitMaxUses(id: string): number {
+  return BAIT_MAX_USES[id] ?? 0;
+}
+
+export function baitUsesLeft(inst: ItemInstance): number {
+  const max = BAIT_MAX_USES[inst.item];
+  if (!max) return 0;
+  const cur = inst.state?.baitUses;
+  return cur !== undefined && Number.isFinite(cur) ? Math.max(0, Math.min(max, Math.floor(cur))) : max;
+}
+
+/** Decrement consumable bait uses by 1; returns true if the bait pack is exhausted (reached 0 uses). */
+export function wearBait(inst: ItemInstance): boolean {
+  const max = BAIT_MAX_USES[inst.item];
+  if (!max) return true;
+  const cur = baitUsesLeft(inst);
+  const next = cur - 1;
+  if (next <= 0) {
+    (inst.state ??= {}).baitUses = 0;
+    return true;
+  }
+  (inst.state ??= {}).baitUses = next;
+  return false;
+}
 
 /** Decrement spoon lure durability by 1; returns true if the lure broke (reached 0 uses). */
 export function wearSpoonLure(inst: ItemInstance): boolean {
   const cur = inst.state?.lureUses ?? SPOON_MAX_USES;
   const next = cur - 1;
   if (next <= 0) {
-    if (inst.state) delete inst.state.lureUses;
+    (inst.state ??= {}).lureUses = 0;
     return true;
   }
   (inst.state ??= {}).lureUses = next;
@@ -272,15 +308,17 @@ const KIND_ZH = { veg: '素饵', meat: '荤饵', lure: '拟饵' } as const;
 const BAIT_ITEMS: readonly ItemRow[] = BAITS.map((b): ItemRow => {
   const star = b.tier === STAR_TIER;
   const freshMeat = b.id === 'shrimp' || b.id === 'squid_strip';
+  const id = `bait_${b.id}`;
+  const maxUses = BAIT_MAX_USES[id];
   return {
-    id: `bait_${b.id}`,
+    id,
     cat: BAIT_CAT.id,
     name: { zh: b.zh, en: b.en },
     // (the stars of the rarity it draws, as a fish of it shows)
     stars: TIER_STARS[b.tier as Tier],
     blurb: star
-      ? b.note
-      : `${b.lure ? `拟饵（耐用 ${SPOON_MAX_USES} 次，断线也会丢）。` : `${KIND_ZH[b.kind]}。`}${b.note}`,
+      ? `天象饵（一罐可用 ${maxUses ?? 10} 次）。${b.note}`
+      : `${b.lure ? `拟饵（耐用 ${SPOON_MAX_USES} 次，断线也会丢）。` : `${KIND_ZH[b.kind]}（一盒可用 ${maxUses ?? 10} 次）。`}${b.note}`,
     mass: b.lure ? 0.03 : (BAIT_KG[b.id] ?? 0.01),
     carry: 'small',
     salvage: b.lure ? { scrap: 1 } : {},
@@ -288,7 +326,6 @@ const BAIT_ITEMS: readonly ItemRow[] = BAITS.map((b): ItemRow => {
     paint: BAIT_PAINT[b.id]?.[0] ?? 0x6f7a82,
     paint2: BAIT_PAINT[b.id]?.[1] ?? 0xc87a6a,
     tags: [BAIT_TAG],
-    stack: b.lure ? 5 : star ? 10 : freshMeat ? 20 : b.pack >= 20 ? 40 : b.pack >= 10 ? 30 : 20,
     ...(freshMeat ? { perish: { hours: 36, into: SPOILED } } : {}),
   };
 });
@@ -299,7 +336,7 @@ const PANTRY_BAIT_ITEMS: readonly ItemRow[] = PANTRY_ROWS.map(
     cat: BAIT_CAT.id,
     name: { zh, en },
     stars: TIER_STARS[0],
-    blurb: '素饵。和蚯蚓一样，哪一种普通的鱼都会来咬，来的是哪种看运气。竿上没饵的时候，带着的面包会自己掰一些挂上。',
+    blurb: `素饵（一盒可用 ${BAIT_MAX_USES.bait_bread} 次）。和蚯蚓一样，哪一种普通的鱼都会来咬，来的是哪种看运气。竿上没饵的时候，带着的面包会自己掰一盒挂上。`,
     mass: 0.01,
     carry: 'small',
     salvage: {},
@@ -307,7 +344,6 @@ const PANTRY_BAIT_ITEMS: readonly ItemRow[] = PANTRY_ROWS.map(
     paint,
     paint2,
     tags: [BAIT_TAG],
-    stack: 40,
   }),
 );
 
@@ -365,7 +401,6 @@ const OTHER_ITEMS: readonly ItemRow[] = [
     model: 'fishing_pearl',
     paint: 0xf4eee8,
     paint2: 0xe8d8e0,
-    stack: 10,
   },
   {
     id: BOOT,
@@ -392,7 +427,6 @@ const OTHER_ITEMS: readonly ItemRow[] = [
     model: 'fishing_can',
     paint: 0xb84a3a,
     paint2: 0x8a8a8a,
-    stack: 10,
   },
 ];
 

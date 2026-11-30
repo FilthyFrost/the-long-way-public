@@ -65,7 +65,7 @@ export function gardenTab(garden: NdGarden, ctxOf: () => GameContext | null): De
     build(pane) {
       const say = pane.message();
       pane.heading('一键菜园 & 生长阶段控制');
-      pane.note('一键摆出陶土花盆、三格种植箱、满水桶、留种案板与全部 11 种彩绘种子袋，可随时推进阶段查看嫩芽 → 幼苗 → 开花 → 挂果动画。');
+      pane.note('一键摆出陶土花盆、三格种植箱、满水桶与全部 11 种彩绘种子袋，可随时推进阶段查看嫩芽 → 幼苗 → 开花 → 挂果动画。');
       pane.buttons(
         [
           {

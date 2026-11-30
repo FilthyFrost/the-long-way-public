@@ -139,7 +139,6 @@ for (const id of Object.values(VESSEL)) registerItemCardLines({ item: id }, (ins
 registerItemCardLines({ item: BOARD }, (inst, card) => {
   const f = kitOf(inst).food;
   if (!f) card.notes.push({ text: '空着', tone: 'info' });
-  else if (!FOOD_LOOK[f.id]?.chop) card.rows.push({ value: '可留种', label: portionName(f.id) });
   else card.rows.push({ value: f.cut ? '切好了' : `${f.chops ?? 0}/${CHOPS} 刀`, label: portionName(f.id) });
 });
 registerItemCardLines({ cat: MEAL_CAT.id }, (inst, card) => {

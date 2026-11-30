@@ -110,25 +110,18 @@ describe('ND things', () => {
     expect(pick(p, 2)).toBe('ing_tomato');
     expect(pick(p, 2)).toBeNull();
     for (const i of [0, 1]) expect(pick(p, i)).toBe('ing_tomato');
-    // picked bare it keeps POT.again (0.25) growth, and bears once more after the remaining 75%
-    expect(potOf(p).crop).toBe('tomato');
-    expect(grownOf(p)).toBeCloseTo(POT.again, 6);
-    expect(potOf(p).borne).toBe(1);
+    // Round 4 #1: single-harvest — picking the last fruit uproots the whole plant cleanly while preserving soil moisture
+    expect(potOf(p).crop).toBeUndefined();
+    expect(stageOf(p)).toBe(-1);
+    expect(potOf(p).water).toBeGreaterThan(0);
     expect(fruitsLeft(p)).toEqual([]);
-    ripe = false;
-    t = 0;
-    while (!ripe && t < 3000) {
-      water(p, 5);
-      // (half the sun: half as fast)
-      ripe = potStep(p, 1, 0.5);
-      t += 1;
-    }
-    expect(t).toBeCloseTo(growSOf('tomato') * (1 - POT.again) * 2, 0);
-    expect(fruitsLeft(p)).toEqual([0, 1, 2]);
-    // another crop sown over it takes its place; pulled up, the pot is empty and its soil keeps its water
-    expect(sow(p, 'watermelon', true)).toBe(true);
+    // re-sowing another crop grows on half sun at half speed; pulling it up empties the pot while keeping soil water
+    expect(sow(p, 'watermelon')).toBe(true);
     expect(potOf(p)).toMatchObject({ crop: 'watermelon', grown: 0 });
     expect(potOf(p).left).toBeUndefined();
+    water(p, 5);
+    potStep(p, 100, 0.5);
+    expect(potOf(p).grown).toBeCloseTo(50, 6);
     expect(uproot(p)).toBe(true);
     expect(stageOf(p)).toBe(-1);
     expect(potOf(p).water).toBeGreaterThan(0.5);

@@ -29,7 +29,7 @@ WALL = -0.03          # the lining inside the shell
 # the entry door's leaf goes on down to the stairwell inside it, as Nomad Drive's school bus has one (frames/_steps.py;
 # core/modcar/aboard.ts BoardDoor.well: two bus treads 0.3 m deep, rises of 0.24), and the opening's
 # edges from the door's foot down
-WELL = dict(tops=(0.42, 0.63), depth=0.30)
+WELL = dict(tops=(0.45, 0.675), depth=0.30)
 WELL_X = (D['sd_x0'] - DELTA, D['sd_x1'] + DELTA)
 
 
@@ -307,7 +307,9 @@ class Exterior:
             if coarse and lining:
                 return K.Loop(K.ccw(self.lining_edge(d_, 0.003)))
             return L(d_)
-        holes = [L(self.open_tail), W(self.win['rw'])] + [W(self.win[n]) for n in self.row]
+        holes = ([W(self.win['rw'])] + [W(self.win[n]) for n in self.row])
+        if not lining:
+            holes = [L(self.open_tail)] + holes
         if side == 'L':
             holes += [W(self.win['drv']), W(self.win['quarter'])]
             if not coarse:                  # the lining closes over the filler's pocket
@@ -331,7 +333,7 @@ class Exterior:
             row = np.stack([self.us, np.full(len(self.us), T[-1])], 1)
         else:
             # the lining's middle takes the very points the lining's top row has, so the two meet edge to edge
-            lp = self.body_loop(coarse=True).uv
+            lp = self.body_loop(coarse=True, lining=True).uv
             row = lp[np.abs(lp[:, 1] - T[-1]) < 1e-9]
             row = row[np.argsort(row[:, 0])]
         Pr, Nr = S.CV.to3d(row, level if level else None)
@@ -346,7 +348,7 @@ class Exterior:
         if level == 0:
             V, N, Tr = K.mesh_region(S.CT, [K.Loop(P[:, :2], P, Nn)], [], g, spacing=sp)
             return K.Buf().add(V, N, Tr, 'paint_b')
-        V, N, Tr = K.mesh_region(S.CT, [K.Loop(P[:, :2])], [], g, spacing=sp, level=level)
+        V, N, Tr = K.mesh_region(S.CT, [K.Loop(P[:, :2], P, Nn)], [], g, spacing=sp, level=level)
         # (the headliner: the room's lining, a warm dark grey over the walls' cream as Nomad Drive's - carMaterials.ts)
         return K.Buf().add(V, -N, Tr, 'lining')
 
@@ -364,7 +366,7 @@ class Exterior:
         t_pan = float(S.t_of_z(2.0, 1.48)[0])
         t_deck = float(S.t_of_z(2.0, IN.DECK_Z)[0])
         t_roll = float(T[5])
-        lines = [(0, u_cab, T[0], t_pan), (0, u_fw, T[0], t_roll), (1, t_pan, u_cab, u_fw), (1, t_deck, u_fw, U + 0.1), (1, t_roll, -0.1, U + 0.1)]
+        lines = [(0, u_cab, T[0], t_roll), (0, u_fw, T[0], t_roll), (1, t_pan, u_cab, u_fw), (1, t_deck, u_fw, U + 0.1), (1, t_roll, -0.1, U + 0.1)]
 
         def zf(c):
             u, t = c[:, 0], c[:, 1]
@@ -575,13 +577,15 @@ class Exterior:
         b = K.Buf()
         for y, mat in ((0.30, 'lens_amber'), (0.62, 'lens_tail')):
             p, n = S.REAR.to3d(np.array([[y, D['roof_z'] - 0.36]]))
-            R_ = K.frame_from((0.0, 1.0, 0.0), -n[0])
+            out_n = n[0] if n[0][0] < 0 else -n[0]
+            R_ = K.frame_from((0.0, 1.0, 0.0), out_n)
             M = K.mat4_trs(p[0], R_)
             b.extend(K.box_buf((-0.075, -0.075, -0.004), (0.075, 0.075, 0.03), 'trim', 0.012, 2, xf=M))
             V, N, Tr = K.lathe(np.array([(0.0, 0.052), (0.05, 0.048), (0.062, 0.035), (0.065, 0.03)]), (0, 0, 0), (0, 0, 1), 24)
             b.add(V @ M[:3, :3].T + M[:3, 3], N @ M[:3, :3].T, Tr, mat)
         p, n = S.REAR.to3d(np.array([[D['hw'] - D['rho_r'] - 0.06, D['roof_z'] - 0.20]]))
-        R_ = K.frame_from((0.0, 1.0, 0.0), -n[0])
+        out_n = n[0] if n[0][0] < 0 else -n[0]
+        R_ = K.frame_from((0.0, 1.0, 0.0), out_n)
         b.extend(K.box_buf((-0.045, -0.018, -0.004), (0.045, 0.018, 0.010), 'lens_tail', 0.006, 2, xf=K.mat4_trs(p[0], R_)))
         p, n = S.SIDE.to3d(np.array([[D['xf'] - 0.45, D['roof_z'] - 0.45]]))
         R_ = K.frame_from((1.0, 0.0, 0.0), n[0])

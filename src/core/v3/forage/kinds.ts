@@ -7,18 +7,18 @@
 import type { Rarity, Text } from '../contracts/base';
 import type { ForageCat, ForageKind, ForageWhen, ItemFamily } from './types';
 
-/** what a category's kinds have in common unless a row says otherwise */
+/** what a category's kinds have in common unless a row says otherwise (global zero-stacking: stack = 1) */
 const CAT: Readonly<Record<ForageCat, { mass: number; stack: number; perish?: number; regrow: number; tool?: ForageKind['tool']; item: ItemFamily }>> = {
-  mushroom: { mass: 0.08, stack: 8, perish: 30, regrow: 2, tool: 'knife', item: 'mushroom' },
-  fruit: { mass: 0.1, stack: 10, perish: 48, regrow: 3, item: 'berries' },
-  greens: { mass: 0.08, stack: 10, perish: 30, regrow: 2, tool: 'knife', item: 'leaves' },
-  root: { mass: 0.25, stack: 6, perish: 240, regrow: 5, tool: 'trowel', item: 'root' },
-  herb: { mass: 0.03, stack: 12, perish: 72, regrow: 2, tool: 'knife', item: 'sprig' },
-  nut: { mass: 0.1, stack: 12, regrow: 4, item: 'nuts' },
-  flower: { mass: 0.02, stack: 12, perish: 60, regrow: 2, item: 'flower' },
-  medicinal: { mass: 0.03, stack: 8, perish: 96, regrow: 4, tool: 'knife', item: 'sprig' },
-  shore: { mass: 0.2, stack: 6, perish: 20, regrow: 1, tool: 'trowel', item: 'shell' },
-  resource: { mass: 0.4, stack: 10, regrow: 6, item: 'lump' },
+  mushroom: { mass: 0.08, stack: 1, perish: 30, regrow: 2, item: 'mushroom' },
+  fruit: { mass: 0.1, stack: 1, perish: 48, regrow: 3, item: 'berries' },
+  greens: { mass: 0.08, stack: 1, perish: 30, regrow: 2, item: 'leaves' },
+  root: { mass: 0.25, stack: 1, perish: 240, regrow: 5, item: 'root' },
+  herb: { mass: 0.03, stack: 1, perish: 72, regrow: 2, item: 'sprig' },
+  nut: { mass: 0.1, stack: 1, regrow: 4, item: 'nuts' },
+  flower: { mass: 0.02, stack: 1, perish: 60, regrow: 2, item: 'flower' },
+  medicinal: { mass: 0.03, stack: 1, perish: 96, regrow: 4, item: 'sprig' },
+  shore: { mass: 0.2, stack: 1, perish: 20, regrow: 1, item: 'shell' },
+  resource: { mass: 0.4, stack: 1, regrow: 6, item: 'lump' },
 };
 
 const STARS: Readonly<Record<Rarity, number>> = { common: 1, uncommon: 2, rare: 3, legendary: 5 };
@@ -61,7 +61,7 @@ function K(id: string, cat: ForageCat, zh: string, en: string, rarity: Rarity, f
     ...(o.twin ? { twin: o.twin } : {}),
     item: {
       mass: o.mass ?? c.mass,
-      stack: o.stack ?? c.stack,
+      stack: 1,
       stars: STARS[rarity],
       ...(perish ? { perishHours: perish } : {}),
       ...(eats ? { eat: { food, hp: o.hp ?? 0, ...(o.effect ? { effect: o.effect } : {}) } } : {}),
@@ -87,8 +87,8 @@ K('fly_agaric', 'mushroom', '毒蝇伞', 'Fly agaric', 'uncommon', 1, 1, 3, [0xd
 
 K('wild_berry', 'fruit', '野生黑莓', 'Wild blackberries', 'common', 10, 2, 4, [0x37293f, 0x6fa456, 0x774158], '当地悬钩子属的黑莓，酸甜多汁，也能直接下锅做甜点沙拉。', '林缘和树篱的野莓丛上。', 'On berry bushes at the wood\'s edge and in hedges.');
 K('wild_grape', 'fruit', '野葡萄', 'Wild grapes', 'uncommon', 10, 1, 3, [0x5a2a6a, 0x7fa850, 0x8a5aa0], '一小串一小串，皮厚籽多，味道浓。', '废墟的藤蔓和向阳的林缘。', 'On vines over ruins and sunny wood edges.', { item: 'fruit' });
-K('wild_apple', 'fruit', '苹果', 'Apple', 'common', 12, 2, 4, [0xd8483a, 0x7fb060, 0xf0c060], '果园里栽培的苹果；旧果园边也可有实生树。', '农耕河谷和旧果园旁。', 'In orchard valleys and on old orchard edges.', { item: 'fruit', mass: 0.18, stack: 6, perish: 120, regrow: 4, itemId: 'ing_apple' });
-K('persimmon', 'fruit', '美洲柿', 'American persimmon', 'common', 14, 2, 4, [0xf08a24, 0xa9a24e, 0xd86a14], '软了才甜，硬的涩嘴。', '北美东部疏林边缘的美洲柿树。', 'On American persimmon trees in eastern woodland openings.', { item: 'fruit', mass: 0.2, stack: 6, perish: 96, regrow: 4 });
+K('wild_apple', 'fruit', '苹果', 'Apple', 'common', 12, 2, 4, [0xd8483a, 0x7fb060, 0xf0c060], '果园里栽培的苹果；旧果园边也可有实生树。', '农耕河谷和旧果园旁。', 'In orchard valleys and on old orchard edges.', { item: 'fruit', mass: 0.18, perish: 120, regrow: 4, itemId: 'ing_apple' });
+K('persimmon', 'fruit', '美洲柿', 'American persimmon', 'common', 14, 2, 4, [0xf08a24, 0xa9a24e, 0xd86a14], '软了才甜，硬的涩嘴。', '北美东部疏林边缘的美洲柿树。', 'On American persimmon trees in eastern woodland openings.', { item: 'fruit', mass: 0.2, perish: 96, regrow: 4 });
 K('cactus_fruit', 'fruit', '仙人掌果', 'Prickly pear', 'common', 10, 1, 3, [0xd0406a, 0x6fa060, 0xf07a9c], '剥掉带刺的皮，里面是凉凉的甜，夏日解暑。', '荒漠和红岩地带的仙人掌上。', 'On prickly pears in desert and red-rock country.', { item: 'fruit', mass: 0.15 });
 K('saguaro_fruit', 'fruit', '巨柱仙人掌果', 'Saguaro fruit', 'uncommon', 10, 1, 3, [0xbd3652, 0x69794a, 0xc9b074], '初夏成熟于巨柱枝顶，汁水甘甜。', '索诺兰沙漠的成年巨柱仙人掌冠端。', 'Atop mature saguaros in the Sonoran Desert.', { item: 'fruit' });
 
@@ -99,14 +99,14 @@ K('shepherds_purse', 'greens', '荠菜', "Shepherd's purse", 'common', 6, 2, 4, 
 K('watercress', 'greens', '豆瓣菜', 'Watercress', 'common', 6, 2, 4, [0x4f9a4c, 0x7fbe6a, 0xe8f0e0], '常见于有缓流的浅水边，脆嫩爽口。', '溪边和湖岸的浅水里。', 'In the shallows of streams and lake shores.');
 K('purslane', 'greens', '马齿苋', 'Purslane', 'common', 6, 2, 4, [0x6aa04c, 0xb04a4a, 0x8aba5c], '肉乎乎的小叶子，酸溜溜的。', '干燥的路边和荒地。', 'On dry verges and waste ground.');
 K('nettle', 'greens', '荨麻', 'Nettles', 'common', 6, 2, 4, [0x4a8a44, 0x6aa85a, 0x3a6a38], '生着蜇手，煮汤以后鲜得很。', '林缘和废屋旁边。', 'At wood edges and by old houses.', { tags: ['fibre'] });
-K('bamboo_shoot', 'greens', '竹笋', 'Bamboo shoot', 'common', 8, 1, 2, [0xb89a5c, 0xf0e6c4, 0x6a4a2c], '刚冒头的嫩竹笋，炒肉炖汤都鲜脆。', '竹林里，竹子脚下。', 'In bamboo groves, at the foot of the canes.', { item: 'tuber', mass: 0.3, stack: 6, tool: 'trowel', perish: 72 });
+K('bamboo_shoot', 'greens', '竹笋', 'Bamboo shoot', 'common', 8, 2, 3, [0xb89a5c, 0xf0e6c4, 0x6a4a2c], '刚冒头的嫩竹笋，炒肉炖汤都鲜脆。', '竹林里，竹子脚下。', 'In bamboo groves, at the foot of the canes.', { item: 'tuber', mass: 0.3, perish: 72 });
 
 // ------------------------------------------------------------------ roots and tubers (4)
 
 K('lotus_root', 'root', '莲藕', 'Lotus root', 'common', 10, 1, 3, [0xe0cfae, 0xf6efdc, 0x9a8460], '从泥里拔出来的一节一节，脆甜。', '湖和池塘的浅泥里。', 'In the shallow mud of lakes and ponds.', { perish: 120 });
 K('burdock', 'root', '牛蒡', 'Burdock', 'common', 8, 1, 2, [0x8a6a44, 0xe6d8b8, 0x5e4a30], '长长的根，有股泥土的香。', '路边和林缘的肥土里。', 'In rich soil at verges and wood edges.');
 K('potato', 'root', '土豆', 'Potato', 'common', 12, 2, 4, [0xc8a86a, 0xf2e2b0, 0x8a6a3c], '耕地里的块茎，煎炒炖烤样样行。', '草原的旧田和村子边。', 'In old fields of the grassland and by villages.', { item: 'tuber', perish: 360, itemId: 'ing_potato' });
-K('agave_heart', 'root', '龙舌兰芯', 'Agave heart', 'uncommon', 10, 1, 1, [0xc8d6a0, 0x7fa58a, 0xf0e8c0], '砍掉尖叶剩下的芯，煮过像蜜一样甜。', '荒漠的龙舌兰。', 'From agaves of the desert.', { item: 'tuber', mass: 1.2, stack: 3, tool: 'knife', regrow: 8 });
+K('agave_heart', 'root', '龙舌兰芯', 'Agave heart', 'uncommon', 10, 1, 1, [0xc8d6a0, 0x7fa58a, 0xf0e8c0], '砍掉尖叶剩下的芯，煮过像蜜一样甜。', '荒漠的龙舌兰。', 'From agaves of the desert.', { item: 'tuber', mass: 1.2, regrow: 8 });
 
 // ------------------------------------------------------------------ herbs and spices (6)
 
@@ -115,13 +115,13 @@ K('mint', 'herb', '薄荷', 'Mint', 'common', 4, 2, 4, [0x4fa860, 0x8ad09a, 0xc8
 K('sichuan_pepper', 'herb', '花椒', 'Sichuan pepper', 'uncommon', 3, 2, 4, [0xb0302c, 0x5f9a4c, 0x7a2a24], '麻得舌头跳舞，炒菜带劲。', '峰林和向阳山坡的花椒树上。', 'On pepper trees of the karst and sunny slopes.', { perish: 0, item: 'berries' });
 K('chili', 'herb', '辣椒', 'Chili', 'common', 4, 2, 4, [0xd82a1c, 0x4f9a44, 0xf07a2c], '红的辣，绿的也辣，魔法暖身配料。', '梯田、菜园和荒漠的旧院子。', 'On terraces, in gardens and old desert yards.', { item: 'fruit', perish: 120, tags: ['hot'], itemId: 'ing_chili' });
 K('perilla', 'herb', '紫苏', 'Perilla', 'common', 4, 2, 4, [0x7a3a6a, 0x5f9a50, 0xa86a9a], '紫色的叶子，包着烤肉吃。', '樱花谷和梯田的地头。', 'At the field edges of the cherry valley and terraces.');
-K('pine_needle', 'herb', '松针', 'Pine needles', 'common', 0, 2, 4, [0x3f7a4c, 0x6a9a5c, 0x8a6a44], '真松属树下的落针，晒干可作引火物。', '松树下。', 'Under pines.', { perish: 0, tool: null, tags: ['tinder'] });
+K('pine_needle', 'herb', '松针', 'Pine needles', 'common', 0, 2, 4, [0x3f7a4c, 0x6a9a5c, 0x8a6a44], '真松属树下的落针，晒干可作引火物。', '松树下。', 'Under pines.', { perish: 0, tags: ['tinder'] });
 
 // ------------------------------------------------------------------ nuts, seeds and grain (4)
 
 K('walnut', 'nut', '核桃', 'Walnuts', 'common', 12, 2, 4, [0xa8824c, 0x6a8a3c, 0xe0cfa0], '青皮染手，壳硬，仁香顶饿。', '核桃树下。', 'Under walnut trees.');
 K('pine_nut', 'nut', '松子', 'Pine nuts', 'uncommon', 12, 1, 3, [0xc8a06a, 0x7a5a34, 0xf0e0b8], '从松塔里一粒一粒磕出来。', '科罗拉多矮松的成熟球果。', 'In mature cones of Colorado pinyon.');
-K('wild_rice', 'nut', '大米', 'Rice', 'common', 8, 2, 4, [0xc8b46a, 0x7fa850, 0xe8dca0], '稻穗上结的饱满谷粒，脱壳即是大米。', '亚洲稻作地区的浅水田。', 'In cultivated Asian rice paddies.', { item: 'grain', tool: 'sickle', mass: 0.15, itemId: 'ing_rice' });
+K('wild_rice', 'nut', '大米', 'Rice', 'common', 8, 2, 4, [0xc8b46a, 0x7fa850, 0xe8dca0], '稻穗上结的饱满谷粒，脱壳即是大米。', '亚洲稻作地区的浅水田。', 'In cultivated Asian rice paddies.', { item: 'grain', mass: 0.15, itemId: 'ing_rice' });
 K('acorn', 'nut', '橡实', 'Acorn', 'uncommon', 6, 1, 3, [0x925d32, 0x69794a, 0xc9b074], '有杯状壳斗的栎树种子，烤熟可吃。', '成熟栎树的冠下。', 'Beneath local oaks.', { item: 'nuts' });
 
 // ------------------------------------------------------------------ flowers and tea (3)
@@ -132,19 +132,19 @@ K('tea_leaf', 'flower', '茶叶', 'Tea leaves', 'uncommon', 2, 2, 4, [0x3f8a4a, 
 
 // ------------------------------------------------------------------ waterside and shore (4)
 
-K('kelp', 'shore', '大型褐藻', 'Kelp', 'common', 6, 1, 3, [0x3a5a34, 0x5a7a44, 0x8a9a5c], '海浪推上来的长带子，炖海鲜汤极鲜。', '有当地大型褐藻群落的海岸。', 'On coasts with kelp beds.', { item: 'kelp', when: TIDE, perish: 48, tool: null, tags: ['salty'] });
+K('kelp', 'shore', '大型褐藻', 'Kelp', 'common', 6, 1, 3, [0x3a5a34, 0x5a7a44, 0x8a9a5c], '海浪推上来的长带子，炖海鲜汤极鲜。', '有当地大型褐藻群落的海岸。', 'On coasts with kelp beds.', { item: 'kelp', when: TIDE, perish: 48, tags: ['salty'] });
 K('clam', 'shore', '蛤蜊', 'Clams', 'common', 8, 2, 4, [0xe0d4bc, 0xa89878, 0xf6f0e0], '退潮的沙里冒小泡的地方，往下挖。', '海滩的沙里，退潮时。', 'In the sand of the sea shore, at low tide.', { when: TIDE });
-K('mussel', 'shore', '贻贝', 'Mussels', 'common', 8, 2, 4, [0x2a2a3a, 0x5a5a7a, 0xf0a060], '黑亮的壳成串地粘在石头上。', '海边的礁石上，退潮时。', 'On sea rocks, at low tide.', { when: TIDE, tool: 'knife' });
-K('crab', 'shore', '螃蟹', 'Crab', 'uncommon', 12, 1, 2, [0xb04a2c, 0xe08a4c, 0xf6e0c0], '横着跑得飞快，手慢了就钻进石缝。', '海滩和河口的石头间，退潮或夜里。', 'Among stones of shore and estuary, at low tide.', { item: 'crab', mass: 0.4, stack: 4, when: TIDE, tool: null, itemId: 'ing_crab' });
+K('mussel', 'shore', '贻贝', 'Mussels', 'common', 8, 2, 4, [0x2a2a3a, 0x5a5a7a, 0xf0a060], '黑亮的壳成串地粘在石头上。', '海边的礁石上，退潮时。', 'On sea rocks, at low tide.', { when: TIDE });
+K('crab', 'shore', '螃蟹', 'Crab', 'uncommon', 12, 1, 2, [0xb04a2c, 0xe08a4c, 0xf6e0c0], '横着跑得飞快，手慢了就钻进石缝。', '海滩和河口的石头间，退潮或夜里。', 'Among stones of shore and estuary, at low tide.', { item: 'crab', mass: 0.4, when: TIDE, itemId: 'ing_crab' });
 
 // ------------------------------------------------------------------ resources (6)
 
-K('clay', 'resource', '黏土', 'Clay', 'common', 0, 1, 3, [0xb07a4c, 0xc89a6a, 0x8a5a34], '一捏一个形，烧过就是罐子。', '河岸和湖边的断面上。', 'In the cut banks of rivers and lakes.', { mass: 1, stack: 6, regrow: 8, tool: 'trowel', tags: ['material'] });
-K('resin', 'resource', '针叶树脂', 'Conifer resin', 'common', 0, 1, 2, [0xd89a2c, 0xf0c86a, 0x8a5a1c], '树干伤口上流出来的，粘手，点得着。', '松树和云杉的树干上。', 'On the trunks of pines and spruces.', { mass: 0.1, stack: 12, regrow: 6, tool: 'knife', tags: ['material', 'tinder'] });
-K('honeycomb', 'resource', '蜂蜜', 'Honey', 'rare', 12, 1, 2, [0xe8a82c, 0xf6d06a, 0x8a5a1c], '从树洞蜂巢采来的野蜂蜜，甜香提速！', '有蜂群占用的蜂箱或树洞。', 'In hives of the flower fields and hollow old trees.', { item: 'jar', mass: 0.3, stack: 6, regrow: 8, tags: ['material', 'sweet'], itemId: 'ing_honey' });
-K('reed', 'resource', '芦苇', 'Reeds', 'common', 0, 2, 4, [0xcbb890, 0xa9b866, 0x8a7a4c], '割一捆，编席子、扎火把都用得上。', '湖边和湿地的芦苇丛。', 'In the reed beds of lakes and marshes.', { item: 'cane', mass: 0.2, stack: 12, regrow: 3, tool: 'sickle', tags: ['material', 'fibre'] });
-K('bamboo_cane', 'resource', '竹子', 'Bamboo cane', 'common', 0, 1, 2, [0x9fcf6a, 0x7fbf55, 0xd8c88a], '又直又轻又结实，什么都能做。', '竹林里。', 'In bamboo groves.', { item: 'cane', mass: 1.2, stack: 6, regrow: 4, tool: 'knife', tags: ['material', 'wood'] });
-K('fibre_grass', 'resource', '纤维草', 'Fibre grass', 'common', 0, 2, 4, [0xb8b46a, 0x8a9a4c, 0xe0dca0], '韧得很，搓成绳子拉不断。', '干燥的草坡和荒地。', 'On dry grassy slopes and waste ground.', { item: 'fibre', mass: 0.1, stack: 12, regrow: 3, tool: 'sickle', tags: ['material', 'fibre'] });
+K('clay', 'resource', '黏土', 'Clay', 'common', 0, 2, 4, [0xb07a4c, 0xc89a6a, 0x8a5a34], '一捏一个形，烧过就是罐子。', '河岸和湖边的断面上。', 'In the cut banks of rivers and lakes.', { mass: 1, regrow: 8, tags: ['material'] });
+K('resin', 'resource', '针叶树脂', 'Conifer resin', 'common', 0, 1, 2, [0xd89a2c, 0xf0c86a, 0x8a5a1c], '树干伤口上流出来的，粘手，点得着。', '松树和云杉的树干上。', 'On the trunks of pines and spruces.', { mass: 0.1, regrow: 6, tags: ['material', 'tinder'] });
+K('honeycomb', 'resource', '蜂蜜', 'Honey', 'rare', 12, 1, 2, [0xe8a82c, 0xf6d06a, 0x8a5a1c], '从树洞蜂巢采来的野蜂蜜，甜香提速！', '有蜂群占用的蜂箱或树洞。', 'In hives of the flower fields and hollow old trees.', { item: 'jar', mass: 0.3, regrow: 8, tags: ['material', 'sweet'], itemId: 'ing_honey' });
+K('reed', 'resource', '芦苇', 'Reeds', 'common', 0, 2, 4, [0xcbb890, 0xa9b866, 0x8a7a4c], '割一捆，编席子、扎火把都用得上。', '湖边和湿地的芦苇丛。', 'In the reed beds of lakes and marshes.', { item: 'cane', mass: 0.2, regrow: 3, tags: ['material', 'fibre'] });
+K('bamboo_cane', 'resource', '竹子', 'Bamboo cane', 'common', 0, 1, 2, [0x9fcf6a, 0x7fbf55, 0xd8c88a], '又直又轻又结实，什么都能做。', '竹林里。', 'In bamboo groves.', { item: 'cane', mass: 1.2, regrow: 4, tags: ['material', 'wood'] });
+K('fibre_grass', 'resource', '纤维草', 'Fibre grass', 'common', 0, 2, 4, [0xb8b46a, 0x8a9a4c, 0xe0dca0], '韧得很，搓成绳子拉不断。', '干燥的草坡和荒地。', 'On dry grassy slopes and waste ground.', { item: 'fibre', mass: 0.1, regrow: 3, tags: ['material', 'fibre'] });
 
 /** every active forage kind that actually grows in the world */
 export const FORAGE_KINDS: readonly ForageKind[] = ALL;

@@ -139,24 +139,34 @@ export const ABOARD: Readonly<Record<string, Aboardable>> = {
   camel: {
     headroom: 2.1,
     areas: [
-      { x0: -6.08, x1: 1.72, z0: -1.12, z1: 1.12, floor: 0.84, name: 'room' },
-      { x0: 1.72, x1: 2.7, z0: -0.1, z1: 0.6, floor: 0.84, name: 'door' },
+      { x0: -6.08, x1: 1.54, z0: -1.12, z1: 1.12, floor: 0.9, name: 'room' },
+      { x0: 1.54, x1: 2.7, z0: -0.1, z1: 0.6, floor: 0.9, name: 'door' },
     ],
-    // (the entry door's opening spans x 2.0 … 2.74 on the right, from its sill at 0.42 up; its leaf hinged at the front
-    // edge. Inside it a bus's stairwell: two treads 0.3 m deep + exterior slide step: four even rises of 0.21 m to 0.84 m floor)
+    // (the entry door's opening spans x 2.0 … 2.74 on the right, from its sill at 0.45 up; its leaf hinged at the front
+    // edge. Inside it a bus's stairwell: two treads 0.3 m deep + exterior slide step: four even rises of 0.225 m to 0.90 m floor;
+    // plus the rear emergency door 'trunk' at x = -6.15 so players walk/step cleanly in and out of the tail)
     doors: [
       {
         mount: 'door_side',
-        box: { lo: [2.0, 0.42, 0.6], hi: [2.74, 2.42, 1.45] },
+        box: { lo: [2.0, 0.45, 0.6], hi: [2.74, 2.42, 1.45] },
         inside: [2.37, 0.45],
         outside: [2.37, 1.95],
         inYaw: -Math.PI / 2,
         sill: 0.763,
-        well: { tops: [0.42, 0.63], depth: 0.3 },
-        step: { tops: [0.21], depth: 0.26, width: 0.68 },
+        well: { tops: [0.45, 0.675], depth: 0.3 },
+        step: { tops: [0.225], depth: 0.26, width: 0.68 },
+      },
+      {
+        mount: 'trunk',
+        box: { lo: [-6.2, 0.9, -0.46], hi: [-5.95, 2.56, 0.46] },
+        inside: [-5.8, 0],
+        outside: [-7.12, 0],
+        inYaw: 0,
+        sill: 0.52,
+        step: { tops: [0.225, 0.45, 0.675], depth: 0.22, width: 0.78 },
       },
     ],
-    aft: [1.48, 0.2],
+    aft: [1.38, 0.2],
   },
   // the Turtle (high-top remodel #3): tall walk-in sliding door (2.22 m) and 2.62 m high-top roof so the player walks
   // straight in standing upright and can stand across the main floor, rear axle deck (0.78 m), and rear engine deck (0.92 m)
@@ -207,7 +217,7 @@ export const ABOARD: Readonly<Record<string, Aboardable>> = {
  * everything in the Whale, the Old Elephant and the Turtle once their living spaces were emptied (§十九 step 7: what
  * stood on a galley, a table, a bed or a shelf that is no more).
  */
-const ROOM_REV: Readonly<Record<string, number>> = { rv: 3, elephant: 3, camel: 2, turtle: 3, trailer: 1, snail: 1 };
+const ROOM_REV: Readonly<Record<string, number>> = { rv: 3, elephant: 3, camel: 3, turtle: 3, trailer: 1, snail: 1 };
 
 export function roomRev(frame: string): number {
   return ROOM_REV[frame] ?? 0;

@@ -12,11 +12,43 @@
  */
 
 export const SLOTS = 3;
+export const SAVE_VERSION = 2;
 
 const SLOT_KEY = 'modcar.slot';
-const SAVE_KEY = 'modcar.save.v1';
-const RESTORE_KEY = 'modcar.restore.v1';
-const META_KEY = 'modcar.slot.meta';
+const SAVE_KEY = 'modcar.save.v2';
+const RESTORE_KEY = 'modcar.restore.v2';
+const META_KEY = 'modcar.slot.meta.v2';
+const LEGACY_WIPE_KEY = 'modcar.save.r4.wiped';
+
+/**
+ * Cleanly wipe pre-Round-4 legacy v1 save slots, backups, restore points and slot metadata from localStorage
+ * so no old stacked items or retired forage_knife records survive into the v2 single-item schema.
+ */
+export function purgeLegacySaves(): boolean {
+  try {
+    if (localStorage.getItem(LEGACY_WIPE_KEY) === '1') return false;
+    const oldSave = 'modcar.save.v1';
+    const oldRestore = 'modcar.restore.v1';
+    const oldMeta = 'modcar.slot.meta';
+    for (let i = 0; i < SLOTS; i++) {
+      const t = i <= 0 ? '' : `.s${i + 1}`;
+      for (const k of [
+        `${oldSave}${t}`,
+        `${oldSave}${t}.bak1`,
+        `${oldSave}${t}.bak2`,
+        `${oldSave}${t}.unread`,
+        `${oldRestore}${t}`,
+        `${oldMeta}${t}`,
+      ]) {
+        localStorage.removeItem(k);
+      }
+    }
+    localStorage.setItem(LEGACY_WIPE_KEY, '1');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** what a place's card shows */
 export interface SlotMeta {
@@ -160,7 +192,7 @@ function validSaveJson(raw: string | null): raw is string {
   if (!raw) return false;
   try {
     const s = JSON.parse(raw) as { v?: unknown; vehicles?: unknown; loose?: unknown } | null;
-    return !!s && typeof s === 'object' && s.v === 1 && Array.isArray(s.vehicles) && s.vehicles.length > 0 && Array.isArray(s.loose);
+    return !!s && typeof s === 'object' && s.v === SAVE_VERSION && Array.isArray(s.vehicles) && s.vehicles.length > 0 && Array.isArray(s.loose);
   } catch {
     return false;
   }
@@ -199,7 +231,7 @@ export function exportSlot(i: number): string | null {
   try {
     const save = localStorage.getItem(saveKeyOf(i));
     if (!save) return null;
-    return JSON.stringify({ kind: 'the-long-way-save', v: 1, meta: slotMeta(i), save: JSON.parse(save) as unknown });
+    return JSON.stringify({ kind: 'the-long-way-save', v: SAVE_VERSION, meta: slotMeta(i), save: JSON.parse(save) as unknown });
   } catch {
     return null;
   }
@@ -217,7 +249,7 @@ export function importSlot(i: number, text: string): string | null {
     return '这不是一个存档文件';
   }
   const s = data?.kind === 'the-long-way-save' ? data.save : (data as unknown as typeof data.save);
-  if (!s || s.v !== 1 || !Array.isArray(s.vehicles) || !Array.isArray(s.loose)) return '这不是一个存档文件';
+  if (!s || s.v !== SAVE_VERSION || !Array.isArray(s.vehicles) || !Array.isArray(s.loose)) return '这不是一个存档文件';
   clearSlot(i);
   if (!putKept(saveKeyOf(i), JSON.stringify(s), i)) return '浏览器的存储满了，放不进去';
   const m = data.kind === 'the-long-way-save' ? data.meta : null;

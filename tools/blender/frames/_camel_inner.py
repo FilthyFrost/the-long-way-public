@@ -27,14 +27,14 @@ PI = math.pi
 IN_Y = D['hw'] - 0.05    # the walls' inside (the lining's face)
 # the floor's edge along the walls: under the lining (it stopped short of it, and through the slot the ground showed
 # from inside)
-FLOOR_Z = 0.84           # flat bus floor clearing rear tires completely (no interior wheel humps)
-FLOOR_Y = float(S.side_w(0.0, FLOOR_Z)) - 0.03 + 0.003
-PAN_Z = 0.80             # under the floor
+FLOOR_Z = 0.90           # flat bus floor clearing rear tires & struts completely (no interior wheel humps)
+FLOOR_Y = float(S.side_w(0.0, FLOOR_Z)) - 0.03 + 0.008
+PAN_Z = 0.86             # under the floor
 SEAT_Z = 1.12            # the driver's seat's pedestal (comfortable commanding view over dash)
 SEAT_X = 2.08            # generous leg/chest clearance back from dash & wheel
 DRIVER_Y = 0.58          # inward from left wall for open elbow room & clear left visibility
 EYE = (SEAT_X - 0.16, DRIVER_Y, SEAT_Z + 0.90)
-ROOM_FRONT_X = 1.72      # modesty panel well behind driver seat
+ROOM_FRONT_X = 1.54      # modesty panel well behind driver seat (54 cm back from SEAT_X, >= 5 cm clear of all seats)
 FIREWALL_X = D['xr'] - 2.0   # (no engine bay in the box: the lining has no bay)
 DECK_Z = 1.0
 DASH_FACE_X = 2.66       # pushed forward for open cockpit proportions
@@ -54,8 +54,6 @@ GEARBOX = (2.62, 0.0, 0.30)
 RADIATOR = (4.30, 0.0, 0.62)
 BATTERY = (4.00, 0.74, 0.56)
 TANK = (-1.25, 0.0, 0.18)
-# the house battery (docs/V3/plan/rv.md): on the floor behind the modesty panel, by the wall
-HOUSE_BATTERY = (1.50, IN_Y - 0.16, FLOOR_Z)
 FRAME_Y = 0.50           # the ladder frame's rails, straight the whole length
 RAIL_Z = 0.52
 WELL_IN_F = 0.64         # the wheel wells' inner walls (the front's in the hood, the rear's in the box)
@@ -351,7 +349,7 @@ def door_extras(ex, key):
 def lid_details(key):
     """The emergency door: its long chrome handle across (left half)."""
     b = K.Buf()
-    p, n = S.REAR.to3d(np.array([[0.10, 1.36], [D['lid_hw'] - 0.08, 1.36]]))
+    p, n = S.REAR.to3d(np.array([[0.10, 1.42], [D['lid_hw'] - 0.08, 1.42]]))
     b.extend(K.tube_buf(p - n * 0.035, 0.012, 'chrome', 8))
     for q, m in zip(p, n):
         b.extend(K.cyl_buf(q - m * 0.035, q + m * 0.004, 0.01, 'chrome', 8))
@@ -362,6 +360,6 @@ def lid_centre(key):
     """The emergency door's plate (on the centre line, low on it)."""
     b = K.Buf()
     from frames._sedan_build import plate_buf
-    pp, pn = S.REAR.to3d(np.array([[0.0, 0.92]]))
+    pp, pn = S.REAR.to3d(np.array([[0.0, 1.06]]))
     b.extend(plate_buf(pp[0], pn[0], (0.0, 0.0, 1.0), 0.33, 0.15, 'K4 207'))
     return b

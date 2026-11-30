@@ -6,7 +6,7 @@
    1.23144
   ],
   "min": [
-   -6.1562,
+   -6.20152,
    0.24,
    -1.23144
   ]
@@ -216,7 +216,7 @@
    "note": "on the console right of the seat",
    "pos": [
     2.4,
-    1.154,
+    1.214,
     -0.16
    ],
    "quat": [
@@ -256,7 +256,7 @@
    "note": "on the console right of the seat",
    "pos": [
     2.02,
-    1.14,
+    1.2,
     -0.16
    ],
    "quat": [
@@ -324,7 +324,7 @@
    "cat": "horn",
    "on": "under the hood behind the grille",
    "pos": [
-    4.28,
+    4.04,
     0.9,
     0.55
    ],
@@ -339,6 +339,7 @@
    "axle": "front",
    "cat": "rim",
    "driven": false,
+   "dual": false,
    "handbrake": false,
    "hub_face": 1.01,
    "pos": [
@@ -360,6 +361,7 @@
    "axle": "front",
    "cat": "rim",
    "driven": false,
+   "dual": false,
    "handbrake": false,
    "hub_face": 1.01,
    "pos": [
@@ -381,8 +383,9 @@
    "axle": "rear",
    "cat": "rim",
    "driven": true,
+   "dual": true,
    "handbrake": true,
-   "hub_face": 0.93,
+   "hub_face": 0.896,
    "pos": [
     -2.85,
     0.39,
@@ -402,8 +405,9 @@
    "axle": "rear",
    "cat": "rim",
    "driven": true,
+   "dual": true,
    "handbrake": true,
-   "hub_face": 0.93,
+   "hub_face": 0.896,
    "pos": [
     -2.85,
     0.39,
@@ -551,11 +555,11 @@
   "seat_pass": {
    "cat": "seat",
    "driver": false,
-   "floor_z": 0.84,
+   "floor_z": 0.9,
    "note": "the first seat behind the entry door (bare: the bus was emptied)",
    "pos": [
     1.32,
-    0.84,
+    0.9,
     0.72
    ],
    "quat": [
@@ -628,7 +632,7 @@
    "panel": "P_trunk",
    "pos": [
     -6.14491,
-    1.63,
+    1.73,
     -0.45
    ],
    "quat": [
@@ -762,7 +766,7 @@
    ],
    "hinge_pos": [
     -6.14491,
-    1.63,
+    1.73,
     -0.45
    ],
    "mount": "trunk",
@@ -771,7 +775,7 @@
  },
  "room": {
   "ceiling": 3.005,
-  "floor_y": 0.84,
+  "floor_y": 0.9,
   "stair": {
    "x": [
     2.0,
@@ -784,7 +788,7 @@
   },
   "x": [
    -6.09,
-   1.72
+   1.54
   ],
   "z": [
    -1.17,
@@ -802,10 +806,10 @@
   "widen": null
  },
  "triangles": {
-  "BODY": 63049,
+  "BODY": 63003,
   "FUEL_CAP": 574,
   "GLASS": 3777,
-  "INTERIOR": 12979,
+  "INTERIOR": 12941,
   "KNUCKLE_hub_FL": 508,
   "KNUCKLE_hub_FR": 508,
   "KNUCKLE_hub_RL": 508,
@@ -815,14 +819,14 @@
   "N_speed": 50,
   "N_temp": 50,
   "PG_door_side": 208,
-  "PG_trunk": 220,
+  "PG_trunk": 222,
   "P_door_side": 2602,
   "P_hood": 884,
-  "P_trunk": 4142,
+  "P_trunk": 4358,
   "UNDER": 3080,
   "WIPER_L": 194,
   "WIPER_R": 194,
-  "total": 94135
+  "total": 94269
  },
  "units": "metres, game frame (+x forward, +y up, +z right)",
  "wipers": {

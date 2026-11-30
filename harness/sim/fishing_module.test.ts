@@ -43,7 +43,8 @@ describe('the fishing module: its things', () => {
     const loss = { unknown: 0 };
     const old = cleanItem({ uid: 'i9001', item: 'bait_secret', n: 4 }, loss)!;
     expect(old.item).toBe('bait_squid_strip');
-    expect(old.n).toBe(4);
+    // Round 4 #1: global zero-stacking strips legacy stack counts; consumable baits use internal state.baitUses
+    expect(old.n).toBeUndefined();
     expect(cleanItem({ uid: 'i9002', item: 'bait_no_such_bait', n: 7 }, loss)!.item).toBe('bait_worm');
     const rod = cleanItem({ uid: 'i9003', item: 'rod_willow', inside: [{ uid: 'i9004', item: 'bait_feather' }] }, loss)!;
     expect(rod.inside?.map((x) => x.item)).toEqual(['bait_squid_strip']);
@@ -64,7 +65,7 @@ describe('the fishing module: its things', () => {
     const loss = { unknown: 0 };
     const rod = cleanItem({ uid: 'i9011', item: 'rod_mirror', inside: [{ uid: 'i9012', item: 'bait_corn', n: 9 }] }, loss)!;
     expect(rod.item).toBe('rod_pro');
-    expect(rod.inside?.map((x) => `${x.item}x${x.n}`)).toEqual(['bait_spoonx9']);
+    expect(rod.inside?.map((x) => `${x.item}:${x.n ?? 1}`)).toEqual(['bait_spoon:1']);
     const moon = cleanItem({ uid: 'i9013', item: 'rod_moon', state: { rod: { live: { f: 'bleak', cm: 11, kg: 0.012, q: 0.3, v: 0 } } } }, loss)!;
     expect(moon.item).toBe('rod_sea');
     expect(moon.state?.rod?.live?.f).toBe('bleak');

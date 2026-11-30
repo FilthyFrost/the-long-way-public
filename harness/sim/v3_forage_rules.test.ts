@@ -71,13 +71,13 @@ describe('a pick', () => {
     expect(differs).toBeGreaterThan(20);
   });
 
-  it('tools are bonuses: the trowel one more of a root, the sickle twice the reeds, the knife a star on a mushroom, and none of them on other things', () => {
+  it('bare-hand harvest merges former knife quality bonus (base 3★) with zero tool requirement (Round 4 #11)', () => {
     const base = (id: string) => ({ ...pickResult(forageKind(id), 1, 42, 1, 0.5, NO_BONUS, { n: 0, q: 0, xp: 0 }) });
     const with_ = (id: string, b: Partial<typeof NO_BONUS>) => ({ ...pickResult(forageKind(id), 1, 42, 1, 0.5, { ...NO_BONUS, ...b }, { n: 0, q: 0, xp: 0 }) });
-    expect(with_('burdock', { trowel: true }).n).toBe(base('burdock').n + 1);
-    expect(with_('reed', { sickle: true }).n).toBe(base('reed').n * 2);
-    expect(with_('porcini', { knife: true }).q).toBe(3);
-    expect(base('porcini').q).toBe(2);
+    expect(base('porcini').q).toBe(3);
+    expect(base('burdock').q).toBe(3);
+    expect(base('reed').q).toBe(3);
+    expect(with_('porcini', { knife: true, trowel: true, sickle: true })).toEqual(base('porcini'));
     expect(with_('wild_berry', { knife: true, trowel: true, sickle: true })).toEqual(base('wild_berry'));
   });
 

@@ -460,7 +460,7 @@ describe('v8 Overhaul · Boundary 4: Decoupled engine heat (0..100), 95% auto-sh
     const build = stockBuild('sedan');
     build.parts.engine = legacyHot;
     const rawSave: SaveV1 & { customDiff?: Record<string, unknown> } = {
-      v: 1,
+      v: 2,
       at: 1_794_000_000_000,
       place: 'garage',
       hour: 12,
@@ -472,7 +472,7 @@ describe('v8 Overhaul · Boundary 4: Decoupled engine heat (0..100), 95% auto-sh
       customDiff: { supply: 2, vitals: 0.5 },
     };
 
-    const store = new Map<string, string>([['modcar.save.v1', JSON.stringify(rawSave)]]);
+    const store = new Map<string, string>([['modcar.save.v2', JSON.stringify(rawSave)]]);
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => void store.set(k, v),

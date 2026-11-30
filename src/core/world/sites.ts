@@ -1180,7 +1180,8 @@ export class SitePlan implements SolidSource {
       const s = Math.sin(on.yaw);
       x = on.x + c * a - s * b;
       z = on.z + s * a + c * b;
-      y = on.y + on.h;
+      // In World v7+, top board of a procedural shelf sits 4 cm below nominal height (shelfBoards(h) last board = h - 0.04)
+      y = on.y + (on.kind === 'shelf' && this.world.rules.version >= 7 ? Math.max(0.12, on.h - 0.04) : on.h);
     } else {
       x = site.x + site.e1x * a + site.e2x * b;
       z = site.z + site.e1z * a + site.e2z * b;
@@ -1424,8 +1425,10 @@ export class SitePlan implements SolidSource {
         const ice = this.put(site, 'icebox', 4.6 * f, sb - 4.3, 0, 0.9, 0.7, 1.7);
         if (this.cold) this.container(site, 'fridge', ice, ICEBOX_SHELF);
         this.put(site, 'signpole', (L - 3.5) * site.side, 7.4, Math.PI / 2, 2.2, 0.3, 6.2, SIGN.shop);
-        this.lie(site, pick(['food.can.beans', 'food.can.meat', 'drink.water']), 1 + r.int(2), 0.4, 0, r, mid);
-        this.lie(site, pick(['spice.salt', 'spice.sugar', 'food.snack']), 1, -0.6, 0.05, r, mid);
+        const shelfB1 = this.world.rules.version >= 7 ? -0.14 : 0;
+        const shelfB2 = this.world.rules.version >= 7 ? 0.14 : 0.05;
+        this.lie(site, pick(['food.can.beans', 'food.can.meat', 'drink.water']), 1 + r.int(2), 0.4, shelfB1, r, mid);
+        this.lie(site, pick(['spice.salt', 'spice.sugar', 'food.snack']), 1, -0.6, shelfB2, r, mid);
         this.lie(site, pick(['keep.tape', 'mat.cells', 'drink.tea']), 1, 0.3, 0, r, counter);
         this.lie(site, pick(['food.rice', 'food.flour', 'food.can.beans']), 1, 1.5 * f, 1.6, r, floor);
         this.lie(site, pick(['drink.water', 'food.snack', 'mat.seeds']), 1 + r.int(2), 0.2 * f, -1.8, r, floor);
@@ -2092,6 +2095,24 @@ export class SitePlan implements SolidSource {
         case 'rail':
           this.solid(site, o, 0, 0, o.w / 2, 0.06, y - 0.3, y + o.h);
           break;
+        case 'shelf': {
+          if (this.world.rules.version >= 7) {
+            // Layered shelf slabs + slim corner uprights so loot sits inside without solid-box ejection and players can restock shelves.
+            const boards = shelfBoards(o.h);
+            for (let i = 0; i < boards.length; i++) {
+              const top = y + boards[i];
+              this.solid(site, o, 0, 0, o.w / 2, o.d / 2, top - 0.03, top);
+            }
+            for (const su of [-1, 1]) {
+              for (const sv of [-1, 1]) {
+                post(su * Math.max(0.05, o.w / 2 - 0.04), sv * Math.max(0.04, o.d / 2 - 0.04), 0.035, o.h);
+              }
+            }
+          } else {
+            this.solid(site, o, 0, 0, o.w / 2, o.d / 2, y - 0.3, y + o.h);
+          }
+          break;
+        }
         case 'lid':
         case 'firering':
         case 'patch':

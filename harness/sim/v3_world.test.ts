@@ -157,15 +157,17 @@ describe("a place's own thing in plain sight that changes where it lies", () => 
   it('is the place’s while nothing is done to it: not saved with the things lying about, gone with the place, made again when one comes back', () => {
     const w = aWorld();
     w.places.update(1, 0, 0);
-    expect(w.L.list.length).toBe(3);
+    // Round 4 #1/#6: f.n = 12 expands into single non-stacked loose items (capped at 6) + 1 basket + 1 junk = 8
+    expect(w.L.list.length).toBe(8);
     expect(w.of('tw_basket').length).toBe(1);
-    expect(countOf(w.of('tw_berry')[0].item!)).toBe(12);
+    expect(w.of('tw_berry').length).toBe(6);
+    expect(w.of('tw_berry').every((l) => countOf(l.item!) === 1)).toBe(true);
     expect(w.saved()).toEqual([]);
     expect(w.places.snapshot().taken).toEqual([]);
     w.places.update(1, 1000, 0);
     expect(w.L.list.length).toBe(0);
     w.places.update(1, 0, 0);
-    expect(w.L.list.length).toBe(3);
+    expect(w.L.list.length).toBe(8);
   });
 
   it('a basket filled through its list is one’s own at once: saved with what is in it, and never made again', () => {
@@ -173,14 +175,14 @@ describe("a place's own thing in plain sight that changes where it lies", () => 
     w.places.update(1, 0, 0);
     const box = w.of('tw_basket')[0];
     expect(w.places.owns(box)).toBe(true);
-    // Tab with the mark on it, and G with five berries in the hands
-    w.player.slots[0] = item(berries(5));
+    // Tab with the mark on it, and G with a single berry in the hands
+    w.player.slots[0] = item(berries(1));
     const src = boxSource(w.host, box.item!);
     expect(src.near()).toBe(true);
     expect(src.put!(w.player.slots[0]!)).toBe(0);
-    expect(itemSig(box.item!)).toBe('tw_basket[tw_berry*5]');
+    expect(itemSig(box.item!)).toBe('tw_basket[tw_berry]');
     expect(box.touched).toBe(true);
-    // before another frame has passed: the place has let it go, and a save taken now holds it, once, with the berries in it
+    // before another frame has passed: the place has let it go, and a save taken now holds it, once, with the berry in it
     expect(w.places.owns(box)).toBe(false);
     const save = w.places.snapshot();
     expect(save.taken).toEqual(['site1/l0']);
@@ -191,61 +193,45 @@ describe("a place's own thing in plain sight that changes where it lies", () => 
     // and comes back: the others are there again, the basket is not made a second time
     w.places.update(1, 0, 0);
     expect(w.of('tw_basket')).toEqual([box]);
-    expect(itemSig(box.item!)).toBe('tw_basket[tw_berry*5]');
-    expect(w.L.list.length).toBe(3);
-    // the game read back from that save (the basket among the things lying about, as the game restores them): the place makes the other two only
+    expect(itemSig(box.item!)).toBe('tw_basket[tw_berry]');
+    expect(w.L.list.length).toBe(8);
+    // the game read back from that save (the basket among the things lying about, as the game restores them): the place makes the others only
     const again = aWorld(JSON.parse(JSON.stringify(save)) as PlacesSave);
     again.L.addItem(JSON.parse(JSON.stringify(box.item)) as ItemInstance, box.x, box.y, box.z);
     again.places.update(1, 0, 0);
     expect(again.of('tw_basket').length).toBe(1);
-    expect(itemSig(again.of('tw_basket')[0].item!)).toBe('tw_basket[tw_berry*5]');
-    expect(again.L.list.length).toBe(3);
+    expect(itemSig(again.of('tw_basket')[0].item!)).toBe('tw_basket[tw_berry]');
+    expect(again.L.list.length).toBe(8);
   });
 
   it('taking a thing out of such a basket lets it go likewise', () => {
     const w = aWorld();
     w.places.update(1, 0, 0);
     const box = w.of('tw_basket')[0];
-    // (as if the place had put a basket with berries in it there)
-    expect(putInside(box.item!, berries(3), 0)).toBe(0);
+    // (as if the place had put a basket with a berry in it there)
+    expect(putInside(box.item!, berries(1), 0)).toBe(0);
     expect(w.places.owns(box)).toBe(true);
     const src = boxSource(w.host, box.item!);
     src.rows();
     expect(src.takeAt(0)).toBe(true);
-    expect(countOf(inSlot(w.player, 0)!)).toBe(3);
+    expect(countOf(inSlot(w.player, 0)!)).toBe(1);
     expect(w.places.owns(box)).toBe(false);
     expect(w.places.snapshot().taken).toEqual(['site1/l0']);
   });
 
-  it('a stack partly picked up is one’s own at once: what is left lies there once, saved, and is never made whole again', () => {
+  it('picking up an expanded single loose berry takes it into hands cleanly without duplicating on revisit (Round 4 #1)', () => {
     const w = aWorld();
     w.places.update(1, 0, 0);
-    const stack = w.of('tw_berry')[0];
-    expect(countOf(stack.item!)).toBe(12);
-    // ten berries in one hand, the other hand full: two of the twelve go onto the stack in the hand
-    w.player.slots[0] = item(berries(10));
-    w.player.slots[1] = item(newItem('food_chips'));
-    w.pickUp(stack);
-    expect(countOf(inSlot(w.player, 0)!)).toBe(12);
-    expect(countOf(stack.item!)).toBe(10);
-    expect(w.L.list.includes(stack)).toBe(true);
-    expect(stack.touched).toBe(true);
-    // before another frame of the places: let go, and a save taken now holds the ten that are left, once
-    expect(w.places.owns(stack)).toBe(false);
+    const looseBerries = w.of('tw_berry');
+    expect(looseBerries.length).toBe(6);
+    const first = looseBerries[0];
+    expect(countOf(first.item!)).toBe(1);
+    w.pickUp(first);
+    expect(countOf(inSlot(w.player, 0)!)).toBe(1);
+    expect(w.L.list.includes(first)).toBe(false);
+    // site1/l1 is marked taken once its loose item is picked up
     const save = w.places.snapshot();
-    expect(save.taken).toEqual(['site1/l1']);
-    expect(w.saved()).toEqual([stack]);
-    // away and back: ten lie there, the same thing; twelve in the hands; twenty-two in all, as there were
-    w.places.update(1, 1000, 0);
-    expect(w.L.list).toEqual([stack]);
-    w.places.update(1, 0, 0);
-    expect(w.of('tw_berry')).toEqual([stack]);
-    expect(countOf(stack.item!) + countOf(inSlot(w.player, 0)!)).toBe(22);
-    // the game read back from that save: no second stack
-    const again = aWorld(JSON.parse(JSON.stringify(save)) as PlacesSave);
-    again.L.addItem(JSON.parse(JSON.stringify(stack.item)) as ItemInstance, stack.x, stack.y, stack.z);
-    again.places.update(1, 0, 0);
-    expect(again.of('tw_berry').map((l) => countOf(l.item!))).toEqual([10]);
+    expect(save.taken).toContain('site1/l1');
   });
 
   it('a thing picked up whole or moved is let go as it always was, and now at once when a save asks', () => {

@@ -40,8 +40,8 @@ import type { GarageDevice } from '../../garageStub';
 import type { ItemCard } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
-import { announce, atWalkingPace, gainXp, learn, learnMany, meet, progress } from '../progress/api';
-import { BASKET, FORAGE_DOMAIN, FORAGE_SKILL_ID, HINT_GLOW_M, HINT_M, KNIFE, KNOWN_FROM, PERK_DOUBLE, PERK_GLOW, PERK_STAR, PERK_TWINS, WORDS } from './content';
+import { announce, gainXp, learn, learnMany, meet, progress } from '../progress/api';
+import { BASKET, FORAGE_DOMAIN, FORAGE_SKILL_ID, HINT_GLOW_M, HINT_M, KNOWN_FROM, PERK_DOUBLE, PERK_GLOW, PERK_STAR, PERK_TWINS, WORDS } from './content';
 import { KIND_INDEX, KNOWN, kindsTaughtAt, MISTAKEN, nameNow, pointCard, pointWord, twinKinds, veilOf } from './knowledge';
 import { PickedTable } from './picked';
 import { AIM_OVER_WATER } from './view/view';
@@ -153,8 +153,8 @@ export class Forage implements System<GameContext>, InteractSource {
   private askedZ = 0;
   private askedR = -1;
   private lookT = 0;
-  /** tiles of plants still to be asked for before the field is (layer, tx, tz each), and the range that is worked out */
-  private readonly warmQueue = new Int32Array(3 * 3 * 16);
+  /** tiles of plants still to be asked for before the field is (layer 0..3 incl. LAYER_BRUSH, tx, tz each), and the range worked out */
+  private readonly warmQueue = new Int32Array(3 * 4 * 16);
   private warmLeft = 0;
   private warmStep = 0;
   private wx0 = 1;
@@ -234,8 +234,9 @@ export class Forage implements System<GameContext>, InteractSource {
     if (this.kitDue !== 0 && !ctx.seated) this.giveKit(ctx);
     const world = ctx.world;
     const flora = world ? world.flora : null;
-    // (no flora: a world of version 1, or no world yet; driving: nothing is looked for, nothing shows)
-    if (!world || !flora || !atWalkingPace(ctx)) {
+    // Always stream & render wild forage plants even while driving so roadside berry bushes & mushroom clusters are
+    // spotted clearly from the cab (only picking interaction in near() is restricted to walking on foot).
+    if (!world || !flora) {
       if (this.nShown > 0 || this.nFound > 0 || this.askedR >= 0) this.lookAway();
       return;
     }
@@ -353,7 +354,7 @@ export class Forage implements System<GameContext>, InteractSource {
       for (let tz = tz0; tz <= tz1; tz++) {
         for (let tx = tx0; tx <= tx1; tx++) {
           if (tx >= this.wx0 && tx <= this.wx1 && tz >= this.wz0 && tz <= this.wz1) continue;
-          for (let layer = 0; layer < 3 && n + 3 <= q.length; layer++) {
+          for (let layer = 0; layer < 4 && n + 3 <= q.length; layer++) {
             q[n++] = layer;
             q[n++] = tx;
             q[n++] = tz;
@@ -466,6 +467,8 @@ export class Forage implements System<GameContext>, InteractSource {
    * the device it had last frame (its id is built once, when the point comes within reach).
    */
   near(at: PlanPoint, r: number, out: GarageDevice[]): void {
+    // Only on-foot players can pick wild forage (driving still renders all plants & roadside clusters clearly)
+    if (this.ctx?.seated) return;
     const n = this.nShown;
     if (n === 0) return;
     const ds = this.devices;
@@ -514,16 +517,10 @@ export class Forage implements System<GameContext>, InteractSource {
 
   // ---------------------------------------------------------------- the pick
 
-  /** what the picker brings: the tools in the hotbar (looked for now, not every frame), the skill, its perks, and lucky buff */
+  /** what the picker brings: bare-hand harvesting needs no knife — skill perks and lucky buff still apply */
   private bonusNow(ctx: GameContext): PickBonus {
     const b = this.bonus;
     b.knife = b.trowel = b.sickle = false;
-    const slots = ctx.player.slots;
-    for (let i = 0; i < slots.length; i++) {
-      const h = slots[i];
-      if (h?.kind !== 'item') continue;
-      if (h.item.item === KNIFE) b.knife = true;
-    }
     b.level = progress.level(FORAGE_SKILL_ID);
     b.double = progress.hasPerk(PERK_DOUBLE);
     b.star = progress.hasPerk(PERK_STAR);
@@ -619,8 +616,7 @@ export class Forage implements System<GameContext>, InteractSource {
   }
 
   /**
-   * A knife and a basket put down a step ahead of where one stands (a new game: by the workshop's door,
-   * where it begins), and the flag set: once a journey.
+   * A foraging basket put down a step ahead of where one stands (bare-hand foraging needs no knife), once a journey.
    */
   private giveKit(ctx: GameContext): void {
     const why = this.kitDue;
@@ -633,10 +629,8 @@ export class Forage implements System<GameContext>, InteractSource {
       const l = ctx.loose.addItem(newItem(id), w.x + c * ahead - s * side, w.y + 0.7, w.z + s * ahead + c * side, w.heading + side * 2);
       ctx.loose.drop(l);
     };
-    put(KNIFE, 1.5, -0.32);
     put(BASKET, 1.6, 0.34);
-    // (a new game says nothing: the two lie in front of one. A game taken up is told why they are there)
-    if (why === 2) announce(ctx, ctx.ui.lang === 'en' ? 'A foraging knife and a basket are at your feet.' : '脚边多了一把小刀和一个采集篮：采东西用得上。', 3);
+    if (why === 2) announce(ctx, ctx.ui.lang === 'en' ? 'A foraging basket is at your feet.' : '脚边多了一个采集篮：装野货保鲜慢一半。', 3);
   }
 
   /** something was eaten: a forage kind tasted is known from now on (the toxic ones hurt through their item's own `eat`) */

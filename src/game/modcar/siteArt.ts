@@ -785,6 +785,16 @@ export class SiteArt {
       }
       if (!room || room.w <= 0 || room.d <= 0 || room.h <= 0) continue;
       // (a fixed marker into the root, where it stands now)
+      let opposite: THREE.Object3D | null = null;
+      if (!mk.mover && mk.model === 'shelf_mid' && mk.obj.parent && mk.obj.name.startsWith('M_inside')) {
+        // Double-sided shop island shelf: synthesize the mirrored -X shelf slot on the back side so both aisles stock neatly.
+        opposite = new THREE.Object3D();
+        opposite.name = `${mk.obj.name}_opp`;
+        opposite.position.set(-mk.obj.position.x, mk.obj.position.y, mk.obj.position.z);
+        opposite.rotation.set(0, Math.PI, 0);
+        mk.obj.parent.add(opposite);
+        opposite.updateMatrixWorld(true);
+      }
       if (!mk.mover) root.attach(mk.obj);
       // (model axes: x into it, y up, z along it; the scale the model was put at)
       const slot: ContainerSlot = { frame: mk.obj, moves: !!mk.mover, shut: room.shut, back: room.back, width: room.w * s.z, depth: room.d * s.x, clear: room.h * s.y };
@@ -792,6 +802,12 @@ export class SiteArt {
       let list = out.get(mk.id);
       if (!list) out.set(mk.id, (list = []));
       list.push(slot);
+      if (opposite) {
+        root.attach(opposite);
+        const oppSlot: ContainerSlot = { frame: opposite, moves: false, shut: room.shut, back: room.back, width: room.w * s.z, depth: room.d * s.x, clear: room.h * s.y };
+        localYs.set(oppSlot, localY * s.y);
+        list.push(oppSlot);
+      }
     }
     // (in each container: fixed before drawers, front before keeper-side back, behind-door interior before open top,
     // and eye-level shelves first so stocked bottles/goods sit naturally at chest-to-eye height before filling lower/upper decks)

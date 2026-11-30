@@ -543,10 +543,10 @@ def door_side(ex):
     si = ex.cut['door_side'].side('in')
     V, N, T = K.roll_edge(si['P'], si['N'], si['E'], ER, 0.05, 0.01, 2, closed=True, hem_segs=0)
     b.add(V, N, T, 'paint')
-    # inner panel 45 mm in
-    inner = K.offset_loop2(si['uv'], -0.012)
+    # inner panel 45 mm in (+0.004 tucks cleanly inside the 0.05 rolled edge; window cutout shrunk 8 mm inside reveal flange)
+    inner = K.offset_loop2(si['uv'], 0.004)
     g = K.grid_points(DOOR['x0'], DOOR['x1'], DOOR['z0'], DOOR['z1'], 0.10, dt=0.10)
-    holes = [K.Loop(EX.rrect(DOOR_WIN_[0] - 0.01, DOOR_WIN_[1] + 0.01, DOOR_WIN_[2] - 0.01, DOOR_WIN_[3] + 0.01, DOOR_WIN_[4] + 0.01))]
+    holes = [K.Loop(EX.rrect(DOOR_WIN_[0] + 0.008, DOOR_WIN_[1] - 0.008, DOOR_WIN_[2] + 0.008, DOOR_WIN_[3] - 0.008, max(0.01, DOOR_WIN_[4] - 0.008)))]
     V, N, T = K.mesh_region(S.SIDE_B, [K.Loop(K.resample(inner, 0.04))], holes, g, spacing=0.10, level=-0.045)
     b.add(V, -N, T, 'plastic_int')
     # window: reveal, frame, glass

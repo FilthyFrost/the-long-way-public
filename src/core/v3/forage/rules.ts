@@ -88,14 +88,10 @@ export function pickResult(kind: ForageKind, seed: number, key: number, day: num
   const lo = kind.yield[0];
   const hi = kind.yield[1];
   let n = lo + Math.floor((hi - lo + 1) * Math.min(0.999, 0.55 * vary + 0.45 * u1));
-  // Unified foraging knife covers all harvest tool bonuses (trowel/sickle retired into knife)
-  if (kind.tool === 'trowel' && (b.trowel || b.knife)) n += 1;
-  if (kind.tool === 'sickle' && (b.sickle || b.knife)) n *= 2;
   const dblChance = (b.double ? doubleChance(b.level) : 0) + (b.luckyChance ?? 0);
   if (dblChance > 0 && u2 < Math.min(0.85, dblChance)) n *= 2;
-  // quality: the right knife cuts clean
-  let q = 2;
-  if (kind.tool === 'knife' && b.knife) q += 1;
+  // Former foraging-knife quality bonus is merged directly into bare-hand harvest (base 3★, up to 4★ with Old Hand perk)
+  let q = 3;
   if (b.star && u3 < 0.2) q += 1;
   out.n = n;
   out.q = q > 4 ? 4 : q;

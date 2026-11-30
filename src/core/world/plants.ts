@@ -71,10 +71,10 @@ P('pepper_tree', 'tree', '花椒树', 'Sichuan pepper tree', 4, 2.2, 0.14, 'frui
 
 P('bush', 'shrub', '灌木', 'Bush', 1.6, 1.3, 0, 'bush');
 P('hazel', 'shrub', '榛丛', 'Hazel', 2.6, 1.8, 0, 'bush', { tint: [0x7fae5a, 0x6a5540] });
-P('berry_bush', 'shrub', '野生黑莓丛', 'Blackberry bramble', 1.2, 1.1, 0, 'berry_bush', { tint: [0x6fa456, 0x37293f], bears: { forage: 'wild_berry', where: 'on' } });
+P('berry_bush', 'shrub', '野生黑莓丛', 'Blackberry bramble', 1.35, 1.25, 0, 'berry_bush', { tint: [0x5ea644, 0xb82462], bears: { forage: 'wild_berry', where: 'on' } });
 P('blueberry_bush', 'shrub', '笃斯越橘丛', 'Bog bilberry shrub', 0.6, 0.8, 0, 'berry_bush', { tint: [0x5f9450, 0x3d4f9c] });
 P('cranberry_bush', 'shrub', '蔓越莓丛', 'Cranberry bush', 0.4, 0.9, 0, 'berry_bush', { tint: [0x6a8f52, 0xb01f3c] });
-P('rose_bush', 'shrub', '野蔷薇', 'Wild rose', 1.4, 1.2, 0, 'berry_bush', { tint: [0x77a85a, 0xe2572f], bears: { forage: 'rose_hip', where: 'on' } });
+P('rose_bush', 'shrub', '野蔷薇', 'Wild rose', 1.45, 1.3, 0, 'berry_bush', { tint: [0x66ac48, 0xf03e24], bears: { forage: 'rose_hip', where: 'on' } });
 P('tea_bush', 'shrub', '茶丛', 'Tea bush', 0.9, 0.8, 0, 'tea_bush', { evergreen: true, tint: [0x3f8a4a, 0x6fb060], bears: { forage: 'tea_leaf', where: 'on', share: 0.25 } });
 P('sage_bush', 'shrub', '蒿灌丛', 'Sagebrush', 0.8, 0.9, 0, 'sage', { evergreen: true, tint: [0x9aa88a, 0x8a84b0] });
 P('agave', 'shrub', '龙舌兰', 'Agave', 1.1, 1.0, 0, 'agave', { evergreen: true, tint: [0x7fa58a, 0xc8d6a0], bears: { forage: 'agave_heart', where: 'on', share: 0.5 } });
@@ -104,39 +104,39 @@ function F(kind: string, zh: string, en: string, height: number, crown: number, 
   P(`${kind}_plant`, 'ground', zh, en, height, crown, 0, model, { tint, bears: { forage: kind, where: 'on' }, ...o });
 }
 
-// mushrooms
-F('porcini', '牛肝菌', 'Porcini', 0.14, 0.2, 'cap_mushroom', [0x8a5a34, 0xe8dcc0]);
-F('chanterelle', '鸡油菌', 'Chanterelles', 0.08, 0.3, 'cluster_mushroom', [0xf0a830, 0xf6cf7a]);
-F('morel', '羊肚菌', 'Morels', 0.1, 0.2, 'cap_mushroom', [0x9a7a4c, 0xe6d9b8]);
-F('fly_agaric', '毒蝇伞', 'Fly agaric', 0.16, 0.2, 'cap_mushroom', [0xd8362a, 0xf6f0e4]);
+// mushrooms (enlarged to 0.42–0.54 m so plump caps tower cleanly over 45–52 cm meadow grass)
+F('porcini', '牛肝菌', 'Porcini', 0.48, 0.56, 'cap_mushroom', [0x9e6334, 0xf2e6cc]);
+F('chanterelle', '鸡油菌', 'Chanterelles', 0.44, 0.60, 'cluster_mushroom', [0xffb424, 0xffe07d]);
+F('morel', '羊肚菌', 'Morels', 0.46, 0.52, 'cap_mushroom', [0xa8824e, 0xf0e4c4]);
+F('fly_agaric', '毒蝇伞', 'Fly agaric', 0.52, 0.58, 'cap_mushroom', [0xe82c22, 0xfaf5eb]);
 // fruit
 // greens
-F('dandelion', '蒲公英', 'Dandelions', 0.15, 0.3, 'rosette', [0x6fae4c, 0xf2c83c]);
-F('shepherds_purse', '荠菜', "Shepherd's purse", 0.15, 0.3, 'rosette', [0x5f9c48, 0xf0f0e0]);
-F('watercress', '豆瓣菜', 'Watercress', 0.25, 0.5, 'water_plant', [0x4f9a4c, 0x7fbe6a], { aquatic: true });
-F('purslane', '马齿苋', 'Purslane', 0.1, 0.35, 'rosette', [0x6aa04c, 0xb04a4a]);
-F('nettle', '荨麻', 'Nettles', 0.7, 0.5, 'tall_herb', [0x4a8a44, 0x6aa85a]);
-F('bamboo_shoot', '竹笋', 'Bamboo shoots', 0.3, 0.25, 'shoot', [0xb89a5c, 0x6a4a2c]);
+F('dandelion', '蒲公英', 'Dandelions', 0.48, 0.62, 'rosette', [0x6bb846, 0xffd224]);
+F('shepherds_purse', '荠菜', "Shepherd's purse", 0.46, 0.58, 'rosette', [0x58a842, 0xf8f8ea]);
+F('watercress', '豆瓣菜', 'Watercress', 0.42, 0.65, 'water_plant', [0x48a846, 0x8ad072], { aquatic: true });
+F('purslane', '马齿苋', 'Purslane', 0.42, 0.60, 'rosette', [0x66b046, 0xd44a4a]);
+F('nettle', '荨麻', 'Nettles', 0.75, 0.65, 'tall_herb', [0x469840, 0x74be62]);
+F('bamboo_shoot', '竹笋', 'Bamboo shoots', 0.58, 0.52, 'shoot', [0xc8a45e, 0x704e2e]);
 // roots
-F('lotus_root', '莲藕', 'Lotus', 0.5, 0.8, 'water_plant', [0x5f9a50, 0xf0b0c0], { aquatic: true });
-F('burdock', '牛蒡', 'Burdock', 0.6, 0.5, 'root_tuft', [0x5f8a44, 0x8a6a44]);
-F('potato', '土豆', 'Potato plants', 0.4, 0.45, 'root_tuft', [0x5f9448, 0xf2e2b0]);
+F('lotus_root', '莲藕', 'Lotus', 0.65, 0.90, 'water_plant', [0x5aa64a, 0xffaec4], { aquatic: true });
+F('burdock', '牛蒡', 'Burdock', 0.72, 0.65, 'root_tuft', [0x5c9642, 0x9c7246]);
+F('potato', '土豆', 'Potato plants', 0.58, 0.64, 'root_tuft', [0x5ca244, 0xf8e8b0]);
 // herbs
-F('coriander', '香菜', 'Coriander', 0.3, 0.3, 'tall_herb', [0x5fa850, 0xf0f0e0]);
-F('mint', '薄荷', 'Mint', 0.35, 0.4, 'tall_herb', [0x4fa860, 0xc8a0d0]);
-F('chili', '辣椒', 'Chili plants', 0.5, 0.4, 'tall_herb', [0x4f9a44, 0xd82a1c]);
-F('perilla', '紫苏', 'Perilla', 0.5, 0.4, 'tall_herb', [0x7a3a6a, 0x5f9a50]);
-F('pine_needle', '松针', 'Pine needles', 0.05, 0.6, 'crust', [0x8a6a44, 0x3f7a4c]);
+F('coriander', '香菜', 'Coriander', 0.54, 0.56, 'tall_herb', [0x5ab84c, 0xf8f8e8]);
+F('mint', '薄荷', 'Mint', 0.56, 0.62, 'tall_herb', [0x48b860, 0xd098e6]);
+F('chili', '辣椒', 'Chili plants', 0.66, 0.62, 'tall_herb', [0x4ca640, 0xf02418]);
+F('perilla', '紫苏', 'Perilla', 0.68, 0.62, 'tall_herb', [0x8c3a7a, 0x5ca64c]);
+F('pine_needle', '松针', 'Pine needles', 0.24, 0.72, 'crust', [0x947048, 0x3f884c]);
 // flowers
-F('chamomile', '洋甘菊', 'Chamomile', 0.3, 0.4, 'flower_clump', [0x6aa850, 0xf6f2e6]);
+F('chamomile', '洋甘菊', 'Chamomile', 0.55, 0.64, 'flower_clump', [0x66b44c, 0xfffcf2]);
 // medicinal
 // waterside and shore
-F('kelp', '海带', 'Kelp', 0.1, 0.9, 'kelp', [0x3a5a34, 0x5a7a44]);
-F('clam', '蛤蜊', 'Clam bed', 0.04, 0.5, 'shell_bed', [0xe0d4bc, 0xa89878]);
-F('mussel', '贻贝', 'Mussels', 0.1, 0.5, 'shell_bed', [0x2a2a3a, 0x5a5a7a]);
-F('crab', '螃蟹', 'Crab', 0.08, 0.25, 'crab', [0xb04a2c, 0xe08a4c]);
+F('kelp', '海带', 'Kelp', 0.26, 0.95, 'kelp', [0x3d6836, 0x628c48]);
+F('clam', '蛤蜊', 'Clam bed', 0.18, 0.62, 'shell_bed', [0xeadcc4, 0xb8a482]);
+F('mussel', '贻贝', 'Mussels', 0.24, 0.62, 'shell_bed', [0x2e2e44, 0x64648c]);
+F('crab', '螃蟹', 'Crab', 0.22, 0.42, 'crab', [0xc84c2c, 0xf0924c]);
 // resources
-F('clay', '黏土', 'Clay bank', 0.3, 0.8, 'crust', [0xb07a4c, 0xc89a6a]);
+F('clay', '黏土', 'Clay bank', 0.44, 0.85, 'crust', [0xbe824e, 0xd8a672]);
 F('honeycomb', '蜂巢', 'Beehive', 0.8, 0.5, 'hive', [0xc8a05c, 0xe8a82c]);
 
 P('evergreen_huckleberry_bush', 'shrub', '常绿越橘丛', 'Evergreen huckleberry shrub', 0.7, 0.8, 0, 'berry_bush', { tint: [0x627e53, 0x37314b] });

@@ -152,6 +152,8 @@ export class InputManager {
   locked = false;
   /** false: a click on the canvas does not take the mouse (the developer's parts bin is open) */
   lockable = true;
+  /** armed after an automatic modal exit (e.g. craft_done / power-off) so the next gameplay keypress or mousedown seamlessly recaptures pointer lock */
+  pendingRelock = false;
   private readonly keys = new Set<string>();
   private readonly listeners: ((a: Action) => void)[] = [];
   private readonly releaseListeners: ((a: Action) => void)[] = [];
@@ -165,6 +167,14 @@ export class InputManager {
   ) {
     window.addEventListener('keydown', (e) => {
       if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
+      if (this.pendingRelock && !this.locked && this.lockable && e.code !== 'Escape') {
+        this.pendingRelock = false;
+        try {
+          void (canvas.requestPointerLock?.() as unknown as Promise<void> | undefined)?.catch?.(() => {});
+        } catch {
+          /* ignore */
+        }
+      }
       if (e.repeat) return;
       this.keys.add(e.code);
       const a = this.keyActions[e.code];
@@ -184,11 +194,22 @@ export class InputManager {
     document.addEventListener?.('visibilitychange', () => {
       if ((document as { hidden?: boolean }).hidden) this.clearHeld();
     });
+    canvas.addEventListener('mousedown', () => {
+      if (this.pendingRelock && !this.locked && this.lockable) {
+        this.pendingRelock = false;
+        try {
+          void (canvas.requestPointerLock?.() as unknown as Promise<void> | undefined)?.catch?.(() => {});
+        } catch {
+          /* ignore */
+        }
+      }
+    });
     canvas.addEventListener('click', () => {
       if (!this.locked && this.lockable) canvas.requestPointerLock?.();
     });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === canvas;
+      if (this.locked) this.pendingRelock = false;
     });
     document.addEventListener('mousemove', (e) => {
       if (this.locked) this.turn(e.movementX, e.movementY);

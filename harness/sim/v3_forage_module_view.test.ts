@@ -104,8 +104,8 @@ describe('forage view: the models', () => {
     expect(m.side).toBe(THREE.DoubleSide);
     for (const u of ['uEye', 'uState', 'uFade', 'uSunDir', 'uSkyColor', 'uWind', 'uTime', 'uWeather', 'uFogColor']) expect(m.uniforms[u], u).toBeDefined();
     expect((m.uniforms.uFade.value as THREE.Vector2).toArray()).toEqual([FADE_NEAR, FADE_FAR]);
-    expect(FADE_NEAR).toBe(35);
-    expect(FADE_FAR).toBe(45);
+    expect(FADE_NEAR).toBe(52);
+    expect(FADE_FAR).toBe(65);
     for (const a of ['aInfo', 'iTintA', 'iTintB', 'iData', 'iMore']) expect(m.vertexShader).toContain(`attribute ${a.startsWith('aI') ? 'vec3' : a === 'iData' ? 'vec4' : a === 'iMore' ? 'vec2' : 'vec3'} ${a};`);
   });
 });
@@ -276,12 +276,12 @@ describe('forage view: in a game', () => {
     expect(drawn(pt)).toBe(true);
     r.frames(60);
     expect(drawn(pt)).toBe(false);
-    // driving: nothing is drawn
+    // Round 4 #11: driving keeps roadside forage clearly rendered while disabling interaction
     const w = r.player.walker;
     r.game.seated = { sim: { kmh: 60, px: w.x, py: w.y, pz: w.z } } as never;
     r.frames(2);
-    expect(view.mesh.count).toBe(0);
-    expect(view.stats().calls).toBe(0);
+    expect(view.mesh.count).toBeGreaterThan(5);
+    expect(view.stats().calls).toBe(1);
     r.game.seated = null;
     // a frame with the real view allocates nothing either
     r.settle();

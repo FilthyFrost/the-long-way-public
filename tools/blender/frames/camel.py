@@ -55,9 +55,9 @@ D = dict(
     # the entry door on the right just behind the cowl (a folding bus door, one leaf here) and its tall window
     sd_x0=2.00, sd_x1=2.74, sd_z0=0.62, sd_z1=2.42, sd_r=0.05,
     sd_win=(2.06, 2.68, 1.10, 2.34, 0.04),
-    # the emergency door in the tail (hinged at its left edge: P_trunk) and its window; raised sill for flat 0.84 m floor
-    lid_hw=0.46, lid_z0=0.86, lid_z1=2.40, lid_r=0.06,
-    tw_hw=0.38, tw_z0=1.55, tw_z1=2.30, tw_r=0.05,
+    # the emergency door in the tail (hinged at its left edge: P_trunk) and its window; raised sill for flat 0.90 m floor
+    lid_hw=0.46, lid_z0=0.92, lid_z1=2.54, lid_r=0.06,
+    tw_hw=0.38, tw_z0=1.64, tw_z1=2.42, tw_r=0.05,
     rw=(0.62, 1.04, 1.60, 2.32, 0.06),
     tail_y=0.82, tail_z=1.12, tail_w=0.20, tail_h=0.32,
     # the fuel flap on the left side (x, z, radius)

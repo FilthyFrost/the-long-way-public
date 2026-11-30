@@ -37,8 +37,8 @@ export interface LaidOut {
 
 /** the gap between two things side by side, and at a place's two ends (m) */
 const GAP = 0.03;
-/** a thing may stand out of the front of a place by this share of the place's depth */
-const OVERHANG = 0.25;
+/** a thing may stand out of the front of a place by this share of the place's depth (strict 1.15x max) */
+const OVERHANG = 0.15;
 
 /**
  * Lay the things out in the rooms (in the order the rooms are given: the first wanted first). The result is in

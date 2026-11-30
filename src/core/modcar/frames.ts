@@ -442,7 +442,10 @@ export const CAMEL: FrameDef = {
   chase: { dist: 15.6, height: 4.2, look: 2.0 },
   // (her eye 0.75 m over the cushion, a normal sitting posture — the player's choice of 2026-11-26: it sat 0.6 over it)
   cabView: { back: 0.25, up: 0.15 },
-  mounts: withAxles(readMounts(camelMounts as MountTable), (camelMounts as MountTable).axles),
+  mounts: withAxles(readMounts(camelMounts as MountTable), (camelMounts as MountTable).axles).map((m) =>
+    // Keep Camel's rear strut lower eye at y = 0.36 so even the tallest lifted strut (0.486 m) stays strictly beneath the 0.86 m underbody pan / 0.90 m flat floor.
+    m.id === 'susp_R' ? { ...m, pos: { ...m.pos, y: 0.36 } } : m,
+  ),
   rig: readRig(camelMounts as MountTable),
   // (emptied: the seat behind the entry door gone with the rest)
   bare: ['seat_pass'],

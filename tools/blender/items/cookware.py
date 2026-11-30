@@ -62,7 +62,7 @@ def kit_stove(P):
     for i in range(24):
         a = TAU * i / 24
         P.cyl(f'port{i}', 0.0018, 0.006, (0.0322 * math.cos(a), yb + 0.0322 * math.sin(a), top + 0.0215), 'trim', segs=8, rot=D(0.0, math.pi / 2, a), bev=None)
-    P.cyl('cap', 0.026, 0.008, (0.0, yb, top + 0.026), 'alu', segs=40, r2=0.022, bev=None)
+    P.cyl('cap', 0.026, 0.006, (0.0, yb, top + 0.024), 'alu', segs=40, r2=0.022, bev=None)
     for k in range(4):
         a = TAU * k / 4 + TAU / 8
         P.box(f'rest{k}', (0.056, 0.008, 0.026), (0.078 * math.cos(a), yb + 0.078 * math.sin(a), top + 0.016), 'trim', rot=D(0.0, 0.0, a), bev=None)
@@ -85,8 +85,8 @@ def kit_stove(P):
     kp = P.box('pointer', (0.006, 0.006, 0.02), (dx / 2 + 0.02, 0.036, zf + 0.049), 'paint_b', bev=None)
     ribs = [P.box(f'knob_rib{i}', (0.016, 0.003, 0.003), (dx / 2 + 0.011, 0.036 + 0.0185 * math.cos(TAU * i / 12), zf + 0.04 + 0.0185 * math.sin(TAU * i / 12)), 'trim', rot=D(TAU * i / 12, 0.0, 0.0), bev=None) for i in range(12)]
     P.mover('KNOB_fire', [kn, kp, *ribs], (dx / 2 + 0.01, 0.036, zf + 0.04))
-    P.empty('M_pot', (0.0, yb, top + 0.029))
-    P.empty('M_flame', (0.0, yb, top + 0.03))
+    P.empty('M_pot', (0.0, yb, top + 0.031))
+    P.empty('M_flame', (0.0, yb, top + 0.020))
     P.empty('M_can', (-0.012, yc, top - 0.034))
     P.views = [('a', 35, 32), ('b', 325, 32)]
 
@@ -118,7 +118,7 @@ def kit_stove2(P):
             a = TAU * i / 24
             P.cyl(f'port{k}_{i}', 0.0018, 0.006, (0.0322 * math.cos(a), yb + 0.0322 * math.sin(a), top + 0.0215), 'trim', segs=8,
                   rot=D(0.0, math.pi / 2, a), bev=None)
-        P.cyl('cap', 0.026, 0.008, (0.0, yb, top + 0.026), 'alu', segs=40, r2=0.022, bev=None)
+        P.cyl('cap', 0.026, 0.006, (0.0, yb, top + 0.024), 'alu', segs=40, r2=0.022, bev=None)
         for j in range(4):
             a = TAU * j / 4 + TAU / 8
             P.box(f'rest{k}_{j}', (0.056, 0.008, 0.026), (0.078 * math.cos(a), yb + 0.078 * math.sin(a), top + 0.016), 'trim',
@@ -141,8 +141,8 @@ def kit_stove2(P):
                       (dx / 2 + 0.011, ky + 0.0185 * math.cos(TAU * i / 12), zf + 0.04 + 0.0185 * math.sin(TAU * i / 12)), 'trim',
                       rot=D(TAU * i / 12, 0.0, 0.0), bev=None) for i in range(12)]
         P.mover('KNOB_fire' + sfx, [kn, kp, *ribs], (dx / 2 + 0.01, ky, zf + 0.04))
-        P.empty('M_pot' + sfx, (0.0, yb, top + 0.029))
-        P.empty('M_flame' + sfx, (0.0, yb, top + 0.03))
+        P.empty('M_pot' + sfx, (0.0, yb, top + 0.031))
+        P.empty('M_flame' + sfx, (0.0, yb, top + 0.020))
         P.empty('M_can' + sfx, (-0.012, yc, top - 0.034))
     for sx in (-1, 1):
         for sy in (-1, 1):

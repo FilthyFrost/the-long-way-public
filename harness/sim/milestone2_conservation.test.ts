@@ -1567,7 +1567,7 @@ describe('Milestone 2 · P2-5: Engine Cooling/Gauge, Sleep Clock, Revive ParkBra
     setActiveSlot(0);
 
     const makeSave = (hour: number): SaveV1 => ({
-      v: 1,
+      v: 2,
       at: 1000 + hour,
       place: 'road',
       hour,

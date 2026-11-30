@@ -661,6 +661,7 @@ export class NdHome implements System<GameContext>, InteractSource {
         this.rideAt(t, on, w, wq);
         continue;
       }
+      ctx.loose.seat(t, y, false, true);
       this.settle(p, t);
     }
     ctx.loose.touch(p.l);
@@ -1009,14 +1010,14 @@ export class NdHome implements System<GameContext>, InteractSource {
     if (ctx.loose.rev === this.hideRev && this.doorRev === this.hideDoors) return;
     this.hideRev = ctx.loose.rev;
     this.hideDoors = this.doorRev;
-    const now = new Map<Loose, Piece>();
+    const now = new Map<Loose, { p: Piece; opaque: boolean }>();
     for (const p of this.pieces.values()) {
       const rooms = roomsOf(p.item.item);
-      if (!rooms.some((r) => r.behind && !r.glass)) continue;
+      if (!rooms.some((r) => r.behind)) continue;
       const open = p.item.state?.open;
       for (const c of this.contentsOf(p)) {
         const r = rooms[c.room];
-        if (r.behind && !r.glass && roomShut(r, open)) now.set(c.l, p);
+        if (r.behind && roomShut(r, open)) now.set(c.l, { p, opaque: !r.glass });
       }
     }
     for (const l of this.hidden.keys()) {
@@ -1025,14 +1026,19 @@ export class NdHome implements System<GameContext>, InteractSource {
       l.shut = false;
       ctx.loose.keepApart(l.uid, false);
     }
-    for (const l of now.keys()) {
-      if (!this.hidden.has(l)) ctx.loose.keepApart(l.uid, true);
-      l.obj.visible = false;
+    for (const [l, info] of now) {
+      if (info.opaque) {
+        if (!this.hidden.has(l)) ctx.loose.keepApart(l.uid, true);
+        l.obj.visible = false;
+      } else {
+        // Glazed doors (nd_top_cabinet): stay visible through the glass, but shut (cannot be grabbed until opened!)
+        l.obj.visible = true;
+      }
       // (shut in: the mark does not find it, nothing works it — Loose.shut, as in a place's shut cupboard)
       l.shut = true;
     }
     this.hidden.clear();
-    for (const [l, p] of now) this.hidden.set(l, p);
+    for (const [l, info] of now) this.hidden.set(l, info.p);
     // (keepApart moved the things' revision on: this look is of now)
     this.hideRev = ctx.loose.rev;
   }

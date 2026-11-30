@@ -220,7 +220,6 @@ const CABIN_FURNISH: readonly Furnish[] = [
   { spot: 'worktop_d', items: ['kit_stove'] },
   { spot: 'worktop_e', items: ['ing_beef'] },
   { spot: 'floor_b', items: ['kit_pan'] },
-  { spot: 'shelf_a', items: ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna'], any: true },
   { spot: 'top_a', items: ['nd_cereal'], chance: 0.7 },
   { spot: 'top_b', items: ['nd_peanut_butter', 'nd_chocolate_1'], any: true },
   { spot: 'fridge_top', items: ['nd_pills', 'nd_first_aid'], any: true },

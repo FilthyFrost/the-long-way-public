@@ -19,6 +19,7 @@ from frames._sedan_inner import dial, extrude_y, quad_sheet, rear_tub_cabin, smo
 
 D = S.D
 PI = math.pi
+FLOOR_Y = 0.835          # floor/deck outer edge tucked cleanly past the 0.82 wall lining (zero floor-wall light slits)
 FLOOR_Z = 0.42           # cab and room floor (mat top)
 PAN_Z = 0.38             # under the floor
 SEAT_Z = 0.65            # the front seats' boxes over the wheels (the seat parts stand on them)
@@ -246,12 +247,11 @@ def interior(ex):
     R = K.Buf()
     xa, xr_a = D['ax_f'], D['ax_r']
     # ---------------------------------------------------------------- the cab
-    # floor mat from the room to the nose, round the nose's corner
-    L.extend(K.prism_buf(corner_plan(ROOM_FRONT_X - 0.02, D['xf'] - 0.035, 0.0, 0.80, 'F', 0.165), FLOOR_Z - 0.03, FLOOR_Z, 'rubber', 0.004, 1))
-    # each front seat stands on a box beside its wheel's well and over it on the well's hump (the strut rises into
-    # the hump and the seat's cushion)
-    L.extend(seat_box(xa - 0.40, xa + 0.40, 0.13, WELL_IN_F - 0.006, SEAT_Z, 'fabric'))
-    L.extend(rear_tub_cabin(xa, D['hub_z'], WELL_R + 0.015, WELL_IN_F, 0.81, FLOOR_Z, 'fabric'))
+    # floor mat from the room to the nose, round the nose's corner (extended to FLOOR_Y = 0.835 to seal wall seam)
+    L.extend(K.prism_buf(corner_plan(ROOM_FRONT_X - 0.02, D['xf'] - 0.035, 0.0, FLOOR_Y, 'F', 0.172), FLOOR_Z - 0.03, FLOOR_Z, 'rubber', 0.002, 1))
+    # each front seat stands on a box beside its wheel's well and over it on the well's hump (overlapped cleanly to close 6 mm gap)
+    L.extend(seat_box(xa - 0.40, xa + 0.40, 0.13, WELL_IN_F + 0.015, SEAT_Z, 'fabric'))
+    L.extend(rear_tub_cabin(xa, D['hub_z'], WELL_R + 0.015, WELL_IN_F, FLOOR_Y, FLOOR_Z, 'fabric'))
     # the console between the seats: the long gear lever stands on it, the handbrake behind
     C.extend(K.box_buf((0.84, -0.12, FLOOR_Z - 0.005), (1.62, 0.12, CONSOLE_TOP), 'plastic_int', 0.02, 2))
     V, N, Tr = K.lathe(np.array([(0.0, 0.012), (0.035, 0.012), (0.06, 0.004), (0.072, 0.0)])[::-1], (GEAR_X, 0.0, CONSOLE_TOP + 0.001), (0, 0, 1), 20)
@@ -319,21 +319,30 @@ def interior(ex):
         vp = np.array([mx - 0.03, sy * 0.40, 1.86])
         C.extend(K.box_buf(vp + (-0.17, -0.20, -0.012), vp + (0.0, 0.20, 0.008), 'fabric', 0.01, 3, xf=K.mat4_rot((0, 1, 0), 6, vp)))
     # ---------------------------------------------------------------- the room
-    # wood floor from the bench's base to the cab, the gearbox's low tunnel through it
-    L.extend(K.box_buf((BENCH_X + 0.20, 0.0, FLOOR_Z - 0.03), (ROOM_FRONT_X - 0.02, 0.80, FLOOR_Z), 'wood', 0.004, 1))
+    # seamless center-spanning wood floor from the bench's base to the cab (extended to ±FLOOR_Y = ±0.835, zero center seam)
+    C.extend(K.box_buf((BENCH_X + 0.20, -FLOOR_Y, FLOOR_Z - 0.03), (ROOM_FRONT_X - 0.02, FLOOR_Y, FLOOR_Z), 'wood', 0.002, 1))
     gx0, gx1 = GEARBOX[0] - 0.24, GEARBOX[0] + 0.32
     C.extend(K.box_buf((gx0, -0.17, FLOOR_Z - 0.01), (gx1, 0.17, FLOOR_Z + 0.06), 'fabric', 0.03, 2))
-    # the rear bench's base over the rear axle (the bench part stands on it): a box between the wheel wells and a
-    # top and a front over each well (open below: the well's liner closes it), the struts' humps on it
+    # the rear bench's base over the rear axle: ONE seamless center-spanning continuous wood deck (no y=0 mirror bevel groove!)
     bx0, bx1 = FIREWALL_X, BENCH_X + 0.21
-    L.extend(K.box_buf((bx0, 0.0, FLOOR_Z - 0.005), (bx1, WELL_IN_R - 0.006, BENCH_Z), 'wood', 0.015, 2))
-    yb = WELL_IN_R - 0.006
-    L.extend(quad_sheet((bx0, yb, BENCH_Z), (bx1 - bx0, 0, 0), (0, 0.81 - yb, 0), 4, 2, (0, 0, 1), 'wood'))
-    L.extend(quad_sheet((bx1, yb, FLOOR_Z - 0.005), (0, 0.81 - yb, 0), (0, 0, BENCH_Z - FLOOR_Z + 0.005), 2, 2, (1, 0, 0), 'wood'))
-    L.extend(K.box_buf((xr_a - 0.12, 0.34, BENCH_Z - 0.02), (xr_a + 0.12, 0.59, BENCH_Z + 0.11), 'fabric', 0.03, 2))
-    # the engine deck: a carpeted platform over the bay, its riser down to the bench's base
-    L.extend(K.prism_buf(corner_plan(D['xr'] + 0.03, FIREWALL_X + 0.012, 0.0, 0.81, 'R', 0.12), DECK_Z - 0.02, DECK_Z, 'fabric', 0.008, 2))
-    L.extend(K.box_buf((FIREWALL_X, 0.0, BENCH_Z - 0.01), (FIREWALL_X + 0.018, 0.81, DECK_Z - 0.005), 'wood', 0.004, 1))
+    C.extend(K.box_buf((bx0, -(WELL_IN_R - 0.006), FLOOR_Z - 0.005), (bx1, WELL_IN_R - 0.006, BENCH_Z - 0.024), 'wood', 0.004, 1))
+    C.extend(K.box_buf((bx0, -FLOOR_Y, BENCH_Z - 0.026), (bx1, FLOOR_Y, BENCH_Z), 'wood', 0.005, 1))
+    C.extend(K.box_buf((bx1 - 0.022, -FLOOR_Y, FLOOR_Z - 0.005), (bx1, FLOOR_Y, BENCH_Z - 0.02), 'wood', 0.004, 1))
+    # tidy wall-hugging enclosed wood wheel-arch / strut boxes flush against the firewall & side walls (replacing floating grey bumps)
+    L.extend(K.box_buf((bx0, 0.42, BENCH_Z - 0.01), (xr_a + 0.12, FLOOR_Y, BENCH_Z + 0.115), 'wood', 0.012, 2))
+    # the engine deck: seamless center-spanning carpeted platform over the bay (extended to ±FLOOR_Y) and its wood riser
+    pl_l = corner_plan(D['xr'] + 0.03, FIREWALL_X + 0.012, 0.0, FLOOR_Y, 'R', 0.132)
+    pl_r = pl_l.copy()
+    pl_r[:, 1] *= -1.0
+    pl_full = K.ccw(np.vstack([pl_l[pl_l[:, 1] > 1e-6], pl_r[pl_r[:, 1] < -1e-6][::-1]]))
+    C.extend(K.prism_buf(pl_full, DECK_Z - 0.02, DECK_Z, 'fabric', 0.004, 1))
+    C.extend(K.box_buf((FIREWALL_X, -FLOOR_Y, BENCH_Z - 0.01), (FIREWALL_X + 0.018, FLOOR_Y, DECK_Z - 0.005), 'wood', 0.003, 1))
+    # A / B / C / D interior pillar trim framing the cabin cleanly along both side walls
+    L.extend(K.box_buf((1.75, 0.77, DASH_TOP - 0.02), (1.82, FLOOR_Y, 1.70), 'plastic_int', 0.008, 2))
+    L.extend(K.box_buf((0.61, 0.795, FLOOR_Z - 0.005), (0.68, FLOOR_Y, 1.68), 'plastic_int', 0.008, 2))
+    L.extend(K.box_buf((-0.79, 0.795, FLOOR_Z - 0.005), (-0.70, FLOOR_Y, 1.12), 'wood', 0.006, 2))
+    L.extend(K.box_buf((-0.79, 0.795, 1.12), (-0.70, FLOOR_Y, 1.68), 'lining', 0.006, 2))
+    L.extend(K.box_buf((-2.06, 0.78, DECK_Z - 0.01), (-1.97, FLOOR_Y, 1.70), 'lining', 0.008, 2))
     # the sliding door's step (right side, in left coordinates)
     R.extend(K.box_buf((D['sd_x0'] + 0.03, 0.62, FLOOR_Z - 0.03), (D['sd_x1'] - 0.03, 0.82, D['sd_z0'] - 0.012), 'wood', 0.006, 2))
     R.extend(K.box_buf((D['sd_x0'] + 0.03, 0.80, D['sd_z0'] - 0.016), (D['sd_x1'] - 0.03, 0.835, D['sd_z0'] - 0.004), 'alu', 0.003, 1))

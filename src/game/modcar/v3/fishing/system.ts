@@ -39,7 +39,7 @@ import type { WeatherState } from '../../../../core/env/weather';
 import { againstOf, GOLD_AT, holdOf, LAND_AT, pullOf, RED_AT } from '../../../../core/v3/fishing/lite/fight';
 import { FISH, FISH_INDEX, kgOf } from '../../../../core/v3/fishing/lite/fish';
 import { BAITS, RODS } from '../../../../core/v3/fishing/lite/gear';
-import { baitOfItem, canGoLive, CRATE, fishItem, fishOfItem, JUNK_ITEM, PANTRY_BAIT, rodOfItem, BOTTLE, TIER_STARS, wearSpoonLure, type LiveBait } from '../../../../core/v3/fishing/lite/items';
+import { BAIT_MAX_USES, baitOfItem, baitUsesLeft, canGoLive, CRATE, fishItem, fishOfItem, JUNK_ITEM, PANTRY_BAIT, rodOfItem, BOTTLE, SPOON_MAX_USES, TIER_STARS, wearBait, wearSpoonLure, type LiveBait } from '../../../../core/v3/fishing/lite/items';
 import { bottleNote, crateContents, found, newLog, rigOf, settle, type FishLog, type Hook } from '../../../../core/v3/fishing/lite/log';
 import { Pond, PondShape } from '../../../../core/v3/fishing/lite/pond';
 import { fullMoon, skyMoment } from '../../../../core/v3/fishing/lite/progress';
@@ -478,12 +478,12 @@ export class Fishing implements System<GameContext> {
     }
     ctx.body.stamina = Math.max(0, ctx.body.stamina - WORM_STAMINA);
     if (Math.random() > WORM_ODDS) return;
-    const n = 2 + Math.floor(Math.random() * 3);
-    const l = ctx.loose.addItem(newItem('bait_worm', { n }), x, y + 0.08, z, Math.random() * Math.PI * 2);
+    const uses = Math.min(BAIT_MAX_USES.bait_worm, 3 + Math.floor(Math.random() * 4));
+    const l = ctx.loose.addItem(newItem('bait_worm', { state: { baitUses: uses } }), x, y + 0.08, z, Math.random() * Math.PI * 2);
     ctx.loose.drop(l);
     this.sounds.play('click');
     if (this.wormsDug === 0) announce(ctx, '土里翻出了蚯蚓', 2.2);
-    this.wormsDug += n;
+    this.wormsDug += uses;
   };
 
   step(dt: number, ctx: GameContext): void {
@@ -882,13 +882,9 @@ export class Fishing implements System<GameContext> {
       if (h?.kind !== 'item') continue;
       const made = PANTRY_BAIT[h.item.item];
       if (!made) continue;
-      const bait = newItem(made.bait, { n: made.n });
+      const bait = newItem(made.bait, { state: { baitUses: made.n } });
       if (putInside(rod, bait, itemNow()) > 0 || !this.hookOf(rod)) continue;
-      // (one loaf, one cob: the rest of a stack stays where it is)
-      const n = countOf(h.item);
-      if (n > 2) h.item.n = n - 1;
-      else if (n === 2) delete h.item.n;
-      else p.slots[s] = null;
+      p.slots[s] = null;
       this.sounds.play('click');
       announce(ctx, `掰了些${itemDef(h.item.item).name.zh}，挂上了${itemDef(made.bait).name.zh}`, 1.8);
       return true;
@@ -896,12 +892,17 @@ export class Fishing implements System<GameContext> {
     return false;
   }
 
-  /** a bait as the keys down the right say it: its name, how many, and its rarity's stars in its colour */
+  /** a bait as the keys down the right say it: its name, remaining uses, and its rarity's stars in its colour */
   private baitLabel(b: ItemInstance): string {
     const d = BAITS[baitOfItem(b.item)];
     if (!d) return '';
-    const n = countOf(b);
-    return `${itemDef(b.item).name.zh}${d.lure || n <= 1 ? '' : ` ×${n}`} <span style="color:${TIER_COLOUR[d.tier] ?? RING_WHITE}">${'★'.repeat(TIER_STARS[d.tier as Tier] ?? 1)}</span>`;
+    const maxUses = BAIT_MAX_USES[b.item];
+    const usesText = d.lure
+      ? ` ${b.state?.lureUses ?? SPOON_MAX_USES}/${SPOON_MAX_USES}`
+      : maxUses
+        ? ` ${baitUsesLeft(b)}/${maxUses}`
+        : '';
+    return `${itemDef(b.item).name.zh}${usesText} <span style="color:${TIER_COLOUR[d.tier] ?? RING_WHITE}">${'★'.repeat(TIER_STARS[d.tier as Tier] ?? 1)}</span>`;
   }
 
   /** what is on a rod's hook, as the keys say it: a bait (baitLabel), or a fish alive (its lord's stars, if it is a lord's bait) */
@@ -1236,7 +1237,7 @@ export class Fishing implements System<GameContext> {
     return true;
   }
 
-  /** one bait off the rod: the hook took it (a fish ate it), spoon lure wears 1/15 durability, or a lure went with a snapped line */
+  /** one bait off the rod: consumable bait decrements internal baitUses (discarded at 0), spoon lure wears 1/15 durability or goes with a snapped line */
   private takeBait(rod: ItemInstance | null, lure: boolean): void {
     if (!rod) return;
     if (rod.state?.rod?.live) {
@@ -1249,17 +1250,20 @@ export class Fishing implements System<GameContext> {
     if (i < 0) return;
     if (!lure && b.item === 'bait_spoon') {
       if (wearSpoonLure(b)) {
-        const n = countOf(b);
-        if (n <= 1) rod.inside = [];
-        else b.n = n - 1;
+        delete rod.inside;
         if (this.ctx) announce(this.ctx, '亮片用损报废了', 2.2);
       }
       return;
     }
     if (!!BAITS[i].lure !== lure) return;
-    const n = countOf(b);
-    if (n <= 1) rod.inside = [];
-    else b.n = n - 1;
+    if (lure) {
+      delete rod.inside;
+      return;
+    }
+    if (wearBait(b)) {
+      delete rod.inside;
+      if (this.ctx) announce(this.ctx, `${itemDef(b.item).name.zh}用完了`, 1.8);
+    }
   }
 
   // ================================================================ a bottle
@@ -1686,7 +1690,11 @@ export class Fishing implements System<GameContext> {
     if (id === BOTTLE) item.state = { ...(item.state ?? {}), bottle: { s: Math.max(0, this.spot) } };
     if (id === CRATE) {
       const now = itemNow();
-      for (const [what, n] of crateContents(Math.max(0, this.spot), Math.random())) putInside(item, newItem(what, n > 1 ? { n } : {}), now);
+      for (const [what, n] of crateContents(Math.max(0, this.spot), Math.random())) {
+        const maxU = BAIT_MAX_USES[what];
+        const inst = maxU ? newItem(what, { state: { baitUses: Math.min(maxU, Math.max(1, n)) } }) : newItem(what);
+        putInside(item, inst, now);
+      }
     }
     return item;
   }
@@ -2430,9 +2438,11 @@ export class Fishing implements System<GameContext> {
   }
 
   /** a rod with bait on it into the hands, and a creel: what one fishes with (the developer's tab, ?fish=) */
-  giveKit(ctx: GameContext, rodId = 'rod_willow', bait = 'bait_worm', n = 40): void {
+  giveKit(ctx: GameContext, rodId = 'rod_willow', bait = 'bait_worm', n = 15): void {
     const rod = newItem(rodId);
-    putInside(rod, newItem(bait, n > 1 ? { n } : {}), itemNow());
+    const maxU = BAIT_MAX_USES[bait];
+    const baitInst = maxU ? newItem(bait, { state: { baitUses: Math.min(maxU, Math.max(1, n)) } }) : newItem(bait);
+    putInside(rod, baitInst, itemNow());
     ctx.player.receive({ kind: 'item', item: rod });
     ctx.player.receive({ kind: 'item', item: newItem('fishing_creel') });
     const i = ctx.player.slots.findIndex((h) => h?.kind === 'item' && h.item === rod);

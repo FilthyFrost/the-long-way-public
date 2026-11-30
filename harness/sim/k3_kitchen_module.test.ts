@@ -90,15 +90,14 @@ describe('the kitchen module in the game', () => {
     const rig = await laid();
     const stove = rig.unit(STOVE);
     const board = rig.unit(BOARD);
-    // a tomato onto the board (one of three: two stay in the hands), cut with three strokes
+    // a tomato onto the board (single item per slot — Round 4 #1), cut with three strokes
     rig.empty();
-    rig.give(newItem(ingItem('tomato'), { n: 3 }));
+    rig.give(newItem(ingItem('tomato')));
     rig.aim(board);
     expect(rig.word()).toBe('放上案板');
     rig.pressE();
     expect(kitOf(board.item).food).toEqual({ id: 'tomato' });
-    expect(countOf(rig.held()!)).toBe(2);
-    // (with the other tomatoes still in the hands E is the knife's)
+    expect(rig.held()).toBeNull();
     expect(rig.word()).toBe('切 <b>番茄</b>');
     rig.pressE();
     rig.pressE();
@@ -109,16 +108,16 @@ describe('the kitchen module in the game', () => {
     expect(rig.word()).toBe('拿起 <b>番茄</b>');
     rig.pressE();
     expect(kitOf(board.item).food).toBeUndefined();
-    expect(rig.item(1)?.item).toBe(cutItem('tomato'));
+    expect(rig.item(0)?.item).toBe(cutItem('tomato'));
     // into the pan: the cut tomato, then an egg
-    rig.player.sel = 1;
+    rig.player.sel = 0;
     rig.aim(stove, 'top');
     expect(rig.word()).toBe('放进 <b>番茄</b>');
     rig.pressE();
     expect(potOf(stove.item)?.items).toEqual([{ id: 'tomato', cut: 1 }]);
-    expect(rig.item(1)).toBeNull();
+    expect(rig.item(0)).toBeNull();
     rig.give(newItem(ingItem('egg')));
-    rig.player.sel = 1;
+    rig.player.sel = 0;
     rig.aim(stove, 'top');
     rig.pressE();
     expect(potOf(stove.item)?.items.map((p) => p.id)).toEqual(['tomato', 'egg']);
@@ -172,9 +171,11 @@ describe('the kitchen module in the game', () => {
     const rig = await laid();
     const stove = rig.unit(STOVE);
     rig.empty();
-    rig.give(newItem(ingItem('potato'), { n: 2 }));
+    rig.give(newItem(ingItem('potato')));
+    rig.give(newItem(ingItem('potato')));
     rig.aim(stove, 'top');
     rig.pressE();
+    rig.player.sel = 1;
     rig.aim(stove, 'knob');
     rig.pressE();
     for (let t = 0; t < 900 && !asksStir(stove.item); t++) rig.frames(1, 1 / 30);
@@ -327,15 +328,27 @@ describe('the kitchen module in the game', () => {
     rig.lookAt(1, 1.6, -3);
     expect(ghosts()).toEqual([]);
     // a tomato: onto the board, into the pan on the stove, into the bowl (used where it stands) — not into the pots put away
+    // Round 4 #10: food ghosts only appear on the currently focused vessel/board (no ambient xray clutter)
     rig.give(newItem(ingItem('tomato')));
+    rig.aim(rig.unit(BOARD));
     rig.frames(2);
-    expect(ghosts()).toEqual([`food:${ingItem('tomato')}`, `food:${ingItem('tomato')}`, `food:${ingItem('tomato')}`]);
-    expect(kitchen.ghosts.map((g) => g.unit?.item.item).sort()).toEqual([BOARD, STOVE, VESSEL.mix].sort());
-    // an egg is not cut: no ghost on the board
+    expect(ghosts()).toEqual([`food:${ingItem('tomato')}*`]);
+    expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([BOARD]);
+    rig.aim(rig.unit(STOVE), 'top');
+    rig.frames(2);
+    expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([STOVE]);
+    rig.aim(rig.unit(VESSEL.mix));
+    rig.frames(2);
+    expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([VESSEL.mix]);
+    // an egg is not cut: no ghost on the board even when aimed directly at it
     rig.empty();
     rig.give(newItem(ingItem('egg')));
+    rig.aim(rig.unit(BOARD));
     rig.frames(2);
-    expect(kitchen.ghosts.map((g) => g.unit?.item.item).sort()).toEqual([STOVE, VESSEL.mix].sort());
+    expect(kitchen.ghosts).toEqual([]);
+    rig.aim(rig.unit(STOVE), 'top');
+    rig.frames(2);
+    expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([STOVE]);
     // set down where one aims: a spot of bare ground to one's left
     rig.empty();
     rig.give(newItem(VESSEL.boil));
@@ -354,11 +367,11 @@ describe('the kitchen module in the game', () => {
     expect(Math.cos(pot.yaw - Math.atan2(w.z - pot.z, w.x - pot.x))).toBeGreaterThan(0.99);
     rig.frames(2);
     expect(kitchen.list.some((u) => u.loose === pot)).toBe(true);
-    // a stack is set down one at a time
-    rig.give(newItem(PLATE, { n: 3 }));
+    // Round 4 #1: single plate per slot is set down cleanly, emptying the hand slot
+    rig.give(newItem(PLATE));
     expect(rig.lookAt(0.5, 0, 1.4)).toBe('device:kitchen:place');
     rig.pressE();
-    expect(countOf(rig.held()!)).toBe(2);
+    expect(rig.held()).toBeNull();
     expect(rig.lying.at(-1)!.item?.item).toBe(PLATE);
     // looking up at nothing: no place
     expect(rig.lookAt(2, 2.4, -4)).toBe('');

@@ -57,6 +57,14 @@ def to_ccw(uv):
     return K.ccw(np.asarray(uv, float))
 
 
+def trim_sweep(P, up, prof, mat, closed):
+    """A rubber or chrome trim swept round a window, its foot closed by a strip facing in so no light leaks under it."""
+    V, N, Tr = K.sweep(P, up, prof, closed=closed)
+    b = K.Buf().add(V, N, Tr, mat)
+    V, N, Tr = K.sweep(P, up, prof[[0, -1]], prof_n=np.array([(0.0, -1.0), (0.0, -1.0)]), closed=closed)
+    return b.add(V, N, Tr, mat)
+
+
 class Cut:
     """A cut line in the loft chart and its two offset boundaries ('in' = the panel side, 'out' = the body side)."""
 
@@ -204,7 +212,7 @@ class Exterior:
         self.open_lamp = dict(uv=uv, P=P, N=N, yz=c)
 
     # ------------------------------------------------------------------ the body region
-    def body_loop(self, coarse=False):
+    def body_loop(self, coarse=False, lining=False):
         """Outer loop of the body region on the loft (left half). coarse: no fixed points (the lining)."""
         us, ts = self.us, self.ts
         p = Path()
@@ -233,22 +241,43 @@ class Exterior:
         p.add(np.stack([np.concatenate([uu, [0.0]]), np.full(len(uu) + 1, T[-1])], 1))
         # front centre line down, round the windscreen (its outline runs top -> bottom)
         ws = self.win['ws']
-        tt = ts[(ts > ws['uv'][0, 1] + 0.004) & (ts < T[-1] - 1e-6)][::-1]
+        wuv = ws['uv']
+        if lining:
+            wuv = self.lining_edge(ws, 0.004, np.array([ws['P'][:, 0].mean() - 0.1, 0.0, ws['P'][:, 2].mean()]), False)
+            wuv[0, 0] = wuv[-1, 0] = 0.0
+        tt = ts[(ts > wuv[0, 1] + 0.004) & (ts < T[-1] - 1e-6)][::-1]
         p.add(np.stack([np.zeros(len(tt)), tt], 1))
-        p.add(ws['uv'], ws['P'], ws['N'])
-        tt = ts[(ts > T[0] + 1e-6) & (ts < ws['uv'][-1, 1] - 0.004)][::-1]
+        if lining:
+            p.add(wuv)
+        else:
+            p.add(ws['uv'], ws['P'], ws['N'])
+        tt = ts[(ts > T[0] + 1e-6) & (ts < wuv[-1, 1] - 0.004)][::-1]
         p.add(np.stack([np.zeros(len(tt)), tt], 1))
         loop = p.loop()
         if coarse:
             return K.Loop(coarse_loop(loop.uv, 0.08))
         return loop
 
-    def body_holes(self, side, coarse=False):
+    @staticmethod
+    def lining_edge(w, flange, cen=None, closed=True):
+        """The lining's edge round an opening on the loft chart: 3 mm out past the reveal flange at WALL depth."""
+        P, N = w['P'], w['N']
+        E = side_dir(P, N, np.tile(P.mean(0) if cen is None else cen, (len(P), 1)), closed)
+        return S.CV.to2d(P + E * (flange + 0.003) + N * WALL)
+
+    def body_holes(self, side, coarse=False, lining=False):
         def L(d_):
             return K.Loop(d_['uv']) if coarse else K.Loop(d_['uv'], d_['P'], d_['N'])
-        holes = [L(self.open_lamp), L(self.open_tail), L(self.cut['door'].side('out')), L(self.win['quarter']), L(self.win['rear'])]
+
+        def W(d_):
+            if coarse and lining:
+                return K.Loop(K.ccw(self.lining_edge(d_, 0.003)))
+            return L(d_)
+        holes = [L(self.cut['door'].side('out')), W(self.win['quarter']), W(self.win['rear'])]
+        if not lining:
+            holes = [L(self.open_lamp), L(self.open_tail)] + holes
         if side == 'L':
-            holes += [L(self.win['mid'])]
+            holes += [W(self.win['mid'])]
             if not coarse:                  # the lining closes over the filler's pocket
                 holes += [L(self.cut['fuel'].side('out'))]
         else:
@@ -269,7 +298,7 @@ class Exterior:
             row = np.stack([self.us, np.full(len(self.us), T[-1])], 1)
         else:
             # the lining's middle takes the very points the lining's top row has, so the two meet edge to edge
-            lp = self.body_loop(coarse=True).uv
+            lp = self.body_loop(coarse=True, lining=True).uv
             row = lp[np.abs(lp[:, 1] - T[-1]) < 1e-9]
             row = row[np.argsort(row[:, 0])]
         Pr, Nr = S.CV.to3d(row, level if level else None)
@@ -284,37 +313,49 @@ class Exterior:
         if level == 0:
             V, N, Tr = K.mesh_region(S.CT, [K.Loop(P[:, :2], P, Nn)], [], g, spacing=sp)
             return K.Buf().add(V, N, Tr, 'paint_b')
-        V, N, Tr = K.mesh_region(S.CT, [K.Loop(P[:, :2])], [], g, spacing=sp, level=level)
-        return K.Buf().add(V, -N, Tr, 'paint_b')
+        # share exact boundary vertices (P, Nn) with CV lining and use matte headliner fabric ('lining')
+        V, N, Tr = K.mesh_region(S.CT, [K.Loop(P[:, :2], P, Nn)], [], g, spacing=sp, level=level)
+        return K.Buf().add(V, -N, Tr, 'lining')
+
+    def lining_backing(self):
+        """A backing band tucked behind the roof-to-wall lining join along T[-1] so curved corners never leak light."""
+        lp = self.body_loop(coarse=True, lining=True).uv
+        row = lp[np.abs(lp[:, 1] - T[-1]) < 1e-9]
+        row = row[np.argsort(row[:, 0])]
+        row = K.resample(row, 0.04, closed=False)
+        P, N = S.CV.to3d(row, WALL + 0.005)
+        prof = np.array([(-0.04, 0.0), (0.04, 0.0)])
+        V, NN, Tr = K.sweep(P, N, prof, closed=False)
+        return K.Buf().add(V, -NN, Tr[:, ::-1], 'lining')
 
     def lining(self, side):
         """The inside of the shell, WALL in, facing in: plastic in the cab, wood panels below the windows in the room,
-        painted metal round the engine bay, the headliner over the roof roll (left half; 'R' in left coordinates)."""
+        painted metal round the engine bay, matte headliner over the roof roll and upper walls."""
         from frames import _van_inner as IN
-        loop = self.body_loop(coarse=True)
-        holes = [K.Loop(K.resample(h.uv, 0.06, closed=True)) for h in self.body_holes(side, coarse=True)]
+        loop = self.body_loop(coarse=True, lining=True)
+        holes = [K.Loop(K.resample(h.uv, 0.06, closed=True)) for h in self.body_holes(side, coarse=True, lining=True)]
         us = S.v_u_samples(0.20, 0.12, 0.06)
-        ts = S.v_t_samples(0.20, 6)
+        ts = S.v_t_samples(0.20, 14)
         pts, sp = S.grid_from(us, ts)
         u_cab = float(S.u_of_x(IN.ROOM_FRONT_X))
         u_fw = float(S.u_of_x(IN.FIREWALL_X))
         t_pan = float(S.t_of_z(2.0, 1.12)[0])
         t_deck = float(S.t_of_z(2.0, IN.DECK_Z)[0])
         t_roll = float(T[5])
-        lines = [(0, u_cab, T[0], t_pan), (0, u_fw, T[0], t_roll), (1, t_pan, u_cab, u_fw), (1, t_deck, u_fw, U + 0.1), (1, t_roll, -0.1, U + 0.1)]
+        lines = [(0, u_cab, T[0], t_roll), (0, u_fw, T[0], t_roll), (1, t_pan, u_cab, u_fw), (1, t_deck, u_fw, U + 0.1), (1, t_roll, -0.1, U + 0.1)]
 
         def zf(c):
             u, t = c[:, 0], c[:, 1]
             z = np.zeros(len(u), np.int64)                     # 0 the cab: plastic
             room = (u > u_cab) & (u < u_fw)
-            z[room] = 3                                        # 3 the room's upper walls: cream
+            z[room] = 3                                        # 3 the room's upper walls: matte lining
             z[room & (t < t_pan)] = 1                          # 1 wood panels below the windows
             z[u > u_fw] = 3                                    # (round the tailgate inside)
             z[(u > u_fw) & (t < t_deck)] = 2                   # 2 the engine bay: painted
             z[t > t_roll] = 3                                  # the headliner
             return z
         V, N, Tr, Z = K.mesh_region_split(S.CV, [loop], holes, pts, lines=lines, zone_fn=zf, spacing=sp, level=WALL, line_step=0.12)
-        return K.add_zones(K.Buf(), V, N, Tr, Z, {0: 'plastic_int', 1: 'wood', 2: 'paint', 3: 'paint_b'}, flip=True)
+        return K.add_zones(K.Buf(), V, N, Tr, Z, {0: 'plastic_int', 1: 'wood', 2: 'paint', 3: 'lining'}, flip=True)
 
     # ------------------------------------------------------------------ panel skins
     def door_skin(self, key):
@@ -582,7 +623,7 @@ class Exterior:
         return per, pan
 
     def window_seals(self, names):
-        """Rubber seals just inside the fixed windows' reveals."""
+        """Rubber seals just inside the fixed windows' reveals (closed foot prevents interior light leaks)."""
         b = K.Buf()
         prof = np.array([(-0.006, 0.0), (-0.005, 0.0035), (0.0, 0.005), (0.005, 0.0035), (0.006, 0.0)])
         for name in names:
@@ -591,8 +632,7 @@ class Exterior:
             k = K.coarse_idx(np.vstack([w['P'], w['P'][:1]]), 0.001)
             k = k[k < len(w['P'])]
             P, N, E = w['P'][k], w['N'][k], E[k]
-            V, Nn, Tr = K.sweep(P + E * 0.007 - N * 0.009, N, prof, closed=True)
-            b.add(V, Nn, Tr, 'rubber')
+            b.extend(trim_sweep(P + E * 0.007 - N * 0.009, N, prof, 'rubber', True))
         return b
 
     def ws_trims(self):
@@ -603,11 +643,9 @@ class Exterior:
         k = K.coarse_idx(w['P'], 0.0012)
         P, Nn, E = w['P'][k], w['N'][k], E[k]
         prof = np.array([(-0.007, -0.006), (-0.006, 0.003), (0.0, 0.0055), (0.006, 0.003), (0.007, -0.006)])
-        V, NN, Tr = K.sweep(P + E * 0.006 - Nn * 0.004, Nn, prof, closed=False)
-        b.add(V, NN, Tr, 'rubber')
+        b.extend(trim_sweep(P + E * 0.006 - Nn * 0.004, Nn, prof, 'rubber', False))
         prof = np.array([(-0.0045, -0.001), (-0.0035, 0.003), (0.0035, 0.003), (0.0045, -0.001)])
-        V, NN, Tr = K.sweep(P + E * 0.0015 + Nn * 0.0005, Nn, prof, closed=False)
-        b.add(V, NN, Tr, 'chrome')
+        b.extend(trim_sweep(P + E * 0.0015 + Nn * 0.0005, Nn, prof, 'chrome', False))
         return b
 
     def drip_rail(self):
@@ -668,6 +706,14 @@ class Exterior:
         s = self.cut[key].side('in')
         w = self.win['door' if key == 'door' else 'side']
         outer = K.offset_loop2(s['uv'], 0.004, True)
+        if key == 'side':
+            # extend the sliding door's inner wood card top to z = 1.666 to seal the 11 mm top header seam
+            t_max = float(outer[:, 1].max())
+            t_want = float(S.t_of_z(float(outer[:, 0].mean()), 1.666)[0])
+            dt_top = max(0.0, t_want - t_max)
+            top_mask = outer[:, 1] > t_max - 0.035
+            outer = outer.copy()
+            outer[top_mask, 1] += dt_top
         # (the hole 8 mm inside the window's outline, under the end of its reveal's flange: 4 mm outside it the card
         # left a slot between the two, and from the driver's seat the outside showed through the door's front frame
         # as a line between two posts)

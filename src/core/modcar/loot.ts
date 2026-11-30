@@ -167,10 +167,10 @@ const LOOT_TABLES_V7: Partial<Record<ContainerKind, Table>> = {
       E({ cat: 'lamp' }, 0.3),
     ],
   },
-  // a kitchen's cupboard, a desk: as they were, and from the garden's chapter on a packet of seeds now and then
+  // a kitchen's cupboard, a desk: as they were, plus packets of seeds from 0 km so players can scavenge & hoard seeds
   // (one thing more, not one of its picks: what there is to eat in it stays as much as ever)
-  cupboard: { ...LOOT_TABLES.cupboard, also: [{ pick: { one: SEEDS }, chance: 0.22, from: 50_000 }] },
-  desk: { ...LOOT_TABLES.desk, also: [{ pick: { one: SEEDS }, chance: 0.16, from: 50_000 }] },
+  cupboard: { ...LOOT_TABLES.cupboard, also: [{ pick: { one: SEEDS }, chance: 0.24, from: 0 }] },
+  desk: { ...LOOT_TABLES.desk, also: [{ pick: { one: SEEDS }, chance: 0.18, from: 0 }] },
   // a hunter's bag at his stand: as it was, and from the garden's chapter on a joint of what he shot (docs/V3/plan/finish.md §八 1: 鹿肉在猎人小屋)
   gamebag: { picks: [1, 2], empty: 0.1, entries: [E({ cat: 'food' }, 2), E({ cat: 'wear' }, 1.5), E({ one: ['drink_spirit', 'drink_water'] }, 1), E({ cat: 'lamp' }, 0.5), E({ one: ['flare_gun'] }, 0.08), E({ larder: 'game' }, 1.6, 50_000)] },
   // narrow garage shelves: keep oversized meme seat_toilet off shelves (it belongs on open ground/wrecks)
@@ -221,6 +221,7 @@ const LOOT_TABLES_V8: Partial<Record<ContainerKind, Table>> = {
       E({ one: ['bait_bread'] }, 0.5, 65_000, ['shop']),
       E({ one: ['bait_spoon'] }, 0.35, 75_000, ['shop']),
     ],
+    also: [{ pick: { one: SEEDS }, chance: 0.18, from: 0 }],
   },
   cupboard: {
     ...LOOT_TABLES_V7.cupboard!,
@@ -733,6 +734,7 @@ const INSIDE_CABINET: Table = {
     E({ one: ['med_bandage', 'med_pain_2', 'med_warm_2', 'nd_pills'] }, 1.0),
     E({ one: ['nd_battery', 'nd_flashlight', 'junk_bag_s'] }, 0.9),
   ],
+  also: [{ pick: { one: SEEDS }, chance: 0.26, from: 0 }],
 };
 
 const INSIDE_KITCHEN_STAND: Table = {
@@ -744,6 +746,7 @@ const INSIDE_KITCHEN_STAND: Table = {
     E({ one: ['nd_mug', 'kit_plate', 'junk_mug', 'junk_plate', 'nd_coffee_pack'] }, 2.2),
     E({ one: ['med_warm_2', 'nd_pills', 'nd_battery'] }, 0.9),
   ],
+  also: [{ pick: { one: SEEDS }, chance: 0.26, from: 0 }],
 };
 
 const INSIDE_TOP_CABINET: Table = {
@@ -859,6 +862,11 @@ export function insideFound(item: string, sort: string, seed: number, s: number,
   const all: Found[] = [];
   for (let i = 0; i < n; i++) {
     const f = foundOf(r, entries[r.weighted(w)].pick, s, sort, rules, 'mild', shelf);
+    if (f && 'item' in f && hasItem(f.item) && !all.some((x) => 'item' in x && x.item === f.item)) all.push(f);
+  }
+  for (const b of t.also ?? []) {
+    if ((b.from !== undefined && s < b.from) || !r.chance(b.chance)) continue;
+    const f = foundOf(r, b.pick, s, sort, rules, 'mild', shelf);
     if (f && 'item' in f && hasItem(f.item) && !all.some((x) => 'item' in x && x.item === f.item)) all.push(f);
   }
   const left = rules.version >= 8
@@ -1036,9 +1044,9 @@ export function looseFound(old: string, seed: number, s: number, siteKind: strin
   const r = new Rng(hash2(seed | 0, 0x1005e, 0x77));
   const head = old.split('.')[0];
   if (old === 'plot.bed' || (old === 'food.potato' && rules.version >= 7 && s >= BED_FROM_M)) return rules.version >= 7 && s >= BED_FROM_M ? larderOf(r, 'bed', rules.larderTop(s), climate) : null;
-  // (a packet of seeds left on a house's mailbox: the plainer the likelier, the better further on)
+  // (a packet of seeds left on a house's mailbox: unlocked from 0 km so players can scavenge & hoard seeds)
   if (old === 'plot.seeds') {
-    if (rules.version < 7 || s < BED_FROM_M) return null;
+    if (rules.version < 7) return null;
     const g = gradeRoll(r, s, rules);
     const known = SEEDS.filter((id) => hasItem(id));
     const ok = known.filter((id) => ITEMS_BY_ID(id).stars <= Math.max(g, 1));

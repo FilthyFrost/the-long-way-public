@@ -234,8 +234,10 @@ def mounts(ex, hood, panels):
     hz = D['hub_z']
     for name, x, y, front, side in (('hub_FL', HD['ax_f'], D['track_f'] / 2, True, -1), ('hub_FR', HD['ax_f'], -D['track_f'] / 2, True, 1),
                                     ('hub_RL', D['ax_r'], D['track_r'] / 2, False, -1), ('hub_RR', D['ax_r'], -D['track_r'] / 2, False, 1)):
+        hf = abs(y) + (0.010 if front else -0.024)
         E.append(mount(name, (x, y, hz), dict(cat='rim', axle='front' if front else 'rear', steer=front, driven=not front,
-                                               handbrake=not front, side=side, hub_face=round(abs(y) + 0.010, 4), wheel_r=D['wheel_r'])))
+                                               handbrake=not front, side=side, hub_face=round(hf, 4), wheel_r=D['wheel_r'],
+                                               dual=not front)))
     E.append(mount('engine', IN.ENGINE, dict(cat='engine', space_min=[-0.53, -0.38, 0.0], space_max=[0.61, 0.38, 0.95],
                                              note='under the hood over the front axle, its fan and pulley (+x) towards the radiator')))
     E.append(mount('radiator', IN.RADIATOR, dict(cat='radiator', space_min=[-0.15, -0.43, 0.0], space_max=[0.05, 0.43, 0.68],
@@ -244,8 +246,6 @@ def mounts(ex, hood, panels):
                                                note='behind the engine under the cab\'s floor, its bell towards the engine')))
     E.append(mount('battery', IN.BATTERY, dict(cat='battery', space_min=[-0.19, -0.11, 0.0], space_max=[0.19, 0.11, 0.26],
                                                note='on a tray beside the engine under the hood')))
-    E.append(mount('houseBattery', IN.HOUSE_BATTERY, dict(cat='houseBattery', space_min=[-0.26, -0.13, 0.0], space_max=[0.26, 0.13, 0.26],
-                                                         note='the house battery: on the floor behind the modesty panel, by the wall')))
     E.append(mount('fuelTank', IN.TANK, dict(cat='fuelTank', space_min=[-0.53, -0.42, 0.0], space_max=[0.56, 0.42, 0.43],
                                              note='under the floor between the rails, yawed 180 deg: the filler neck to the flap on the left'),
                    rot=rot_z(180.0)))
@@ -283,7 +283,7 @@ def mounts(ex, hood, panels):
         E.append(mount('armor_' + sname, (0.25, side * (D['hw'] + 0.003), 1.00), dict(cat='armor', side=-side, fit=[4.9, 0.05, 0.62], fit_anchor='center')))
     # the roof: a deck for a long rack (the ladder up the side to it)
     E.append(mount('roof', (-1.0, 0.0, D['roof_z'] + D['roof_crown']), dict(cat='roof', fit=[5.6, 2.1, 0.2], fit_anchor='center')))
-    E.append(mount('horn', (HD['xf'] - 0.18, -0.55, 0.90), dict(cat='horn', on='under the hood behind the grille')))
+    E.append(mount('horn', (HD['xf'] - 0.42, -0.55, 0.90), dict(cat='horn', on='under the hood behind the grille')))
     E.append(mount('radio', (IN.DASH_FACE_X - 0.012, 0.0, IN.DASH_TOP - 0.088), dict(cat='radio', slot=[0.18, 0.046], slot_depth=0.06)))
     E.append(mount('handbrake', (IN.SEAT_X - 0.06, IN.CONSOLE_Y, IN.CONSOLE_TOP), dict(cat='handbrake', note='on the console right of the seat')))
     E.append(mount('gearLever', (IN.GEAR_X, IN.CONSOLE_Y, IN.CONSOLE_TOP + 0.014), dict(cat='gearLever', note='on the console right of the seat')))

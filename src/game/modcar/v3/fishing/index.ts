@@ -21,8 +21,10 @@ import { FISH } from '../../../../core/v3/fishing/lite/fish';
 import { BAITS, REC_ROD, RODS, STAR_TIER } from '../../../../core/v3/fishing/lite/gear';
 import {
   BAIT_CAT,
+  BAIT_MAX_USES,
   baitItemNow,
   baitOfItem,
+  baitUsesLeft,
   BOTTLE,
   canGoLive,
   CREEL,
@@ -147,7 +149,7 @@ registerItemCardLines({ cat: ROD_CAT.id }, (inst, card) => {
   } else if (!inst.inside?.length) card.notes.push({ text: '钩上没饵', tone: 'warn' });
 });
 
-// a bait: the one rarity it draws (how it goes on is the right button's line: a card says what a thing is, not how it is worked)
+// a bait: the one rarity it draws and remaining single-item uses (no stacking)
 registerItemCardLines({ cat: BAIT_CAT.id }, (inst, card) => {
   const b = BAITS[baitOfItem(inst.item)];
   if (!b) return;
@@ -155,7 +157,25 @@ registerItemCardLines({ cat: BAIT_CAT.id }, (inst, card) => {
   else card.rows.push({ value: `${TIERS[b.tier].zh}的鱼，哪种都有`, label: '会来咬的', stars: TIER_STARS[b.tier as Tier] });
   if (inst.item === 'bait_spoon') {
     const left = inst.state?.lureUses ?? SPOON_MAX_USES;
-    card.rows.push({ value: `${left} / ${SPOON_MAX_USES} 次`, label: '亮片耐久' });
+    card.bars.push({
+      label: '亮片耐久',
+      value: left,
+      max: SPOON_MAX_USES,
+      text: `剩余 ${left}/${SPOON_MAX_USES} 次`,
+      tone: left > SPOON_MAX_USES * 0.4 ? 'good' : left > SPOON_MAX_USES * 0.15 ? 'mid' : 'bad',
+    });
+  } else {
+    const max = BAIT_MAX_USES[inst.item];
+    if (max) {
+      const left = baitUsesLeft(inst);
+      card.bars.push({
+        label: '剩余次数',
+        value: left,
+        max,
+        text: `剩余 ${left}/${max} 次`,
+        tone: left > max * 0.4 ? 'good' : left > max * 0.15 ? 'mid' : 'bad',
+      });
+    }
   }
 });
 

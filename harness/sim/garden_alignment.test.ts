@@ -7,7 +7,8 @@ import '../../src/game/modcar/v3/kitchen/index';
 import '../../src/game/modcar/v3/nd-garden/index';
 import { cleanItem, itemDef, itemModelOf, newItem } from '../../src/core/modcar/items';
 import { BOARD } from '../../src/core/v3/kitchen/items';
-import { boardLack, boardPut, saveSeeds } from '../../src/core/v3/kitchen/kit';
+import { boardLack, boardPut } from '../../src/core/v3/kitchen/kit';
+import { FOOD_LOOK } from '../../src/core/v3/kitchen/looks';
 import { FOOD } from '../../src/core/v3/kitchen/pantry';
 import { CROP_IDS, CROP_INFO, ND_FRUIT, ND_PLANTER, ND_POT, ND_SEEDS, RETIRED_CROPS } from '../../src/core/v3/nd/items';
 import { cropOfFruit, cropOfSeeds, fruitsLeft, growSOf, pick, POT, potOf, potStep, sow, stageOf, water } from '../../src/core/v3/nd/plants';
@@ -53,22 +54,27 @@ describe('11-crop garden alignment & lifecycle', () => {
       const harvestWaterGain = CROP_INFO[id].bears * (itemDef(ND_FRUIT[id]).eat?.water ?? 0);
       expect(harvestWaterGain, `crop ${id} must be strictly net water negative`).toBeLessThan(reharvestWaterCost);
 
-      // Harvest every fruit and verify regrow reset to 25% (stage 1)
+      // Round 4 (#1): single-harvest crop — picking the last fruit uproots the plant cleanly while retaining soil water
+      const waterBefore = potOf(pot).water ?? 0;
       for (const idx of [...fruitsLeft(pot)]) {
         expect(pick(pot, idx)).toBe(ND_FRUIT[id]);
       }
-      expect(potOf(pot).borne).toBe(1);
-      expect(stageOf(pot)).toBe(1);
+      expect(potOf(pot).crop).toBeUndefined();
+      expect(potOf(pot).water).toBeCloseTo(waterBefore, 4);
+      expect(stageOf(pot)).toBe(-1);
     }
   });
 
-  it('supports infinite seed-saving on kit_board for all 11 golden crops (including rice!)', () => {
+  it('board accepts choppable golden crops only (no seed-saving extraction on non-choppable rice — Round 4 #1)', () => {
     for (const id of CROP_IDS) {
       const board = newItem(BOARD);
-      expect(boardLack(board, { id }), id).toBeNull();
-      expect(boardPut(board, { id }), id).toBe(true);
-      expect(saveSeeds(board), id).toBe(ND_SEEDS[id]);
-      expect(board.state).toBeUndefined();
+      if (FOOD_LOOK[id]?.chop) {
+        expect(boardLack(board, { id }), id).toBeNull();
+        expect(boardPut(board, { id }), id).toBe(true);
+      } else {
+        expect(boardLack(board, { id }), id).toBe('nocut');
+        expect(boardPut(board, { id }), id).toBe(false);
+      }
     }
   });
 

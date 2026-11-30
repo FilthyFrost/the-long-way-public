@@ -24,14 +24,13 @@ const DISH_OF = new Map<string, DishDef>(DISHES.map((d) => [`dish_${d.id}`, d]))
 import { BOARD, dishItem, GAS, GAS_FULL, itemOfPortion, SPICE, STOVE2, WAY_OF, type Portion } from '../../../../core/v3/kitchen/items';
 import {
   addLack, addPortion, addPotWater, asksStir, boardLack, boardPut, boardTake, boilNotReadyWhy, burnersOf, gasFeed, chop, CHOPS, dishUp, electric, fireOf, gasOf, hasCanister, isStove, kitKind, kitOf, loadCanister, nextSeasoning, phaseOf,
-  potOf, POT_WATER_MAX, potWaterOf, putVessel, ready, removePortion, saveSeeds, seasonPot, servingsLeft, setFire, SOUP_WATER_L, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, underOf, vesselOf, wayOf,
+  potOf, POT_WATER_MAX, potWaterOf, putVessel, ready, removePortion, seasonPot, servingsLeft, setFire, SOUP_WATER_L, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, underOf, vesselOf, wayOf,
   type KitKind, type Missed, type Phase, type StoveTick,
 } from '../../../../core/v3/kitchen/kit';
 import { FISH } from '../../../../core/v3/fishing/lite/fish';
 import { fishKitchenFood, fishOfItem, typicalKg } from '../../../../core/v3/fishing/lite/items';
 import { isCleanWaterVessel, isCoolantContaminated, toolCoolantRatio } from '../../../../core/v3/nd/water';
 import { heldVessel } from '../../nd/vessel';
-import { CROP_INFO, type CropId } from '../../../../core/v3/nd/items';
 import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
 import { FOOD } from '../../../../core/v3/kitchen/pantry';
 import { classOf, portionOfItem } from '../../../../core/v3/kitchen/standins';
@@ -164,6 +163,15 @@ export class KitDevice implements GarageDevice {
   get loose(): Loose {
     return this.unit.loose;
   }
+  get outline(): THREE.Object3D | undefined {
+    return this.sys.outlineOf(this);
+  }
+  get lights(): string | undefined {
+    if (this.unit.kind === 'stove' && this.part === 'top' && vesselOf(this.unit.item)) {
+      return `kitchen:${this.unit.key}:vessel`;
+    }
+    return undefined;
+  }
   get x(): number {
     return this.unit.loose.x;
   }
@@ -190,10 +198,6 @@ export class KitDevice implements GarageDevice {
     return this.sys.altOf(this);
   }
 
-  get holdAlt(): { holdS: number; word: Text; use(): void } | null {
-    return this.sys.holdAltOf(this);
-  }
-
   grabbable(): NonNullable<Held> | null {
     return this.sys.grabbableOf(this);
   }
@@ -203,7 +207,19 @@ export class KitDevice implements GarageDevice {
   }
 
   get card(): ItemCard {
-    return itemCardKept(this.unit.item, itemNow(), this.sys.time);
+    const base = itemCardKept(this.unit.item, itemNow(), this.sys.time);
+    const parent = this.unit.burner >= 0 ? this.unit.loose.item : null;
+    if (!parent) return base;
+    const def = itemDef(parent.item);
+    const side = this.unit.burner === 0 ? '左' : '右';
+    return {
+      ...base,
+      key: `${base.key}:${parent.item}:b${this.unit.burner}`,
+      name: `${def.name.zh}（${side}炉头）`,
+      stars: def.stars ?? base.stars,
+      blurb: def.blurb ?? base.blurb,
+      foot: { ...base.foot, mass: def.mass },
+    };
   }
 
   use(): void {
@@ -542,7 +558,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
   /** told of what happens in the kitchen, for the book's page (null: nobody) */
   onServed: ((unit: Unit, served: { zh: string; stars: number; perfect: boolean; fail: boolean; first: boolean }) => void) | null = null;
   /** what is drawn of it: only in a game that draws (view.ts, loaded then) */
-  private view: { update(dt: number): void; dispose(): void } | null = null;
+  private view: { update(dt: number): void; outlineOf(d: KitDevice): THREE.Object3D | undefined; dispose(): void } | null = null;
   /** sounds that come a moment after what set them off (at: s of the system's clock) */
   private readonly later: { at: number; name: string; gain: number; say: string }[] = [];
   /** the kitchen's sounds asked to be made ready (once a session, when cookware is first near) */
@@ -578,6 +594,11 @@ export class Kitchen implements System<GameContext>, InteractSource {
 
   origin(): { x: number; y: number; z: number } {
     return this.game?.core.origin ?? { x: 0, y: 0, z: 0 };
+  }
+
+  /** specific 3D object to outline when aiming at a cookware/stove part (forbids stove silhouette cutting through the pan) */
+  outlineOf(d: KitDevice): THREE.Object3D | undefined {
+    return this.view?.outlineOf(d);
   }
 
   boxOf(l: Loose): ThingBox | null {
@@ -876,7 +897,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
       const f = kitOf(it).food;
       if (!f) return T('放食材', 'Put food on it');
       if (f.cut) return T(`拿起 <b>${portionName(f)}</b>`, `Take the cut <b>${portionName(f, 'en')}</b>`);
-      if (!FOOD_LOOK[f.id]?.chop && f.id in CROP_INFO) return T(`留一包<b>${CROP_INFO[f.id as CropId].zh}种子</b>`, 'Save seeds');
       return T(`切 <b>${portionName(f)}</b>`, `Cut the <b>${portionName(f, 'en')}</b>`);
     }
     if (u.kind === 'spice') {
@@ -945,18 +965,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
     return null;
   }
 
-  /** Cutting board: tap LMB chops, hold LMB (0.8s) saves seeds without wheel-scroll accidental destruction */
-  holdAltOf(d: KitDevice): { holdS: number; word: Text; use(): void } | null {
-    const u = d.unit;
-    const it = u.item;
-    if (u.busy > 0 || u.kind !== 'board') return null;
-    const f = kitOf(it).food;
-    if (f && !f.cut && FOOD_LOOK[f.id]?.chop && f.id in CROP_INFO) {
-      return { holdS: 0.8, word: T(`留一包<b>${CROP_INFO[f.id as CropId].zh}种子</b>`, 'Save seeds'), use: () => this.saveBoardSeeds(u) };
-    }
-    return null;
-  }
-
   /** a stand-in for a kind in the hands, to ask whether there is room for it (made once a kind) */
   private readonly proxies = new Map<string, NonNullable<Held>>();
   private proxy(id: string): NonNullable<Held> {
@@ -1013,7 +1021,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
       const f = kitOf(it).food;
       if (!f) return;
       if (f.cut) return this.offBoard(u);
-      if (!FOOD_LOOK[f.id]?.chop && f.id in CROP_INFO) return this.saveBoardSeeds(u);
       const n = chop(it);
       u.chopped++;
       ctx.sound('chop', 1);
@@ -1352,22 +1359,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
     this.hand(ctx, item);
   }
 
-  /** extract one seed packet from an uncut growable crop lying on the board */
-  saveBoardSeeds(u: Unit): void {
-    const ctx = this.game;
-    if (!ctx) return;
-    const f = kitOf(u.item).food;
-    if (!f || f.cut || !(f.id in CROP_INFO)) return;
-    const crop = f.id as CropId;
-    const seedId = saveSeeds(u.item);
-    if (!seedId) return;
-    const item = newItem(seedId);
-    ctx.sound('wrapper', 0.5);
-    ctx.loose.touch(u.loose);
-    this.hand(ctx, item);
-    ctx.player.flashWhy(`留了一包${CROP_INFO[crop].zh}种子`);
-  }
-
   /** a pinch of the next seasoning over a unit's pot */
   pinch(u: Unit): void {
     const ctx = this.game;
@@ -1668,9 +1659,9 @@ export class Kitchen implements System<GameContext>, InteractSource {
         const focused = !!dv && (dv.part === 'all' || dv.part === 'top' || kind === 'gas');
         if (u.kind === 'stove' && kind === 'gas') this.ghost(u, 'can', id, focused, null);
         else if (u.kind === 'stove' && kind === 'vessel' && WAYS[WAY_OF[id]].heats && !vesselOf(it)) this.ghost(u, 'pot', id, focused, null);
-        else if (portion && u.kind === 'board' && !boardLack(it, portion)) this.ghost(u, 'food', id, focused, null);
-        // (a vessel standing about empty is a thing put away: its ghost only when the mark is on it — a bowl is used where it stands)
-        else if (portion && (u.kind === 'vessel' || u.kind === 'stove') && vesselOf(it) && !addLack(it) && !asksStir(it) && (focused || u.kind === 'stove' || !!potOf(it) || !WAYS[WAY_OF[vesselOf(it)!]].heats)) this.ghost(u, 'food', id, focused, null);
+        // Only show food placement ghost when directly aiming at the board/vessel/burner (eliminates ambient ghost clutter)
+        else if (portion && u.kind === 'board' && !boardLack(it, portion) && focused) this.ghost(u, 'food', id, focused, null);
+        else if (portion && (u.kind === 'vessel' || u.kind === 'stove') && vesselOf(it) && !addLack(it) && !asksStir(it) && focused) this.ghost(u, 'food', id, focused, null);
       }
     }
     // set down in the world: when that is what E would do now

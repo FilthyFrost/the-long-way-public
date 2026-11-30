@@ -26,6 +26,18 @@ export function addLight<M extends THREE.Material>(m: M): M {
   return m;
 }
 
+/** standard alpha blend that preserves the frame's ink/outline ID alpha channel */
+export function alphaBlend<M extends THREE.Material>(m: M): M {
+  m.transparent = true;
+  m.depthWrite = false;
+  m.blending = THREE.CustomBlending;
+  m.blendSrc = THREE.SrcAlphaFactor;
+  m.blendDst = THREE.OneMinusSrcAlphaFactor;
+  m.blendSrcAlpha = THREE.ZeroFactor;
+  m.blendDstAlpha = THREE.OneFactor;
+  return m;
+}
+
 /** seconds a puff lives */
 const LIFE = 2.2;
 
@@ -171,23 +183,26 @@ export function spot(): THREE.Texture | null {
   return spotTex;
 }
 
-/** the stove's light: a halo round the flame, a pool of it on what the stove stands on (both only where a page draws) */
+/**
+ * The stove's light: a flat horizontal warm burner glow disc lying on the pressed tray strictly beneath any pot bottom
+ * (never a camera-facing sprite that cuts in front of the pan), plus a soft pool on what the stove stands on.
+ */
 export class Glow {
-  readonly halo: THREE.Sprite;
+  readonly halo: THREE.Mesh;
   readonly pool: THREE.Mesh;
-  private readonly haloMat: THREE.SpriteMaterial;
+  private readonly haloMat: THREE.MeshBasicMaterial;
   private readonly poolMat: THREE.MeshBasicMaterial;
 
   constructor() {
     const tex = spot();
-    this.haloMat = addLight(new THREE.SpriteMaterial({ map: tex, color: 0x6fa8ff, toneMapped: false }));
-    this.halo = new THREE.Sprite(this.haloMat);
+    this.haloMat = addLight(new THREE.MeshBasicMaterial({ map: tex, color: 0x6fa8ff, toneMapped: false, side: THREE.DoubleSide }));
+    this.halo = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this.haloMat);
     this.halo.name = 'kitchen:halo';
-    this.halo.renderOrder = 12;
+    this.halo.renderOrder = 6;
     this.poolMat = addLight(new THREE.MeshBasicMaterial({ map: tex, color: 0xffb070, toneMapped: false }));
     this.poolMat.polygonOffset = true;
-    this.poolMat.polygonOffsetFactor = -2;
-    this.poolMat.polygonOffsetUnits = -2;
+    this.poolMat.polygonOffsetFactor = -1;
+    this.poolMat.polygonOffsetUnits = -1;
     this.pool = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this.poolMat);
     this.pool.name = 'kitchen:pool';
     this.pool.renderOrder = 6;
@@ -201,19 +216,20 @@ export class Glow {
    */
   set(level: number, night: number, exposure: number, low: boolean, flick: number): void {
     const k = (level * flick) / Math.max(0.5, exposure);
-    const h = k * (0.3 + 0.9 * night);
-    const p = k * (0.05 + 0.75 * night);
+    const h = k * (0.28 + 0.85 * night);
+    const p = k * (0.05 + 0.7 * night);
     this.halo.visible = h > 0.01;
     this.pool.visible = p > 0.01;
     this.haloMat.opacity = 1;
     this.poolMat.opacity = 1;
-    this.haloMat.color.setRGB(low ? 1 : 0.45, low ? 0.78 : 0.68, low ? 0.4 : 1).multiplyScalar(h);
+    this.haloMat.color.setRGB(low ? 1 : 0.45, low ? 0.72 : 0.68, low ? 0.32 : 1).multiplyScalar(h);
     this.poolMat.color.setRGB(1, low ? 0.5 : 0.42, low ? 0.1 : 0.12).multiplyScalar(p);
   }
 
   dispose(): void {
     this.halo.removeFromParent();
     this.pool.removeFromParent();
+    this.halo.geometry.dispose();
     this.pool.geometry.dispose();
     this.haloMat.dispose();
     this.poolMat.dispose();

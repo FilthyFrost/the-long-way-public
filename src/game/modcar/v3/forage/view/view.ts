@@ -85,7 +85,7 @@ export class ForageView implements ForageShow {
   /** where the instances are written about (world), and where one stands */
   private readonly anchor = { x: 0, y: 0, z: 0 };
   private readonly here = { x: 0, y: 0, z: 0 };
-  private hintM = 8;
+  private hintM = 18;
   private mark = false;
   /** each plant's two colours, linear: six numbers a plant, by its index in PLANTS */
   private readonly tints: Float32Array;
