@@ -95,3 +95,19 @@ export function runAt(plan: ChapterPlan, k: number, features = 0): RegionRun {
 
 /** the quiet rule of world version 2 (rules.ts QuietRule): the two stretches of the quiet run of the region stretch k lies in; the journey's first region has none */
 export const quietRun: QuietRule = (plan, seed, k) => k >= 0 && isQuiet(seed, runAt(plan, k), k);
+
+/**
+ * World v8 restored wilderness quiet rule (FIX-0):
+ * After gentle Ch.1 (k >= 10, >= 12.5 km), every macro-block of 9 stretches (11.25 km) leaves 2 consecutive
+ * stretches quiet inside [1..6] (~21% wilderness breathing room), independent of Earth's 4-slot place chapters.
+ * Filling station / roadside garage pity and coast lighthouses still penetrate via sites.ts.
+ */
+export function isQuietV8(seed: number, k: number): boolean {
+  if (k < 10) return false;
+  const block = Math.floor((k - 10) / 9);
+  const k0 = 10 + block * 9 + 1 + ((hash2(block, SALT_QUIET, seed | 0) >>> 8) % 6);
+  return k === k0 || k === k0 + 1;
+}
+
+/** the quiet rule of world version 8 (rules.ts QuietRule) */
+export const quietV8: QuietRule = (_plan, seed, k) => isQuietV8(seed, k);

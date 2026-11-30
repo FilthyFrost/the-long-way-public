@@ -177,7 +177,8 @@ describe("the display's data", () => {
       }
     };
     sys.crank(true);
-    run(1.5, {});
+    // Cold crank at -7°C with heat < 15 requires > 1.6 s before catching
+    run(2.0, {});
     sys.crank(false);
     expect(sys.dash.odoKm).toBeLessThan(0.001);
     expect(sys.build.odo).toBeUndefined();

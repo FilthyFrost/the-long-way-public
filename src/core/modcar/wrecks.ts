@@ -17,16 +17,17 @@
  * Pure data and maths.
  */
 import { Rng, hash2 } from '../math/rng';
-import { fitSub, newInstance, newUid, removePart, stockBuild, stockPartFor, stockTireFor } from './build';
+import { fitSub, newInstance, newUid, removePart, stockBuild, stockPartFor, stockTireFor, syncTireCond } from './build';
 import { partStars } from './crafting';
 import { frameDef } from './frames';
-import { BASE_ITEMS, type ItemCat } from './items';
+import { BASE_ITEMS, ITEMS, type ItemCat } from './items';
 import { BASIC_PAINTS, PALETTE } from './palette';
 import { aboardOf } from './aboard';
 import { sprayFound } from './paint';
 import { keepInsideClean, partDef, PARTS } from './parts';
 import { newTool, type Tool } from './tools';
 import type { Build, FrameDef, MountDef, PartDef, PartInstance } from './types';
+import { V8_FOOD_KEEP, V8_MED_KEEP, V8_READY_SHARE, V8_WATER_KEEP, V8_WRECK_TYRE_FLAT, V8_WRECK_TYRE_MAX_TREAD, v8Curve } from './v8Curves';
 
 /** the panels and the lamps: most of them still on a wreck */
 const SHELL: ReadonlySet<string> = new Set(['door', 'hood', 'trunk', 'bumperFront', 'bumperRear', 'mirror', 'headlight', 'taillight']);
@@ -95,6 +96,7 @@ export function findOdds(s: number, farM = 100_000): { mean: number; grades: [nu
  */
 export interface FindRules {
   readonly farM: number;
+  readonly version?: number;
   top(s: number): number;
 }
 
@@ -298,8 +300,9 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
   // ---- what each is: mostly the works' own (a car's wheels a set: one choice for an axle's rims, one for the tyres)
   b.paint = r.int(PALETTE.length);
   b.paint2 = r.int(PALETTE.length);
-  const candsOf = (m: MountDef): Cand[] => PARTS.map((p) => ({ id: p.id, w: foundWeight(f, m, p) })).filter((c) => c.w > 0);
-  const tyres: Cand[] = PARTS.map((p) => ({ id: p.id, w: tyreWeight(f, p) })).filter((c) => c.w > 0);
+  const isV8 = (rules.version ?? 0) >= 8;
+  const candsOf = (m: MountDef): Cand[] => PARTS.map((p) => ({ id: p.id, w: foundWeight(f, m, p) })).filter((c) => c.w > 0 && (!isV8 || partStars(c.id) <= cap));
+  const tyres: Cand[] = PARTS.map((p) => ({ id: p.id, w: tyreWeight(f, p) })).filter((c) => c.w > 0 && (!isV8 || partStars(c.id) <= cap));
   const rimFor = new Map<string, string>();
   const stockTyre = stockTireFor(f) ?? 'tire_road';
   const carTyre = plainPart(r, plain(), stockTyre, () => tyres);
@@ -311,7 +314,15 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     if (stock && m.cat === 'rim') {
       id = rimFor.get(stock) ?? plainPart(r, plain(), stock, () => candsOf(m));
       rimFor.set(stock, id);
-    } else if (stock && (!SHELL.has(m.cat) || r.chance(0.4))) id = plainPart(r, plain(), stock, () => candsOf(m));
+    } else if (stock && (!SHELL.has(m.cat) || r.chance(0.4))) {
+      id = plainPart(r, plain(), stock, () => candsOf(m));
+    }
+    // v8: clamp over-star factory parts on wrecks (e.g. rv/rhino ★3-4 engines or ★5 roofs) to chapter star cap
+    if (isV8 && partStars(id) > cap) {
+      const under = candsOf(m);
+      const downgraded = pickOfGrade(r, cap, under);
+      if (downgraded) id = downgraded;
+    }
     const inst = swapIn(b, f, m.id, id);
     if (partDef(inst.part).rim?.tire) {
       // (now and then a spare of another kind on one wheel)
@@ -340,9 +351,11 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     const m = f.mounts.find((x) => x.id === at.mount)!;
     const inst = b.parts[m.id];
     if (at.sub === 'turbo') {
-      if (partStars('turbo_small') !== g) return false;
-      fitSub(inst, 'turbo', newInstance('turbo_small'));
-      finds.push({ mount: m.id, part: 'turbo_small', sub: 'turbo' });
+      const turbos = PARTS.filter((p) => p.cat === 'turbo' && partStars(p.id) === g);
+      if (!turbos.length) return false;
+      const tid = r.pick(turbos).id;
+      fitSub(inst, 'turbo', newInstance(tid));
+      finds.push({ mount: m.id, part: tid, sub: 'turbo' });
       return true;
     }
     if (at.sub === 'tire') {
@@ -387,8 +400,11 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     const t = inst.sub.tire;
     if (t) {
       weatherPart(t, r);
-      t.tread = 0.05 + 0.65 * r.next();
-      t.flat = r.chance(0.28);
+      const maxTread = isV8 ? v8Curve(V8_WRECK_TYRE_MAX_TREAD, s) : 0.7;
+      const flatP = isV8 ? v8Curve(V8_WRECK_TYRE_FLAT, s) : 0.28;
+      t.tread = 0.05 + Math.max(0.05, maxTread - 0.05) * r.next();
+      t.flat = r.chance(flatP);
+      syncTireCond(t);
     }
     if (inst.sub.turbo) weatherPart(inst.sub.turbo, r);
     if (SHELL.has(m.cat) && r.chance(0.5)) inst.paint = r.int(PALETTE.length);
@@ -415,9 +431,30 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     for (let i = 0; i < k; i++) {
       const cat = cats[r.weighted(w)];
       // (the better things further on, like the parts)
-      const top = r.chance(fo.mean / 3) ? 3 + r.weighted(fo.grades) : plain();
+      const top = Math.min(isV8 ? cap : 5, r.chance(fo.mean / 3) ? 3 + r.weighted(fo.grades) : plain());
       const list = BASE_ITEMS.filter((it) => it.cat === cat && it.stars <= top && it.carry !== 'large');
-      if (list.length) items.push(r.pick(list).id);
+      if (!list.length) continue;
+      const picked = r.pick(list);
+      if (isV8) {
+        // Layer 5 wreck boot/glovebox consumable attenuation & ready->raw transition (FIX-1)
+        const pKeep =
+          picked.cat === 'food'
+            ? v8Curve(V8_FOOD_KEEP, s)
+            : picked.cat === 'drink'
+              ? v8Curve(V8_WATER_KEEP, s)
+              : picked.cat === 'med'
+                ? V8_MED_KEEP
+                : 1;
+        if (pKeep < 1 && !r.chance(pKeep)) continue;
+        if (picked.cat === 'food' && !picked.tags?.includes('ingredient') && !r.chance(v8Curve(V8_READY_SHARE, s))) {
+          const raws = ITEMS.filter((it) => it.tags?.includes('ingredient') && it.stars <= cap && it.carry !== 'large' && !it.tags?.includes('cut'));
+          if (raws.length) {
+            items.push(r.pick(raws).id);
+            continue;
+          }
+        }
+      }
+      items.push(picked.id);
     }
     // a spray can rolled under a seat, a jerrycan with a drop in it
     if (r.chance(0.14)) {
@@ -476,7 +513,7 @@ export function foundLayout(frameId: string, seed: number): { r: Rng; without: s
   return { r, without, beside, missing };
 }
 
-export function rollFound(frameId: string, seed: number, tier: number): FoundRoll {
+export function rollFound(frameId: string, seed: number, tier: number, v8?: { s: number }): FoundRoll {
   const { r, without, beside, missing } = foundLayout(frameId, seed);
   const f = frameDef(frameId);
   const b = stockBuild(frameId, { fuel: 0, without });
@@ -505,6 +542,8 @@ export function rollFound(frameId: string, seed: number, tier: number): FoundRol
   const lo = tier >= 3 ? 0.7 : 0.55;
   const span = tier >= 3 ? 0.25 : 0.25;
   const tyre = stockTireFor(f) ?? 'tire_road';
+  const v8MaxTread = v8 ? Math.min(0.9, v8Curve(V8_WRECK_TYRE_MAX_TREAD, v8.s) + 0.08) : 0;
+  const v8FlatP = v8 ? v8Curve(V8_WRECK_TYRE_FLAT, v8.s) * 0.7 : 0;
   const parts = beside.map(({ mount, id }) => {
     const d = partDef(id);
     const inst = newInstance(id, { charge: d.battery ? 0.3 + 0.3 * r.next() : undefined, oil: d.engine ? 0.6 + 0.3 * r.next() : undefined, coolant: 0 });
@@ -512,8 +551,14 @@ export function rollFound(frameId: string, seed: number, tier: number): FoundRol
     inst.dirt = 0.2 + 0.4 * r.next();
     if (d.rim?.tire) {
       const t = newInstance(tyre);
-      t.tread = tier >= 3 ? 0.75 + 0.2 * r.next() : 0.55 + 0.3 * r.next();
-      t.cond = lo + span * r.next();
+      if (v8) {
+        t.tread = 0.12 + Math.max(0.08, v8MaxTread - 0.12) * r.next();
+        t.flat = r.chance(v8FlatP);
+      } else {
+        t.tread = tier >= 3 ? 0.75 + 0.2 * r.next() : 0.55 + 0.3 * r.next();
+      }
+      void r.next();
+      syncTireCond(t);
       fitSub(inst, 'tire', t);
     }
     keepInsideClean(inst);

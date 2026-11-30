@@ -145,7 +145,7 @@ export class CarView {
   private readonly shown = new Map<string, Shown>();
   private readonly panels = new Map<string, PanelNode>();
   /** riding on the fork or the swingarm (a motorcycle's): the wheel only spins, its place is the rig's */
-  readonly wheels: { pivot: THREE.Group; spin: THREE.Group; holder: THREE.Group; key: string; ridden?: boolean }[] = [];
+  readonly wheels: { pivot: THREE.Group; squash: THREE.Group; spin: THREE.Group; holder: THREE.Group; key: string; uid: string; ridden?: boolean }[] = [];
   readonly needles: Record<string, THREE.Object3D> = {};
   readonly wipers: THREE.Object3D[] = [];
   /** the fuel filler of the frame (where a jerrycan is held), model space */
@@ -193,12 +193,14 @@ export class CarView {
     const frame = frameDef(build.frame);
     for (let i = 0; i < 4; i++) {
       const pivot = new THREE.Group();
+      const squash = new THREE.Group();
       const spin = new THREE.Group();
       const holder = new THREE.Group();
-      pivot.add(spin);
+      pivot.add(squash);
+      squash.add(spin);
       spin.add(holder);
       this.leanInner.add(pivot);
-      this.wheels.push({ pivot, spin, holder, key: '' });
+      this.wheels.push({ pivot, squash, spin, holder, key: '', uid: '' });
     }
     for (const m of frame.mounts) {
       this.catOf.set(m.id, m.cat);
@@ -1851,6 +1853,21 @@ export class CarView {
     });
   }
 
+  /** update flat-tyre visual squash in O(1) without rebuilding wheel meshes or triggering settle/merge */
+  syncWheelSquash(): void {
+    const frame = this.frame;
+    const h = hubsOf(frame);
+    const order = [h.fl, h.fr, h.rl, h.rr];
+    const single = frame.balance === true;
+    for (let i = 0; i < 4; i++) {
+      const w = this.wheels[i];
+      const drawn = !(single && (i === 1 || i === 3));
+      const inst = drawn ? (this.build.parts[order[i].id] ?? null) : null;
+      if (inst?.sub.tire?.flat) w.squash.scale.set(1.03, 0.88, 1.04);
+      else w.squash.scale.set(1, 1, 1);
+    }
+  }
+
   private setWheels(): void {
     const frame = this.frame;
     const h = hubsOf(frame);
@@ -1862,9 +1879,14 @@ export class CarView {
       // a motorcycle's simulation has two wheels per axle on the centre line: draw one of each
       const drawn = !(single && (i === 1 || i === 3));
       const inst = drawn ? (this.build.parts[hub.id] ?? null) : null;
-      const key = inst ? `${inst.uid}|${inst.part}|${inst.sub.tire?.part ?? ''}|${inst.sub.tire?.flat ? 1 : 0}` : '';
+      // non-rotating squash node between pivot and spin: bottom stays flat while the wheel rolls
+      if (inst?.sub.tire?.flat) w.squash.scale.set(1.03, 0.88, 1.04);
+      else w.squash.scale.set(1, 1, 1);
+      const key = inst ? `${inst.uid}|${inst.part}|${inst.sub.tire?.part ?? ''}` : '';
       if (w.key === key) continue;
+      const sameRim = !!inst && w.uid === inst.uid;
       w.key = key;
+      w.uid = inst?.uid ?? '';
       w.holder.clear();
       // the pivot stays: a ghost of a wheel to come hangs on it
       w.holder.visible = inst !== null;
@@ -1876,8 +1898,8 @@ export class CarView {
       const holder = w.holder;
       holder.scale.set(1, 1, hub.side > 0 ? -1 : 1);
       holder.position.set(0, 0, 0);
-      // onto the hub along the axle, from outside
-      this.settle(holder, 'z', (hub.side || 1) * 0.09);
+      // onto the hub along the axle, from outside (skip when the same rim only changed/shredded its tyre)
+      if (!sameRim) this.settle(holder, 'z', (hub.side || 1) * 0.09);
       const rimDef = partDef(inst.part);
       const rimLook = this.mats.look(wheelOwner(i), this.wheelLook(inst));
       const rimLoad = this.track(partModel(inst.part));
@@ -1894,7 +1916,7 @@ export class CarView {
         void this.track(Promise.all([rimLoad, partModel(tire.part, inst.part)])).then(([rm, tm]) => {
           if (w.key !== key) return;
           // on the rim's tyre seats (two on a dually), stretched to this rim when made for another
-          const t = seatTyres(rm, tm, rimDef.rim!, partDef(tire.part).tire!.sidewall, !!tire.flat);
+          const t = seatTyres(rm, tm, rimDef.rim!, partDef(tire.part).tire!.sidewall, false);
           applyMaterials(t, tireLook);
           holder.add(t);
         });

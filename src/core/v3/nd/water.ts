@@ -50,7 +50,7 @@ export const ND_PUMP = 'nd_hand_pump';
 /** the vessels among the catalogue's kinds (their litres are their drinks') */
 export const VESSELS: Readonly<Record<string, VesselKind>> = {
   [ND_WATER_CAN]: { flow: 1, takes: 'water', way: 'both', found: [0.25, 1] },
-  [ND_BUCKET]: { flow: 1, takes: 'any', way: 'both', found: [0.25, 1], rare: true, rainMin: 4 },
+  [ND_BUCKET]: { flow: 1, takes: 'any', way: 'both', found: [0.25, 1], rare: true, rainMin: 18 },
   nd_mug: { flow: 0.2, takes: 'any', way: 'both', rainMin: 1.5 },
   // (the coffee machine's pot: poured into a mug — docs/V3/plan/growth.md §一 4)
   coffee_pot: { flow: 0.25, takes: 'any', way: 'both' },
@@ -287,14 +287,26 @@ export function pourS(src: Vessel, dst: Vessel): number {
 /**
  * A vessel as it is found lying about (once: ItemState.found): a quarter to wholly full, a bucket now and then of
  * something else — by `seed` (a thing a place lays out is found the same every visit: its place's seed for it).
+ * In World v8, callers pass `fillChance` from `V8_VESSEL_FILL(s) * supply` so large vessels (`nd_water_can`,
+ * `nd_bucket`) default empty unless passing the roll (milk cartons always settle filled).
  * True when it was settled now.
  */
-export function foundFill(inst: ItemInstance, seed: number): boolean {
+export function foundFill(inst: ItemInstance, seed: number, fillChance = 1): boolean {
   const k = VESSELS[inst.item];
   if (!k?.found || inst.state?.found) return false;
   const v = itemVessel(inst);
   if (!v) return false;
   const r = new Rng(hash2(seed | 0, 0xf111, 0x7a7e));
+  if (fillChance < 1 && (inst.item === ND_WATER_CAN || inst.item === ND_BUCKET)) {
+    const rFill = new Rng(hash2(seed | 0, 0xf112, 0x7a7f));
+    if (!rFill.chance(Math.max(0, fillChance))) {
+      v.litres = 0;
+      v.liquid = null;
+      inst.state ??= {};
+      inst.state.found = true;
+      return true;
+    }
+  }
   const [lo, hi] = k.found;
   const share = lo + r.next() * (hi - lo);
   let q: DrinkLiquid = itemDef(inst.item).drink?.liquid ?? 'water';
@@ -309,11 +321,11 @@ export function foundFill(inst: ItemInstance, seed: number): boolean {
   return true;
 }
 
-/** a pump's water as found (its world's seed and the pump's own key): the same every time */
-export function pumpFound(seed: number, key: number): number {
+/** a pump's water as found (its world's seed and the pump's own key): the same every time (v8: scaled by `fillScale`) */
+export function pumpFound(seed: number, key: number, fillScale = 1): number {
   const r = new Rng(hash2(seed | 0, key | 0, 0x9a3b));
   const [lo, hi] = PUMP.found;
-  return Math.round(PUMP.holds * (lo + r.next() * (hi - lo)) * 100) / 100;
+  return Math.round(PUMP.holds * (lo + r.next() * (hi - lo)) * Math.max(0, Math.min(1, fillScale)) * 100) / 100;
 }
 
 // ------------------------------------------------------------------ rain

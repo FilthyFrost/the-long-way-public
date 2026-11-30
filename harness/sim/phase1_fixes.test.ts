@@ -124,9 +124,9 @@ describe('Playtest Round 2 · Phase 1 core invariants', () => {
     expect(yBeside!).toBeCloseTo(rack!.floor, 3);
   });
 
-  it('#17 cooler capacity holds 24 slots and 30 kg for stacked ingredients', () => {
+  it('#17 cooler capacity holds 12 slots (v8 tier vs 24-slot fridge) and 30 kg for stacked ingredients', () => {
     const cooler = COOKWARE_ITEMS.find((r) => r.id === 'kit_cooler');
-    expect(cooler?.holds?.slots).toBeGreaterThanOrEqual(24);
+    expect(cooler?.holds?.slots).toBeGreaterThanOrEqual(12);
     expect(cooler?.holds?.maxKg).toBeGreaterThanOrEqual(30);
   });
 

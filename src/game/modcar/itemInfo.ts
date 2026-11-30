@@ -25,6 +25,7 @@ import { BUFFS } from '../../core/v3/cooking/buffs';
 import { partDef, PARTS } from '../../core/modcar/parts';
 import { crankProblems, driveProblems, runProblems, warnings } from '../../core/modcar/rules';
 import { quickPerf, type StatLine } from '../../core/modcar/stats';
+import { engineHeatOf, HEAT_SHUTDOWN, HEAT_UNLOCK } from '../../core/modcar/systems';
 import { SCRAPERS, TOOL_INFO, toolName, type Tool } from '../../core/modcar/tools';
 import type { Category, FuelType, PartDef, PartInstance, Text } from '../../core/modcar/types';
 import type { GarageDevice } from './garageStub';
@@ -98,6 +99,8 @@ export interface ItemCard {
   curve?: CardCurve;
   columns?: CardColumns;
   rows: CardRow[];
+  /** bars pinned at the top of the card body (below state header, above blurb/curve/rows, kept in compact mode) */
+  topBars?: CardBar[];
   bars: CardBar[];
   notes: { text: string; tone: 'warn' | 'ok' | 'info' }[];
   foot: { cond?: number; mass?: number; fits?: string };
@@ -257,6 +260,8 @@ function peakPower(curve: [number, number][]): { kw: number; rpm: number } {
 export interface PartContext {
   /** where it is fitted ("左前车轮"), when it is on a vehicle */
   mount?: string;
+  /** where the part currently sits, for contextual status text (e.g. engine cooling bar) */
+  place?: 'mounted' | 'ground' | 'cargo' | 'hand';
 }
 
 /**
@@ -308,6 +313,21 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
     if (e.turbo) card.badges.push({ text: turbo ? `已装涡轮：${turbo.name.zh}` : '能装涡轮', tone: 'note' });
     if (e.oilL > 0) card.bars.push({ label: '机油', value: inst.fluids.oilL ?? 0, max: e.oilL, text: `${L(inst.fluids.oilL ?? 0)} / ${L(e.oilL)} L`, tone: 'oil' });
     else card.notes.push({ text: '二冲程：不用加机油，机油掺在汽油里', tone: 'info' });
+    const heat = engineHeatOf(inst);
+    const heatPct = Math.round(heat);
+    const colour = heat < 50 ? '#55cf6a' : heat < 75 ? '#f0b43a' : heat < 90 ? '#f28b3c' : '#ff6b5a';
+    const tone: Tone = heat < 50 ? 'good' : heat < 75 ? 'mid' : 'bad';
+    let text: string;
+    if (inst.overheatLock || heat >= HEAT_SHUTDOWN) {
+      text = ctx.place === 'ground' ? `${heatPct}% · 地面降温中（≤55%解锁）` : `${heatPct}% · 过热锁定（拆放地面散热）`;
+    } else if (heat > HEAT_UNLOCK) {
+      text = ctx.place === 'ground' ? `${heatPct}% · 地面降温中` : ctx.place === 'hand' || ctx.place === 'cargo' ? `${heatPct}% · 散热中` : `${heatPct}% · 偏高`;
+    } else if (heat >= 35) {
+      text = ctx.place === 'ground' ? `${heatPct}% · 已冷却可启动` : `${heatPct}% · 正常`;
+    } else {
+      text = `${heatPct}% · 正常`;
+    }
+    card.topBars = [{ label: '引擎温度', value: heat, max: 100, text, tone, colour }];
   }
   if (def.gearbox) {
     const g = def.gearbox;
@@ -973,8 +993,6 @@ export function vehicleCard(v: ModVehicle): ItemCard {
   }
   const bat = at('battery');
   if (bat) card.bars.push({ label: '电瓶', value: bat.fluids.charge ?? 0, max: 1, text: pct(bat.fluids.charge ?? 0), tone: 'charge' });
-  const house = at('houseBattery');
-  if (house) card.bars.push({ label: '生活电瓶', value: house.fluids.charge ?? 0, max: 1, text: pct(house.fluids.charge ?? 0), tone: 'charge' });
   // what it still needs: the blocking problems first, then what it will suffer from
   const block = [...crankProblems(b), ...runProblems(b).filter((p) => p.severity === 'block'), ...driveProblems(b)];
   const warn = [...runProblems(b).filter((p) => p.severity === 'warn'), ...warnings(b)];

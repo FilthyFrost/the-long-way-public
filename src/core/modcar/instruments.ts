@@ -36,7 +36,7 @@ export const LAMP_INFO: Readonly<Record<LampId, { colour: LampColour; zh: string
   brake: { colour: 'red', zh: '刹车系统' },
   oil: { colour: 'red', zh: '机油压力' },
   charge: { colour: 'red', zh: '充电' },
-  coolant: { colour: 'red', zh: '水温过高' },
+  coolant: { colour: 'red', zh: '引擎过热' },
   fuel: { colour: 'amber', zh: '油量低' },
   engine: { colour: 'amber', zh: '发动机故障' },
   tyre: { colour: 'amber', zh: '胎压' },
@@ -154,7 +154,7 @@ export function lampsWanted(d: Dash, i: LampInput, out: Record<LampId, boolean> 
   out.coolant = on && d.lamps.temp;
   out.fuel = on && d.lamps.fuel;
   out.engine = on && d.lamps.check;
-  out.tyre = on && d.tyres.some((t) => t.tread >= 0 && t.flat);
+  out.tyre = on && d.tyres.some((t) => t.tread >= 0 && (t.flat || t.tread <= 0.25));
   return out;
 }
 

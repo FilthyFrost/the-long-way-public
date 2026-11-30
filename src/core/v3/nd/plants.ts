@@ -14,20 +14,23 @@ import type { ItemInstance } from '../../modcar/items';
 import { CROP_INFO, ND_FRUIT, ND_PLANTER, ND_POT, ND_SEEDS, RETIRED_CROPS, type CropId } from './items';
 
 export const POT = {
-  /** what the soil holds (L), and how long a litre of it lasts a growing plant (s: 5 min road-trip pace) */
+  /** what the soil holds (L), and how long a litre of it lasts a growing plant (v8 FIX-7b: 2400 s -> all 11 crops net water negative) */
   holds: 1,
-  lastsS: 300,
-  /** picked bare, the plant is this far grown again (of its whole growing) */
-  again: 0.5,
+  lastsS: 2400,
+  /** picked bare, the plant resets to 25% grown before bearing again */
+  again: 0.25,
 } as const;
+
+/** 3-bed planter box evaporates 25% faster than a single clay pot (effective lastsS = 1920 s) */
+export const PLANTER_EVAP_MULT = 1.25;
 
 /** what a growing plant drinks (L/s) */
 export const DRINKS = POT.holds / POT.lastsS;
 
-/** seconds of daylight a crop grows through from sown to ripe: snappy road-trip pace (3 / 4.5 / 6 min) */
-const QUICK = 180;
-const MIDDLING = 270;
-const SLOW = 360;
+/** seconds of daylight a crop grows through from sown to ripe (v8 FIX-7b: 1500 / 1800 / 2100 s) */
+const QUICK = 1500;
+const MIDDLING = 1800;
+const SLOW = 2100;
 
 const SPEED: Readonly<Record<CropId, number>> = {
   tomato: QUICK,
@@ -181,9 +184,10 @@ export function potStep(p: ItemInstance, dt: number, sun = 1, bed = 0): boolean 
   const w = s.water ?? 0;
   if (w <= 1e-6) return false;
   const m = st(p, bed);
-  const t = Math.min(dt * Math.min(1, sun), total - (m.grown ?? 0), w / DRINKS);
+  const drinkRate = DRINKS * (p.item === ND_PLANTER ? PLANTER_EVAP_MULT : 1);
+  const t = Math.min(dt * Math.min(1, sun), total - (m.grown ?? 0), w / drinkRate);
   m.grown = (m.grown ?? 0) + t;
-  m.water = Math.max(0, w - t * DRINKS);
+  m.water = Math.max(0, w - t * drinkRate);
   if (m.water <= 1e-6) delete m.water;
   if (m.grown >= total - 1e-6) {
     m.grown = total;

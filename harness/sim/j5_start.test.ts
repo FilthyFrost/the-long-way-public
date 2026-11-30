@@ -18,25 +18,17 @@ import { recipeDef } from '../../src/core/modcar/crafting';
 
 import { crankProblems } from '../../src/core/modcar/rules';
 
-describe('J5: the difficulties', () => {
-  it('normal is the rules as they are; comfortable gentler, hard harder; an unknown word is normal', () => {
-    expect(vitalsRules('normal')).toBe(VITALS);
-    const easy = vitalsRules('easy');
-    const hard = vitalsRules('hard');
-    for (const k of ['foodDrain', 'waterDrain', 'tempLoss', 'heatGain', 'starveHp', 'thirstHp', 'hypoHp'] as const) {
-      expect(easy[k]).toBeLessThan(VITALS[k]);
-      expect(hard[k]).toBeGreaterThan(VITALS[k]);
+describe('J5: single baseline difficulty', () => {
+  it('uses standard baseline rules as they are and coerces legacy or unknown difficulty ids to standard', () => {
+    expect(vitalsRules('standard')).toBe(VITALS);
+    expect([...DIFFICULTIES]).toEqual(['standard']);
+    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].supply)).toEqual([1]);
+    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].name.zh)).toEqual(['标准公路']);
+    for (const raw of ['leisure', 'easy', 'normal', 'hard', 'hardcore', undefined, 'nightmare']) {
+      expect(difficultyOf(raw), String(raw)).toBe('standard');
     }
-    // (what is not about hunger, thirst, cold or heat stays: stamina, how life comes back)
-    expect(hard.sprintCost).toBe(VITALS.sprintCost);
-    expect(easy.regenEvery).toBe(VITALS.regenEvery);
-    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].supply)).toEqual([1.4, 1, 0.7]);
-    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].name.zh)).toEqual(['舒适', '普通', '艰苦']);
-    expect(difficultyOf('hard')).toBe('hard');
-    expect(difficultyOf(undefined)).toBe('normal');
-    expect(difficultyOf('nightmare')).toBe('normal');
-    // a normal game's food lasts Nomad Drive's 76 minutes (J6)
-    expect(Math.round(100 / vitalsRules('normal').foodDrain / 60)).toBe(76);
+    // a standard game's food lasts Nomad Drive's 76 minutes (J6)
+    expect(Math.round(100 / vitalsRules('standard').foodDrain / 60)).toBe(76);
   });
 });
 

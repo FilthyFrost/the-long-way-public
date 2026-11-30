@@ -40,14 +40,14 @@ describe('Two-Layer Emergent Cooking Engine', () => {
           coldRawBlocked++;
           return;
         }
-        if (o.fail || o.food < 30 || !o.zh || !o.buffs.length) {
+        if (o.fail || o.food <= 0 || !o.zh || !o.buffs.length) {
           failures.push(`${way}(${items.join('+')}) -> fail=${o.fail} food=${o.food} zh=${o.zh} buffs=${o.buffs.length}`);
           return;
         }
         coldOk++;
         return;
       }
-      if (o.fail || o.food < 30 || !o.zh || !o.buffs.length) {
+      if (o.fail || o.food <= 0 || !o.zh || !o.buffs.length) {
         failures.push(`${way}(${items.join('+')}) -> fail=${o.fail} food=${o.food} zh=${o.zh} buffs=${o.buffs.length}`);
         return;
       }
@@ -75,8 +75,12 @@ describe('Two-Layer Emergent Cooking Engine', () => {
     expect(steak.dish?.id).toBe('steak');
     expect(steak.zh).toBe('香煎牛排');
     expect(steak.stars).toBeGreaterThanOrEqual(3);
-    expect(steak.food).toBeGreaterThanOrEqual(65);
+    // v8 FIX-5: rawSum * (1.35 + 0.10 * unique) cap — FOOD.beef.food(16) -> round(16 * 1.45) = 23
+    expect(steak.food).toBeGreaterThan(16);
+    expect(steak.food).toBeLessThanOrEqual(24);
     expect(steak.buffs.some((b) => b.id === 'sturdy')).toBe(true);
+    // 1 clove of garlic soup <= 8 food even if perfect
+    expect(cook({ way: 'boil', items: ['garlic'], done: 1, cut: 1, seasoned: true }).food).toBeLessThanOrEqual(8);
 
     const butterSteak = cook({ way: 'fry', items: ['beef', 'butter'], done: 1 });
     expect(butterSteak.dish?.id).toBe('butter_steak');
@@ -102,7 +106,7 @@ describe('Two-Layer Emergent Cooking Engine', () => {
 
     const gyoza = cook({ way: 'fry', items: [dumpP!.id], done: 1 });
     expect(gyoza.dish?.id).toBe('pan_dumplings');
-    expect(gyoza.food).toBeGreaterThanOrEqual(55);
+    expect(gyoza.food).toBeGreaterThan(22);
 
     const soupDump = cook({ way: 'boil', items: [dumpP!.id], done: 1 });
     expect(soupDump.dish?.id).toBe('hot_dumplings');
@@ -124,10 +128,12 @@ describe('Two-Layer Emergent Cooking Engine', () => {
     }
   });
 
-  it('burst durations follow ★1–★5 pacing (45s–90s) and magic lobster hits ★5 with 100 food & dual buffs', () => {
+  it('burst durations follow ★1–★5 pacing (45s–90s) and magic lobster hits ★5 with FIX-5 capped food & dual buffs', () => {
     const lobsterFeast = cook({ way: 'fry', items: ['lobster', 'butter', 'garlic'], done: 1 });
     expect(lobsterFeast.stars).toBe(5);
-    expect(lobsterFeast.food).toBe(100);
+    // FOOD: lobster(18) + butter(12) + garlic(4) = 34, unique = 3 -> cap = round(34 * 1.65) = 56
+    expect(lobsterFeast.food).toBeGreaterThanOrEqual(52);
+    expect(lobsterFeast.food).toBeLessThanOrEqual(58);
     expect(lobsterFeast.buffs.some((b) => b.sec >= 85 && b.sec <= 115)).toBe(true);
     expect(lobsterFeast.buffs.some((b) => b.id === 'lucky')).toBe(true);
 

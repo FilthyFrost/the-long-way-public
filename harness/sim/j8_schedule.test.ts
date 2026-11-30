@@ -11,6 +11,7 @@
  * ROBOT_SEEDS=200 runs the traveller over more seeds (the default: 6, to keep the suite quick).
  */
 import { describe, expect, it } from 'vitest';
+import { difficultyOf } from '../../src/core/modcar/difficulty';
 import { NOVELTY_GAP_KM, plan, placeFinds, SCHEDULE, THEME_WAIT_M, vehicleExtras, type PlanPlace, type ScheduledThing } from '../../src/core/modcar/schedule';
 import { itemDef } from '../../src/core/modcar/items';
 import { partDef } from '../../src/core/modcar/parts';
@@ -83,11 +84,13 @@ describe('J8: the plan of what turns up', () => {
     expect(gas.s / 1000 - stove).toBeLessThanOrEqual(6);
   });
 
-  it('more on the comfortable difficulty, less on the hard one', () => {
-    const count = (d: 'easy' | 'normal' | 'hard', id: string): number => plan(7, TO_KM, d).filter((f) => f.entry === id).length;
+  it('schedules baseline standard supplies consistently and coerces legacy difficulties to standard', () => {
+    const base = plan(7, TO_KM, 'standard');
+    expect(plan(7, TO_KM)).toEqual(base);
+    expect(plan(7, TO_KM, difficultyOf('easy'))).toEqual(base);
+    expect(plan(7, TO_KM, difficultyOf('hard'))).toEqual(base);
     for (const id of ['fuel', 'tyre_kit', 'food', 'water']) {
-      expect(count('easy', id), id).toBeGreaterThan(count('normal', id));
-      expect(count('hard', id), id).toBeLessThan(count('normal', id));
+      expect(base.filter((f) => f.entry === id).length, id).toBeGreaterThan(0);
     }
   });
 

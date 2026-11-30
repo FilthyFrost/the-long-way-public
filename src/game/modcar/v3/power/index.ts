@@ -13,15 +13,20 @@ import { Power } from './system';
 
 export const power = new Power();
 
-/** the bar of what there is to draw on, for a thing riding in a vehicle (none out of one) */
+/** live battery bar + net power readout (vehicle grid or off-vehicle generator status) */
 function powerBar(uid: string, card: ItemCard): void {
-  if (!power.levelOf.has(uid)) return;
-  const lv = power.levelOf.get(uid);
-  if (lv === null || lv === undefined || lv <= 0) {
-    card.bars.push({ label: '电', value: 0, max: 1, text: '没电了', tone: 'bad' });
-    return;
+  const st = power.statusOf.get(uid);
+  if (power.levelOf.has(uid)) {
+    const lv = power.levelOf.get(uid);
+    if (lv === null || lv === undefined || lv <= 0) {
+      card.bars.push({ label: '电', value: 0, max: 1, text: '打火保护 (20%)', tone: 'bad' });
+    } else {
+      card.bars.push({ label: '电', value: lv, max: 1, text: `可用 ${Math.round(lv * 100)}%`, tone: 'charge' });
+    }
   }
-  card.bars.push({ label: '电', value: lv, max: 1, text: `还剩 ${Math.round(lv * 100)}%`, tone: 'charge' });
+  if (st) {
+    card.notes.push({ text: st.text, tone: st.tone });
+  }
 }
 
 for (const id of [...Object.keys(APPLIANCE_OF).filter((k) => APPLIANCE_OF[k] !== 'solar'), ND_FRIDGE, HOB]) registerItemCardLines({ item: id }, (inst, card) => powerBar(inst.uid, card));

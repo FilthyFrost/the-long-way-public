@@ -121,9 +121,17 @@ describe('the lamps', () => {
     expect(lit(dash({ lamps: { battery: false, oil: false, temp: false, fuel: false, check: true } }))).toEqual(['engine']);
     expect(lit(dash({ lamps: { battery: false, oil: true, temp: false, fuel: false, check: false } }))).toEqual(['oil']);
     expect(lit(dash({ lamps: { battery: true, oil: false, temp: false, fuel: false, check: false } }))).toEqual(['charge']);
-    // a blown tyre; brakes that have lost their bite
+    // a blown tyre, or a tyre worn into the <= 25% warning stage; brakes that have lost their bite
     const tyres = dash().tyres.map((t, i) => ({ ...t, flat: i === 2 }));
     expect(lit(dash({ tyres }))).toEqual(['tyre']);
+    const wornEarly = dash().tyres.map((t, i) => ({ ...t, tread: i === 1 ? 0.25 : 1 }));
+    expect(lit(dash({ tyres: wornEarly }))).toEqual(['tyre']);
+    const wornVeryLow = dash().tyres.map((t, i) => ({ ...t, tread: i === 0 ? 0.1 : 1 }));
+    expect(lit(dash({ tyres: wornVeryLow }))).toEqual(['tyre']);
+    const aboveThreshold = dash().tyres.map((t, i) => ({ ...t, tread: i === 1 ? 0.26 : 1 }));
+    expect(lit(dash({ tyres: aboveThreshold }))).toEqual([]);
+    const missingTyre = dash().tyres.map((t, i) => ({ ...t, tread: i === 3 ? -1 : 1 }));
+    expect(lit(dash({ tyres: missingTyre }))).toEqual([]);
     const brakes = dash().brakes.map((b, i) => ({ ...b, bite: i === 0 ? 0.7 : 1 }));
     expect(lit(dash({ brakes }))).toEqual(['brake']);
     // the indicators with the hazard lights' blink, both
@@ -143,6 +151,8 @@ describe('the lamps', () => {
       else if (amber.includes(id)) expect(c, id).toBe('amber');
       else expect(c, id).toBe(id === 'high' ? 'blue' : 'green');
     }
+    expect(LAMP_INFO.coolant.zh).toBe('引擎过热');
+    expect(LAMP_INFO.tyre.colour).toBe('amber');
   });
 
   it('checks its bulbs at the turn of the key: all lit, then out one after another', () => {

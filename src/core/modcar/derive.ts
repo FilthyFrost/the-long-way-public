@@ -58,6 +58,8 @@ export interface Derived {
   /** in the simulation's wheel order: front left, front right, rear left, rear right (a motorcycle repeats each) */
   wheels: DerivedWheel[];
   mass: number;
+  /** factory build mass for this frame (kg): overload tyre wear baseline */
+  stockMass: number;
   /** centre of gravity in frame model space (at the modelled hub height) */
   cg: V3;
   /** how much higher than modelled the body rides on these wheels (m) */
@@ -67,6 +69,8 @@ export interface Derived {
   /** a flat tyre's squash per wheel (m): SimMods.radiusDrop */
   radiusDrop: number[];
   steerPlayRad: number;
+  /** steady pull (rad of road-wheel angle, + = right): flat tyre or asymmetric front tread wear (0 on motorcycles) */
+  steerPull: number;
   engine: PartDef | null;
   gearbox: PartDef | null;
   fuelTankL: number;
@@ -230,6 +234,19 @@ export function massProps(build: Build, withDriver = true): MassProps {
   return { mass: M, cg, inertia: I };
 }
 
+/** progressive dry grip factor by tread (1 new → 1.00, 0.5 → ~0.82, 0.25 → ~0.70, 0 bald → 0.50) */
+export function gripByTread(t: number): number {
+  const c = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 1));
+  return 0.5 + 0.5 * Math.pow(c, 0.65);
+}
+
+/** progressive rolling resistance multiplier by tread (1 new → 1.00, 0 bald → 1.22) */
+export function rrByTread(t: number): number {
+  const c = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 1));
+  const d = 1 - c;
+  return 1 + 0.22 * d * d;
+}
+
 /** a wheel on a hub: radius, width and how it grips (with what is on it, or not) */
 export function wheelOn(build: Build, hub: MountDef): DerivedWheel {
   const inst = build.parts[hub.id];
@@ -262,8 +279,9 @@ export function wheelOn(build: Build, hub: MountDef): DerivedWheel {
   }
   const flat = tInst?.flat === true;
   const tread = tInst?.tread ?? 1;
-  // a bald tyre keeps three quarters of its grip; a flat one rides on its sidewall; a stiff alloy rim holds it true
-  const k = (0.75 + 0.25 * tread) * (flat ? 0.6 : 1) * (rim.gripMul ?? 1);
+  // progressive grip & rolling resistance by tread; flat tyre collapses dry grip to 0.38x and spikes rr to 3.5x
+  const rimMul = rim.gripMul ?? 1;
+  const k = (flat ? 0.38 : gripByTread(tread)) * rimMul;
   return {
     hub: hub.id,
     present: true,
@@ -272,7 +290,7 @@ export function wheelOn(build: Build, hub: MountDef): DerivedWheel {
     radius: rim.radius + tire.sidewall * (rim.profile ?? 1),
     width: tire.width * (dual ? 1.7 : 1),
     grip: tire.grip.map((g) => g * k),
-    rr: tire.rr * (flat ? 3 : 1),
+    rr: tire.rr * (flat ? 3.5 : rrByTread(tread)),
     dual,
     flat,
     fit: 0,
@@ -584,7 +602,8 @@ export function derive(build: Build): Derived {
   spec.emptyHubRadius = 0.45 * frame.hubRadius;
   // springs: the frame's are tuned for its factory build; the same springs, dampers and bar under this
   // build's weight and tyres (a heavier build sinks, softer and less damped; tall sidewalls soften it)
-  const sprung = rescaleSuspension(spec as VehicleSpec, stockLoads(frame), [wallF, wallR]);
+  const stockRef = stockLoads(frame);
+  const sprung = rescaleSuspension(spec as VehicleSpec, stockRef, [wallF, wallR]);
   spec.front = { ...spec.front, ...sprung.front, wheelRadius: spec.front.wheelRadius };
   spec.rear = { ...spec.rear, ...sprung.rear, wheelRadius: spec.rear.wheelRadius };
   // a lift kit, lowered springs, an axle down on its stops: the body that much higher or lower over it
@@ -602,16 +621,34 @@ export function derive(build: Build): Derived {
   // what is missing, for the physics (docs/MODCAR.md §3; the systems and rules say it in words)
   if (!engine || !gearbox || !steering || !handbrake) spec.absent = { engine: !engine, gearbox: !gearbox, steering: !steering, handbrake: !handbrake };
 
+  // steady steering pull (+ = right): flat corner pulls towards the blown wheel; uneven front tread pulls gently towards the balder side; 0 on motorcycles
+  let steerPull = 0;
+  if (!single) {
+    if (wheels[0].flat) steerPull -= 0.016;
+    if (wheels[1].flat) steerPull += 0.016;
+    if (wheels[2].flat) steerPull -= 0.005;
+    if (wheels[3].flat) steerPull += 0.005;
+    if (wheels[0].tire && wheels[1].tire && !wheels[0].flat && !wheels[1].flat) {
+      const tFL = build.parts[hubs.fl.id]?.sub.tire?.tread;
+      const tFR = build.parts[hubs.fr.id]?.sub.tire?.tread;
+      const treadFL = typeof tFL === 'number' && Number.isFinite(tFL) ? tFL : 1;
+      const treadFR = typeof tFR === 'number' && Number.isFinite(tFR) ? tFR : 1;
+      steerPull += Math.max(-0.005, Math.min(0.005, (treadFL - treadFR) * 0.006));
+    }
+  }
+
   return {
     spec,
     frame,
     wheels,
     mass: M,
+    stockMass: stockRef.mass,
     cg,
     lift,
     radiusOffset,
     radiusDrop,
     steerPlayRad: ((st?.playDeg ?? 0) * Math.PI) / 180,
+    steerPull,
     engine: engine?.def ?? null,
     gearbox: gearbox?.def ?? null,
     fuelTankL: tank?.def.fuelTank?.litres ?? 0,

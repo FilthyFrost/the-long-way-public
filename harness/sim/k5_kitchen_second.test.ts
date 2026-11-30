@@ -43,15 +43,15 @@ function cookRight(stove: ReturnType<typeof bareStove>): void {
 describe('freshness and the cooler', () => {
   it('ingredients go off by what they are, a cut one sooner; what keeps keeps; a dish keeps', () => {
     expect(keepHours('salmon')).toBe(24);
-    expect(keepHours('beef')).toBe(36);
-    expect(keepHours('lettuce')).toBe(48);
-    expect(keepHours('tomato')).toBe(96);
-    expect(keepHours('potato')).toBe(336);
+    expect(keepHours('beef')).toBe(24);
+    expect(keepHours('lettuce')).toBe(36);
+    expect(keepHours('tomato')).toBe(72);
+    expect(keepHours('potato')).toBe(168);
     for (const id of ['rice', 'noodle', 'honey']) expect(keepHours(id), id).toBeNull();
     expect(itemDef(ingItem('salmon')).perish).toEqual({ hours: 24, into: SPOILED });
-    expect(itemDef(cutItem('salmon')).perish).toEqual({ hours: 8, into: SPOILED });
+    expect(itemDef(cutItem('salmon')).perish).toEqual({ hours: 12, into: SPOILED });
     expect(itemDef(ingItem('rice')).perish).toBeUndefined();
-    expect(itemDef(dishItem('tomato_egg')).perish).toBeUndefined();
+    expect(itemDef(dishItem('tomato_egg')).perish).toEqual({ hours: 48, into: SPOILED });
     expect(itemDef(dishItem('mess')).perish).toBeUndefined();
     // a salmon left out a day is spoiled food, and no pot takes it
     const fish = newItem(ingItem('salmon'));
@@ -64,18 +64,18 @@ describe('freshness and the cooler', () => {
     expect(itemDef(SPOILED).perish).toBeUndefined();
   });
 
-  it('the cooler holds anything up to its weight, and what is in it goes off at a quarter of the rate', () => {
+  it('the cooler holds anything up to its weight, and what is in it goes off at half the rate (v8)', () => {
     const d = itemDef(COOLER);
     expect(d.holds).toMatchObject({ accepts: ['*'], decay: COOLER_DECAY });
-    expect(COOLER_DECAY).toBe(0.25);
+    expect(COOLER_DECAY).toBe(0.5);
     const box = newItem(COOLER);
     const kept = newItem(ingItem('salmon'), { n: 2 });
     expect(putInside(box, kept, 0)).toBe(0);
     const out = newItem(ingItem('salmon'));
     stampFresh(out, 0);
-    // a day on: the one left out has turned, the two in the cooler are three quarters fresh
+    // a day on: the one left out has turned, the two in the cooler are half fresh (0.5x decay)
     expect(freshNow(out, 24 * H)).toBe(0);
-    expect(freshNow(box.inside![0], 24 * H)).toBeCloseTo(0.75, 3);
+    expect(freshNow(box.inside![0], 24 * H)).toBeCloseTo(0.5, 3);
     // a soda goes in too (it is a box), a cooked dish too
     expect(putInside(box, newItem('drink_soda'), 0)).toBe(0);
     expect(putInside(box, newItem(dishItem('tomato_egg'), { state: { meal: { food: 30, ware: PLATE } } }), 0)).toBe(0);

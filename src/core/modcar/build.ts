@@ -43,6 +43,12 @@ export interface InstanceOpts {
   tread?: number;
 }
 
+/** single-truth sync for tyre condition: flat -> 0, else clamped tread (0..1) */
+export function syncTireCond(t: PartInstance): void {
+  const raw = Number.isFinite(t.tread) ? t.tread! : 1;
+  t.cond = t.flat ? 0 : Math.max(0, Math.min(1, raw));
+}
+
 /** a new instance of a part, with its fluids where it holds any */
 export function newInstance(partId: string, o: InstanceOpts = {}): PartInstance {
   const p = partDef(partId);
@@ -64,25 +70,34 @@ export function newInstance(partId: string, o: InstanceOpts = {}): PartInstance 
     const l = Math.min(p.fuelTank.litres, o.fuelL ?? 0);
     inst.fluids.fuel = l > 0 ? { [o.fuelType ?? 'petrol']: l } : {};
   }
-  if (p.tire) inst.tread = o.tread ?? 1;
+  if (p.tire) {
+    const raw = o.tread ?? o.cond ?? 1;
+    inst.tread = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 1;
+    syncTireCond(inst);
+  }
   return inst;
 }
 
-/** what a tyre repair kit gives back of the tread (docs/V3/plan/growth.md §五: our tyres wear their tread) */
-export const TYRE_KIT_TREAD = 0.3;
+/** what a tyre repair kit gives back of the tread (docs/V3/plan/growth.md §五: unified single truth with cond) */
+export const TYRE_KIT_TREAD = 0.5;
 
 /**
  * A one-use mending kit on what it mends (Nomad Drive's engine repair kit, tyre repair kit and battery charger:
  * v3/nd-kit; docs/V3/plan/growth.md §五): an engine's condition up by the amount, a battery's charge, a tyre's
- * condition — and, as our tyres wear their tread and go flat, a flat fixed and tread back. False: not what it mends.
+ * tread (+TYRE_KIT_TREAD, clearing flat & flatKm and syncing cond = tread). False: not what it mends.
  */
 export function mendPart(inst: PartInstance, cat: 'engine' | 'tire' | 'battery', amount: number): boolean {
   if (partDef(inst.part).cat !== cat) return false;
-  if (cat === 'battery') inst.fluids.charge = Math.min(1, (inst.fluids.charge ?? 0) + amount);
-  else inst.cond = Math.min(1, inst.cond + amount);
-  if (cat === 'tire') {
+  if (cat === 'battery') {
+    inst.fluids.charge = Math.min(1, (inst.fluids.charge ?? 0) + amount);
+  } else if (cat === 'tire') {
     inst.flat = false;
-    inst.tread = Math.min(1, (inst.tread ?? 1) + TYRE_KIT_TREAD);
+    delete inst.flatKm;
+    const base = Number.isFinite(inst.tread) ? inst.tread! : 1;
+    inst.tread = Math.min(1, Math.max(0, base + TYRE_KIT_TREAD));
+    syncTireCond(inst);
+  } else {
+    inst.cond = Math.min(1, inst.cond + amount);
   }
   return true;
 }

@@ -901,12 +901,12 @@ const rt = {
    * system's own test functions are reached through the game: game.systems.harness(id, name, ...args).
    */
   kernel: () => game.kernel.telemetry(),
-  /** the main menu (menu.ts): opened as the title or the pause, on a page, a difficulty picked; null shuts it; its state */
-  menu: (mode?: 'title' | 'pause' | null, page?: 'main' | 'new' | 'load' | 'settings' | 'keys' | 'credits', pick?: 'easy' | 'normal' | 'hard') => {
+  /** the main menu (menu.ts): opened as the title or the pause, on a page; null shuts it; its state */
+  menu: (mode?: 'title' | 'pause' | null, page?: 'main' | 'new' | 'load' | 'settings' | 'keys' | 'credits', pick?: string) => {
     if (mode === null) game.play();
     else if (mode) game.openMenu(mode);
     if (page) game.menu.show(page);
-    if (pick) game.menu.choose(pick);
+    if (pick) game.menu.choose(difficultyOf(pick));
     return { open: game.menu.isOpen, mode: game.menu.modeNow, page: game.menu.pageNow, difficulty: game.difficulty };
   },
 };

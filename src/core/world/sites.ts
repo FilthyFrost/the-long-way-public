@@ -698,6 +698,11 @@ export class SitePlan implements SolidSource {
     card.furnish?.(site.seed, this.cold ? site.s : Infinity, th, boxes.length ? new Set(boxes.map((b) => b.spot)) : undefined);
     for (let i = 0; i < th.length; i++) {
       const t = th[i];
+      // FIX-8b (World v8 only; preserves v6/v7 prefabs): gate nd_fridge to Ch.6 (>=121.5 km) & nd_cot to Ch.3 (>=30 km)
+      if (this.world.rules.version >= 8) {
+        if (t.item === 'nd_fridge' && site.s < 121_500) continue;
+        if (t.item === 'nd_cot' && site.s < 30_000) continue;
+      }
       site.loose.push({ id: `${site.id}/n${i}`, item: t.item, n: t.n ?? 1, x: o.x + c * t.u - s * t.v, y: o.y + t.y, z: o.z + s * t.u + c * t.v, yaw: o.yaw + t.yaw });
     }
     // (laid by the dice: its boxes the plan's finds go in — loot.ts planBoxes — nothing of their own in them)
@@ -1449,8 +1454,8 @@ export class SitePlan implements SolidSource {
           // Move bed well clear of front doorAt (-1.7*f) and its full swing arc onto the opposite front corner
           const bp = pl.placeWall('front', 2.6 * f, 2.0, 1.0) ?? pl.placeWall(farWall, -1.2, 2.0, 1.0) ?? { u: 2.6 * f, v: -2.5, yaw: Math.PI };
           bed = this.putIn(site, b, 'bed', bp.u, bp.v, bp.yaw, 2.0, 1.0, 0.5);
-          // Carryable nd_fridge (3 in 4 houses) against the back wall beside the kitchen cupboard
-          if ((hash2(site.seed, 0xf21d, 7) & 0xff) < 192) {
+          // Carryable nd_fridge (3 in 4 houses) — FIX-8b: in World v8 gated strictly to Ch.6 (>= 121.5 km)
+          if ((this.world.rules.version < 8 || site.s >= 121_500) && (hash2(site.seed, 0xf21d, 7) & 0xff) < 192) {
             const fp = pl.placeWall('back', 1.3 * f, 0.72, 0.66);
             if (fp) this.looseIn(site, b, 'nd_fridge', fp.u, fp.v, fp.yaw);
           }
@@ -1485,7 +1490,7 @@ export class SitePlan implements SolidSource {
               const ch = pl.placeWall(farWall, 1.3, 0.46, 0.46);
               if (ch) this.looseIn(site, b, 'nd_chair', ch.u, ch.v, ch.yaw);
             }
-          } else {
+          } else if (this.world.rules.version < 8 || site.s >= 30_000) {
             const ct = pl.placeWall(farWall, 0.3, 1.92, 0.72);
             if (ct) this.looseIn(site, b, 'nd_cot', ct.u, ct.v, ct.yaw);
           }

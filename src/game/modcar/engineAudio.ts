@@ -569,9 +569,8 @@ export class EngineVoice {
     this.starterLfo.start();
     this.running.push(this.starterOsc, this.starterLfo);
 
-    // steam hissing out of the cooling system
+    // boiling radiator steam hiss permanently muted (stateless radiator, decoupled engine heat)
     this.steamGain = g(0);
-    noiseSrc().connect(f('highpass', 2200, 0.7)).connect(f('peaking', 5200, 0.9, 5)).connect(this.steamGain).connect(this.pre);
 
     // pops and the blow-off valve are pre-rendered one-shots
     if (prepared) {
@@ -992,9 +991,8 @@ export class EngineVoice {
         this.knockNext += turn;
       }
     }
-    // steam, wavering as it boils
-    const steam = Math.min(1, Math.max(0, st.steam ?? 0));
-    set(this.steamGain.gain, steam > 0 ? 0.016 * steam * (0.7 + 0.6 * this.rng.next()) * Math.pow(10, tone.loudnessDb / 20) : 0, 0.12);
+    // boiling radiator steam hiss permanently muted (radiator has no temperature / no boiling)
+    set(this.steamGain.gain, 0, 0.1);
   }
 
   /** stop everything and release the nodes */

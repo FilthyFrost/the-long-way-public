@@ -39,7 +39,7 @@ import type { WeatherState } from '../../../../core/env/weather';
 import { againstOf, GOLD_AT, holdOf, LAND_AT, pullOf, RED_AT } from '../../../../core/v3/fishing/lite/fight';
 import { FISH, FISH_INDEX, kgOf } from '../../../../core/v3/fishing/lite/fish';
 import { BAITS, RODS } from '../../../../core/v3/fishing/lite/gear';
-import { baitOfItem, canGoLive, CRATE, fishItem, fishOfItem, JUNK_ITEM, PANTRY_BAIT, rodOfItem, BOTTLE, TIER_STARS, type LiveBait } from '../../../../core/v3/fishing/lite/items';
+import { baitOfItem, canGoLive, CRATE, fishItem, fishOfItem, JUNK_ITEM, PANTRY_BAIT, rodOfItem, BOTTLE, TIER_STARS, wearSpoonLure, type LiveBait } from '../../../../core/v3/fishing/lite/items';
 import { bottleNote, crateContents, found, newLog, rigOf, settle, type FishLog, type Hook } from '../../../../core/v3/fishing/lite/log';
 import { Pond, PondShape } from '../../../../core/v3/fishing/lite/pond';
 import { fullMoon, skyMoment } from '../../../../core/v3/fishing/lite/progress';
@@ -119,6 +119,29 @@ const STRAIN_BANDS = [
 /** how near water a shovel turns up worms (m), and how often a stroke there does */
 const WORM_REACH = 7;
 const WORM_ODDS = 0.65;
+/** v8 worm-digging anti-exploit: 6 m x 6 m cell cap (max 2 digs per cell, 10 min refresh, 8 stamina per dig) */
+export const WORM_CELL_M = 6;
+export const WORM_CELL_MAX = 2;
+export const WORM_CELL_CD_S = 600;
+export const WORM_STAMINA = 8;
+
+export interface WormCellState {
+  n: number;
+  resetAt: number;
+}
+
+/** Try to dig a worm cell at (x, z); returns true if allowed (incrementing count), false if cell is depleted. */
+export function tryDigWormCell(cells: Map<string, WormCellState>, x: number, z: number, nowS: number): boolean {
+  const key = `${Math.floor(x / WORM_CELL_M)},${Math.floor(z / WORM_CELL_M)}`;
+  const cur = cells.get(key);
+  if (cur && nowS < cur.resetAt) {
+    if (cur.n >= WORM_CELL_MAX) return false;
+    cur.n++;
+    return true;
+  }
+  cells.set(key, { n: 1, resetAt: nowS + WORM_CELL_CD_S });
+  return true;
+}
 /** the water whose lord has the Night Heron's sheet: the third (its index among the waters) */
 const HERON_LORD = 2;
 
@@ -426,24 +449,35 @@ export class Fishing implements System<GameContext> {
   journal: JournalUi | null = null;
   /** worms dug so far (the first are said) */
   private wormsDug = 0;
+  /** v8: 6 m x 6 m worm-digging cooldown cells */
+  private readonly wormCells = new Map<string, WormCellState>();
 
   /**
-   * A shovel went into bare ground (GameContext.dug): within WORM_REACH of water there are worms in it, more often
-   * than not — a few, lying where the shovel went in (docs/V3/plan/finish.md §九: 蚯蚓：拿铁锹对着岸边的土挖). One is
-   * never without bait where there is water and a shovel.
+   * A shovel went into bare ground (GameContext.dug): within WORM_REACH of water or rain-soaked ground,
+   * up to WORM_CELL_MAX (2) digs per 6 m x 6 m cell every 10 min, costing WORM_STAMINA (8) stamina per dig.
    */
   private readonly onDug = (x: number, y: number, z: number): void => {
     const ctx = this.ctx;
     const world = ctx?.world;
     // (the bank's own soil: not the bed of the water itself)
     if (!ctx || !world || waterDepth(world, x, z) > 0.05) return;
-    let wet = false;
+    let wet = (ctx.env.state.wetness ?? 0) > 0.35;
     for (let k = 0; k < 36 && !wet; k++) {
       const a = (k / 12) * Math.PI * 2;
       const r = WORM_REACH * (k < 12 ? 0.35 : k < 24 ? 0.7 : 1);
       if (waterDepth(world, x + Math.cos(a) * r, z + Math.sin(a) * r) > 0.05) wet = true;
     }
-    if (!wet || Math.random() > WORM_ODDS) return;
+    if (!wet) return;
+    if (ctx.body.stamina < WORM_STAMINA) {
+      announce(ctx, '体力不够翻土找蚯蚓', 1.8);
+      return;
+    }
+    if (!tryDigWormCell(this.wormCells, x, z, this.time)) {
+      announce(ctx, '这片土刚翻过，换个地方或过会儿再挖', 2.0);
+      return;
+    }
+    ctx.body.stamina = Math.max(0, ctx.body.stamina - WORM_STAMINA);
+    if (Math.random() > WORM_ODDS) return;
     const n = 2 + Math.floor(Math.random() * 3);
     const l = ctx.loose.addItem(newItem('bait_worm', { n }), x, y + 0.08, z, Math.random() * Math.PI * 2);
     ctx.loose.drop(l);
@@ -1202,7 +1236,7 @@ export class Fishing implements System<GameContext> {
     return true;
   }
 
-  /** one bait off the rod: the hook took it (a fish ate it), or a lure went with the line */
+  /** one bait off the rod: the hook took it (a fish ate it), spoon lure wears 1/15 durability, or a lure went with a snapped line */
   private takeBait(rod: ItemInstance | null, lure: boolean): void {
     if (!rod) return;
     if (rod.state?.rod?.live) {
@@ -1213,6 +1247,15 @@ export class Fishing implements System<GameContext> {
     if (!b) return;
     const i = baitOfItem(b.item);
     if (i < 0) return;
+    if (!lure && b.item === 'bait_spoon') {
+      if (wearSpoonLure(b)) {
+        const n = countOf(b);
+        if (n <= 1) rod.inside = [];
+        else b.n = n - 1;
+        if (this.ctx) announce(this.ctx, '亮片用损报废了', 2.2);
+      }
+      return;
+    }
     if (!!BAITS[i].lure !== lure) return;
     const n = countOf(b);
     if (n <= 1) rod.inside = [];

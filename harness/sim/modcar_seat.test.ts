@@ -8,13 +8,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Surface } from '../../src/core/world/ground';
-import { SeatShake, seatCushion, type ShakeEngine, type ShakeSim } from '../../src/game/modcar/seatShake';
+import { SeatShake, seatCushion, type ShakeEngine, type ShakeSim, type ShakeTyre } from '../../src/game/modcar/seatShake';
 import { DUST_MAX, dustRate, WheelDust, type DustWheel } from '../../src/game/modcar/wheelDust';
 
 /** a vehicle the shake reads: its speed, what its four wheels are on, its road feel (all of it to be changed by the test) */
 interface FakeSim {
   speed: number;
-  wheels: { contact: boolean; surface: number }[];
+  wheels: { contact: boolean; surface: number; spin?: number; omega?: number }[];
   feel: { suspRms: number; buzz: number; thumps: number; lastThump: number; bottomOuts: number; lastBottomOut: number; landings: number; lastLanding: number; bodyHits: number; lastBodyHit: number };
   hits: number;
   lastHitSpeed: number;
@@ -132,6 +132,118 @@ describe('modcar · the seat shakes', () => {
     sim.feel.lastThump = 9;
     run(sh, sim, idle(1), 0.5);
     for (const k of ['x', 'y', 'z', 'pitch', 'roll', 'yaw'] as const) expect(Math.abs(sh[k]), k).toBe(0);
+  });
+
+  it('a flat tyre thumps once per revolution with side-signed roll, strictly bounded and gated by contact/spin/scale', () => {
+    const healthy: ShakeTyre[] = [0, 1, 2, 3].map(() => ({ flat: false, tread: 1 }));
+    const flFlat: ShakeTyre[] = healthy.map((t, i) => ({ ...t, flat: i === 0 }));
+    const frFlat: ShakeTyre[] = healthy.map((t, i) => ({ ...t, flat: i === 1 }));
+    const bothLeftFlat: ShakeTyre[] = healthy.map((t, i) => ({ ...t, flat: i === 0 || i === 2 }));
+
+    const simAt = (speed: number, spin: number, omega: number, contact = true): FakeSim => ({
+      ...fakeSim(speed, Surface.Asphalt),
+      wheels: [0, 1, 2, 3].map(() => ({ contact, surface: Surface.Asphalt, spin, omega })),
+    });
+
+    // At spin = 0 (pulse = 1) vs spin = pi (pulse = 0): exact revolution sync and side-signed roll
+    const basePeak = new SeatShake();
+    const leftPeak = new SeatShake();
+    const rightPeak = new SeatShake();
+    const leftTrough = new SeatShake();
+    const baseTrough = new SeatShake();
+    basePeak.update(DT, simAt(15, 0, 50), null, healthy);
+    leftPeak.update(DT, simAt(15, 0, 50), null, flFlat);
+    rightPeak.update(DT, simAt(15, 0, 50), null, frFlat);
+    baseTrough.update(DT, simAt(15, Math.PI, 50), null, healthy);
+    leftTrough.update(DT, simAt(15, Math.PI, 50), null, flFlat);
+
+    expect(basePeak.y - leftPeak.y).toBeCloseTo(0.004, 6);
+    expect(leftPeak.roll - basePeak.roll).toBeCloseTo(-0.0032, 6);
+    expect(rightPeak.roll - basePeak.roll).toBeCloseTo(0.0032, 6);
+    expect(baseTrough.y - leftTrough.y).toBeCloseTo(0, 9);
+    expect(leftTrough.roll - baseTrough.roll).toBeCloseTo(0, 9);
+
+    // Bounded cap: two left flats simultaneously clamp heave at 0.0055 m and roll at -0.0045 rad
+    const capped = new SeatShake();
+    capped.update(DT, simAt(20, 0, 65), null, bothLeftFlat);
+    const baseFast = new SeatShake();
+    baseFast.update(DT, simAt(20, 0, 65), null, healthy);
+    expect(baseFast.y - capped.y).toBeCloseTo(0.0055, 6);
+    expect(capped.roll - baseFast.roll).toBeCloseTo(-0.0045, 6);
+
+    // Gated off when stationary (|omega| <= 1.2), airborne, or scale === 0
+    const slowBase = new SeatShake();
+    const slowFlat = new SeatShake();
+    slowBase.update(DT, simAt(0.2, 0, 0.8), null, healthy);
+    slowFlat.update(DT, simAt(0.2, 0, 0.8), null, flFlat);
+    expect(slowFlat.y).toBeCloseTo(slowBase.y, 9);
+
+    const airBase = new SeatShake();
+    const airFlat = new SeatShake();
+    airBase.update(DT, simAt(15, 0, 50, false), null, healthy);
+    airFlat.update(DT, simAt(15, 0, 50, false), null, flFlat);
+    expect(airFlat.y).toBeCloseTo(airBase.y, 9);
+
+    const muted = new SeatShake();
+    muted.scale = 0;
+    muted.update(DT, simAt(20, 0, 65), null, bothLeftFlat);
+    for (const k of ['x', 'y', 'z', 'pitch', 'roll', 'yaw'] as const) expect(Object.is(muted[k], 0), k).toBe(true);
+
+    // Rolling continuously: flat wheel produces noticeably stronger heave than healthy tyres while staying bounded
+    const shH = new SeatShake();
+    const shF = new SeatShake();
+    const simH = simAt(12, 0, 40);
+    const simF = simAt(12, 0, 40);
+    let sqH = 0;
+    let sqF = 0;
+    let peakF = 0;
+    const steps = 180;
+    for (let i = 0; i < steps; i++) {
+      for (const w of simH.wheels) w.spin = (w.spin ?? 0) + (w.omega ?? 0) * DT;
+      for (const w of simF.wheels) w.spin = (w.spin ?? 0) + (w.omega ?? 0) * DT;
+      shH.update(DT, simH, null, healthy);
+      shF.update(DT, simF, null, flFlat);
+      sqH += shH.y * shH.y;
+      sqF += shF.y * shF.y;
+      peakF = Math.max(peakF, Math.abs(shF.y));
+    }
+    expect(Math.sqrt(sqF / steps)).toBeGreaterThan(Math.sqrt(sqH / steps) * 3);
+    expect(peakF).toBeLessThan(0.008);
+  });
+
+  it('worn tread (0.25 <= tread < 0.50) adds a subtle road hum only above 70 km/h, and missing tyres (-1) do not', () => {
+    const healthy: ShakeTyre[] = [0, 1, 2, 3].map(() => ({ flat: false, tread: 1 }));
+    const worn: ShakeTyre[] = [0, 1, 2, 3].map(() => ({ flat: false, tread: 0.3 }));
+    const missing: ShakeTyre[] = [0, 1, 2, 3].map(() => ({ flat: false, tread: -1 }));
+
+    // Below 70 km/h (18 m/s = 64.8 km/h): no worn hum
+    const slowH = new SeatShake();
+    const slowW = new SeatShake();
+    slowH.update(DT, fakeSim(18, Surface.Asphalt), null, healthy);
+    slowW.update(DT, fakeSim(18, Surface.Asphalt), null, worn);
+    expect(slowW.raw.road).toBeCloseTo(slowH.raw.road, 9);
+    expect(slowW.y).toBeCloseTo(slowH.y, 9);
+
+    // Above 70 km/h (28 m/s = 100.8 km/h): worn tread adds subtle hum; missing tyre (-1) does not
+    const fastH = new SeatShake();
+    const fastW = new SeatShake();
+    const fastM = new SeatShake();
+    let sqH = 0;
+    let sqW = 0;
+    let peakDelta = 0;
+    const steps = 240;
+    for (let i = 0; i < steps; i++) {
+      fastH.update(DT, fakeSim(28, Surface.Asphalt), null, healthy);
+      fastW.update(DT, fakeSim(28, Surface.Asphalt), null, worn);
+      fastM.update(DT, fakeSim(28, Surface.Asphalt), null, missing);
+      sqH += fastH.y * fastH.y;
+      sqW += fastW.y * fastW.y;
+      peakDelta = Math.max(peakDelta, Math.abs(fastW.y - fastH.y));
+    }
+    expect(fastW.raw.road).toBeGreaterThan(fastH.raw.road);
+    expect(fastM.raw.road).toBeCloseTo(fastH.raw.road, 9);
+    expect(Math.sqrt(sqW / steps)).toBeGreaterThan(Math.sqrt(sqH / steps) * 1.15);
+    expect(peakDelta).toBeLessThan(0.002);
   });
 });
 

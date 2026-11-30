@@ -1,95 +1,83 @@
 /**
- * How hard a journey is (docs/V3/plan/growth.md 定案 7, §六 6): chosen when a new game begins and kept with its
- * save — 舒适, 普通 (the default) or 艰苦, the hard one's survival more hardcore. Each is a set of factors on the
- * body's rules (vitals.ts: how fast one goes hungry, thirsty and cold, and how much it hurts when one does), on
- * how much the road gives (food, water, fuel and the rest: Nomad Drive's comfortable and hard settings are 40 %
- * more and 30 % less) and on how fast a vehicle wears. Pure data and maths.
+ * Single baseline difficulty ('standard' · 标准公路), structured cleanly for future preset expansion.
+ * `hunger`/`thirst` mirror `vitals` for clean compatibility.
+ * Pure data and maths.
  */
 import type { Text } from './types';
 import { VITALS, type VitalsRules } from './vitals';
 
-export type Difficulty = 'easy' | 'normal' | 'hard';
+export type Difficulty = 'standard';
 
-export const DIFFICULTIES: readonly Difficulty[] = ['easy', 'normal', 'hard'];
+export const DIFFICULTIES: readonly Difficulty[] = ['standard'];
 
 export interface DifficultyDef {
   id: Difficulty;
   name: Text;
-  /** what it is like, a line under the name on the new game's card */
+  /** what it is like, a short description line */
   line: Text;
-  /** the hunger and the thirst, as fast as the normal setting's times this */
+  /** metabolic hunger/thirst rate multiplier (mirrors `hunger` & `thirst`) */
+  vitals: number;
   hunger: number;
   thirst: number;
-  /** the cold: how fast the body loses heat to it */
+  /** cold & heat body-temp rate multiplier */
   cold: number;
-  /** what hunger, thirst, the cold and being ill take off one's health, times this */
+  /** damage / acute cap drain multiplier from hunger, thirst, extreme temp, sickness & crashes */
   hurt: number;
-  /** how fast one tires (energy, J6), times this */
-  tired: number;
-  /** how much the road gives (food, drink, fuel, coolant, medicine): times this */
+  /** how much the road gives (food, drink, fuel, coolant, medicine, kits): times this */
   supply: number;
-  /** how fast a vehicle's parts wear and its engine burns oil: times this */
+  /** how fast a vehicle's engine, tyres, radiator & cold battery wear: times this */
   wear: number;
+  /** food perishing speed multiplier */
+  perish: number;
+  /** permanent deathCap loss per soft death (standard = 20 -> 5 lives) */
+  deathCapLoss: number;
+  /** emergency roadside rescue cooldown in km (Infinity = disabled) */
+  rescueCooldownKm: number;
+  /** needs.ts dynamic supply clamp bounds [needsLo, needsHi] */
+  needsLo: number;
+  needsHi: number;
 }
 
 export const DIFFICULTY: Record<Difficulty, DifficultyDef> = {
-  easy: {
-    id: 'easy',
-    name: { zh: '舒适', en: 'Comfortable' },
-    line: { zh: '饿得慢，路上东西多，车也耐用', en: 'Slow to go hungry, plenty by the road, a car that lasts' },
-    hunger: 0.7,
-    thirst: 0.7,
-    cold: 0.7,
-    hurt: 0.5,
-    tired: 0.8,
-    supply: 1.4,
-    wear: 0.75,
-  },
-  normal: {
-    id: 'normal',
-    name: { zh: '普通', en: 'Normal' },
-    line: { zh: '要吃要喝，要照顾车', en: 'Eat, drink and look after the car' },
+  standard: {
+    id: 'standard',
+    name: { zh: '标准公路', en: 'Standard' },
+    line: { zh: '基准体验：前期轻松，后期靠自给与维保突围', en: 'The baseline road trip: scavenge early, self-sustain late' },
+    vitals: 1,
     hunger: 1,
     thirst: 1,
     cold: 1,
     hurt: 1,
-    tired: 1,
     supply: 1,
     wear: 1,
-  },
-  hard: {
-    id: 'hard',
-    name: { zh: '艰苦', en: 'Hard' },
-    line: { zh: '饿得快、冷得快，东西少，车坏得快', en: 'Hunger and cold come fast, little to find, a car that wears' },
-    hunger: 1.35,
-    thirst: 1.35,
-    cold: 1.4,
-    hurt: 1.5,
-    tired: 1.2,
-    supply: 0.7,
-    wear: 1.3,
+    perish: 1,
+    deathCapLoss: 20,
+    rescueCooldownKm: 25,
+    needsLo: 0.7,
+    needsHi: 1.35,
   },
 };
 
-/** a difficulty from what a save or an address says (anything else: the normal one) */
-export function difficultyOf(v: unknown): Difficulty {
-  return v === 'easy' || v === 'hard' || v === 'normal' ? v : 'normal';
+/** coerce any saved or requested difficulty value (including legacy presets) to the single baseline difficulty */
+export function difficultyOf(_v: unknown): Difficulty {
+  return 'standard';
 }
 
-/** the body's rules at a difficulty: the normal ones with its factors on them */
+/** the body's rules at a difficulty */
 export function vitalsRules(d: Difficulty, base: VitalsRules = VITALS): VitalsRules {
   const f = DIFFICULTY[d];
-  if (d === 'normal') return base;
+  if (f.vitals === 1 && f.hunger === 1 && f.thirst === 1 && f.cold === 1 && f.hurt === 1) return base;
   return {
     ...base,
     foodDrain: base.foodDrain * f.hunger,
     waterDrain: base.waterDrain * f.thirst,
     tempLoss: base.tempLoss * f.cold,
     heatGain: base.heatGain * f.cold,
+    coldMul: f.cold,
+    hurtMul: f.hurt,
     starveHp: base.starveHp * f.hurt,
     thirstHp: base.thirstHp * f.hurt,
     hypoHp: base.hypoHp * f.hurt,
-    energyDrain: base.energyDrain * f.tired,
     sickHpEvery: base.sickHpEvery / f.hurt,
   };
 }

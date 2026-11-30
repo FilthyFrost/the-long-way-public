@@ -192,7 +192,9 @@ export class NdKits implements System<GameContext> {
 
   /** how far along it is: a part's condition (the card's state line), a battery's charge (0 … 1) */
   private levelOf(cat: string, inst: PartInstance): number {
-    return cat === 'battery' ? (inst.fluids?.charge ?? 0) : inst.cond;
+    if (cat === 'battery') return inst.fluids?.charge ?? 0;
+    if (cat === 'tire' && inst.flat) return 0;
+    return inst.cond;
   }
 
   private stopHold(): void {
@@ -218,8 +220,8 @@ export class NdKits implements System<GameContext> {
     if (this.holdT < KIT_S) return;
     // done: mended (charged) by its amount, up to full; the kit used up
     this.stopHold();
+    const wasFlat = k.cat === 'tire' && !!a.inst.flat;
     const was = this.levelOf(k.cat, a.inst);
-    const treadWas = a.inst.tread ?? 1;
     a.inst.fluids ??= {};
     mendPart(a.inst, k.cat, k.amount);
     const now = this.levelOf(k.cat, a.inst);
@@ -231,9 +233,9 @@ export class NdKits implements System<GameContext> {
     blip('click', 1);
     ctx.sound(k.cat === 'battery' ? 'switch' : 'part_install', 0.6);
     const pct = (x: number): string => `${Math.round(x * 100)}%`;
-    // (a tyre's tread comes back too — ours wear it: the line says both, as its card shows both)
-    const tread = k.cat === 'tire' ? `，胎纹 ${pct(treadWas)} → ${pct(a.inst.tread ?? 1)}` : '';
-    ctx.ui.say(`${k.what}${k.cat === 'battery' ? '电量' : ''} ${pct(was)} → ${pct(now)}${tread}`, 2.2);
+    // cond and tread are unified via syncTireCond(): report one clean progression (+ patch note when previously flat)
+    const patched = wasFlat ? '（已补好）' : '';
+    ctx.ui.say(`${k.what}${k.cat === 'battery' ? '电量' : ''} ${pct(was)} → ${pct(now)}${patched}`, 2.2);
   }
 
   /** the one line, down the right and under the mark alike, for the kit on what it mends */

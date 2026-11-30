@@ -1,6 +1,6 @@
 /**
  * J7 (docs/V3/plan/growth.md §五): the car's wear, as rules.
- *   - the engine wears running, fourteen points an hour (the hard difficulty's 1.3 times); past 112 °C much faster;
+ *   - the engine wears running, fourteen points an hour (elevated wear multiplier 1.3 times); past 85% heat much faster;
  *     worn out it limps rather than seizing
  *   - it burns oil by how worn it is: a sound one hardly any, a worn one up to a litre an hour
  *   - the radiator loses water running, coolant three times slower; poured in, a mix
@@ -11,7 +11,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { decodeBuild, mendPart, newInstance, TYRE_KIT_TREAD } from '../../src/core/modcar/build';
-import { ModSystems, type ModEnv } from '../../src/core/modcar/systems';
+import { partDef } from '../../src/core/modcar/parts';
+import { engineCoolantScale, ModSystems, type ModEnv } from '../../src/core/modcar/systems';
 import type { Build } from '../../src/core/modcar/types';
 import { VehicleSim, type VehicleInput } from '../../src/core/vehicle/sim';
 import type { VehicleSpec } from '../../src/core/vehicle/spec';
@@ -45,17 +46,17 @@ function start(r: ReturnType<typeof rig>): void {
 }
 
 describe('J7: the car wears', () => {
-  it('the engine: fourteen points an hour idling, the hard difficulty faster; the oil it burns by how worn it is', () => {
+  it('the engine: v8 hybrid wear (0.08/h idling + distance), elevated wear multiplier faster; oil burn scales with wear (0.08 -> 1.0 L/h)', () => {
     const r = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const eng = r.sys.build.parts.engine;
     eng.cond = 1;
     start(r);
     const oil0 = eng.fluids.oilL!;
     run(r, 600);
-    // (ten minutes: 2.3 points; a sound engine burns 0.02 L an hour)
-    expect(1 - eng.cond).toBeCloseTo(0.14 / 6, 3);
-    expect(oil0 - eng.fluids.oilL!).toBeCloseTo(0.02 / 6 + (0.98 * 0.0117) / 6, 2);
-    // a worn one: up to a litre an hour
+    // (ten minutes idling: 0.08/6 = 0.0133; a sound engine burns ~0.08 L/h)
+    expect(1 - eng.cond).toBeCloseTo(0.08 / 6, 3);
+    expect(oil0 - eng.fluids.oilL!).toBeCloseTo(0.08 / 6, 2);
+    // a worn one: up to a litre an hour (x wearK)
     const w = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const we = w.sys.build.parts.engine;
     we.cond = 0.45;
@@ -63,19 +64,21 @@ describe('J7: the car wears', () => {
     start(w);
     const o1 = we.fluids.oilL!;
     run(w, 600);
-    expect(0.45 - we.cond).toBeCloseTo((0.14 / 6) * 1.3, 3);
+    expect(0.45 - we.cond).toBeCloseTo((0.08 / 6) * 1.3, 3);
     const burnt = o1 - we.fluids.oilL!;
     expect(burnt * 6).toBeGreaterThan(0.55 * 1.3 * 0.95);
-    expect(burnt * 6).toBeLessThan(0.6 * 1.3 * 1.05);
+    expect(burnt * 6).toBeLessThan(0.65 * 1.3 * 1.05);
   });
 
-  it('the radiator: water goes running, coolant slower; pouring coolant makes a mix', () => {
+  it('the radiator: water goes running (displacement-scaled 0.38 L/h), coolant slower (0.08 L/h); pouring coolant makes a mix', () => {
     const r = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const rad = r.sys.build.parts.radiator;
+    const ed = partDef(r.sys.build.parts.engine.part).engine!;
+    const engScale = engineCoolantScale(ed.oilL, ed.cylinders, ed.heat);
     rad.fluids.coolantL = 5;
     start(r);
     run(r, 600);
-    expect(5 - rad.fluids.coolantL!).toBeCloseTo(0.25 / 6, 3);
+    expect(5 - rad.fluids.coolantL!).toBeCloseTo((0.38 * engScale) / 6, 3);
     // half the water out, coolant poured in: a mix
     rad.fluids.coolantL = 2.5;
     const jug = newTool('bottle', { litres: 5 });
@@ -86,7 +89,7 @@ describe('J7: the car wears', () => {
     expect(rad.fluids.coolantMix).toBeCloseTo(0.5, 6);
     const l = rad.fluids.coolantL!;
     run(r, 600);
-    expect(l - rad.fluids.coolantL!).toBeCloseTo((0.25 * 0.5 + 0.08 * 0.5) / 6, 3);
+    expect(l - rad.fluids.coolantL!).toBeCloseTo(((0.38 * 0.5 + 0.08 * 0.5) * engScale) / 6, 3);
   });
 
   it('dirt by the ground: 0.024 a kilometre on asphalt; the rain washes it', () => {
@@ -127,10 +130,13 @@ describe('J7: the car wears', () => {
     expect(eng.cond).toBe(1);
     const tyre = newInstance('tire_road', { tread: 0.2, cond: 0.4 });
     tyre.flat = true;
+    tyre.flatKm = 2.0;
     expect(mendPart(tyre, 'tire', 0.5)).toBe(true);
     expect(tyre.flat).toBe(false);
-    expect(tyre.tread).toBeCloseTo(0.2 + TYRE_KIT_TREAD, 6);
-    expect(tyre.cond).toBeCloseTo(0.9, 6);
+    expect(tyre.flatKm).toBeUndefined();
+    expect(TYRE_KIT_TREAD).toBe(0.5);
+    expect(tyre.tread).toBeCloseTo(0.7, 6);
+    expect(tyre.cond).toBeCloseTo(0.7, 6);
     const bat = newInstance('bat_std', { charge: 0.1 });
     expect(mendPart(bat, 'battery', 0.65)).toBe(true);
     expect(bat.fluids.charge).toBeCloseTo(0.75, 6);

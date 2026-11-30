@@ -18,7 +18,7 @@
 import * as THREE from 'three';
 import type { ContainerKind } from '../../core/items/loot';
 import { itemDef, newItem, putInside, stackMax, stampFresh, type ItemInstance, type ItemState } from '../../core/modcar/items';
-import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
+import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, plannedKeptV8, PLACES_KEEP, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
 import { pumpInto, tankRoomOf, type FuelTank, type Tool } from '../../core/modcar/tools';
 import type { FuelType, PartInstance, Text } from '../../core/modcar/types';
 import type { Site, SiteContainer, SiteLoose, SiteObject } from '../../core/world/sites';
@@ -109,7 +109,7 @@ export const LOOK_TO_M = 300_000;
  * asks for (a coat before the snow, water before the desert, petrol before a long way with no place: lookahead.ts).
  * The world's places and regions down its first LOOK_TO_M are looked over once for it.
  */
-export function worldPlan(world: World, seed: number, difficulty: Difficulty = 'normal', toKm = 4000): PlannedFind[] {
+export function worldPlan(world: World, seed: number, difficulty: Difficulty = 'standard', toKm = 4000): PlannedFind[] {
   const version = world.rules.version;
   const finds = placesPlan(seed, toKm, difficulty, scheduleOf(version));
   if (version < 7) return finds;
@@ -151,6 +151,7 @@ export function heldOfFound(f: Found): NonNullable<Held> {
       if (n > 1) o.n = n;
     }
     if (f.q !== undefined) o.q = f.q;
+    if (f.litres !== undefined) o.litres = f.litres;
     // (its own copy: no two things share one state)
     if (f.state !== undefined) o.state = JSON.parse(JSON.stringify(f.state)) as ItemState;
     const item = newItem(f.item, o);
@@ -282,6 +283,8 @@ export interface PlacesHost {
   supply?(): Stocks | undefined;
   /** how much of the places' own food, drink, petrol and oil is still there (0–1; absent: all of it) */
   keep?(): number;
+  /** current vehicle fuel type for diesel/petrol needs & loot matching (default 'petrol') */
+  fuelType?(): FuelType;
   /** the parts lying beside the vehicles to find at a place (wrecks.ts besideAt); absent: none */
   besideOf?(site: Site): readonly { id: string; inst: PartInstance; x: number; z: number; yaw: number }[];
   /** lie down on a fixed procedural building bed (ModGame wires to ctx.lieInBed) */
@@ -570,7 +573,7 @@ export class Places {
     // a filling station's pumps: one petrol, the next diesel …
     const tank = site.fuel.find((f) => f.from === 'tank');
     if (site.kind === 'station' && tank) {
-      const st = this.pumps.get(tank.id) ?? stationFuel(tank.litres, site.seed);
+      const st = this.pumps.get(tank.id) ?? stationFuel(tank.litres, site.seed, this.rules().version >= 8 ? site.s : undefined);
       this.pumps.set(tank.id, st);
       let i = 0;
       for (const o of site.objects) {
@@ -596,7 +599,7 @@ export class Places {
       const until = held.get(t.item);
       if (until !== undefined && site.s < until + THEME_WAIT_M) continue;
       const f = looseFound(t.item, hashId(t.id), site.s, site.sort, this.rules(), this.host.climate?.(site.s) ?? 'mild');
-      if (!f || !looseKept(f, hashId(t.id), this.keep(), this.host.supply?.())) continue;
+      if (!f || !looseKept(f, hashId(t.id), this.keep(), this.host.supply?.(), { s: site.s, rules: this.rules(), fuelType: this.host.fuelType?.() })) continue;
       // (a world of version 7: by what it is found to be — a spray can, a car radio wait for the plan's first too)
       if (this.heldNow(foundKey(f), site.s)) continue;
       // (a piece of a set whose main thing has not been picked up yet: not yet)
@@ -708,7 +711,7 @@ export class Places {
     const def = itemDef(box.item);
     const closedRooms = roomsOf(box.item).filter((r) => !r.top && r.behind && !r.glass);
     if (!def.holds && !closedRooms.length) return;
-    const found = insideFound(box.item, site.sort, hashId(id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.());
+    const found = insideFound(box.item, site.sort, hashId(id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.(), this.host.fuelType?.());
     if (!found?.length) return;
     const carried: Carried[] = [];
     const perRoom = new Array<number>(closedRooms.length).fill(0);
@@ -739,7 +742,7 @@ export class Places {
   private spawnOpenShelfLoot(lp: LivePlace, site: Site, box: ItemInstance, t: SiteLoose, baseY: number): void {
     const shelfRooms = roomsOf(box.item).filter((r) => !r.top);
     if (!shelfRooms.length) return;
-    const found = insideFound(box.item, site.sort, hashId(t.id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.());
+    const found = insideFound(box.item, site.sort, hashId(t.id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.(), this.host.fuelType?.());
     if (!found?.length) return;
     const c = Math.cos(t.yaw);
     const s = Math.sin(t.yaw);
@@ -785,7 +788,7 @@ export class Places {
         name: '床铺',
         stars: 0,
         badges: [],
-        blurb: '一张旧木床。夜间躺 5 秒睡到天亮，白天小憩快速回血。',
+        blurb: '一张旧木床。夜间躺 5 秒睡到天亮恢复精力与生命上限，白天可小憩避暑避雨。',
         rows: [],
         bars: [],
         notes: [],
@@ -857,18 +860,27 @@ export class Places {
     // (… nor, in a world of version 7, a new thing of the plan's before its first is due: nothing of a chapter before it)
     // (and more or less of what one lives on by what one is short of as one comes: needs.ts)
     const factors = this.host.supply?.();
-    const own = ownFound(pc.c, pc.site.s, pc.site.sort, this.rules(), this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key) ?? false), factors).map(heldOfFound);
+    const own = ownFound(pc.c, pc.site.s, pc.site.sort, this.rules(), this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key) ?? false), factors, this.host.fuelType?.()).map(heldOfFound);
     // (a place's finds shared among its own boxes, each in the one with the most room for it: the same way every time)
     const finds = this.findsOf(pc.site);
     if (!finds.length) return own;
     const i = planBoxes(pc.site).indexOf(pc.c);
     const into = this.findBoxes.get(pc.site.id) ?? boxesOfFinds(pc.site, finds, this.rules());
     this.findBoxes.set(pc.site.id, into);
+    const rules = this.rules();
+    const isV8 = rules.version >= 8;
+    const supplyScale = this.keep() >= 0.999 ? 1 : this.keep() / PLACES_KEEP;
     finds.forEach((f, k) => {
       if (into[k] !== i) return;
-      // (a supply of the plan's: none of it, or two, now and then — by what one is short of)
-      const n = factors ? supplyCount(f, factors, pc.c.seed + k * 31) : 1;
-      for (let c = 0; c < n; c++) [f.thing, ...(f.with ?? [])].forEach((t, j) => own.push(heldOfFound(foundScheduled(this.sheetOf(t, `${pc.site.id}/plan${k}.${j}`, pc.site.s), pc.c.seed + k * 31 + j + c * 977, pc.site.s, this.rules()))));
+      // (a supply of the plan's: v8 gates recurring food/water/med/kit entries along v8 distance curves; v7 & fuel use supplyCount)
+      const seedK = pc.c.seed + k * 31;
+      let n: number;
+      if (isV8 && (f.entry === 'food' || f.entry === 'water' || f.entry === 'engine_kit' || f.entry === 'tyre_kit' || f.entry === 'painkillers' || f.entry === 'bandage' || f.entry === 'stomach' || f.entry === 'charger')) {
+        n = plannedKeptV8(f.entry, pc.site.s, seedK, supplyScale, factors) ? 1 : 0;
+      } else {
+        n = factors ? supplyCount(f, factors, seedK) : 1;
+      }
+      for (let c = 0; c < n; c++) [f.thing, ...(f.with ?? [])].forEach((t, j) => own.push(heldOfFound(foundScheduled(this.sheetOf(t, `${pc.site.id}/plan${k}.${j}`, pc.site.s), seedK + j + c * 977, pc.site.s, rules))));
     });
     return own;
   }
@@ -905,8 +917,12 @@ export class Places {
     if (!car || !finds.length || typeof this.host.world?.heightAt !== 'function') return;
     const c = Math.cos(car.yaw);
     const s = Math.sin(car.yaw);
+    const isV8 = this.rules().version >= 8;
+    const supplyScale = this.keep() >= 0.999 ? 1 : this.keep() / PLACES_KEEP;
+    const factors = this.host.supply?.();
     let n = 0;
-    finds.forEach((f, k) =>
+    finds.forEach((f, k) => {
+      if (isV8 && !plannedKeptV8(f.entry, site.s, site.seed + k * 31, supplyScale, factors)) return;
       [f.thing, ...(f.with ?? [])].forEach((t, j) => {
         const id = `${site.id}/plan${k}.${j}`;
         const along = -0.5 + 0.65 * n++;
@@ -921,8 +937,8 @@ export class Places {
         L.seat(l, y, true);
         lp.loose.set(id, { l, x, y, z });
         this.owned.set(l, { site: site.id, id });
-      }),
-    );
+      });
+    });
   }
 
   /** the rules of what is found, by the world's version (loot.ts: a world of version 7's own; with no world, as it always was) */

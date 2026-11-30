@@ -71,7 +71,7 @@ export const CARD_CSS = `
 .mc-ic .br + .br { margin-top: 12px; }
 .mc-ic .br .t { font-size: 15px; font-weight: 700; }
 .mc-ic .tr { position: relative; display: flex; height: 8px; margin: 7px 0 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
-.mc-ic .tr i { display: block; height: 100%; transition: width 0.15s linear; }
+.mc-ic .tr i { display: block; height: 100%; transition: width 0.15s linear, background-color 0.2s linear; }
 .mc-ic .br .n { font-size: 14px; font-weight: 700; }
 .mc-ic .lg { margin-top: 2px; font-size: 14px; }
 .mc-ic .lg div::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 3px; background: var(--c); vertical-align: 0; }
@@ -188,17 +188,27 @@ function barFills(bar: CardBar): { colour: string; w: number }[] {
 }
 
 /** legend = the line of each liquid's share under the bar (left out where the card is cut down) */
-function barHtml(bar: CardBar, i: number, legend = true): string {
+function barHtml(bar: CardBar, i: number, legend = true, attr = 'data-bar'): string {
   const fills = barFills(bar)
-    .map((f) => `<i style="width:${f.w.toFixed(1)}%;background:${f.colour}"></i>`)
+    .map((f) => `<i style="width:${f.w.toFixed(1)}%;background-color:${f.colour}"></i>`)
     .join('');
   const lines = legend && bar.parts?.length ? `<div class="lg">${bar.parts.map((p) => `<div style="--c:${TONE_COLOUR[p.tone]}">${esc(p.text)}</div>`).join('')}</div>` : '';
-  return `<div class="br" data-bar="${i}"><div class="t">${esc(bar.label)}</div><div class="tr">${fills}</div><div class="n">${esc(bar.text)}</div>${lines}</div>`;
+  return `<div class="br" ${attr}="${i}"><div class="t">${esc(bar.label)}</div><div class="tr">${fills}</div><div class="n">${esc(bar.text)}</div>${lines}</div>`;
 }
 
-/** the card's HTML without its bars' moving numbers nor its state's percentage (what decides whether it is drawn again) */
+/** the card's HTML without its bars' moving numbers/colours nor its state's percentage (what decides whether it is drawn again) */
 function structureOf(c: ItemCard): string {
-  return JSON.stringify({ ...c, state: c.state === undefined ? undefined : stateOf(c.state).word, bars: c.bars.map((b) => ({ label: b.label, tone: b.tone, colour: b.colour, parts: b.parts?.map((p) => p.tone) })) });
+  return JSON.stringify({
+    ...c,
+    state: c.state === undefined ? undefined : stateOf(c.state).word,
+    topBars: c.topBars?.map((b) => ({ label: b.label, parts: b.parts?.map((p) => p.tone) })),
+    bars: c.bars.map((b) => ({ label: b.label, parts: b.parts?.map((p) => p.tone) })),
+  });
+}
+
+/** structural key used by CardView to decide whether a DOM rebuild is required (exported for unit tests) */
+export function cardStructureKey(c: ItemCard): string {
+  return structureOf(c);
 }
 
 /** "缺发动机" in the before column: nothing to compare against */
@@ -214,6 +224,7 @@ export function cardHtml(c: ItemCard, compact = false, notes = true): string {
   const state = c.state !== undefined ? stateHtml(c.state) : '';
   const tags = c.badges.length ? `<div class="tg">${c.badges.map((b) => `<span class="${b.tone}">${esc(b.text)}</span>`).join('')}</div>` : '';
   const secs: string[] = [];
+  if (c.topBars?.length) secs.push(`<div class="sec">${c.topBars.map((b, i) => barHtml(b, i, !compact, 'data-topbar')).join('')}</div>`);
   if (compact) {
     if (c.showStatsHeld) {
       if (c.rows.length) {
@@ -275,6 +286,27 @@ export class CardView {
     return this.card;
   }
 
+  private updateBarsInPlace(bars: readonly CardBar[] | undefined, attr: string): void {
+    if (!bars?.length) return;
+    bars.forEach((bar, i) => {
+      const e = this.el.querySelector(`[${attr}="${i}"]`);
+      if (!e) return;
+      const n = e.querySelector('.n') as HTMLElement | null;
+      if (n && n.textContent !== bar.text) n.textContent = bar.text;
+      const fills = barFills(bar);
+      e.querySelectorAll<HTMLElement>('.tr i').forEach((x, k) => {
+        if (!fills[k]) return;
+        const w = `${fills[k].w.toFixed(1)}%`;
+        if (x.style.width !== w) x.style.width = w;
+        x.style.backgroundColor = fills[k].colour;
+      });
+      const lg = e.querySelectorAll<HTMLElement>('.lg div');
+      bar.parts?.forEach((p, k) => {
+        if (lg[k] && lg[k].textContent !== p.text) lg[k].textContent = p.text;
+      });
+    });
+  }
+
   /** compact: only what it is and what is in it, and (notes) how it stands */
   show(c: ItemCard | null, compact = false, notes = true): void {
     // (a kept card shown again the same way: nothing on it can have changed, it is not looked into)
@@ -302,18 +334,7 @@ export class CardView {
       const text = `${stateOf(c.state).pct}%`;
       if (p && p.textContent !== text) p.textContent = text;
     }
-    c.bars.forEach((bar, i) => {
-      const e = this.el.querySelector(`[data-bar="${i}"]`);
-      if (!e) return;
-      (e.querySelector('.n') as HTMLElement).textContent = bar.text;
-      const fills = barFills(bar);
-      e.querySelectorAll<HTMLElement>('.tr i').forEach((x, k) => {
-        if (fills[k]) x.style.width = `${fills[k].w.toFixed(1)}%`;
-      });
-      const lg = e.querySelectorAll<HTMLElement>('.lg div');
-      bar.parts?.forEach((p, k) => {
-        if (lg[k]) lg[k].textContent = p.text;
-      });
-    });
+    this.updateBarsInPlace(c.topBars, 'data-topbar');
+    this.updateBarsInPlace(c.bars, 'data-bar');
   }
 }

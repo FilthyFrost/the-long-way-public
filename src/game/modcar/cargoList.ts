@@ -10,14 +10,15 @@
  * be put into has one more key in the foot, G, shown only while the thing in the hands would go in.
  */
 const CSS = `
-.mc-cargo { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -54%); width: 430px; max-height: 470px; display: flex; flex-direction: column; z-index: 4; color: #fff; padding: 14px 16px 12px; box-sizing: border-box; }
+.mc-cargo { position: absolute; left: 50%; top: 53%; transform: translate(-50%, -52%); width: 430px; max-height: 470px; display: flex; flex-direction: column; z-index: 4; color: #fff; padding: 14px 16px 12px; box-sizing: border-box; pointer-events: auto; }
 .mc-cargo .t { font-size: 13px; color: var(--tx-2); }
 .mc-cargo .n { font-size: 21px; font-weight: 800; margin: 1px 0 6px; }
 .mc-cargo .ld { font-size: 13px; color: var(--tx-2); margin-bottom: 6px; }
 .mc-cargo .ld b { color: #fff; }
 .mc-cargo .ls { flex: 1; overflow: hidden; border-top: 1px solid var(--rule); padding-top: 6px; }
 .mc-cargo .z { font-size: 12px; color: var(--tx-3); margin: 6px 2px 3px; letter-spacing: 0.05em; }
-.mc-cargo .r { display: grid; grid-template-columns: 46px 1fr auto; align-items: center; gap: 10px; padding: 4px 8px 4px 4px; border-radius: 9px; font-size: 15px; }
+.mc-cargo .r { display: grid; grid-template-columns: 46px 1fr auto; align-items: center; gap: 10px; padding: 4px 8px 4px 4px; border-radius: 9px; font-size: 15px; cursor: pointer; }
+.mc-cargo .r:hover { background: rgba(239,230,211,0.1); }
 .mc-cargo .r img, .mc-cargo .r .ph { width: 46px; height: 34px; object-fit: contain; border-radius: 6px; background: rgba(255,255,255,0.06); }
 .mc-cargo .r .m { font-size: 12.5px; color: var(--tx-2); }
 .mc-cargo .r.on { background: rgba(239,230,211,0.16); box-shadow: inset 0 0 0 2px var(--rim); }
@@ -76,6 +77,10 @@ export class CargoList {
   private pair = false;
   private next = '';
   open = false;
+  /** Optional interactive callbacks when pointer is unlocked over the list */
+  onPick?: (index: number) => void;
+  onWheel?: (dir: 1 | -1) => void;
+  onClose?: () => void;
 
   constructor(root: HTMLElement) {
     if (!document.getElementById('mc-cargo-css')) {
@@ -87,6 +92,30 @@ export class CargoList {
     this.el = document.createElement('div');
     this.el.className = 'mc-cargo mc-frame';
     this.el.style.display = 'none';
+    this.el.addEventListener('contextmenu', (e) => e.preventDefault());
+    this.el.addEventListener('click', (e) => {
+      const row = (e.target as HTMLElement | null)?.closest('.r[data-i]') as HTMLElement | null;
+      if (!row) return;
+      e.stopPropagation();
+      this.onPick?.(Number(row.dataset.i));
+    });
+    this.el.addEventListener('mousedown', (e) => {
+      if (e.button === 2) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.onClose?.();
+      }
+    });
+    this.el.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.open) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.onWheel?.(e.deltaY > 0 ? 1 : -1);
+      },
+      { passive: false },
+    );
     root.appendChild(this.el);
   }
 
@@ -139,7 +168,7 @@ export class CargoList {
         zone = r.zone;
         html += `<div class="z">${esc(zone)}</div>`;
       }
-      html += `<div class="r${i === sel ? ' on' : ''}">${r.icon ? `<img src="${r.icon}" alt="">` : '<div class="ph"></div>'}<div>${esc(r.name)}</div><div class="m">${kg(r.mass)} kg</div></div>`;
+      html += `<div class="r${i === sel ? ' on' : ''}" data-i="${i}">${r.icon ? `<img src="${r.icon}" alt="">` : '<div class="ph"></div>'}<div>${esc(r.name)}</div><div class="m">${kg(r.mass)} kg</div></div>`;
     });
     html += `</div><div class="ks"><span><kbd>滚轮</kbd> 选</span><span>左键 ${esc(v.take)}</span>${v.put ? '<span><kbd>Q</kbd> 放进</span>' : ''}${v.pair ? '<span><kbd>A</kbd><kbd>D</kbd> 换边</span>' : ''}${v.next ? `<span><kbd>D</kbd> ${esc(v.next)}</span>` : ''}<span><kbd>Tab</kbd> 关</span></div>`;
     this.el.innerHTML = html;

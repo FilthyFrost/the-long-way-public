@@ -28,6 +28,7 @@ import {
   CREEL,
   FISH_CAT,
   FISH_INGREDIENTS,
+  fishKitchenFood,
   fishModelOf,
   fishOfItem,
   FISHING_ITEMS,
@@ -35,8 +36,10 @@ import {
   ROD_CAT,
   rodItemNow,
   rodOfItem,
+  SPOON_MAX_USES,
   TACKLE_CAT,
   TIER_STARS,
+  typicalKg,
 } from '../../../../core/v3/fishing/lite/items';
 import { cleanLog, newLog, type FishLog } from '../../../../core/v3/fishing/lite/log';
 import { SPOTS } from '../../../../core/v3/fishing/lite/spots';
@@ -105,9 +108,11 @@ registerItemCardLines({ cat: FISH_CAT.id }, (inst, card) => {
   if (i < 0) return;
   const def = FISH[i];
   card.cat = `鱼 · ${TIERS[def.tier].zh}`;
-  // (what it is to the pot: the kitchen's fish of its rarity)
+  // (what it is to the pot: the kitchen's fish of its rarity + 3-tier nutrition by weight/rarity)
   const pot = sameAs(inst.item);
-  if (pot && FOOD[pot]) card.rows.push({ value: FOOD[pot].zh, label: '下锅当' });
+  const kg = inst.state?.fish?.kg ?? typicalKg(def);
+  const kf = fishKitchenFood(def.tier, kg);
+  if (pot && FOOD[pot]) card.rows.push({ value: `${FOOD[pot].zh}（★${kf.stars3} · ${kf.food} 饱食）`, label: '下锅当' });
   const s = inst.state?.fish;
   if (!s) return;
   card.rows.unshift({ value: fmtCm(s.cm), label: '体长' });
@@ -148,6 +153,10 @@ registerItemCardLines({ cat: BAIT_CAT.id }, (inst, card) => {
   if (!b) return;
   if (b.tier === STAR_TIER) card.rows.push({ value: '只有天象鱼', label: '会来咬的' });
   else card.rows.push({ value: `${TIERS[b.tier].zh}的鱼，哪种都有`, label: '会来咬的', stars: TIER_STARS[b.tier as Tier] });
+  if (inst.item === 'bait_spoon') {
+    const left = inst.state?.lureUses ?? SPOON_MAX_USES;
+    card.rows.push({ value: `${left} / ${SPOON_MAX_USES} 次`, label: '亮片耐久' });
+  }
 });
 
 registerItemCardLines({ item: CREEL }, (_inst, card) => {

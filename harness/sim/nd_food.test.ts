@@ -24,9 +24,10 @@ describe('ND food', () => {
     expect(food('nd_chocolate_1')).toBe(16);
     expect(food('ing_apple')).toBe(12);
     expect(food('ing_lemon')).toBe(8);
-    expect(itemDef('ing_lemon').eat?.water).toBe(15);
-    expect(itemDef('ing_tomato').eat?.water).toBe(10);
-    expect(itemDef('ing_watermelon').eat?.water).toBe(30);
+    // FIX-7b: 11/11 crops strictly net water negative (lemon 8, tomato 6, watermelon 25 [1 fruit costs 87.5 water])
+    expect(itemDef('ing_lemon').eat?.water).toBe(8);
+    expect(itemDef('ing_tomato').eat?.water).toBe(6);
+    expect(itemDef('ing_watermelon').eat?.water).toBe(25);
     expect(itemDef('nd_mushroom').eat?.effect).toBe('sick2');
   });
 
@@ -48,7 +49,7 @@ describe('ND food', () => {
     expect(has(v, 'sick2')).toBe(false);
     // (docs/V3/plan/finish.md §三.3: the pills are the stomach's; the box gives back health, and gets one up again)
     expect(itemDef('nd_pills').heal).toEqual({ hp: 0, cure: true });
-    expect(itemDef('nd_first_aid').heal).toEqual({ hp: 0, cap: 30 });
+    expect(itemDef('nd_first_aid').heal).toEqual({ hp: 60, cap: 25, treat: true });
     expect(itemDef('nd_first_aid').revive).toEqual({ hp: 30 });
   });
 

@@ -26,21 +26,21 @@ describe('11-crop garden alignment & lifecycle', () => {
     }
   });
 
-  it('grows all 11 crops cleanly through Stage 0 (sprout) -> 1 -> 2 (flower) -> 3 -> 4 (ripe) at road-trip pace (3-6 min)', () => {
+  it('grows all 11 crops cleanly through Stage 0 -> 4 at v8 FIX-7b pace (1500-2100 s, regrow 25%, all 11 strictly net water negative)', () => {
     for (const id of CROP_IDS) {
       const pot = newItem(ND_POT);
       expect(sow(pot, id)).toBe(true);
       expect(stageOf(pot)).toBe(0);
       water(pot, POT.holds);
       const total = growSOf(id);
-      expect(total).toBeGreaterThanOrEqual(180);
-      expect(total).toBeLessThanOrEqual(360);
+      expect(total).toBeGreaterThanOrEqual(1500);
+      expect(total).toBeLessThanOrEqual(2100);
 
       // Step through all stages
       const stages = new Set<number>([stageOf(pot)]);
-      for (let t = 0; t <= total + 20 && stageOf(pot) < 4; t += 15) {
+      for (let t = 0; t <= total + 60 && stageOf(pot) < 4; t += 60) {
         water(pot, POT.holds);
-        potStep(pot, 15, 1);
+        potStep(pot, 60, 1);
         stages.add(stageOf(pot));
       }
       expect(stages.has(0)).toBe(true);
@@ -48,12 +48,17 @@ describe('11-crop garden alignment & lifecycle', () => {
       expect(stages.has(4)).toBe(true);
       expect(fruitsLeft(pot).length).toBe(CROP_INFO[id].bears);
 
-      // Harvest every fruit and verify regrow reset to 50%
+      // Verify strict net water negativity on re-harvest (1 L soil = 100 player water)
+      const reharvestWaterCost = ((1 - POT.again) * total / POT.lastsS) * 100;
+      const harvestWaterGain = CROP_INFO[id].bears * (itemDef(ND_FRUIT[id]).eat?.water ?? 0);
+      expect(harvestWaterGain, `crop ${id} must be strictly net water negative`).toBeLessThan(reharvestWaterCost);
+
+      // Harvest every fruit and verify regrow reset to 25% (stage 1)
       for (const idx of [...fruitsLeft(pot)]) {
         expect(pick(pot, idx)).toBe(ND_FRUIT[id]);
       }
       expect(potOf(pot).borne).toBe(1);
-      expect(stageOf(pot)).toBe(2);
+      expect(stageOf(pot)).toBe(1);
     }
   });
 

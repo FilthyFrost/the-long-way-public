@@ -10,12 +10,13 @@
  * the junk would give.
  */
 import { CHAPTER_KM, chapterAt, partSalvage, toolSalvage } from '../../src/core/modcar/crafting';
+import { DIFFICULTY, type Difficulty } from '../../src/core/modcar/difficulty';
 import { hasItem, itemDef, newItem, salvageOf } from '../../src/core/modcar/items';
 import { kitBegun, kitHeld, kitOf, kitPicked, KITS, kitsPassed, thingKey, type KitsState, type PlacesAhead } from '../../src/core/modcar/kits';
 import { climateAhead, regionsAlong } from '../../src/core/modcar/lookahead';
-import { boxesOfFinds, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, PLACES_KEEP, stationFuel, type Found } from '../../src/core/modcar/loot';
+import { boxesOfFinds, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, plannedKeptV8, PLACES_KEEP, stationFuel, type Found } from '../../src/core/modcar/loot';
 import { partDef } from '../../src/core/modcar/parts';
-import { rescueFinds, supplyCount, supplyFactors, type RescueState, type Stocks } from '../../src/core/modcar/needs';
+import { drinkStock, rescueFinds, supplyCount, supplyFactors, type RescueState, type Stocks } from '../../src/core/modcar/needs';
 import { heldBackUntil, SitePlanner, THEME_WAIT_M, type PlannedFind } from '../../src/core/modcar/schedule';
 import { rollWreck } from '../../src/core/modcar/wrecks';
 import { pumpFound, pumpFuel } from '../../src/core/v3/nd/fuel';
@@ -81,12 +82,25 @@ export interface Journey7 {
   petrolAt: number[];
   /** the cans put before a long way with no place (lookahead.ts: m) */
   cansBefore: number[];
-  /** blueprints found */
+  /** blueprints found (all places along road vs picked up by traveller stops) */
   sheets: number;
+  sheetsPicked: number;
+  /** v8 telemetry: cooking gas canisters, early progression leak counts */
+  gasCans: number;
+  earlyFridge: number;
+  earlyCot: number;
+  earlySolar: number;
   /** how the traveller fared living off it (see Life) */
   life: Life;
   /** what was asked for at the next place because one was all but out (needs.ts rescueFinds), by its entry */
   rescues: Record<string, number>;
+}
+
+export interface TravelOpts {
+  worldVersion?: 7 | 8;
+  difficulty?: Difficulty;
+  /** Track B: enable v8 mid/late self-sufficiency loop (Ch.3 cooking + Ch.4 rain bucket & pot + Ch.5 fishing) */
+  selfSustain?: boolean;
 }
 
 /**
@@ -117,14 +131,18 @@ export const BIG_ONLY = (site: Site): boolean => BIG.has(site.kind);
  * look at what it is short of as it comes (needs.ts: more or less of their own, the plan's supplies thicker or
  * thinner, what it is all but out of at the next place for certain) — as the game does; false: they do not.
  */
-export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean = EVERY, needs = true): Journey7 {
-  const world = modcarWorld(seed, { worldVersion: 7 }).world;
-  const rules = lootRules(7);
+export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean = EVERY, needs = true, opts?: TravelOpts): Journey7 {
+  const version: 7 | 8 = opts?.worldVersion ?? 7;
+  const difficulty: Difficulty = opts?.difficulty ?? 'standard';
+  const selfSustain = !!opts?.selfSustain;
+  const diff = DIFFICULTY[difficulty];
+  const world = modcarWorld(seed, { worldVersion: version }).world;
+  const rules = lootRules(version);
   const sites: Site[] = [];
   world.sites.between(0, km * 1000, sites);
   const road = sites.filter((x) => x.s <= km * 1000).sort((a, b) => a.s - b.s);
   const regions = regionsAlong(world.spine.plan, km * 1000 + 30_000);
-  const finds = worldPlan(world, seed, 'normal', km + 10);
+  const finds = worldPlan(world, seed, difficulty, km + 10);
   const planner = new SitePlanner(finds);
   const held = heldBackUntil(finds, true);
   /** one of the plan's new things whose first is not due yet down to here: not among a place's own (places.ts heldNow) */
@@ -135,26 +153,62 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
   const kits: KitsState = {};
   const added: PlannedFind[] = [];
   const ahead: PlacesAhead = (from, to) => planPlaces(world, from, to).filter((p) => p.boxes > 0);
-  const keep = PLACES_KEEP;
+  const keep = Math.min(1, PLACES_KEEP * diff.supply);
   const has = new Set<string>();
   const life: Life = { food: 100, water: 100, petrol: 20, starved: Infinity, parched: Infinity, dry: Infinity, packFood: Infinity, packWater: Infinity };
-  const out: Journey7 = { seed, km, stops: [], firsts: new Map(), news: [], kits: Object.fromEntries(KITS.map((k) => [k.id, { main: NaN, steps: k.steps.map(() => NaN) }])), petrolAt: [], cansBefore: finds.filter((f) => f.entry === 'ahead:fuel').map((f) => f.s), sheets: 0, life, rescues: {} };
+  const out: Journey7 = {
+    seed,
+    km,
+    stops: [],
+    firsts: new Map(),
+    news: [],
+    kits: Object.fromEntries(KITS.map((k) => [k.id, { main: NaN, steps: k.steps.map(() => NaN) }])),
+    petrolAt: [],
+    cansBefore: finds.filter((f) => f.entry === 'ahead:fuel').map((f) => f.s),
+    sheets: 0,
+    sheetsPicked: 0,
+    gasCans: 0,
+    earlyFridge: 0,
+    earlyCot: 0,
+    earlySolar: 0,
+    life,
+    rescues: {},
+  };
   // ---- the traveller's own: stomach, thirst, the pack, the tank and the can
   const me = { food: 100, water: 100, ready: 50, raw: 0, drink: 200, tank: 20, tyres: 0, meds: 0, at: 0 };
   const rescue: RescueState = {};
-  const cooks = (): boolean => (kits.cooking?.got ?? 0) >= 3;
-  /** on down the road to s (m), eating and drinking as it goes */
+  const cooks = (): boolean => (kits.cooking?.got ?? 0) >= 3 || (selfSustain && me.at >= 42_000);
+  const cookedMult = version >= 8 ? 1.45 : COOKED;
+  /** on down the road to s (m), eating, drinking and (Track B) self-sustaining as it goes */
   const driveTo = (s: number): void => {
     for (; me.at + 100 <= s; me.at += 100) {
       const at = me.at / 1000;
-      me.food -= PER_KM.food * 0.1;
-      me.water -= PER_KM.water * 0.1;
+      me.food -= PER_KM.food * diff.vitals * 0.1;
+      me.water -= PER_KM.water * diff.vitals * 0.1;
       me.tank -= PER_KM.petrol * 0.1;
+      // Track B (v8 self-sufficiency): Ch.4 rain bucket (rainMin=18 min) + FIX-7b pot (water->food) + Ch.5 fishing
+      if (selfSustain) {
+        // Rain catching from 50 km (Ch.4 rain_bucket): ~12% rainy road share at 10 km/h -> 10 L/18 min * 0.12 = ~0.40 L/km (~34 water pts/km realistic cap)
+        if (at >= 50 && me.drink < 450) {
+          me.drink += 3.4;
+        }
+        // Pot gardening from 50 km (FIX-7b net water negative: invests 0.65 L = 65 water to yield ~42 cooked food over 4 km)
+        if (at >= 50 && me.drink > 180 && me.ready + me.raw < 220) {
+          me.drink -= 1.625;
+          me.raw += 1.05;
+        }
+        // Ch.5 fishing near water bodies from 75 km (3-tier fish cooked: ~24 food / 10 km)
+        if (at >= 75 && me.ready + me.raw < 240) {
+          me.raw += 0.3;
+        }
+      }
       if (me.food < 50) {
         if (cooks() && me.raw > 0) {
           const e = Math.min(me.raw, 100 - me.food);
           me.food += e;
           me.raw -= e;
+          // v8: boiling soup spends ~0.25 L water per meal (~40% of cooked meals are soups -> 0.10 L/100 food)
+          if (version >= 8 && selfSustain && me.drink > 15) me.drink = Math.max(0, me.drink - e * 0.1);
         }
         if (me.food < 50 && me.ready > 0) {
           const e = Math.min(me.ready, 100 - me.food);
@@ -190,6 +244,7 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
   for (const x of wreckSpots(world, 0, km * 1000)) {
     const r = rollWreck(x.seed, x.type, x.stripped, x.s, finder.has(x), rules);
     for (const inst of Object.values(r.build.parts)) {
+      if (inst.part === 'roof_solar' && x.s < 140_000) out.earlySolar++;
       const fuel = partDef(inst.part).fuelTank ? (inst.fluids.fuel?.petrol ?? 0) : 0;
       if (fuel > 1) tanks.push({ s: x.s, litres: fuel });
     }
@@ -246,7 +301,12 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
     driveTo(site.s);
     // (all but out of something: the next place has it for certain — asked for before the place is laid out)
     if (needs) {
-      const sos = rescueFinds(rescue, site.s - 400, { tankFrac: me.tank / 45, cansL: Math.max(0, me.tank - 45), food: me.ready + (cooks() ? me.raw : 0), water: me.drink });
+      const sos = rescueFinds(
+        rescue,
+        site.s - 400,
+        { tankFrac: me.tank / 45, cansL: Math.max(0, me.tank - 45), food: me.ready + (cooks() ? me.raw : 0), water: me.drink },
+        version >= 8 ? { v8: true, cooldownKm: diff.rescueCooldownKm, fuelType: 'petrol' } : undefined,
+      );
       for (const f of sos) out.rescues[f.entry] = (out.rescues[f.entry] ?? 0) + 1;
       if (sos.length) added.push(...planner.add(sos));
     }
@@ -254,7 +314,7 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
     // (one in a hurry still stops anywhere when all but out of something)
     const desperate = me.drink < 17 || me.ready + (cooks() ? me.raw : 0) < 13 || me.tank < 0.15 * 45;
     const stopped = stopsAt(site) || desperate;
-    const factors = needs ? supplyFactors(stocks()) : undefined;
+    const factors = needs ? supplyFactors(stocks(), version >= 8 ? { lo: diff.needsLo, hi: diff.needsHi } : undefined) : undefined;
     const stop: Stop7 = { s: site.s, kind: site.sort, ready: 0, raw: 0, water: 0, petrol: 0, pump: false, scrap: 0, components: 0, stopped, plan: [], inside: [] };
     const climate = climateAhead(regions, site.s);
     // (what a place holds is decided as one comes to it — the game lays it out then: the sets as they stood on arrival)
@@ -268,27 +328,48 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
         if (!hasItem(f.item)) return;
         const d = itemDef(f.item);
         const n = f.n ?? 1;
-        if (f.item.startsWith('bp_')) out.sheets++;
+        if (f.item === 'kit_gas') out.gasCans += n;
+        if (f.item === 'nd_fridge' && site.s < 121_500) out.earlyFridge += n;
+        if (f.item === 'nd_cot' && site.s < 30_000) out.earlyCot += n;
+        if (f.item.startsWith('bp_')) {
+          out.sheets++;
+          if (stopped) out.sheetsPicked++;
+        }
         if (f.item.startsWith('ing_')) {
-          // (what is to cook: as a dish it is worth what the plan says of it — its portions' food, COOKED times)
+          // (what is to cook: as a dish it is worth what the plan says of it — its portions' food, cookedMult times)
           const food = d.eat?.food ?? 0;
-          stop.raw += Math.max(food, portionFood(f.item)) * COOKED * n;
+          stop.raw += Math.max(food, portionFood(f.item)) * cookedMult * n;
         } else if (d.eat && d.eat.food > 0) {
           stop.ready += d.eat.food * n;
           stop.water += (d.eat.water ?? 0) * n;
         }
-        if (d.drink && !d.drink.empty && (d.drink.liquid === 'water' || d.drink.liquid === 'coffee')) stop.water += (d.drink.litres / 0.1) * (d.drink.liquid === 'water' ? 10 : 6) * n;
+        if (d.drink) {
+          const l = f.litres !== undefined ? f.litres : d.drink.empty ? 0 : d.drink.litres;
+          if (l > 0) {
+            if (version >= 8) {
+              const ds = drinkStock(f.state?.liquid ?? d.drink.liquid, l * n);
+              stop.water += ds.water;
+              if (ds.food > 0 && !f.item.startsWith('ing_')) stop.ready += ds.food;
+            } else if (!d.drink.empty && (d.drink.liquid === 'water' || d.drink.liquid === 'coffee')) {
+              stop.water += (l / 0.1) * (d.drink.liquid === 'water' ? 10 : 6) * n;
+            }
+          }
+        }
         if (!(d.eat && d.eat.food > 0) && !d.drink) {
           const sv = salvageOf(newItem(f.item, n > 1 ? { n } : {}));
           stop.scrap += sv.scrap ?? 0;
           stop.components += sv.components ?? 0;
         }
       } else if ('tool' in f) {
-        if (f.tool.kind === 'jerrycan' && (f.tool.fuel ?? 'petrol') === 'petrol') stop.petrol += f.tool.litres ?? 0;
+        if (f.tool.kind === 'jerrycan' && !f.tool.water && (f.tool.fuel ?? 'petrol') === 'petrol') stop.petrol += f.tool.litres ?? 0;
+        if (version >= 8 && ((f.tool.kind === 'jerrycan' && f.tool.water) || (f.tool.kind === 'bottle' && !f.tool.coolant))) {
+          stop.water += (f.tool.litres ?? 0) * 100;
+        }
         const sv = toolSalvage(f.tool);
         stop.scrap += sv.scrap ?? 0;
         stop.components += sv.components ?? 0;
       } else {
+        if (f.part.part === 'roof_solar' && site.s < 140_000) out.earlySolar++;
         const sv = partSalvage(f.part);
         stop.scrap += sv.scrap ?? 0;
         stop.components += sv.components ?? 0;
@@ -314,14 +395,21 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
       [f.thing, ...(f.with ?? [])].forEach((x, i) => {
         if ('blueprint' in x) {
           out.sheets++;
+          if (stopped) out.sheetsPicked++;
           return;
         }
         // (the main thing of a set one has begun already: a box of old components in its place — places.ts sheetOf)
         const thing = begun(thingKey(x)) ? { item: 'crate_parts' } : x;
-        // (a supply of the plan's: none of it, or two, now and then — by what one is short of: places.ts roll)
+        // (a supply of the plan's: World v8 gates recurring supplies along v8 distance curves; v7 & fuel use supplyCount)
         const at = boxes.length ? boxes[into[j]].seed : site.seed;
-        const n = factors ? supplyCount(f, factors, at + j * 31) : 1;
-        for (let c = 0; c < n; c++) offer.push(foundScheduled(thing, at + j * 31 + i + c * 977, site.s, rules));
+        const seedJ = at + j * 31;
+        let n: number;
+        if (version >= 8 && (f.entry === 'food' || f.entry === 'water' || f.entry === 'engine_kit' || f.entry === 'tyre_kit' || f.entry === 'painkillers' || f.entry === 'bandage' || f.entry === 'stomach' || f.entry === 'charger')) {
+          n = plannedKeptV8(f.entry, site.s, seedJ, diff.supply, factors) ? 1 : 0;
+        } else {
+          n = factors ? supplyCount(f, factors, seedJ) : 1;
+        }
+        for (let c = 0; c < n; c++) offer.push(foundScheduled(thing, seedJ + i + c * 977, site.s, rules));
       });
     });
     // the place's own boxes, by the version's rules and the road ahead; nothing that is kept back for now
@@ -330,7 +418,7 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
     for (const l of site.loose) {
       if (heldNow(l.item, site.s)) continue;
       const f = looseFound(l.item, hashId(l.id), site.s, site.sort, rules, climate);
-      if (!f || !looseKept(f, hashId(l.id), keep, factors) || withheld(foundKey(f))) continue;
+      if (!f || !looseKept(f, hashId(l.id), keep, factors, version >= 8 ? { s: site.s, rules, fuelType: 'petrol' } : undefined) || withheld(foundKey(f))) continue;
       offer.push('item' in f ? { ...f, n: l.n } : f);
       // (what a piece of the place's furniture holds inside: a motel's nightstand, its drawer — places.ts fillInside)
       if ('item' in f) {
@@ -345,7 +433,7 @@ export function travel7(seed: number, km = 300, stopsAt: (site: Site) => boolean
     }
     // the pumps
     const tank = site.fuel.find((f) => f.from === 'tank');
-    const ours = site.kind === 'station' && tank ? stationFuel(tank.litres, site.seed).petrol : 0;
+    const ours = site.kind === 'station' && tank ? stationFuel(tank.litres, site.seed, version >= 8 ? site.s : 0).petrol : 0;
     const nd = site.prefab === 'station' && pumpFuel(site.seed, world.seed) === 'petrol' ? pumpFound(site.seed, world.seed) : 0;
     stop.pump = ours + nd > 0;
     if (stop.petrol > 0.5 || stop.pump) out.petrolAt.push(site.s);
@@ -390,7 +478,12 @@ for (const f of FOODS) PORTION.set(`ing_${f.id}`, f.food);
 /** the chapter a kilometre is of, and each chapter's kilometres (re-exported for the tests' tables) */
 export { CHAPTER_KM, chapterAt };
 
-/** how the traveller of a journey fared (travel7 lives off the road as it goes) */
+/** convenience wrapper for World v8 robot traveller */
+export function travel8(seed: number, km = 300, stopsAt: (site: Site) => boolean = EVERY, needs = true, opts?: Omit<TravelOpts, 'worldVersion'>): Journey7 {
+  return travel7(seed, km, stopsAt, needs, { ...opts, worldVersion: 8 });
+}
+
+/** how the traveller of a journey fared (travel7/travel8 lives off the road as it goes) */
 export function live7(j: Journey7): Life {
   return j.life;
 }

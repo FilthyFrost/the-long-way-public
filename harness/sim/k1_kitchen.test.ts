@@ -118,7 +118,7 @@ describe('the kitchen: what a pot comes to', () => {
       const pool = way === 'mix' ? rawSafe : FOODS;
       const items = Array.from({ length: n }, () => pick(r, pool).id);
       const out = cook({ way, items });
-      if (!out.fail && out.food >= 30 && out.zh.length > 0) ok++;
+      if (!out.fail && out.food > 0 && out.zh.length > 0) ok++;
     }
     expect(ok).toBe(N);
   });

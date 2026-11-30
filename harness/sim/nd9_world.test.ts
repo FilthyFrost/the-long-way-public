@@ -223,7 +223,9 @@ describe('ND9: Nomad Drive’s buildings in the places’ dice (world version 6)
       expect(held.get('nd_metal_detector')).toBe(first('detector'));
       expect(held.get('nd_bobble_3')).toBe(first('bobble'));
       expect(held.get('pack_hike')).toBe(first('pack'));
-      for (const id of ['nd_chair', 'nd_table', 'nd_fridge', 'nd_wall_shelf', 'nd_mug', 'nd_battery', 'drink_water']) expect(held.has(id), id).toBe(false);
+      // FIX-8b: nd_fridge is now strictly held back until Ch.6 (removed from FURNISHING)
+      expect(held.get('nd_fridge')).toBe(first('fridge'));
+      for (const id of ['nd_chair', 'nd_table', 'nd_wall_shelf', 'nd_mug', 'nd_battery', 'drink_water']) expect(held.has(id), id).toBe(false);
     }
     // (the first Nomad Drive cabins of the world of seed 7 hold back their coffee machines and cameras)
     const w = modcarWorld(7, { worldVersion: ND_WORLD }).world;

@@ -118,6 +118,18 @@ export class Frame {
   private readonly depth: THREE.DepthTexture;
   private readonly rtDown: THREE.WebGLRenderTarget[] = [];
   private readonly rtUp: THREE.WebGLRenderTarget[] = [];
+  private readonly rtBackdrop = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType,
+    format: THREE.RGBAFormat,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    generateMipmaps: false,
+    depthBuffer: false,
+    colorSpace: THREE.NoColorSpace,
+  });
+  private rtSceneIsWorld = false;
+  private hasBackdrop = false;
+  private backdropExposure = 1;
   private readonly scene = new THREE.Scene();
   // (a plain camera: marked as drawn for a reversed depth buffer already, it has no projection to update)
   private readonly camera = Object.assign(new THREE.Camera(), { _reversedDepth: true });
@@ -655,6 +667,7 @@ export class Frame {
     this.width = w;
     this.height = h;
     this.rtScene.setSize(w, h);
+    this.rtSceneIsWorld = false;
     this.rtFinal?.setSize(w, h);
     this.smaaPass?.setSize(w, h);
     let bw = w;
@@ -718,9 +731,9 @@ export class Frame {
     return receipt;
   }
 
-  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number): void {
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number, studio = false): void {
     const r = this.renderer;
-    if (this.skyDepthMaskSource) {
+    if (!studio && this.skyDepthMaskSource) {
       const source = this.skyDepthMaskSource;
       this.skyDepthMask = installSkyDepthMask(r, source.sky, source.scene, source.camera, this.rtScene);
       this.skyDepthMaskSource = null;
@@ -728,20 +741,22 @@ export class Frame {
     const size = r.getDrawingBufferSize(new THREE.Vector2());
     this.fit(size.x, size.y);
     // (the thing laid over the frame, if it is to be drawn at all: kept out of the scene's pass, drawn alone after it)
-    const ov = this.overlay;
+    const ov = studio ? null : this.overlay;
     const lay = ov && ov.weight > 0 && ov.root.visible ? ov : null;
     if (lay) lay.root.visible = false;
     r.setRenderTarget(this.rtScene);
     r.setClearColor(0x000000, 0);
     r.clear();
     try {
-      if (this.depthPrepass) this.depthPrepass.renderMain(r, scene, camera, this.rtScene, this.skyDepthMask ?? undefined);
+      if (!studio && this.depthPrepass) this.depthPrepass.renderMain(r, scene, camera, this.rtScene, this.skyDepthMask ?? undefined);
       else r.render(scene, camera);
     } finally {
       if (lay) lay.root.visible = true;
     }
+    this.rtSceneIsWorld = !studio;
+    if (!studio) this.backdropExposure = this.exposure;
     if (lay) this.drawLayer(lay, camera, size.x, size.y);
-    const outOn = !!this.outline && this.drawOutline(this.outline, camera, size.x, size.y);
+    const outOn = !studio && !!this.outline && this.drawOutline(this.outline, camera, size.x, size.y);
     const ul = this.finalMat.uniforms;
     if (lay && this.rtLayer) {
       ul.tLayer.value = this.rtLayer.texture;
@@ -804,5 +819,73 @@ export class Frame {
       this.pass(this.finalMat, this.rtFinal);
       this.smaaPass.render(r, null as unknown as THREE.WebGLRenderTarget, this.rtFinal, 0, false);
     } else this.pass(this.finalMat, null);
+  }
+
+  /**
+   * Snapshot the last rendered linear-HDR world frame into a quarter-res HalfFloat target using
+   * the un-thresholded `bloomDown` shader (zero GPU readback, bypassing PostOverwrite so post
+   * certification and fallback stats stay untouched). When the studio pass is already active,
+   * returns the cached world backdrop instead of re-capturing the studio scene.
+   */
+  captureStudioBackdrop(): { texture: THREE.Texture; exposure: number } | null {
+    if (this.rtSceneIsWorld && this.width > 0 && this.height > 0) {
+      const bw = Math.max(1, this.width >> 2);
+      const bh = Math.max(1, this.height >> 2);
+      if (this.rtBackdrop.width !== bw || this.rtBackdrop.height !== bh) {
+        this.rtBackdrop.setSize(bw, bh);
+      }
+      const r = this.renderer;
+      const prevTarget = r.getRenderTarget();
+      const prevAutoClear = r.autoClear;
+      const prevQuadMat = this.quad.material;
+      const prevSrc = this.bloomDown.uniforms.tSrc.value;
+      const texel = this.bloomDown.uniforms.uTexel.value as THREE.Vector2;
+      const prevTexelX = texel.x;
+      const prevTexelY = texel.y;
+      try {
+        this.bloomDown.uniforms.tSrc.value = this.rtScene.texture;
+        texel.set(0.75 / bw, 0.75 / bh);
+        this.quad.material = this.bloomDown;
+        r.autoClear = false;
+        r.setRenderTarget(this.rtBackdrop);
+        r.render(this.scene, this.camera);
+        this.hasBackdrop = true;
+      } finally {
+        this.bloomDown.uniforms.tSrc.value = prevSrc;
+        texel.set(prevTexelX, prevTexelY);
+        this.quad.material = prevQuadMat;
+        r.autoClear = prevAutoClear;
+        r.setRenderTarget(prevTarget);
+      }
+      return { texture: this.rtBackdrop.texture, exposure: this.backdropExposure };
+    }
+    if (this.hasBackdrop) {
+      return { texture: this.rtBackdrop.texture, exposure: this.backdropExposure };
+    }
+    return null;
+  }
+
+  dispose(): void {
+    this.skyDepthMask?.dispose();
+    this.skyDepthMask = null;
+    this.skyDepthMaskSource = null;
+    this.rtBackdrop.dispose();
+    this.rtScene.dispose();
+    this.depth.dispose();
+    this.rtFinal?.dispose();
+    this.rtLayer?.depthTexture?.dispose();
+    this.rtLayer?.dispose();
+    this.rtOutline?.dispose();
+    for (const rt of this.rtDown) rt.dispose();
+    for (const rt of this.rtUp) rt.dispose();
+    this.noLayer.dispose();
+    this.bloomFirst.dispose();
+    this.bloomDown.dispose();
+    this.bloomUp.dispose();
+    this.finalMat.dispose();
+    this.outlineMat?.dispose();
+    this.outlinePartMat?.dispose();
+    this.quad.geometry.dispose();
+    this.smaaPass?.dispose();
   }
 }

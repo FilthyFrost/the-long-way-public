@@ -186,14 +186,14 @@ describe('J9e: the motorcycle rack', () => {
 
 describe('J9e: the plan', () => {
   it('the ladder and the motorcycle rack are learnt from sheets of the third chapter (30–50 km) and made at a bench; the rack’s own sheet still comes 2–5 km after the motorcycle', () => {
-    // (docs/V3/plan/finish.md §六 2: parts, fitted as parts are)
-    expect(recipeDef('ladder')).toMatchObject({ chapter: 3, cost: { scrap: 45 }, makes: { kind: 'part', part: 'ladder' } });
+    // (v8 §5.4: ladder moved to Ch.2 refit & overhaul; moto_rack stays in Ch.3 with 5 Ch.3 blueprints -> 6 slots)
+    expect(recipeDef('ladder')).toMatchObject({ chapter: 2, cost: { scrap: 45 }, makes: { kind: 'part', part: 'ladder' } });
     expect(recipeDef('moto_rack')).toMatchObject({ chapter: 3, cost: { scrap: 80 }, makes: { kind: 'part', part: 'moto_rack' } });
     for (const seed of [7, 1000, 8919, 31337]) {
       const p = plan(seed, 100);
-      // the chapter's blueprint places: its seven sheets and one more, within its kilometres, at the big places
+      // the chapter's blueprint places: its five sheets and one more, within its kilometres, at the big places
       const bp = p.filter((f) => 'blueprint' in f.thing && f.thing.blueprint === 3);
-      expect(bp.length).toBe(8);
+      expect(bp.length).toBe(6);
       for (const f of bp) {
         expect(f.s / 1000).toBeGreaterThanOrEqual(30);
         expect(f.s / 1000).toBeLessThanOrEqual(50);
@@ -243,7 +243,7 @@ describe('J9e: the plan', () => {
       if (moto && mr && where.get(mr)) expect(sites[where.get(mr)!.i].s).toBeGreaterThanOrEqual(moto.s + 2000 - 1);
     }
     console.info(`the second chapter's blueprint places over ${seeds} worlds: ${laid} of ${all} laid (${sorted} at a place of their sorts), the last at ${lastKm.toFixed(1)} km`);
-    expect(all).toBe(seeds * 3);
+    expect(all).toBe(seeds * 5);
     expect(laid).toBeGreaterThanOrEqual(Math.ceil(all * 0.9));
     expect(lastKm).toBeLessThanOrEqual(32);
     // (six sheets' places in eighteen kilometres: a little under half find no place of their sorts within the wait and are

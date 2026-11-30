@@ -16,6 +16,8 @@ import { FOOD, FOODS, FORAGE_UNIFIED, tokenName, type Food, type Group } from '.
 export interface Portion {
   id: string;
   cut?: 1;
+  /** optional raw food override (e.g. caught fish 3-tier weight/rarity nutrition: 6 / 10 / 14) */
+  food?: number;
 }
 
 export interface PotState {
@@ -25,6 +27,8 @@ export interface PotState {
   stirs?: number;
   toss?: number;
   out?: number;
+  /** true once boiling soup has consumed its 0.25 L cooking water for this batch */
+  waterSpent?: 1;
 }
 
 export interface KitState {
@@ -33,6 +37,8 @@ export interface KitState {
   on?: string;
   onYaw?: number;
   under?: string;
+  /** cooking water in kit_pot (L, 0..1.0; soup boiling requires/consumes 0.25 L) */
+  water?: number;
   pot?: PotState;
   food?: Portion & { chops?: number };
 }
@@ -75,7 +81,7 @@ export const BOWL = 'kit_dish';
 export const SPICE = 'kit_spice';
 export const COOLER = 'kit_cooler';
 export const SPOILED = 'ing_spoiled';
-export const COOLER_DECAY = 0.25;
+export const COOLER_DECAY = 0.5;
 
 /** the 3 core cookware vessels (pan, pot, bowl) */
 export const VESSEL: Readonly<Record<Way, string>> = { fry: 'kit_pan', boil: 'kit_pot', mix: 'kit_bowl' };
@@ -127,7 +133,7 @@ const BLURB: Readonly<Record<string, string>> = {
   noodle: '干面条，炒面汤面几分钟就是一顿管饱热饭。',
   bread: '一条面包，配培根奶酪做三明治，也能掰碎当鱼饵。',
   egg: '万能鸡蛋，随便搭什么都能炒出好菜。',
-  milk: '一瓶牛奶，直接喝补水补饱还能治闹肚子！',
+  milk: '一瓶鲜牛奶，直接喝补水补饱，还能入锅做奶汤奶昔。',
   butter: '一块黄油，煎牛排龙虾必放的提香升星神器！',
   cheese: '魔法配料·奶酪！高能芝士，入菜触发强效大力士！',
   chicken: '一只鸡腿肉，炖菌菇汤或配蜂蜜香煎都超赞。',
@@ -143,12 +149,13 @@ const BLURB: Readonly<Record<string, string>> = {
 
 const FOOD_GLOSS = 0.22;
 
-const KEEP_GROUP: Readonly<Record<Group, number | null>> = { veg: 96, aromatic: 168, mushroom: 48, fruit: 96, grain: null, egg: 168, dairy: 72, meat: 36, seafood: 24, misc: null };
+const KEEP_GROUP: Readonly<Record<Group, number | null>> = { veg: 72, aromatic: 168, mushroom: 48, fruit: 96, grain: null, egg: 96, dairy: 72, meat: 24, seafood: 24, misc: null };
 const KEEP: Readonly<Record<string, number | null>> = {
-  potato: 336, onion: 336, cabbage: 168, lettuce: 48,
-  garlic: 336, chili: 120,
-  apple: 240, lemon: 240, watermelon: 120,
-  bread: 96, butter: 168, cheese: 240, milk: 48, bacon: 96,
+  potato: 168, onion: 168, cabbage: 96, lettuce: 36,
+  tomato: 72,
+  garlic: 168, chili: 96,
+  apple: 96, lemon: 96, watermelon: 72,
+  bread: 96, butter: 96, cheese: 96, milk: 48, bacon: 72,
 };
 
 export function keepHours(id: string): number | null {
@@ -157,25 +164,25 @@ export function keepHours(id: string): number | null {
   return id in KEEP ? KEEP[id] : KEEP_GROUP[f.group];
 }
 
-/** exact raw eat definitions for all 28 golden ingredients (shared identically by cut_*!) */
+/** exact raw eat definitions for all 28 golden ingredients (shared identically by cut_*; FIX-7b crop water balanced!) */
 const RAW_EAT_DEF: Readonly<Record<string, NonNullable<ItemRow['eat']>>> = {
-  tomato: { food: 10, hp: 1, water: 10, sec: 2.6 },
+  tomato: { food: 10, hp: 1, water: 6, sec: 2.6 },
   potato: { food: 12, hp: 0, water: -2, sec: 2.8 },
   onion: { food: 8, hp: 0, water: 2, sec: 2.6 },
-  cabbage: { food: 10, hp: 0, water: 6, sec: 2.6 },
-  lettuce: { food: 8, hp: 0, water: 10, sec: 2.4 },
+  cabbage: { food: 10, hp: 0, water: 4, sec: 2.6 },
+  lettuce: { food: 8, hp: 0, water: 6, sec: 2.4 },
   garlic: { food: 4, hp: 0, temp: 1.0, sec: 2.2, buffs: [{ id: 'warm', sec: 15, strength: 0.8, slot: 'meal' }] },
   chili: { food: 4, hp: 0, water: -8, temp: 2.0, sec: 2.2, buffs: [{ id: 'warm', sec: 20, strength: 1.0, slot: 'meal' }] },
   porcini: { food: 12, hp: 1, sec: 2.6 },
   chanterelle: { food: 12, hp: 1, sec: 2.6 },
-  apple: { food: 12, hp: 2, water: 15, sec: 2.6 },
-  watermelon: { food: 14, hp: 2, water: 30, temp: -2.0, sec: 2.8, buffs: [{ id: 'cool', sec: 20, strength: 1.0, slot: 'meal' }] },
-  lemon: { food: 8, hp: 1, water: 15, temp: -1.5, sec: 2.4, buffs: [{ id: 'cool', sec: 20, strength: 1.0, slot: 'meal' }] },
+  apple: { food: 12, hp: 2, water: 8, sec: 2.6 },
+  watermelon: { food: 14, hp: 2, water: 25, temp: -2.0, sec: 2.8, buffs: [{ id: 'cool', sec: 20, strength: 1.0, slot: 'meal' }] },
+  lemon: { food: 8, hp: 1, water: 8, temp: -1.5, sec: 2.4, buffs: [{ id: 'cool', sec: 20, strength: 1.0, slot: 'meal' }] },
   rice: { food: 8, hp: 0, water: -4, sec: 2.8 },
   noodle: { food: 8, hp: 0, water: -4, sec: 2.8 },
   bread: { food: 20, hp: 1, sec: 3.0 },
   egg: { food: 10, hp: 0, sec: 2.5, effect: 'sick1' },
-  milk: { food: 12, hp: 0, sec: 2.5, cure: true, buffs: [{ id: 'sturdy', sec: 20, strength: 0.9, slot: 'drink' }] },
+  milk: { food: 12, hp: 0, sec: 2.5, buffs: [{ id: 'sturdy', sec: 20, strength: 0.9, slot: 'drink' }] },
   butter: { food: 12, hp: 0, sec: 2.5 },
   cheese: { food: 18, hp: 1, sec: 2.8, buffs: [{ id: 'sturdy', sec: 15, strength: 0.9, slot: 'meal' }] },
   chicken: { food: 12, hp: 0, sec: 3.0, effect: 'sick1' },
@@ -236,7 +243,7 @@ function cutRow(f: Food): ItemRow | null {
     tags: ['ingredient', 'cut', ...f.tags],
     stack: 10,
     eat,
-    ...(keep ? { perish: { hours: Math.max(8, Math.round(keep / 3)), into: SPOILED } } : {}),
+    ...(keep ? { perish: { hours: Math.max(12, Math.round(keep / 2)), into: SPOILED } } : {}),
   };
 }
 
@@ -265,7 +272,7 @@ const T = (zh: string, en: string): Text => ({ zh, en });
 export const COOKWARE_ITEMS: readonly ItemRow[] = [
   { id: STOVE, cat: COOKWARE_CAT, name: T('卡式炉', 'Cassette stove'), stars: 2, mass: 1.8, carry: 'medium', salvage: { scrap: 6 }, blurb: '便携的卡式炉。装一罐燃气，放上平底锅或汤锅就能开火。', paint: 0x3e8e87, paint2: 0xede3c8 },
   { id: STOVE2, cat: COOKWARE_CAT, name: T('双头野营炉', 'Two-burner stove'), stars: 3, mass: 3.4, carry: 'medium', salvage: { scrap: 12 }, blurb: '两个炉头并排的野营炉，两口锅能同时开火。', paint: 0xc8553d, paint2: 0xede3c8 },
-  { id: HOB, cat: COOKWARE_CAT, name: T('电炉', 'Hotplate'), stars: 2, mass: 2.4, carry: 'medium', salvage: { scrap: 8 }, blurb: '车载电炉盘，放在房车里通电即可加热平底锅或汤锅。', paint: 0xede3c8, paint2: 0x2f3236 },
+  { id: HOB, cat: COOKWARE_CAT, name: T('车载电磁炉', 'Induction hob'), stars: 3, mass: 2.4, carry: 'medium', salvage: { scrap: 8 }, blurb: '纯电车载电磁炉（低火 450 W / 高火 850 W，零燃气消耗），放在车内或 12 m 内运行发电机旁通电即可开火。', paint: 0xede3c8, paint2: 0x2f3236 },
   { id: GAS, cat: COOKWARE_CAT, name: T('燃气罐', 'Gas canister'), stars: 1, mass: 0.35, carry: 'small', salvage: { scrap: 2 }, blurb: '一罐卡式炉用的燃气。', paint: 0xc8323a, paint2: 0xf4efe2 },
   { id: BOARD, cat: COOKWARE_CAT, name: T('案板和刀', 'Board and knife'), stars: 1, mass: 0.9, carry: 'small', salvage: { scrap: 2 }, blurb: '切菜熟得快更入味；放上新鲜果蔬还能长按留种！', paint: 0xc9a26b, paint2: 0x8a6a48 },
   { id: VESSEL.fry, cat: COOKWARE_CAT, name: T('平底锅', 'Frying pan'), stars: 1, mass: 1.1, carry: 'small', salvage: { scrap: 5 }, blurb: '煎炒烤全能锅！出菜偏力量与速度，牛排一煎就香。', paint: 0x2f3236, paint2: 0xb85c3e },
@@ -281,10 +288,10 @@ export const COOKWARE_ITEMS: readonly ItemRow[] = [
     mass: 3.2,
     carry: 'medium',
     salvage: { scrap: 2 },
-    blurb: '装食材的保温箱：放在里面的东西坏得慢四倍。',
+    blurb: '12 格便携保温箱（0 W 免供电）：食材腐坏减慢一半，且酷热沙漠中最多受 1.25× 影响。',
     paint: 0x3f86b8,
     paint2: 0xf2efe6,
-    holds: { slots: 24, accepts: ['*'], maxKg: 30, decay: COOLER_DECAY },
+    holds: { slots: 12, accepts: ['*'], maxKg: 30, decay: COOLER_DECAY },
   },
   { id: SPICE, cat: COOKWARE_CAT, name: T('调料盒', 'Seasonings'), stars: 1, mass: 0.8, carry: 'small', salvage: { scrap: 1 }, blurb: '盐、胡椒、酱油、油、醋和糖，撒一点让菜更完美。', paint: 0xb9915f, paint2: 0xc8323a },
 ];
@@ -335,6 +342,7 @@ function dishRow(d: DishDef): ItemRow {
     matte: FOOD_GLOSS,
     tags: ['meal'],
     eat: { food, hp: d.stars * 2, ...(water > 0 ? { water } : {}), buffs, sec: MEAL_SEC },
+    perish: { hours: 48, into: SPOILED },
   };
 }
 

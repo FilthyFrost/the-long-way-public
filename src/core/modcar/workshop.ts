@@ -29,8 +29,27 @@ export interface GeneratorSpec {
 
 /** the old one by the workshop (Arctic Drive's starting generator burns a fifth of the others') */
 export const GARAGE_GENERATOR: GeneratorSpec = { tankL: 10, burn: 0.001 };
-/** one met down the road */
-export const ROADSIDE_GENERATOR: GeneratorSpec = { tankL: 10, burn: 0.005 };
+/** one met down the road (v8: low 0.0025 L/s standby ~3 min browsing on 0.5 L + per-operation process fuel) */
+export const ROADSIDE_GENERATOR: GeneratorSpec = { tankL: 10, burn: 0.0025 };
+/** v8 process petrol burned per workshop recycle / craft operation (L) */
+export const GEN_RECYCLE_FUEL_L = 0.06;
+export const GEN_CRAFT_FUEL_L = 0.1;
+
+/** Consume process fuel from a running generator during a recycle or craft job; stops it if empty. */
+export function burnGeneratorProcess(g: GeneratorState, litres: number): boolean {
+  if (!g.on || litres <= 0) return false;
+  const total = tankLitres(g.tank);
+  if (total <= 0.005) {
+    g.on = false;
+    return false;
+  }
+  const burn = Math.min(total, litres);
+  for (const k of Object.keys(g.tank.fuel) as FuelType[]) {
+    g.tank.fuel[k] = Math.max(0, (g.tank.fuel[k] ?? 0) - (burn * (g.tank.fuel[k] ?? 0)) / total);
+  }
+  if (tankLitres(g.tank) <= 0.005) g.on = false;
+  return true;
+}
 
 export interface GeneratorState {
   tank: FuelTank;

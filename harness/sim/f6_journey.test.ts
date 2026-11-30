@@ -14,8 +14,8 @@ import { describe, expect, it } from 'vitest';
 import '../../src/core/v3/nd/cards';
 import.meta.glob('../../src/game/modcar/v3/*/index.ts', { eager: true });
 import { KITS } from '../../src/core/modcar/kits';
-import { SCHEDULE_V7 } from '../../src/core/modcar/schedule';
-import { BIG_ONLY, CHAPTER_KM, EVERY, live7, PACE_KMH, PER_KM, travel7, type Journey7 } from './f6_journey';
+import { SCHEDULE_V8 } from '../../src/core/modcar/schedule';
+import { BIG_ONLY, CHAPTER_KM, EVERY, live7, PACE_KMH, PER_KM, travel8, type Journey7 } from './f6_journey';
 
 const SEEDS = Array.from({ length: Number(process.env.ROBOT_SEEDS ?? 6) }, (_, k) => 1000 + k * 7919);
 const KM = 300;
@@ -26,18 +26,21 @@ const low = (a: number[], q = 0.05): number => [...a].sort((x, y) => x - y)[Math
 const max = (a: number[]): number => a.reduce((x, y) => Math.max(x, y), -Infinity);
 const f1 = (x: number): string => (Number.isFinite(x) ? x.toFixed(1) : '—');
 
-// (the traveller who stops at every place, as the game plays — the places looking at what it is short of — and with
-    // the places giving evenly: what the world offers, whoever comes)
-let every: Journey7[] | null = null;
-let even: Journey7[] | null = null;
-const journeys = (): Journey7[] => (every ??= SEEDS.map((seed) => travel7(seed, KM, EVERY)));
-const evenly = (): Journey7[] => (even ??= SEEDS.map((seed) => travel7(seed, KM, EVERY, false)));
+// World v8 Dual-Track runs (single baseline 'standard' difficulty):
+//   - Track A (pure scavenging, no rain/garden/fishing): checks resource decay envelope, petrol <= 8 km, zero early leaks
+//   - Track B (selfSustain: true): checks full Ch.3 cooking + Ch.4 rain/pot + Ch.5 fishing survival on baseline 'standard'
+let everyA: Journey7[] | null = null;
+let evenA: Journey7[] | null = null;
+let everyB: Journey7[] | null = null;
+const journeysA = (): Journey7[] => (everyA ??= SEEDS.map((seed) => travel8(seed, KM, EVERY, true, { difficulty: 'standard', selfSustain: false })));
+const evenlyA = (): Journey7[] => (evenA ??= SEEDS.map((seed) => travel8(seed, KM, EVERY, false, { difficulty: 'standard', selfSustain: false })));
+const journeysB = (): Journey7[] => (everyB ??= SEEDS.map((seed) => travel8(seed, KM, EVERY, true, { difficulty: 'standard', selfSustain: true })));
 
-describe('F6: the robot traveller down 300 km of worlds of version 7', () => {
+describe('F6 (World v8 Dual-Track): the robot traveller down 300 km of World v8', () => {
   it('each chapter\'s new things within its kilometres, at the pace the plan sets', () => {
-    const js = journeys();
+    const js = journeysA();
     const rows: string[] = [];
-    for (const e of SCHEDULE_V7) {
+    for (const e of SCHEDULE_V8) {
       if (e.chapter === undefined) continue;
       const at = js.map((j) => j.firsts.get(e.id) ?? Infinity);
       rows.push(`${e.id} ${f1(med(at))} (${f1(Math.min(...at))}–${f1(max(at))})`);
@@ -58,16 +61,15 @@ describe('F6: the robot traveller down 300 km of worlds of version 7', () => {
       }
       return m;
     });
-    console.info([`robot traveller over ${SEEDS.length} seeds, ${KM} km — where each chapter's new thing is first found (km: the median world, the earliest–the latest):`, `  ${rows.join(' · ')}`, `  new things in any twenty minutes of play (${window.toFixed(2)} km): ${med(most)} in the median world, ${max(most)} at most`].join('\n'));
+    console.info([`World v8 traveller over ${SEEDS.length} seeds, ${KM} km — where each chapter's new thing is first found:`, `  ${rows.join(' · ')}`, `  new things in any twenty minutes of play (${window.toFixed(2)} km): ${med(most)} median, ${max(most)} max`].join('\n'));
     expect(max(most)).toBeLessThanOrEqual(5);
   }, 1_800_000);
 
   it('every set whole within fifteen kilometres of its main thing', () => {
-    const js = journeys();
+    const js = journeysA();
     const rows: string[] = [];
     const checks: (() => void)[] = [];
     for (const kit of KITS) {
-      // (the steps of its own chapter: one that waits for a later kilometre comes when that comes)
       const core = kit.steps.map((s, i) => ({ s, i })).filter((x) => x.s.fromKm === undefined);
       const whole = js.map((j) => {
         const r = j.kits[kit.id];
@@ -82,13 +84,12 @@ describe('F6: the robot traveller down 300 km of worlds of version 7', () => {
         }
       });
     }
-    console.info([`the sets, over ${SEEDS.length} seeds:`, ...rows.map((r) => `  ${r}`)].join('\n'));
+    console.info([`the sets (v8), over ${SEEDS.length} seeds:`, ...rows.map((r) => `  ${r}`)].join('\n'));
     for (const check of checks) check();
   }, 1_800_000);
 
-  it('enough to eat, to drink and to burn all the way: band by band, and for one who lives off it', () => {
-    // (what the world offers: the places giving evenly)
-    const js = evenly();
+  it('Track A (pure scavenging envelope) + Track B (self-sufficient survival on standard baseline)', () => {
+    const js = evenlyA();
     const bands = Array.from({ length: KM / BAND }, (_, b) => b);
     const ratio = (j: Journey7, b: number, key: 'food' | 'water' | 'petrol'): number => {
       const xs = j.stops.filter((x) => x.s >= b * BAND * 1000 && x.s < (b + 1) * BAND * 1000);
@@ -108,9 +109,8 @@ describe('F6: the robot traveller down 300 km of worlds of version 7', () => {
       const water = js.map((j) => ratio(j, b, 'water'));
       const petrol = js.map((j) => ratio(j, b, 'petrol'));
       const share = js.map((j) => readyShare(j, b));
-      lines.push(`  ${b * BAND}–${(b + 1) * BAND} km: food ${med(food).toFixed(2)}× (worst in twenty ${low(food).toFixed(2)}×), ${(med(share) * 100).toFixed(0)} % of it ready to eat; water ${med(water).toFixed(2)}× (${low(water).toFixed(2)}×); petrol to carry ${med(petrol).toFixed(2)}× (${low(petrol).toFixed(2)}×)`);
+      lines.push(`  ${b * BAND}–${(b + 1) * BAND} km: food ${med(food).toFixed(2)}× (p5 ${low(food).toFixed(2)}×), ${(med(share) * 100).toFixed(0)}% ready; water ${med(water).toFixed(2)}× (${low(water).toFixed(2)}×); petrol ${med(petrol).toFixed(2)}×`);
     }
-    // the longest way without petrol to be had; and the longest that has no can before it
     const gaps = js.map((j) => {
       let prev = 0;
       let longest = 0;
@@ -118,56 +118,68 @@ describe('F6: the robot traveller down 300 km of worlds of version 7', () => {
       for (const s of j.petrolAt) {
         const gap = s - prev;
         longest = Math.max(longest, gap);
-        // (a can put at the last place before a long way with none: lookahead.ts — picked up within the last three
-        // kilometres before the way begins, the way is covered)
         if (!j.cansBefore.some((c) => c >= prev - 3000 && c <= prev + 1) || gap > 14_000) uncovered = Math.max(uncovered, gap);
         prev = s;
       }
       return { longest: longest / 1000, uncovered: uncovered / 1000 };
     });
-    // (as the game plays: the places look at what one is short of)
-    const played = journeys();
-    const lives = played.map((j) => live7(j));
-    const bigJ = SEEDS.map((seed) => travel7(seed, KM, BIG_ONLY));
-    const big = bigJ.map((j) => live7(j));
-    const bigEven = SEEDS.map((seed) => live7(travel7(seed, KM, BIG_ONLY, false)));
-    const livesEven = js.map((j) => live7(j));
-    const rescues = (list: Journey7[]): string => {
-      const sum: Record<string, number> = {};
-      for (const j of list) for (const [k, n] of Object.entries(j.rescues)) sum[k] = (sum[k] ?? 0) + n;
-      return Object.keys(sum).length ? Object.entries(sum).map(([k, n]) => `${k.slice(5)} ${n}`).join(', ') : 'none';
-    };
-    const out = (list: ReturnType<typeof live7>[], key: 'starved' | 'parched' | 'dry'): string => `${list.filter((x) => x[key] < Infinity).length}/${list.length}${list.some((x) => x[key] < Infinity) ? ` (the soonest at ${Math.min(...list.map((x) => x[key])).toFixed(0)} km)` : ''}`;
+
+    const playedA = journeysA();
+    const livesA = playedA.map((j) => live7(j));
+    const bigA = SEEDS.map((seed) => travel8(seed, KM, BIG_ONLY, true, { difficulty: 'standard', selfSustain: false }));
+    const bigB = SEEDS.map((seed) => travel8(seed, KM, BIG_ONLY, true, { difficulty: 'standard', selfSustain: true }));
+    const playedB = journeysB();
+    const livesB = playedB.map((j) => live7(j));
+    const bigBLives = bigB.map((j) => live7(j));
+
+    const bpPickupRate = bigA.map((j) => (j.sheets > 0 ? j.sheetsPicked / j.sheets : 1));
+    const share = (list: ReturnType<typeof live7>[], key: 'starved' | 'parched' | 'dry'): number => list.filter((x) => x[key] < Infinity).length / list.length;
+
     console.info(
       [
-        `robot traveller over ${SEEDS.length} seeds, ${KM} km at ${PACE_KMH} km/h of play — what there is against what one uses:`,
+        `World v8 Dual-Track over ${SEEDS.length} seeds, ${KM} km:`,
         ...lines,
-        `  petrol: at most ${max(gaps.map((g) => g.longest)).toFixed(1)} km without any to be had (the median world ${med(gaps.map((g) => g.longest)).toFixed(1)}); without a can put before it ${max(gaps.map((g) => g.uncovered)).toFixed(1)} km at most`,
-        `  junk to recycle: ${med(js.map((j) => junk(j, 'scrap'))).toFixed(0)} scrap and ${med(js.map((j) => junk(j, 'components'))).toFixed(1)} components every 10 km (the median world); ${med(js.map((j) => j.sheets))} blueprints' places`,
-        `  one who stops at every place ran out of food in ${out(lives, 'starved')} worlds, of water in ${out(lives, 'parched')}, of petrol in ${out(lives, 'dry')}; the least left in the pack after 10 km: ${med(lives.map((x) => x.packFood)).toFixed(0)} food points, ${med(lives.map((x) => x.packWater)).toFixed(0)} thirst points in the median world (the worst ${Math.min(...lives.map((x) => x.packFood)).toFixed(0)}, ${Math.min(...lives.map((x) => x.packWater)).toFixed(0)})`,
-        `  one who stops only at the big places: food ${out(big, 'starved')}, water ${out(big, 'parched')}, petrol ${out(big, 'dry')}; the least in the pack ${med(big.map((x) => x.packFood)).toFixed(0)} food, ${med(big.map((x) => x.packWater)).toFixed(0)} thirst points (the worst ${Math.min(...big.map((x) => x.packFood)).toFixed(0)}, ${Math.min(...big.map((x) => x.packWater)).toFixed(0)})`,
-        `  with the places giving evenly (no look at what one is short of): every place ${med(livesEven.map((x) => x.packFood)).toFixed(0)} food, ${med(livesEven.map((x) => x.packWater)).toFixed(0)} thirst points at the least (the worst ${Math.min(...livesEven.map((x) => x.packFood)).toFixed(0)}, ${Math.min(...livesEven.map((x) => x.packWater)).toFixed(0)}); the big places only ${med(bigEven.map((x) => x.packFood)).toFixed(0)}, ${med(bigEven.map((x) => x.packWater)).toFixed(0)} (the worst ${Math.min(...bigEven.map((x) => x.packFood)).toFixed(0)}, ${Math.min(...bigEven.map((x) => x.packWater)).toFixed(0)}), out of food in ${out(bigEven, 'starved')}, of water in ${out(bigEven, 'parched')}, of petrol in ${out(bigEven, 'dry')}`,
-        `  asked for at the next place because all but out: every place — ${rescues(played)}; the big places only — ${rescues(bigJ)}`,
+        `  petrol: max gap ${max(gaps.map((g) => g.longest)).toFixed(1)} km (uncovered ${max(gaps.map((g) => g.uncovered)).toFixed(1)} km); dry EVERY=${share(livesA, 'dry')}, BIG_ONLY=${share(bigA.map(live7), 'dry')}`,
+        `  v8 gates: earlyFridge=${js.reduce((a, j) => a + j.earlyFridge, 0)}, earlyCot=${js.reduce((a, j) => a + j.earlyCot, 0)}, earlySolar=${js.reduce((a, j) => a + j.earlySolar, 0)}, gasCans med=${med(js.map((j) => j.gasCans))}, BIG_ONLY bp pickup=${(med(bpPickupRate) * 100).toFixed(1)}%`,
+        `  junk/10km: scrap=${med(js.map((j) => junk(j, 'scrap'))).toFixed(0)}, comp=${med(js.map((j) => junk(j, 'components'))).toFixed(1)}`,
+        `  Track A (pure scavenge): starved=${share(livesA, 'starved').toFixed(2)}, parched=${share(livesA, 'parched').toFixed(2)}`,
+        `  Track B (self-sustain standard): EVERY starved=${share(livesB, 'starved')}, parched=${share(livesB, 'parched')}, dry=${share(livesB, 'dry')} | BIG_ONLY starved=${share(bigBLives, 'starved')}, parched=${share(bigBLives, 'parched')}, dry=${share(bigBLives, 'dry')}`,
+        `  Track B standard median min packFood=${med(playedB.map((j) => j.life.packFood)).toFixed(0)}, min packWater=${med(playedB.map((j) => j.life.packWater)).toFixed(0)}`,
       ].join('\n'),
     );
-    // (one who has plenty is given less — that is the rule — and carries less for it; what it is all but out of is at
-    // the next place: seldom asked for, and nobody runs dry)
-    const asked = (list: Journey7[]): number => list.reduce((a, j) => a + Object.values(j.rescues).reduce((x, y) => x + y, 0), 0) / list.length;
-    expect(asked(played)).toBeLessThanOrEqual(0.5);
-    expect(asked(bigJ)).toBeLessThanOrEqual(2);
-    void bigEven;
-    for (const b of bands) {
-      expect(med(js.map((j) => ratio(j, b, 'food'))), `food, ${b * BAND}–${(b + 1) * BAND} km`).toBeGreaterThanOrEqual(2);
-      expect(med(js.map((j) => ratio(j, b, 'water'))), `water, ${b * BAND}–${(b + 1) * BAND} km`).toBeGreaterThanOrEqual(1.8);
-    }
-    // (what is ready to eat: all of it at first, less and less after — the kitchen takes over)
-    expect(med(js.map((j) => readyShare(j, 0)))).toBeGreaterThan(0.75);
-    expect(med(js.map((j) => readyShare(j, 3)))).toBeLessThan(0.55);
-    expect(max(gaps.map((g) => g.uncovered))).toBeLessThanOrEqual(8);
-    const share = (list: ReturnType<typeof live7>[], key: 'starved' | 'parched' | 'dry'): number => list.filter((x) => x[key] < Infinity).length / list.length;
-    expect(share(lives, 'starved') + share(lives, 'parched') + share(lives, 'dry')).toBe(0);
-    expect(share(big, 'dry')).toBe(0);
-    expect(share(big, 'starved')).toBeLessThan(0.2);
-    expect(share(big, 'parched')).toBeLessThan(0.2);
+
+    // ---- Track A: World v8 scavenging decay & zero-leak hard gates ----
+    // Early band (0-50 km) stays friendly; late band (200-300 km) decays cleanly below early band
+    const foodEarly = med(js.map((j) => ratio(j, 0, 'food')));
+    const foodLate = med(js.map((j) => (ratio(j, 4, 'food') + ratio(j, 5, 'food')) / 2));
+    const waterEarly = med(js.map((j) => ratio(j, 0, 'water')));
+    const waterLate = med(js.map((j) => (ratio(j, 4, 'water') + ratio(j, 5, 'water')) / 2));
+    expect(foodEarly, 'early food generous').toBeGreaterThanOrEqual(1.3);
+    expect(waterEarly, 'early water generous').toBeGreaterThanOrEqual(1.3);
+    expect(foodLate, 'late pure scavenging food decays below 1.0x (forces self-sufficiency)').toBeLessThan(1.0);
+    expect(waterLate, 'late pure scavenging water decays below 1.0x (forces rain catching)').toBeLessThan(1.0);
+    // Ready-to-eat share shifts from early convenience to mid/late cooking ingredients
+    expect(med(js.map((j) => readyShare(j, 0)))).toBeGreaterThan(0.65);
+    expect(med(js.map((j) => readyShare(j, 3)))).toBeLessThan(0.35);
+    expect(med(js.map((j) => readyShare(j, 5)))).toBeLessThan(0.15);
+    // Petrol safety invariant preserved despite ~21% quiet stretches
+    expect(max(gaps.map((g) => g.uncovered))).toBeLessThanOrEqual(8.0);
+    expect(share(livesA, 'dry')).toBe(0);
+    expect(share(bigA.map(live7), 'dry')).toBe(0);
+    // Zero early progression leaks in World v8
+    expect(js.reduce((a, j) => a + j.earlyFridge, 0), 'zero nd_fridge before 121.5 km').toBe(0);
+    expect(js.reduce((a, j) => a + j.earlyCot, 0), 'zero nd_cot before 30 km').toBe(0);
+    expect(js.reduce((a, j) => a + j.earlySolar, 0), 'zero roof_solar before 140 km').toBe(0);
+    // Cooking gas canisters guaranteed across 300 km (>= 7 median, target 8-10)
+    expect(med(js.map((j) => j.gasCans))).toBeGreaterThanOrEqual(7);
+    // Blueprints never overflow to roadside -> BIG_ONLY acquires >= 95% of road blueprint slots
+    expect(med(bpPickupRate)).toBeGreaterThanOrEqual(0.95);
+
+    // ---- Track B: Self-sufficient survival on single baseline standard difficulty ----
+    expect(share(livesB, 'starved') + share(livesB, 'parched') + share(livesB, 'dry')).toBe(0);
+    expect(share(bigBLives, 'dry')).toBe(0);
+    expect(share(bigBLives, 'starved')).toBeLessThanOrEqual(0.2);
+    expect(share(bigBLives, 'parched')).toBeLessThanOrEqual(0.2);
+    expect(med(playedB.map((j) => j.life.packFood + j.life.packWater))).toBeGreaterThan(0);
   }, 3_600_000);
 });

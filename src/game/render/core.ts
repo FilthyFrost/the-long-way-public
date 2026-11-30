@@ -18,6 +18,14 @@ import { SKY_DEPTH_MASK_ENABLED } from './skyDepthMask';
 
 export type Quality = 'low' | 'med' | 'high';
 
+/** Dedicated studio showcase pass (e.g. TAB 3D character equipment screen) reusing the main WebGLRenderer & cel-ink frame finish. */
+export interface StudioPass {
+  readonly scene: THREE.Scene;
+  readonly camera: THREE.PerspectiveCamera;
+  before(): void;
+  after(): void;
+}
+
 export interface QualitySettings {
   pixelRatioCap: number;
   msaa: number;
@@ -67,6 +75,8 @@ export class RenderCore {
   readonly shaftColor = new THREE.Color(1, 0.9, 0.7);
   /** false = no paint finish (the rest of the frame stays) */
   usePost = true;
+  /** when set, renders this lightweight studio scene directly through Frame (cel + ink + SMAA) instead of the open world */
+  studio: StudioPass | null = null;
   readonly shadows: ShadowPass | null;
   /** (G8) the world upside down in a level water, for whoever asks for it this frame (render/mirror.ts) */
   readonly mirror: MirrorPass;
@@ -108,6 +118,10 @@ export class RenderCore {
     this.renderer.setSize(cssW, cssH, false);
     this.camera.aspect = cssW / cssH;
     this.camera.updateProjectionMatrix();
+  }
+
+  captureStudioBackdrop(): { texture: THREE.Texture; exposure: number } | null {
+    return this.frame.captureStudioBackdrop();
   }
 
   /** Place an object given its world position. */
@@ -158,6 +172,30 @@ export class RenderCore {
     const wrap = (v: number): number => ((v % NOISE_PERIOD) + NOISE_PERIOD) % NOISE_PERIOD;
     globals.uOriginOffset.value.set(wrap(o.x), wrap(o.y), wrap(o.z));
     globals.uTime.value = time;
+    if (this.studio) {
+      const st = this.studio;
+      st.before();
+      try {
+        globals.uCamRange.value.set(st.camera.near, st.camera.far);
+        this.renderer.info.reset();
+        st.scene.updateMatrixWorld();
+        this.frame.exposure = 1;
+        this.frame.shafts = 0;
+        this.frame.placeContrast = 1;
+        this.frame.placeSaturation = 1;
+        this.frame.night = 0;
+        this.frame.paint = 0;
+        this.frame.render(st.scene, st.camera, time, true);
+      } finally {
+        st.after();
+      }
+      if (this.afterFrame.length) {
+        const fns = this.afterFrame.splice(0);
+        for (const fn of fns) fn(this.renderer.domElement);
+      }
+      if (this.flushSubmission) this.renderer.getContext().flush();
+      return;
+    }
     globals.uCamRange.value.set(this.camera.near, this.camera.far);
     this.renderer.info.reset();
     for (const fn of this.frameListeners) fn();

@@ -10,6 +10,7 @@
  * Pure: deterministic function of pot state.
  */
 import type { BuffGrant, BuffId } from '../cooking/types';
+import { ingredient } from '../cooking/ingredients';
 import { FORAGE_INDEX, FORAGE_KINDS } from '../forage/kinds';
 import { DISH, DISHES, WAYS, type DishDef, type Way } from './dishes';
 import { FOOD, STAND_INS } from './pantry';
@@ -30,6 +31,8 @@ export const STAR_DEFAULT_FOOD: readonly number[] = [10, 35, 52, 72, 88, 100];
 export interface Pot {
   readonly way: Way;
   readonly items: readonly string[];
+  /** optional per-item raw food overrides (e.g. caught fish 3-tier weight/rarity nutrition: 6 / 10 / 14) */
+  readonly itemFoods?: readonly (number | undefined)[];
   readonly done?: number;
   readonly cut?: number;
   readonly seasoned?: boolean;
@@ -99,12 +102,13 @@ function portionOf(id: string, classOf?: ClassOf): Portion | null {
     cls === 'fruit' ? 'cool' :
     cls === 'nut' || cls === 'grain' || cls === 'root' ? 'hearty' :
     undefined;
+  const ing = ingredient(id);
   return {
     id,
     zh: fk?.name.zh ?? id,
     en: fk?.name.en ?? id,
     tags,
-    food: Math.max(8, fk?.item.eat?.food ?? 10),
+    food: ing?.food ?? Math.max(8, fk?.item.eat?.food ?? 10),
     star: fk?.item.stars ?? 2,
     raw: !tags.some((t) => UNCOOKED.has(t)),
     toxic: false,
@@ -399,14 +403,15 @@ export function cook(pot: Pot, classOf?: ClassOf): Outcome {
   const right = !way.heats || (done >= DONE_RIGHT[0] && done <= DONE_RIGHT[1]);
   const perfect = right && (pot.cut ?? 0) >= 0.5 && !!pot.seasoned;
   let rawSum = 0;
-  for (const p of ps) rawSum += p.food;
+  for (let i = 0; i < ps.length; i++) rawSum += pot.itemFoods?.[i] ?? ps[i].food;
+  const uniqueCount = new Set(ps.map((p) => p.id)).size;
   const servings = items.length >= 4 && rawSum >= 44 ? 2 : 1;
 
-  // Star-guaranteed food floor so real cooked meals crush canned snacks, while cheap cold-bowl aromatics can't exploit +200 food
+  // FIX-5 (v8): strict rawSum * (1.35 + 0.10 * uniqueCount) cap prevents 1-clove garlic -> 44-food alchemy
+  const totalCap = rawSum * (1.35 + 0.1 * uniqueCount);
+  const perServingCap = Math.min(FOOD_CAP, Math.round(totalCap / servings));
   const computed = (rawSum * way.gain * (0.95 + 0.1 * stars)) / servings;
-  const rawFloorCap = !way.heats && dish.emergent ? Math.max(30, Math.round(rawSum * way.gain * 1.45)) : FOOD_CAP;
-  const floor = Math.min(STAR_DEFAULT_FOOD[stars], rawFloorCap);
-  const baseFood = Math.max(floor, computed);
+  const baseFood = Math.max(1, Math.min(perServingCap, Math.round(computed)));
   const food = Math.min(FOOD_CAP, Math.round(baseFood * (perfect ? 1.25 : 1)));
 
   // Pot soups & chilled bowls naturally hydrate!

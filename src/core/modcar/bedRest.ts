@@ -12,7 +12,7 @@
  * Pure data and maths: zero Three.js, zero DOM, zero src/game imports.
  */
 import type { Text } from './types';
-import { healthOf, VITALS, type VitalEffect, type Vitals, type VitalsRules } from './vitals';
+import { deathCapOf, has, healthOf, VITALS, type VitalEffect, type Vitals, type VitalsRules } from './vitals';
 
 export const BED_REST = {
   /** Night sleep window start hour (19:00). */
@@ -27,12 +27,14 @@ export const BED_REST = {
   dawnFadeS: 1.0,
   /** Duration of smooth eye-opening reverse fade on cancel/interrupt (s). */
   cancelFadeS: 0.35,
-  /** Daytime rapid-heal rate (HP / s). */
-  dayHealPerS: 12.0,
-  /** Daytime rapid-heal food & water cost per second while actively healing. */
-  dayCostPerS: 0.35,
-  /** Minimum food/water floor preserved during sleep settlement and daytime heal. */
+  /** Daytime bed rest HP/s (FIX-6b / D3: 0 HP/s; beds provide shelter/stamina/time-skip, not free day medkits). */
+  dayHealPerS: 0,
+  /** Daytime rest food & water cost per second. */
+  dayCostPerS: 0,
+  /** Minimum food/water floor preserved during sleep settlement. */
   safeFloor: 15,
+  /** Minimum food/water required for night sleep deathCap & HP recovery (FIX-6b). */
+  minHealthyNeed: 30,
   /** Night sleep entry threshold: food or water <= 5 blocks sleep with a warning. */
   minNeedNight: 5,
   /** Maximum vehicle speed allowed to lie down (km/h). */
@@ -45,8 +47,16 @@ export const BED_REST = {
   nightFoodPerHour: 1.8,
   /** Gentle water drain per slept hour (clamped by safeFloor). */
   nightWaterPerHour: 2.2,
-  /** Gentle health-cap recovery per slept hour in bed. */
+  /** Gentle acute health-cap recovery per slept hour in bed (when healthy & fed). */
   nightCapPerHour: 3.0,
+  /** Slow HP recovery per slept hour when healthy & fed (FIX-6b). */
+  nightHpPerHour: 4.0,
+  /** Permanent death-scar (`deathCap`) recovery for a full night on a true building/RV bed. */
+  nightDeathCapBed: 12,
+  /** Permanent death-scar (`deathCap`) recovery for a full night on a portable camp cot (`nd_cot`). */
+  nightDeathCapCot: 6,
+  /** Duration of next-day 「安眠精力」 rested buff (s; 6 game hours at 100 s/h). */
+  restedBuffS: 600,
 } as const;
 
 export interface BedRestCheck {
@@ -57,6 +67,8 @@ export interface BedRestCheck {
   isNight: boolean;
   food: number;
   water: number;
+  /** true when unsheltered outdoors in extreme cold (`shelter < 0.5 && effC < coldLine - 10`) */
+  outdoorCold?: boolean;
 }
 
 export type BedRestCheckResult = { ok: true } | { ok: false; why: Text };
@@ -110,6 +122,7 @@ export function preCheckBedRest(inp: BedRestCheck): BedRestCheckResult {
   if (inp.inWater) return { ok: false, why: { zh: '水中不能躺', en: 'Cannot lie down in water' } };
   if (inp.slopeDeg > BED_REST.maxSlopeDeg) return { ok: false, why: { zh: '放平后再躺', en: 'Place on level ground' } };
   if (inp.holdingLarge) return { ok: false, why: { zh: '先放下东西', en: 'Put down what you are holding' } };
+  if (inp.outdoorCold) return { ok: false, why: { zh: '太冷睡不着', en: 'Too cold to sleep' } };
   if (inp.isNight && (inp.food <= BED_REST.minNeedNight || inp.water <= BED_REST.minNeedNight)) {
     return { ok: false, why: { zh: '先吃喝再睡', en: 'Eat and drink before sleeping' } };
   }
@@ -117,25 +130,49 @@ export function preCheckBedRest(inp: BedRestCheck): BedRestCheckResult {
 }
 
 /**
- * Safe night-sleep vitals settlement upon reaching dawn:
- *   - gently restores a portion of health-cap loss
- *   - restores HP to cap and warms/normalises temp to 37.0 °C
- *   - drains food & water gently per hour, clamping each to never drop below
- *     `Math.min(prev, safeFloor)` (i.e. >= 15 if previously >= 15, never worse if < 15)
- *   - NEVER kills the player during sleep
+ * Safe night-sleep vitals settlement upon reaching dawn (FIX-6b / D3 / D11):
+ *   - NEVER clears `hurt`, `sick1`, or `sick2` (medicine stays orthogonal to beds)
+ *   - Only when `!hurt && !sick && food >= 30 && water >= 30`:
+ *       * restores `deathCap` by +12 (true bed) or +6 (portable `nd_cot`)
+ *       * lifts acute `cap` upward and slowly heals HP (+4 HP/h)
+ *       * grants next-day 「安眠精力」 (`rested`) buff (-15% food/water drain, +3°C cold warmth)
+ *   - Always normalizes temp to 37.0°C, restores stamina/energy, clamps food/water at >= safeFloor, NEVER kills.
  */
 export function settleNightRest(
   body: Vitals,
   hours: number,
   R: VitalsRules = VITALS,
-): { capBefore: number; capAfter: number; hpRestored: number } {
+  opts?: { portable?: boolean },
+): { capBefore: number; capAfter: number; deathCapBefore: number; deathCapAfter: number; hpRestored: number; rested: boolean } {
   const capBefore = healthOf(body, R);
-  if (body.dead) return { capBefore, capAfter: capBefore, hpRestored: 0 };
+  const deathCapBefore = deathCapOf(body, R);
+  if (body.dead) return { capBefore, capAfter: capBefore, deathCapBefore, deathCapAfter: deathCapBefore, hpRestored: 0, rested: false };
   const h = Math.max(0, Math.min(14, hours));
-  const capAfter = Math.min(R.hpMax, capBefore + BED_REST.nightCapPerHour * h);
   const hpBefore = body.hp;
-  body.cap = capAfter;
-  body.hp = capAfter;
+  const healthy =
+    !has(body, 'hurt') &&
+    !has(body, 'sick1') &&
+    !has(body, 'sick2') &&
+    body.food >= BED_REST.minHealthyNeed &&
+    body.water >= BED_REST.minHealthyNeed;
+
+  let deathCapAfter = deathCapBefore;
+  let capAfter = capBefore;
+  let rested = false;
+  if (healthy && h > 0) {
+    const dGain = opts?.portable ? BED_REST.nightDeathCapCot : BED_REST.nightDeathCapBed;
+    deathCapAfter = Math.min(R.hpMax, deathCapBefore + dGain);
+    body.deathCap = deathCapAfter;
+    capAfter = Math.min(deathCapAfter, capBefore + Math.max(dGain, BED_REST.nightCapPerHour * h));
+    body.cap = capAfter;
+    body.hp = Math.min(capAfter, body.hp + BED_REST.nightHpPerHour * h);
+    body.effects.rested = Math.max(body.effects.rested ?? 0, BED_REST.restedBuffS);
+    rested = true;
+  } else {
+    body.cap = capBefore;
+    if (body.hp > capBefore) body.hp = capBefore;
+  }
+
   body.temp = 37.0;
   body.stamina = R.staminaMax;
   body.energy = 100;
@@ -151,16 +188,15 @@ export function settleNightRest(
 
   const elapsedS = h * 100;
   for (const k of Object.keys(body.effects) as VitalEffect[]) {
-    if (k === 'hypo' || k === 'heat') continue;
+    if (k === 'hypo' || k === 'heat' || k === 'hurt' || k === 'sick1' || k === 'sick2' || k === 'rested') continue;
     body.effects[k] = Math.max(0, (body.effects[k] ?? 0) - elapsedS);
     if (!body.effects[k]) delete body.effects[k];
   }
-  return { capBefore, capAfter, hpRestored: Math.max(0, body.hp - hpBefore) };
+  return { capBefore, capAfter, deathCapBefore, deathCapAfter, hpRestored: Math.max(0, body.hp - hpBefore), rested };
 }
 
 /**
- * Step daytime rapid-heal while lying down (+12 HP/s up to health cap).
- * Drains food & water mildly (-0.35 / s) and pauses cleanly if either is < 15.
+ * Step daytime bed rest (FIX-6b / D3): 0 HP/s healing — recovers stamina quickly while sheltering from sun/rain.
  */
 export function stepDayHeal(
   body: Vitals,
@@ -169,6 +205,10 @@ export function stepDayHeal(
 ): { healed: number; full: boolean; hungry: boolean } {
   const cap = healthOf(body, R);
   if (body.dead || dt <= 0) return { healed: 0, full: body.hp >= cap - 1e-4, hungry: false };
+  body.stamina = Math.min(R.staminaMax, body.stamina + 15 * dt);
+  if (BED_REST.dayHealPerS <= 0) {
+    return { healed: 0, full: body.hp >= cap - 1e-4, hungry: false };
+  }
   if (body.hp >= cap - 1e-4) {
     body.hp = cap;
     return { healed: 0, full: true, hungry: false };

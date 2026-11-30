@@ -58,14 +58,14 @@ export const ND_GRINDER = 'nd_grinder';
  * tomato, potato, onion, cabbage, lettuce, garlic, chili, apple, watermelon, lemon, rice.
  */
 const CROP_ROWS = {
-  tomato: ['番茄', 'Tomato', 1, 4, 0xd8452e],
-  potato: ['土豆', 'Potato', 1, 4, 0xb8915c],
+  tomato: ['番茄', 'Tomato', 1, 3, 0xd8452e],
+  potato: ['土豆', 'Potato', 1, 3, 0xb8915c],
   onion: ['洋葱', 'Onion', 1, 3, 0xc88a45],
-  cabbage: ['卷心菜', 'Cabbage', 1, 1, 0x7fb070],
+  cabbage: ['卷心菜', 'Cabbage', 1, 2, 0x7fb070],
   lettuce: ['生菜', 'Lettuce', 1, 2, 0x8fc056],
   garlic: ['大蒜', 'Garlic', 1, 3, 0xeae2cf],
-  chili: ['辣椒', 'Chilli', 2, 4, 0xd6281e],
-  apple: ['苹果', 'Apple', 2, 4, 0xc8372f],
+  chili: ['辣椒', 'Chilli', 2, 3, 0xd6281e],
+  apple: ['苹果', 'Apple', 2, 3, 0xc8372f],
   watermelon: ['西瓜', 'Watermelon', 3, 1, 0x2f6b34],
   lemon: ['柠檬', 'Lemon', 2, 3, 0xf2d238],
   rice: ['水稻', 'Rice', 1, 3, 0xe2bc4a],
@@ -114,11 +114,9 @@ const HEAVY = { share: 0.9, run: false } as const;
 const PILL_S = 2.2;
 const KIT_S = 4.5;
 /**
- * How long food keeps (game hours): Nomad Drive's is a hundredth of its freshness a game minute, found 80 to 100 %
- * fresh (fruit) or 60 to 100 % (what comes packed) — some 150 hours and 133 on the whole.
+ * How long packaged food keeps (v8): 720 game hours (30 game days).
  */
-const FRESH_H = 150;
-const PACKED_H = 133;
+const PACKED_H = 720;
 
 /** the rows (the kitchen's things go into the kitchen when the appliances module has brought it, else the garden's neighbour, furniture) */
 export function ndItemRows(kitchen: string): ItemRow[] {
@@ -128,10 +126,10 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: ND_CHAIR, cat: 'furniture', carryWalk: FREE, name: { zh: '梯背椅', en: 'Ladder-back chair' }, stars: 1, mass: 4.5, carry: 'medium', salvage: { scrap: 2 }, blurb: '三根弯横档的老木椅，草编的坐面磨得发亮。', paint: 0xb08a5a, paint2: 0xc9a86a },
     { id: ND_SOFA, cat: 'furniture', carryWalk: FREE, name: { zh: '双人沙发', en: 'Two-seat sofa' }, stars: 2, mass: 32, carry: 'large', salvage: { scrap: 4 }, blurb: '圆扶手的双人沙发，坐下去就不想起来。', paint: 0x7b8f6a, paint2: 0xd9b26a },
     { id: ND_BOOKSHELF, cat: 'furniture', carryWalk: FREE, name: { zh: '书架', en: 'Bookshelf' }, stars: 1, mass: 24, carry: 'large', salvage: { scrap: 3 }, blurb: '刷过漆的旧书架，上一家人的书都还在。', paint: 0xe6d6b4, paint2: 0x8a5a3c },
-    { id: ND_FRIDGE, cat: 'furniture', carryWalk: FREE, name: { zh: '圆顶冰箱', en: 'Round-top fridge' }, stars: 3, mass: 48, carry: 'large', salvage: { scrap: 18, components: 6 }, blurb: '圆顶的老冰箱，门一拉就开。放进去的吃的坏得慢四倍。', paint: 0xe9e2cf, paint2: 0x6c8fae, holds: { slots: 12, accepts: ['*'], maxKg: 30, decay: 0.25 } },
+    { id: ND_FRIDGE, cat: 'furniture', carryWalk: FREE, name: { zh: '圆顶冰箱', en: 'Round-top fridge' }, stars: 3, mass: 48, carry: 'large', salvage: { scrap: 18, components: 6 }, blurb: '24 格车载圆顶冰箱（45 W）：通电恒温 0.12× 腐坏免疫沙漠酷热；离车需 12 m 内运行发电机供电。', paint: 0xe9e2cf, paint2: 0x6c8fae, holds: { slots: 24, accepts: ['*'], maxKg: 50, decay: 0.12 } },
     { id: ND_KITCHEN_STAND, cat: 'furniture', carryWalk: HEAVY, name: { zh: '橱柜', en: 'Kitchen stand' }, stars: 2, mass: 38, carry: 'large', salvage: { scrap: 4 }, blurb: '两门两抽屉的厨房矮柜，台面是一整块砧板木。', paint: 0x8fb0a6, paint2: 0xf1e8d4, holds: { slots: 8, accepts: ['*'], maxKg: 16, shut: true } },
     { id: ND_TOP_CABINET, cat: 'furniture', carryWalk: FREE, name: { zh: '吊柜', en: 'Wall cabinet' }, stars: 1, mass: 12, carry: 'large', salvage: { scrap: 2 }, blurb: '玻璃门的厨房吊柜，挂在墙上。', paint: 0x8fb0a6, paint2: 0xf1e8d4 },
-    { id: ND_COT, cat: 'furniture', carryWalk: FREE, name: { zh: '折叠床', en: 'Camp cot' }, stars: 1, mass: 9, carry: 'large', salvage: { scrap: 4 }, blurb: '折叠行军床：放平按 E 躺下；夜间躺 5 秒睡到天亮，白天小憩快速回血。', paint: 0x557a46, paint2: 0xede3c8 },
+    { id: ND_COT, cat: 'furniture', carryWalk: FREE, name: { zh: '折叠床', en: 'Camp cot' }, stars: 1, mass: 9, carry: 'large', salvage: { scrap: 4 }, blurb: '折叠行军床：白天小憩仅回体力避险（0 回血）；夜间健康饱水睡眠恢复 +6 生命上限与体力。', paint: 0x557a46, paint2: 0xede3c8 },
     { id: ND_NIGHTSTAND, cat: 'furniture', carryWalk: FREE, name: { zh: '床头柜', en: 'Nightstand' }, stars: 1, mass: 8, carry: 'medium', salvage: { scrap: 2 }, blurb: '一个抽屉、一层隔板的小床头柜，台面上放得下一盏灯。拉开抽屉，里面放得下几样小东西。', paint: 0x8fb0a6, paint2: 0xe9dcc0, holds: { slots: 3, accepts: ['*'], maxKg: 2.5, shut: true } },
     { id: ND_CHAIR_FOLD, cat: 'furniture', carryWalk: FREE, name: { zh: '折叠椅', en: 'Folding chair' }, stars: 1, mass: 3.5, carry: 'medium', salvage: { scrap: 2 }, blurb: '铝管帆布的露营折叠椅，扶手上带个杯托。', paint: 0x3e7f96, paint2: 0x5a5f66 },
     { id: ND_DINNER_TABLE, cat: 'furniture', carryWalk: FREE, name: { zh: '方餐桌', en: 'Kitchen table' }, stars: 1, mass: 9, carry: 'large', salvage: { scrap: 3 }, blurb: '铺着格子油布的小方桌，四个人挤一挤也能吃饭。', paint: 0xd8673a, paint2: 0xe9dcc0 },
@@ -156,8 +154,8 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: ND_MUG, cat: kitchen, name: { zh: '搪瓷杯', en: 'Enamel mug' }, stars: 1, mass: 0.3, carry: 'small', salvage: { scrap: 1 }, blurb: '一个搪瓷马克杯。', paint: 0x3e7f96, paint2: 0xf1ece0, drink: { litres: 0.35, liquid: 'coffee', rate: 0.1, empty: true } },
     // (frying, Nomad Drive's stoves, pans and meat: the kitchen's — docs/V3/plan/growth.md §三)
     // ---------------------------------------------------------------- the garden
-    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下黄金果蔬种子浇上水，3～6 分钟即可抽芽开花挂果，摘完还会自动复结！', paint: 0xc0673f, paint2: 0xe8d6b0 },
-    { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '三格木质种植箱，可同时种三棵不同作物。放在房车窗边或露天浇一次水三棵一起喝！', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
+    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下种子浇水晒太阳慢慢挂果（1500–2100 秒），摘完自 25% 处复结。', paint: 0xc0673f, paint2: 0xe8d6b0 },
+    { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '三格木质种植箱，可同时种三棵作物；蒸发较单盆快 25%，适合放车顶或露天日照处。', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
     ...CROP_IDS.map(
       (id): ItemRow => {
         const unit = id === 'rice' ? '份大米' : id === 'cabbage' || id === 'lettuce' ? `颗${CROP_INFO[id].zh}` : id === 'garlic' ? '头大蒜' : `个${CROP_INFO[id].zh}`;
@@ -178,18 +176,19 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     ),
     // ---------------------------------------------------------------- water (core/v3/nd/water.ts: they are found a quarter to wholly full)
     { id: ND_WATER_CAN, cat: 'gear', name: { zh: '储水罐', en: 'Water can' }, stars: 2, mass: 1.2, carry: 'medium', salvage: { scrap: 1 }, blurb: '十五升的蓝色储水罐；渴了直接对嘴喝。', paint: 0x3d78b0, paint2: 0xf1ece0, drink: { litres: 15, liquid: 'water', rate: 0.1, empty: true } },
-    { id: ND_BUCKET, cat: 'gear', name: { zh: '水桶', en: 'Bucket' }, stars: 2, mass: 1.1, carry: 'medium', salvage: { scrap: 2 }, blurb: '十升的搪瓷水桶。放在露天、头顶没遮挡，下雨就慢慢接满（大雨四分钟）。拿着它能接水、倒水，也能直接喝。', paint: 0xe9e1cd, paint2: 0x3e6f8f, drink: { litres: 10, liquid: 'water', rate: 0.1, empty: true } },
+    { id: ND_BUCKET, cat: 'gear', name: { zh: '水桶', en: 'Bucket' }, stars: 2, mass: 1.1, carry: 'medium', salvage: { scrap: 2 }, blurb: '十升的搪瓷水桶。放在露天、头顶没遮挡，下雨就慢慢接满（大雨十八分钟）。拿着它能接水、倒水，也能直接喝。', paint: 0xe9e1cd, paint2: 0x3e6f8f, drink: { litres: 10, liquid: 'water', rate: 0.1, empty: true } },
     { id: ND_PUMP, cat: 'furniture', name: { zh: '手压水泵', en: 'Hand pump' }, stars: 0, mass: 60, carry: 'large', salvage: { scrap: 12 }, blurb: '老式铸铁手压泵，井里还剩些水，抽完就没了。', paint: 0x3f6b4f, paint2: 0xc89a46 },
     // ---------------------------------------------------------------- food, drink, medicine (food & meds are NEVER recyclable!)
-    { id: 'nd_baked_beans', cat: 'food', name: { zh: '茄汁焗豆', en: 'Baked beans' }, stars: 2, mass: 0.45, carry: 'small', salvage: {}, model: 'nd_tin_beans', blurb: '一罐茄汁焗豆，拉环一拉就能吃，顶饿耐扛 30 秒！', paint: 0xd8673a, paint2: 0x3e7f96, eat: { food: 32, hp: 3, water: 8, sec: EAT, buffs: [{ id: 'hearty', sec: 30, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
-    { id: 'nd_tomato_soup', cat: 'food', name: { zh: '番茄汤', en: 'Tomato soup' }, stars: 2, mass: 0.42, carry: 'small', salvage: {}, model: 'nd_tin_soup', blurb: '一罐浓番茄汤，解渴又暖胃（暖身 25 秒）。', paint: 0xc8372f, paint2: 0xf1e6c8, eat: { food: 24, hp: 3, water: 25, temp: 1.5, sec: EAT, buffs: [{ id: 'warm', sec: 25, strength: 0.9, slot: 'other' }] }, perish: { hours: PACKED_H } },
-    { id: 'nd_tuna', cat: 'food', name: { zh: '金枪鱼罐头', en: 'Tin of tuna' }, stars: 2, mass: 0.2, carry: 'small', salvage: {}, model: 'nd_tin_tuna', blurb: '扁扁的一罐高蛋白油浸金枪鱼，吃完小大力士 20 秒！', paint: 0x3e6f8f, paint2: 0xf0c23c, eat: { food: 34, hp: 4, sec: EAT, buffs: [{ id: 'sturdy', sec: 20, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
+    // Sealed tins never perish (v8 §2.5); packaged snacks use PACKED_H (720 h); fresh wild mushrooms perish in 48 h
+    { id: 'nd_baked_beans', cat: 'food', name: { zh: '茄汁焗豆', en: 'Baked beans' }, stars: 2, mass: 0.45, carry: 'small', salvage: {}, model: 'nd_tin_beans', blurb: '一罐茄汁焗豆，拉环一拉就能吃，顶饿耐扛 30 秒！', paint: 0xd8673a, paint2: 0x3e7f96, eat: { food: 32, hp: 3, water: 8, sec: EAT, buffs: [{ id: 'hearty', sec: 30, strength: 1.0, slot: 'other' }] } },
+    { id: 'nd_tomato_soup', cat: 'food', name: { zh: '番茄汤', en: 'Tomato soup' }, stars: 2, mass: 0.42, carry: 'small', salvage: {}, model: 'nd_tin_soup', blurb: '一罐浓番茄汤，解渴又暖胃（暖身 25 秒）。', paint: 0xc8372f, paint2: 0xf1e6c8, eat: { food: 24, hp: 3, water: 25, temp: 1.5, sec: EAT, buffs: [{ id: 'warm', sec: 25, strength: 0.9, slot: 'other' }] } },
+    { id: 'nd_tuna', cat: 'food', name: { zh: '金枪鱼罐头', en: 'Tin of tuna' }, stars: 2, mass: 0.2, carry: 'small', salvage: {}, model: 'nd_tin_tuna', blurb: '扁扁的一罐高蛋白油浸金枪鱼，吃完小大力士 20 秒！', paint: 0x3e6f8f, paint2: 0xf0c23c, eat: { food: 34, hp: 4, sec: EAT, buffs: [{ id: 'sturdy', sec: 20, strength: 1.0, slot: 'other' }] } },
     { id: 'nd_cereal', cat: 'food', name: { zh: '麦片', en: 'Cereal' }, stars: 2, mass: 0.4, carry: 'small', salvage: {}, blurb: '一盒早餐麦片，干嚼顶饱还耐饿 30 秒。', paint: 0xe8a23a, paint2: 0x3e7f96, eat: { food: 28, hp: 2, water: -4, sec: EAT, buffs: [{ id: 'hearty', sec: 30, strength: 0.9, slot: 'other' }] }, perish: { hours: PACKED_H } },
     { id: 'nd_chocolate_1', cat: 'food', name: { zh: '巧克力', en: 'Chocolate' }, stars: 1, mass: 0.1, carry: 'small', salvage: {}, model: 'nd_chocolate', blurb: '一条牛奶巧克力，高糖提神，吃完立刻短疾风加速 15 秒！', paint: 0x7a3b2e, paint2: 0xe8c25a, eat: { food: 16, hp: 2, sec: EAT, buffs: [{ id: 'speed', sec: 15, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
-    { id: 'nd_mushroom', cat: 'food', name: { zh: '野蘑菇', en: 'Wild mushrooms' }, stars: 0, mass: 0.15, carry: 'small', salvage: {}, blurb: '路边采来的一丛红伞蘑菇，生吃会闹肚子；丢平底锅或汤锅煮熟就能安全吃！', paint: 0xb8573a, paint2: 0xefe4cc, eat: { food: 18, hp: 0, sec: EAT, effect: 'sick2' }, perish: { hours: PACKED_H } },
+    { id: 'nd_mushroom', cat: 'food', name: { zh: '野蘑菇', en: 'Wild mushrooms' }, stars: 0, mass: 0.15, carry: 'small', salvage: {}, blurb: '路边采来的一丛红伞蘑菇，生吃会闹肚子；丢平底锅或汤锅煮熟就能安全吃！', paint: 0xb8573a, paint2: 0xefe4cc, eat: { food: 18, hp: 0, sec: EAT, effect: 'sick2' }, perish: { hours: 48 } },
     { id: 'nd_peanut_butter', cat: 'food', name: { zh: '花生酱', en: 'Peanut butter' }, stars: 2, mass: 0.4, carry: 'small', salvage: {}, model: 'nd_peanut_jar', blurb: '一罐厚实的花生酱，搬重家具前挖一勺，获得 20 秒大力士！', paint: 0xb8783a, paint2: 0xc8372f, eat: { food: 30, hp: 2, water: -5, sec: EAT, buffs: [{ id: 'sturdy', sec: 20, strength: 1.0, slot: 'other' }] }, perish: { hours: PACKED_H } },
     { id: 'nd_pills', cat: 'med', name: { zh: '肠胃药', en: 'Stomach pills' }, stars: 2, mass: 0.08, carry: 'small', salvage: {}, blurb: '一小瓶肠胃药：吃坏了肚子就吃两粒，一会儿就好。', paint: 0xd88a3a, paint2: 0xf3efe6, eat: { food: 0, hp: 0, sec: PILL_S }, heal: { hp: 0, cure: true } },
-    { id: 'nd_first_aid', cat: 'med', name: { zh: '急救箱', en: 'First-aid box' }, stars: 3, mass: 1.2, carry: 'small', salvage: {}, blurb: '红色的急救箱。打开用掉，养回 30 点健康；带在身上，倒下时会自己用上，救你一次。', paint: 0xc8372f, paint2: 0xf3efe6, eat: { food: 0, hp: 0, sec: KIT_S }, heal: { hp: 0, cap: 30 }, revive: { hp: 30 } },
+    { id: 'nd_first_aid', cat: 'med', name: { zh: '急救箱', en: 'First-aid box' }, stars: 3, mass: 1.2, carry: 'small', salvage: {}, blurb: '红色的急救箱。主动使用恢复 25 点生命上限、60 点生命并止伤；随身携带倒下时免死且免扣上限。', paint: 0xc8372f, paint2: 0xf3efe6, eat: { food: 0, hp: 0, sec: KIT_S }, heal: { hp: 60, cap: 25, treat: true }, revive: { hp: 30 } },
     // ---------------------------------------------------------------- ND3: the tools (core/v3/nd/flashlight.ts, dig.ts, pry.ts …)
     { id: 'nd_flashlight', cat: 'gear', name: { zh: '手电筒', en: 'Flashlight' }, stars: 3, mass: 0.6, carry: 'small', salvage: { scrap: 3, components: 1 }, blurb: '大号手电筒，能聚光照远。一节电池亮四分多钟。', paint: 0xc8372f, paint2: 0x2f3236 },
     { id: 'nd_shovel', cat: 'gear', name: { zh: '铁锹', en: 'Shovel' }, stars: 2, mass: 2.2, carry: 'large', salvage: { scrap: 4 }, blurb: '圆头铁锹。埋着箱子的地方，挖四锹就露出来。', paint: 0x5d8a34, paint2: 0x8a5a3c },
@@ -197,7 +196,7 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: 'nd_crowbar', cat: 'gear', name: { zh: '撬棍', en: 'Crowbar' }, stars: 3, mass: 1.4, carry: 'medium', salvage: { scrap: 5 }, blurb: '撬开卡住或锁着的门和盖子。撬五次就断了。', paint: 0xc8372f, paint2: 0x2f3236 },
     { id: 'nd_compass', cat: 'gear', name: { zh: '指南针', en: 'Compass' }, stars: 2, mass: 0.22, carry: 'small', salvage: { scrap: 2 }, blurb: '便携铜壳圆形指南针。拿在手里盖子自动弹开，红白指针实时指北。', paint: 0xc89a46, paint2: 0x2f3236 },
     { id: 'nd_engine_kit', cat: 'gear', name: { zh: '引擎修理包', en: 'Engine repair kit' }, stars: 3, mass: 2.4, carry: 'medium', salvage: { scrap: 6 }, blurb: '一次性的引擎修理包，修好一半（+50）。', paint: 0xc8372f, paint2: 0xf0c23c },
-    { id: 'nd_tire_kit', cat: 'gear', name: { zh: '轮胎修理包', en: 'Tyre repair kit' }, stars: 2, mass: 1.8, carry: 'medium', salvage: { scrap: 4 }, blurb: '一次性的补胎工具，修好一半（+50）。', paint: 0x3e6f8f, paint2: 0xf0c23c },
+    { id: 'nd_tire_kit', cat: 'gear', name: { zh: '轮胎修理包', en: 'Tyre repair kit' }, stars: 2, mass: 1.8, carry: 'medium', salvage: { scrap: 4 }, blurb: '一次性的补胎工具，修补爆胎并恢复 30% 胎纹与 50% 耐久。', paint: 0x3e6f8f, paint2: 0xf0c23c },
     { id: ND_NOZZLE, cat: 'gear', name: { zh: '加油枪', en: 'Fuel nozzle' }, stars: 0, mass: 1.2, carry: 'small', salvage: { scrap: 2 }, blurb: '加油机的油枪，油管长八米，一秒两升。', paint: 0x2f3236, paint2: 0xefe6cf },
     { id: 'nd_charger', cat: 'gear', name: { zh: '电瓶充电器', en: 'Battery charger' }, stars: 3, mass: 2.6, carry: 'medium', salvage: { scrap: 5, components: 1 }, blurb: '一次性的充电器，给汽车电瓶充进 65% 的电。', paint: 0xe8a23a, paint2: 0x2f3236 },
     { id: 'nd_chest_1', cat: 'furniture', carryWalk: FREE, name: { zh: '宝箱', en: 'Treasure chest' }, stars: 3, mass: 5, carry: 'large', salvage: { scrap: 4 }, blurb: '从土里挖出来的木箱，箍着铁条，挂着锁。要一把钥匙才打得开；锁着的也能搬走。', paint: 0x8a5a3c, paint2: 0x5a5f66, holds: { slots: 16, accepts: ['*'], maxKg: 40 } },

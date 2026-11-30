@@ -17,7 +17,7 @@ describe('ND things', () => {
   it('are in the catalogue, whole, once', () => {
     registerNdItems();
     expect(itemDef(ND_CAMERA).name.zh).toBe('拍立得相机');
-    expect(itemDef(ND_FRIDGE).holds?.decay).toBe(0.25);
+    expect(itemDef(ND_FRIDGE).holds?.decay).toBe(0.12);
     expect(itemDef(ND_SEEDS.apple).model).toBe('nd_seed_packet');
     expect(itemCatalogueProblems()).toEqual([]);
   });
@@ -91,37 +91,37 @@ describe('ND things', () => {
     expect(potOf(p).grown).toBe(0);
     expect(waitsFor(p, 0)).toBe('sun');
     expect(waitsFor(p, 1)).toBeNull();
-    // by day: quick crop (tomato) ripens in 180s on a single watering (5 min per L)
+    // by day: quick crop (tomato) ripens in 1500s (v8 FIX-7b) on a single watering (POT.lastsS = 2400s per L)
     let ripe = false;
     let t = 0;
-    while (!ripe && t < 500) {
+    while (!ripe && t < 2000) {
       ripe = potStep(p, 1);
       t += 1;
     }
-    expect(growSOf('tomato')).toBe(180);
-    expect(t).toBeCloseTo(180, 0);
+    expect(growSOf('tomato')).toBe(1500);
+    expect(t).toBeCloseTo(1500, 0);
     expect(stageOf(p)).toBe(4);
     expect(waitsFor(p)).toBeNull();
-    expect(fruitsLeft(p)).toEqual([0, 1, 2, 3]);
+    expect(fruitsLeft(p)).toEqual([0, 1, 2]);
     // (the kitchen's own tomato)
     expect(pick(p, 2)).toBe('ing_tomato');
     expect(pick(p, 2)).toBeNull();
-    for (const i of [0, 1, 3]) expect(pick(p, i)).toBe('ing_tomato');
-    // picked bare it is half grown again, and bears once more after the other half
+    for (const i of [0, 1]) expect(pick(p, i)).toBe('ing_tomato');
+    // picked bare it keeps POT.again (0.25) growth, and bears once more after the remaining 75%
     expect(potOf(p).crop).toBe('tomato');
     expect(grownOf(p)).toBeCloseTo(POT.again, 6);
     expect(potOf(p).borne).toBe(1);
     expect(fruitsLeft(p)).toEqual([]);
     ripe = false;
     t = 0;
-    while (!ripe && t < 1000) {
+    while (!ripe && t < 3000) {
       water(p, 5);
       // (half the sun: half as fast)
       ripe = potStep(p, 1, 0.5);
       t += 1;
     }
     expect(t).toBeCloseTo(growSOf('tomato') * (1 - POT.again) * 2, 0);
-    expect(fruitsLeft(p)).toEqual([0, 1, 2, 3]);
+    expect(fruitsLeft(p)).toEqual([0, 1, 2]);
     // another crop sown over it takes its place; pulled up, the pot is empty and its soil keeps its water
     expect(sow(p, 'watermelon', true)).toBe(true);
     expect(potOf(p)).toMatchObject({ crop: 'watermelon', grown: 0 });
@@ -146,11 +146,11 @@ describe('ND things', () => {
       expect(CROPS[id].n).toBe(CROP_INFO[id].bears);
       expect(CROPS[id].n).toBeGreaterThanOrEqual(1);
       expect(CROPS[id].n).toBeLessThanOrEqual(4);
-      expect(growSOf(id)).toBeGreaterThanOrEqual(180);
-      expect(growSOf(id)).toBeLessThanOrEqual(360);
+      expect(growSOf(id)).toBeGreaterThanOrEqual(1500);
+      expect(growSOf(id)).toBeLessThanOrEqual(2100);
       const p = newItem(ND_POT);
       sow(p, id);
-      for (let t = 0; t < 600 && stageOf(p) < 4; t += 10) {
+      for (let t = 0; t < 3000 && stageOf(p) < 4; t += 10) {
         water(p, 5);
         potStep(p, 10);
       }

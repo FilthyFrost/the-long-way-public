@@ -232,10 +232,11 @@ export function partModel(partId: string, variant = ''): Promise<Model> {
 
 /**
  * The tyres on a rim, in the rim's own frame: a copy of the tyre model at each of the rim's tyre seats
- * (M_tire; a dually also M_tire2), its ring stretched to this rim when the model was made for another
- * (the sidewall kept), squashed when it is flat. Add the group next to the rim's clone.
+ * (M_tire; a dually also M_tire2), its ring stretched isotropically to this rim when the model was made
+ * for another (the sidewall kept). Flat squash lives on the non-rotating wheel node in carView.ts so the
+ * rolling tyre stays round without egg-like wobble. Add the group next to the rim's clone.
  */
-export function seatTyres(rim: Model, tyre: Model, rimSpec: { radius: number; profile?: number }, sidewall: number, flat: boolean): THREE.Group {
+export function seatTyres(rim: Model, tyre: Model, rimSpec: { radius: number; profile?: number }, sidewall: number, _flat = false): THREE.Group {
   const g = new THREE.Group();
   g.name = 'tyres';
   rim.scene.updateMatrixWorld(true);
@@ -254,7 +255,7 @@ export function seatTyres(rim: Model, tyre: Model, rimSpec: { radius: number; pr
     const t = cloneModel(tyre);
     m.decompose(t.position, t.quaternion, t.scale);
     t.scale.x *= k;
-    t.scale.y *= k * (flat ? 0.92 : 1);
+    t.scale.y *= k;
     g.add(t);
   }
   return g;

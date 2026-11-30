@@ -4,7 +4,7 @@
  * kilometres each, half an hour's driving or so all told). In the last stage a tyre may blow at any moment, more
  * readily the balder it is and on rough ground. Sliding (a handbrake turn, a drift, a burnout, locked brakes)
  * wears it six times as fast as rolling; an off-road tyre takes rough ground better than a road tyre, a slick
- * worst of all. The grip falls with the tread (a bald tyre keeps three quarters of it: derive.ts), and in the wet
+ * worst of all. The grip falls progressively with the tread (derive.ts: gripByTread/rrByTread), and in the wet
  * a worn tyre loses a good deal more on hard ground (aquaplaning, skating on the wet). Pure maths.
  */
 import { Surface } from '../world/ground';
@@ -33,7 +33,16 @@ function rough(surface: number): boolean {
 
 /** tread lost per metre rolled on a ground (1 / its life in metres on asphalt, by how it takes that ground) */
 export function wearPerMetre(t: TireStats, surface: number): number {
-  const k = rough(surface) ? (t.roughWear ?? 1.3) : surface === Surface.Snow || surface === Surface.Ice ? 0.6 : surface === Surface.Grass ? 0.8 : 1;
+  const rw = t.roughWear ?? 1.3;
+  const k = rough(surface)
+    ? rw
+    : surface === Surface.Snow || surface === Surface.Ice
+      ? 0.6
+      : surface === Surface.Grass
+        ? 0.8
+        : surface === Surface.Asphalt && rw < 0.8
+          ? 1.2
+          : 1;
   return k / (t.life * 1000);
 }
 

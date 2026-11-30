@@ -243,7 +243,7 @@ describe('F6: the plan of a world of version 7', () => {
   it('each chapter\'s new things first turn up within its kilometres, never two within the pace\'s gap', () => {
     const chapter: Record<string, number> = { crowbar: 1, torch: 1, camera: 1, radio: 2, pack: 2, spray: 2, coffee: 3, stove: 3, cooler: 3, pot: 4, forage: 4, grinder: 4, rod: 5, detector: 5, spoon: 5, furniture: 6, shelves: 6, fridge: 6, kitchen2: 6 };
     for (const seed of SEEDS) {
-      const p = plan(seed, 200, 'normal', SCHEDULE_V7);
+      const p = plan(seed, 200, 'standard', SCHEDULE_V7);
       const firsts = new Map<string, number>();
       for (const f of p) if (f.novelty && !firsts.has(f.entry)) firsts.set(f.entry, f.s / 1000);
       for (const [id, c] of Object.entries(chapter)) {
@@ -260,7 +260,7 @@ describe('F6: the plan of a world of version 7', () => {
   it('a set\'s main thing comes by itself, again every 22–30 km; what goes with it is not in the plan', () => {
     const later = new Set(KITS.flatMap((k) => k.steps.filter((s) => !s.free).flatMap((s) => s.things.map(thingKey))));
     for (const seed of SEEDS) {
-      const p = plan(seed, 200, 'normal', SCHEDULE_V7);
+      const p = plan(seed, 200, 'standard', SCHEDULE_V7);
       for (const f of p) {
         expect(later.has(thingKey(f.thing)), `seed ${seed}: ${f.entry} has ${thingKey(f.thing)}`).toBe(false);
         for (const w of f.with ?? []) expect(later.has(thingKey(w)), `seed ${seed}: ${f.entry} with ${thingKey(w)}`).toBe(false);
@@ -324,7 +324,7 @@ describe('F6: the plan fitted to a world\'s places', () => {
       // (the places to the end of the last chapter the plan reaches into: the seventh's new things — the camp oven at
       // the 144th to the 150th kilometre — are due within it, to the 190th)
       const places = planPlaces(world, 0, 195_000);
-      const raw = placesPlan(seed, 160, 'normal', SCHEDULE_V7);
+      const raw = placesPlan(seed, 160, 'standard', SCHEDULE_V7);
       const finds = fitToPlaces(raw, places);
       moved += finds.filter((f, i) => f.within && !raw.includes(f)).length;
       const planner = new SitePlanner(finds);

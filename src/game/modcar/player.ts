@@ -988,6 +988,100 @@ export class ModPlayer {
     return true;
   }
 
+  /**
+   * Drop an arbitrary Held thing near the player's feet (used by the TAB 3D equipment screen when
+   * hands are full or freeing backpack slots). Tries a small fan of offsets before falling back to
+   * standing feet so emergency stripping in tight spaces never soft-locks.
+   */
+  dropThing(h: NonNullable<Held>): boolean {
+    const w = this.walker;
+    const box = this.host.cargo.boxOf?.(h);
+    let tx = w.x + Math.cos(w.heading) * 0.72;
+    let tz = w.z + Math.sin(w.heading) * 0.72;
+    const ty = w.y + 0.9;
+    if (box) {
+      const angles = [0, 0.55, -0.55, 1.15, -1.15, Math.PI];
+      let ok = false;
+      for (const a of angles) {
+        const cx = w.x + Math.cos(w.heading + a) * 0.72;
+        const cz = w.z + Math.sin(w.heading + a) * 0.72;
+        if (this.host.loose.dropPose(box, cx, ty, cz, w.heading).ok) {
+          tx = cx;
+          tz = cz;
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) {
+        tx = w.x;
+        tz = w.z;
+      }
+    }
+    const l =
+      h.kind === 'part'
+        ? this.host.loose.addPart(h.inst, tx, ty, tz, w.heading)
+        : h.kind === 'item'
+          ? this.host.loose.addItem(h.item, tx, ty, tz, w.heading)
+          : this.host.loose.addTool(h.tool, tx, ty, tz, w.heading);
+    this.host.loose.drop(l);
+    this.host.sound('putdown', partMass(h));
+    return true;
+  }
+
+  /** Equip a clothing item or backpack directly from a hotbar/pack slot index. */
+  equipFromSlot(index: number): 'clothes' | 'pack' | 'blocked_pack' | 'none' {
+    const h = this.slots[index];
+    if (!h || h.kind !== 'item') return 'none';
+    const d = itemDef(h.item.item);
+    if (d.wear) {
+      if (this.wearClothes(h.item)) {
+        this.host.sound('cloth');
+        return 'clothes';
+      }
+      return 'none';
+    }
+    if (d.pack) {
+      if (this.wearPack(h.item)) {
+        this.host.sound('cloth');
+        return 'pack';
+      }
+      return 'blocked_pack';
+    }
+    return 'none';
+  }
+
+  /** Unequip worn clothing or backpack directly onto the ground (for full-hands emergency stripping). */
+  dropWornToGround(slot: WearSlot | 'pack'): 'ok' | 'empty' | 'pack_occupied' {
+    if (slot === 'pack') {
+      if (!this.pack) return 'empty';
+      if (this.slots.slice(2).some(Boolean)) return 'pack_occupied';
+      const old = this.pack;
+      this.slots.length = 2;
+      if (this.sel >= 2) this.sel = 0;
+      this.pack = null;
+      this.dropThing({ kind: 'item', item: old });
+      this.host.sound('cloth');
+      return 'ok';
+    }
+    const it = this.worn[slot];
+    if (!it) return 'empty';
+    delete this.worn[slot];
+    this.dropThing({ kind: 'item', item: it });
+    this.host.sound('cloth');
+    return 'ok';
+  }
+
+  /** Drop the item in a specific hotbar/backpack slot directly to the ground. */
+  dropSlotToGround(index: number): boolean {
+    const h = this.slots[index];
+    if (!h) return false;
+    if (index === this.sel && this.flow) this.endFlow();
+    if (this.use && this.use.slot === index) this.use = null;
+    this.slots[index] = null;
+    this.dropThing(h);
+    return true;
+  }
+
   /** the other slot into the hands (1, 2 or the wheel) */
   select(i: number): void {
     if (i === this.sel || i < 0 || i >= this.slots.length || this.flow) return;
@@ -2647,11 +2741,13 @@ export class ModPlayer {
       const dir = held?.kind === 'item' ? 'in' : this.pourOut ? 'out' : 'in';
       if (this.flow && (this.flow.dir !== dir || this.flow.v !== t.v)) this.endFlow();
       this.flow ??= { dir, v: t.v, liquid: t.liquid, moved: 0, fuel: '' };
+      const isCoolant = can.kind === 'bottle' && !!can.coolant;
       const moved = dir === 'in' ? pour(can, t.v.build, dt) : siphon(can, t.v.build, dt);
       this.lastMoved = moved;
       if (moved > 0) {
         this.flow.moved += moved;
         this.flow.fuel = can.kind === 'jerrycan' ? FUEL_ZH[can.fuel ?? 'petrol'] : LIQUID[t.liquid].zh;
+        if (dir === 'in' && t.liquid === 'water') t.v.sys.absorbRadiatorFill(moved, isCoolant);
         t.v.sys.rebuild();
         t.v.awake = 1;
         host.sound('pour', moved);
@@ -2845,8 +2941,8 @@ export class ModPlayer {
   }
 
   /** the card of a held thing (or of one lying about); a thing's (items.ts) is the one made last time until something on it changes: do not write into it */
-  cardOf(h: NonNullable<Held>): ItemCard {
-    const card = h.kind === 'part' ? partCard(h.inst) : h.kind === 'item' ? itemCardKept(h.item, itemNow(), this.clock) : toolCard(h.tool);
+  cardOf(h: NonNullable<Held>, place: 'mounted' | 'ground' | 'cargo' | 'hand' = 'hand'): ItemCard {
+    const card = h.kind === 'part' ? partCard(h.inst, { place }) : h.kind === 'item' ? itemCardKept(h.item, itemNow(), this.clock) : toolCard(h.tool);
     // (a thing of a set: what of the set is still wanting, as things stand now — docs/V3/plan/finish.md §二 3)
     const wanting = this.host.kitNote?.(h);
     if (!wanting) return card;
@@ -2872,7 +2968,7 @@ export class ModPlayer {
   private containerCard(v: ModVehicle, liquid: LiquidKind): ItemCard | null {
     const m = v.view.fillerMount(liquid);
     const inst = m ? v.build.parts[m] : null;
-    return inst ? partCard(inst, { mount: v.view.frame.name.zh }) : null;
+    return inst ? partCard(inst, { mount: v.view.frame.name.zh, place: 'mounted' }) : null;
   }
 
   /** where a liquid's filler is, in words */
@@ -2931,7 +3027,7 @@ export class ModPlayer {
       switch (t.kind) {
         case 'loose': {
           const h = heldOf(t.loose);
-          aim = this.cardOf(h);
+          aim = this.cardOf(h, t.loose.riding ? 'cargo' : 'ground');
           const room = this.roomFor(h);
           noRoom = room <= 0;
           acts.push({ keys: E, text: this.pickWords(heldName(h), !!held, h.kind === 'item' && room < countOf(h.item) ? room : 0) });
@@ -2940,7 +3036,7 @@ export class ModPlayer {
           break;
         }
         case 'looseSub':
-          aim = partCard(t.loose.part!);
+          aim = partCard(t.loose.part!, { place: t.loose.riding ? 'cargo' : 'ground' });
           acts.push({ keys: E, hold: true, text: `装到 <b>${name(t.loose.part!)}</b> 上` });
           break;
         case 'ghost': {
@@ -2958,7 +3054,7 @@ export class ModPlayer {
         case 'part': {
           const inst = t.v.build.parts[t.mount.id];
           if (!inst) break;
-          aim = partCard(inst, { mount: t.mount.label[ui.lang] });
+          aim = partCard(inst, { mount: t.mount.label[ui.lang], place: 'mounted' });
           const panel = t.v.view.hasPanel(t.mount.id);
           const seat = t.mount.cat === 'seat' || t.mount.cat === 'steering';
           if (panel) acts.push({ keys: E, text: `${t.v.view.panelOpen(t.mount.id) > 0.5 ? '关上' : '打开'} <b>${name(inst)}</b>` });
@@ -3027,7 +3123,8 @@ export class ModPlayer {
           if (held?.kind !== 'tool' || held.tool.kind !== 'spray') break;
           const a = t.aim;
           const mount = a.v && a.mount ? a.v.view.frame.mounts.find((m) => m.id === a.mount) : undefined;
-          aim = a.inst ? partCard(a.inst, mount ? { mount: mount.label[ui.lang] } : undefined) : a.v ? this.vehicleCard(a.v) : null;
+          const place = a.loose ? (a.loose.riding ? 'cargo' : 'ground') : 'mounted';
+          aim = a.inst ? partCard(a.inst, mount ? { mount: mount.label[ui.lang], place } : { place }) : a.v ? this.vehicleCard(a.v) : null;
           // (one verb and the name: the colour is the brush's shadow's, how far the coat is its ring's, rust and dirt
           // under it its rim's in amber — docs/V3/plan/hands.md §六)
           if (sprayLeft(held.tool) <= 0) acts.push({ keys: E, hold: true, text: '喷', off: true, why: '罐子空了' });

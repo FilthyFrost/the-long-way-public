@@ -69,7 +69,35 @@ declare module '../../../modcar/items' {
   interface ItemState {
     fish?: FishItemState;
     rod?: RodItemState;
+    /** remaining uses on a spoon lure (default SPOON_MAX_USES = 15; breaks at 0) */
+    lureUses?: number;
   }
+}
+
+export const SPOON_MAX_USES = 15;
+
+/** Decrement spoon lure durability by 1; returns true if the lure broke (reached 0 uses). */
+export function wearSpoonLure(inst: ItemInstance): boolean {
+  const cur = inst.state?.lureUses ?? SPOON_MAX_USES;
+  const next = cur - 1;
+  if (next <= 0) {
+    if (inst.state) delete inst.state.lureUses;
+    return true;
+  }
+  (inst.state ??= {}).lureUses = next;
+  return false;
+}
+
+/**
+ * World v8 3-tier fish kitchen nutrition by rarity & weight:
+ *   ★1 small (< 0.8 kg, common)  -> 6 food
+ *   ★2 medium (0.8..3 kg / tier1) -> 10 food
+ *   ★3 large (>= 3 kg / tier>=2) -> 14 food
+ */
+export function fishKitchenFood(tier: number, kg: number): { food: number; stars3: 1 | 2 | 3 } {
+  if (tier >= 2 || kg >= 3.0) return { food: 14, stars3: 3 };
+  if (tier >= 1 || kg >= 0.8) return { food: 10, stars3: 2 };
+  return { food: 6, stars3: 1 };
 }
 
 // ------------------------------------------------------------------ ids
@@ -177,6 +205,7 @@ const round = (x: number, d = 2): number => Math.round(x * 10 ** d) / 10 ** d;
 const FISH_ITEMS: readonly ItemRow[] = FISH.map((f): ItemRow => {
   const top = kgOf(f, f.cm[1]);
   const mid = typicalKg(f);
+  const kf = fishKitchenFood(f.tier, mid);
   return {
     id: `fish_${f.id}`,
     cat: FISH_CAT.id,
@@ -191,7 +220,7 @@ const FISH_ITEMS: readonly ItemRow[] = FISH.map((f): ItemRow => {
     paint2: f.look.c[0],
     matte: 0.35,
     tags: ['fish', ...(LIVE.has(f.id) ? [LIVE_TAG] : [])],
-    eat: { food: Math.min(18, 10 + TIER_STARS[f.tier] * 2), hp: 0, sec: 3.0, effect: 'sick1' },
+    eat: { food: kf.food, hp: 0, sec: 3.0, effect: 'sick1' },
     perish: { hours: 24, into: SPOILED },
   };
 });
@@ -242,13 +271,16 @@ const KIND_ZH = { veg: '素饵', meat: '荤饵', lure: '拟饵' } as const;
 
 const BAIT_ITEMS: readonly ItemRow[] = BAITS.map((b): ItemRow => {
   const star = b.tier === STAR_TIER;
+  const freshMeat = b.id === 'shrimp' || b.id === 'squid_strip';
   return {
     id: `bait_${b.id}`,
     cat: BAIT_CAT.id,
     name: { zh: b.zh, en: b.en },
     // (the stars of the rarity it draws, as a fish of it shows)
     stars: TIER_STARS[b.tier as Tier],
-    blurb: star ? b.note : `${b.lure ? '拟饵，鱼咬了也不会吃掉，断线才丢。' : `${KIND_ZH[b.kind]}。`}${b.note}`,
+    blurb: star
+      ? b.note
+      : `${b.lure ? `拟饵（耐用 ${SPOON_MAX_USES} 次，断线也会丢）。` : `${KIND_ZH[b.kind]}。`}${b.note}`,
     mass: b.lure ? 0.03 : (BAIT_KG[b.id] ?? 0.01),
     carry: 'small',
     salvage: b.lure ? { scrap: 1 } : {},
@@ -256,7 +288,8 @@ const BAIT_ITEMS: readonly ItemRow[] = BAITS.map((b): ItemRow => {
     paint: BAIT_PAINT[b.id]?.[0] ?? 0x6f7a82,
     paint2: BAIT_PAINT[b.id]?.[1] ?? 0xc87a6a,
     tags: [BAIT_TAG],
-    stack: b.lure ? 5 : star ? 10 : b.pack >= 20 ? 40 : b.pack >= 10 ? 30 : 20,
+    stack: b.lure ? 5 : star ? 10 : freshMeat ? 20 : b.pack >= 20 ? 40 : b.pack >= 10 ? 30 : 20,
+    ...(freshMeat ? { perish: { hours: 36, into: SPOILED } } : {}),
   };
 });
 
@@ -371,10 +404,11 @@ export const FISH_INGREDIENTS: readonly Ingredient[] = FISH.map((f): Ingredient 
   const shell = f.family === 'crayfish';
   const meat = f.family === 'frog' || f.family === 'turtle';
   const kg = typicalKg(f);
+  const kf = fishKitchenFood(f.tier, kg);
   return {
     item: `fish_${f.id}`,
     cls: shell ? 'shellfish' : meat ? 'meat' : 'fish',
-    food: Math.round(Math.min(40, 6 + 14 * Math.sqrt(kg))),
+    food: kf.food,
     hp: 0,
     sick: 0,
     taste: [!!SPOTS[f.spot].sea ? 1 : 0, 0, 0, 0, shell ? 3 : 2],

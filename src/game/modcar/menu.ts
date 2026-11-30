@@ -1,22 +1,21 @@
 /**
  * The game's main menu (docs/V3/plan/growth.md 定案 7, J5): over the game as the page opens — 继续游戏 (with a save:
- * its day, where and how hard), 新游戏 (the three difficulties to choose from, the save's end said when there is
- * one), 设置 (the volume, the mouse, the picture, the assists), 按键 — and again as a pause when the mouse is let
- * go in play (Esc). The game stands still behind it.
+ * its day and where), 新游戏 (slot, look, seed), 设置 (the volume, the mouse, the picture, the assists), 按键 — and again
+ * as a pause when the mouse is let go in play (Esc). The game stands still behind it.
  *
  * Plain DOM over the HUD, in the HUD's look (ui.ts: Arctic Drive's dark smoky glass in the cartoon frame): a column
  * down the left over the game's picture, darkened towards it.
  */
-import { DIFFICULTIES, DIFFICULTY, type Difficulty } from '../../core/modcar/difficulty';
+import type { Difficulty } from '../../core/modcar/difficulty';
 import { css, HELMETS, SKINS } from '../character/looks';
 import type { Settings } from './settings';
-import { SLOTS, type SlotMeta } from './slots';
+import type { SlotMeta } from './slots';
 import { HELP } from './ui';
 
 export type MenuMode = 'title' | 'pause';
 type Page = 'main' | 'new' | 'load' | 'settings' | 'keys' | 'credits';
 
-/** what a new game is begun with besides its difficulty (docs/V3/plan/finish.md §十四: 选存档位 → 捏人 → 难度 → 旅程编号) */
+/** what a new game is begun with (docs/V3/plan/finish.md §十四: 选存档位 → 捏人 → 旅程编号) */
 export interface NewGame {
   /** the place it is kept in (0 … 2) */
   slot: number;
@@ -94,13 +93,6 @@ const CSS = `
 .mc-menu .card { width: min(720px, 100%); padding: 22px 28px 20px; }
 .mc-menu .card h3 { margin: 0 0 4px; font-size: 26px; }
 .mc-menu .card .lead { color: var(--tx-2); font-size: 14px; margin-bottom: 16px; }
-.mc-menu .diffs { display: flex; gap: 14px; }
-.mc-menu .diff { flex: 1; padding: 16px 16px 14px; cursor: pointer; border-radius: 12px; background: rgba(255,255,255,0.05); border: 2.5px solid rgba(239,230,211,0.25); }
-.mc-menu .diff b { display: block; font-size: 24px; margin-bottom: 6px; }
-.mc-menu .diff span { display: block; color: var(--tx-2); font-size: 14px; line-height: 1.5; min-height: 42px; }
-.mc-menu .diff ul { margin: 10px 0 0; padding-left: 18px; color: #e6e2da; font-size: 13px; line-height: 1.6; }
-.mc-menu .diff:hover { border-color: rgba(233,193,74,0.6); }
-.mc-menu .diff.on { border-color: var(--gold); background: rgba(233,193,74,0.12); box-shadow: 0 0 0 2px var(--ink); }
 .mc-menu .warn { margin-top: 14px; color: #ffb3a8; font-size: 14px; }
 .mc-menu .row { display: flex; align-items: center; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--rule); font-size: 15px; }
 .mc-menu .row.as label { flex: 1; width: auto; }
@@ -126,7 +118,7 @@ const CSS = `
 .mc-menu .keys td.v { color: #ece9e3; }
 .mc-menu .keys td.k b, .mc-menu .keys .foot b { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; height: 23px; margin-right: 3px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 13px/1 var(--key-font); vertical-align: middle; }
 .mc-menu .keys .foot { display: none; }
-.mc-menu .card.new { width: min(760px, 100%); padding: 16px 26px 16px; }
+.mc-menu .card.new { width: min(860px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; padding: 15px 24px 15px; }
 .mc-menu .card.new h3 { font-size: 22px; }
 .mc-menu .card.new .lead { margin-bottom: 8px; }
 .mc-menu .sec { margin: 9px 0 5px; color: var(--tx-2); font-size: 13px; letter-spacing: 0.16em; }
@@ -144,10 +136,6 @@ const CSS = `
 .mc-menu .sw span.hel i { position: absolute; left: 50%; top: 0; bottom: 0; width: 7px; margin-left: -3.5px; }
 .mc-menu .sw span.on { box-shadow: 0 0 0 2.5px var(--gold); }
 .mc-menu .sw em { font-style: normal; margin-left: 6px; }
-.mc-menu .card.new .diff { padding: 9px 13px 8px; }
-.mc-menu .card.new .diff b { font-size: 19px; margin-bottom: 2px; }
-.mc-menu .card.new .diff span { min-height: 0; font-size: 13px; }
-.mc-menu .card.new .diff ul { margin-top: 5px; font-size: 12.5px; line-height: 1.5; }
 .mc-menu .trip { display: flex; align-items: center; gap: 12px; font-size: 14px; }
 .mc-menu .trip input { width: 150px; padding: 5px 10px; border-radius: 8px; border: 2px solid rgba(239,230,211,0.3); background: rgba(0,0,0,0.35); color: #fff; font: 700 16px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 0.08em; }
 .mc-menu .trip span { color: var(--tx-2); font-size: 13px; }
@@ -169,18 +157,10 @@ const CSS = `
 .mc-menu .credits p { margin: 2px 0; color: var(--tx-2); }
 `;
 
-/** the lines under each difficulty's name on the new game's card: what it changes, in a few words */
-const POINTS: Record<Difficulty, string[]> = {
-  easy: ['饿和渴慢三成', '路上吃的、油和药多四成', '车坏得慢'],
-  normal: ['饿、渴、冷照常', '第一次玩选这个'],
-  hard: ['饿和渴快三成半，冷得更快', '饿了、渴了、冻着了掉血多一半', '路上东西少三成，车坏得快'],
-};
-
 export class MainMenu {
   private readonly el: HTMLDivElement;
   private mode: MenuMode = 'title';
   private page: Page = 'main';
-  private pick: Difficulty = 'normal';
   private openNow = false;
   /** the new game's card: the place chosen (−1: none yet — the first empty one, else the one gone on with), her look, the journey's number as typed */
   private slot = -1;
@@ -273,7 +253,6 @@ export class MainMenu {
     }
     this.page = page;
     if (page === 'new') {
-      this.pick = this.pick ?? 'normal';
       // (the place a new game goes into unless another is chosen: the first with nothing in it, else the one gone on with)
       if (this.slot < 0) {
         const all = this.host.slots?.() ?? [];
@@ -283,10 +262,9 @@ export class MainMenu {
     this.el.innerHTML = this.column() + `<div class="page">${this.pageHtml()}</div>`;
   }
 
-  /** a difficulty picked on the new game's card (the test hook's too) */
-  choose(d: Difficulty): void {
-    this.pick = d;
-    if (this.page === 'new') this.show('new');
+  /** retained as a safe no-op for automated hook compatibility (single baseline difficulty) */
+  choose(_d?: Difficulty): void {
+    // single baseline difficulty ('standard')
   }
 
   private resume(): void {
@@ -297,7 +275,7 @@ export class MainMenu {
   /** the new game's card as it stands, begun (the journey's number: digits typed, else one drawn by chance) */
   private start(): void {
     const n = Number(this.trip.replace(/\D/g, '').slice(0, 9));
-    this.host.begin(this.pick, { slot: Math.max(0, this.slot), skin: this.skin, helmet: this.helmet, seed: n > 0 ? n : null });
+    this.host.begin('standard', { slot: Math.max(0, this.slot), skin: this.skin, helmet: this.helmet, seed: n > 0 ? n : null });
   }
 
   /** (the test hook's) the new game's card set: which place, how she looks, the journey's number */
@@ -338,15 +316,10 @@ export class MainMenu {
 
   private pageHtml(): string {
     if (this.page === 'new') {
-      const cards = DIFFICULTIES.map((d) => {
-        const def = DIFFICULTY[d];
-        return `<div class="diff${this.pick === d ? ' on' : ''}" data-diff="${d}"><b>${def.name.zh}</b><span>${def.line.zh}</span><ul>${POINTS[d].map((p) => `<li>${p}</li>`).join('')}</ul></div>`;
-      }).join('');
       const all = this.host.slots?.() ?? [];
       if (!all.length) {
-        // (a game with one place for its save: the difficulty alone, as it was)
         const warn = this.host.endsGame() ? '<div class="warn">开始新游戏会清掉现在的存档。</div>' : '';
-        return `<div class="card mc-frame"><h3>新游戏</h3><div class="lead">选个难度，开局以后就不能改了。</div><div class="diffs">${cards}</div>${warn}<div class="acts"><div class="btn mc-frame main" data-act="begin">开始</div><div class="btn mc-frame" data-act="main">返回</div></div></div>`;
+        return `<div class="card mc-frame"><h3>新游戏</h3><div class="lead">从一副车架重新出发。</div>${warn}<div class="acts"><div class="btn mc-frame main" data-act="begin">开始</div><div class="btn mc-frame" data-act="main">返回</div></div></div>`;
       }
       const places = all
         .map((c) => `<div class="place${c.i === this.slot ? ' on' : ''}" data-place="${c.i}"><b>存档位 ${c.i + 1}</b>${c.has ? this.metaLine(c.meta) : '空的'}</div>`)
@@ -355,10 +328,9 @@ export class MainMenu {
       const skins = SKINS.map((s, i) => `<span class="${i === this.skin ? 'on' : ''}" data-skin="${i}" title="${s.name}" style="background:${css(s.paint.lit)}"></span>`).join('');
       const helmets = HELMETS.map((h, i) => `<span class="hel${i === this.helmet ? ' on' : ''}" data-helmet="${i}" title="${h.name}" style="background:${css(h.shellLit)}"><i style="background:${css(h.stripe)}"></i></span>`).join('');
       return (
-        `<div class="card new mc-frame"><h3>新游戏</h3><div class="lead">定下来就开始，难度和她的样子开局以后不能改。</div>` +
+        `<div class="card new mc-frame"><h3>新游戏</h3><div class="lead">选好存档位、外观和旅程编号即可出发。</div>` +
         `<div class="sec">存档位</div><div class="places">${places}</div>` +
         `<div class="sec">她</div><div class="who">${this.bust()}<div class="opts"><div class="sw"><label>肤色</label>${skins}<em>${SKINS[this.skin].name}</em></div><div class="sw"><label>头盔</label>${helmets}<em>${HELMETS[this.helmet].name}</em></div></div></div>` +
-        `<div class="sec">难度</div><div class="diffs">${cards}</div>` +
         `<div class="sec">旅程编号</div><div class="trip"><input type="text" inputmode="numeric" maxlength="9" placeholder="随机" value="${this.trip}" data-text="trip"><span>不填就随机一条路；填同一个编号，走的是同一条路。</span></div>` +
         (taken ? '<div class="warn">这个存档位里现在的存档会被清掉。</div>' : '') +
         '<div class="acts"><div class="btn mc-frame main" data-act="begin">开始</div><div class="btn mc-frame" data-act="main">返回</div></div></div>'
@@ -416,7 +388,7 @@ export class MainMenu {
   }
 
   private onClick(e: MouseEvent): void {
-    const t = (e.target as HTMLElement).closest('[data-act],[data-diff],[data-set],[data-assist],[data-place],[data-skin],[data-helmet],[data-load],[data-exp],[data-imp],[data-del]') as HTMLElement | null;
+    const t = (e.target as HTMLElement).closest('[data-act],[data-set],[data-assist],[data-place],[data-skin],[data-helmet],[data-load],[data-exp],[data-imp],[data-del]') as HTMLElement | null;
     if (!t) return;
     const act = t.dataset.act;
     if (act === 'resume') this.resume();
@@ -465,7 +437,6 @@ export class MainMenu {
       if (act === 'unstick') this.host.unstickCar?.();
       else this.host.backToBed?.();
     }
-    else if (t.dataset.diff) this.choose(t.dataset.diff as Difficulty);
     else if (t.dataset.set === 'quality') {
       const s = this.host.settings();
       const q = t.dataset.val as Settings['quality'];
@@ -500,10 +471,10 @@ export class MainMenu {
     if (val) val.textContent = `${Math.round(v * 100)}%`;
   }
 
-  /** a kept game in a line: the day, how far, the car, how hard */
+  /** a kept game in a line: the day, how far, the car */
   private metaLine(m: SlotMeta | null): string {
     if (!m) return '有存档';
-    return `第 ${m.day} 天 · ${m.km >= 10 ? Math.round(m.km) : m.km.toFixed(1)} km${m.car ? ` · ${m.car}` : ''}${m.difficulty ? ` · ${m.difficulty}` : ''}`;
+    return `第 ${m.day} 天 · ${m.km >= 10 ? Math.round(m.km) : m.km.toFixed(1)} km${m.car ? ` · ${m.car}` : ''}`;
   }
 
   /** … and under it: how long played, when it was last kept */

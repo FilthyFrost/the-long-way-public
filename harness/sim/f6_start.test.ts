@@ -82,8 +82,8 @@ describe('F6: a rougher start', () => {
     // another world: another order
     expect(startExtras(7).map((f) => f.entry)).not.toEqual(startExtras(8919).map((f) => f.entry));
     // in version 7's plan, not in the one before it
-    expect(placesPlan(7, 40, 'normal', SCHEDULE_V7).filter((f) => f.entry.startsWith('start:')).length).toBe(16);
-    expect(placesPlan(7, 40, 'normal', SCHEDULE).some((f) => f.entry.startsWith('start:'))).toBe(false);
+    expect(placesPlan(7, 40, 'standard', SCHEDULE_V7).filter((f) => f.entry.startsWith('start:')).length).toBe(16);
+    expect(placesPlan(7, 40, 'standard', SCHEDULE).some((f) => f.entry.startsWith('start:'))).toBe(false);
   });
 
   it('over real worlds: every one of them at a place within the first twelve kilometres, the driver\'s door early', () => {
@@ -94,7 +94,7 @@ describe('F6: a rougher start', () => {
     for (const seed of seeds) {
       const world = modcarWorld(seed, { worldVersion: 7 }).world;
       const places = planPlaces(world, 0, 150_000);
-      const finds = fitToPlaces(placesPlan(seed, 160, 'normal', SCHEDULE_V7), places);
+      const finds = fitToPlaces(placesPlan(seed, 160, 'standard', SCHEDULE_V7), places);
       const planner = new SitePlanner(finds);
       planner.take(places);
       const at = finds.filter((f) => f.entry.startsWith('start:')).map((f) => ({ f, s: planner.laidAt(f) }));
@@ -124,7 +124,7 @@ describe('F6: a rougher start', () => {
       world.sites.between(0, 60_000, sites);
       const byId = new Map(sites.map((x) => [x.id, x]));
       const places = planPlaces(world, 0, 60_000);
-      const planner = new SitePlanner(fitToPlaces(placesPlan(seed, 70, 'normal', SCHEDULE_V7), places));
+      const planner = new SitePlanner(fitToPlaces(placesPlan(seed, 70, 'standard', SCHEDULE_V7), places));
       planner.take(places);
       for (const p of places) {
         const finds = planner.findsAt(p.id);

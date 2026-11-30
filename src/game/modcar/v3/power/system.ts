@@ -18,6 +18,7 @@
  * card of an electric thing riding in a vehicle says how much there is to draw on (电); the battery's own card its charge.
  * Nothing of its own is saved: the charge is the battery's, what is on is the things'.
  */
+import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import { setUnpowered, type ItemInstance } from '../../../../core/modcar/items';
 import { applianceOf, appOf, toggle, type ApplianceKind } from '../../../../core/v3/appliances/appliances';
@@ -31,10 +32,16 @@ import type { ModVehicle } from '../../vehicle';
 
 /** what each appliance draws switched on (W; the solar lamp its own cell's) */
 export const APPLIANCE_W: Readonly<Record<ApplianceKind, number>> = { radio: 8, record: 20, tv: 80, lamp: 25, solar: 0 };
-/** a fridge, running all the time it is in a vehicle (W) */
-export const FRIDGE_W = 60;
-/** a hob at each heat: off, low, high (W) */
-export const HOB_W: readonly number[] = [0, 500, 1000];
+/** a fridge, running all the time it is powered (W) */
+export const FRIDGE_W = 45;
+/** induction hob (kit_hob) at each heat: off, low (450 W), high (850 W) */
+export const HOB_W: readonly number[] = [0, 450, 850];
+/** off-vehicle generator power radius (m) */
+export const GEN_POWER_RADIUS = 12;
+
+const FRIDGE_LED_GEO = new THREE.SphereGeometry(0.022, 8, 6);
+const FRIDGE_LED_ON = new THREE.MeshBasicMaterial({ color: 0x34eb64 });
+const FRIDGE_LED_OFF = new THREE.MeshBasicMaterial({ color: 0xff3838 });
 /**
  * The ceiling lamps of a living space (docs/V3/plan/finish.md §十一 1): lit by themselves while one is in it after dark,
  * drawing this (W) on what its appliances draw on; they come up and go down in about this long (s). No switch: a
@@ -63,19 +70,30 @@ export function wattsOf(inst: ItemInstance): number {
   return 0;
 }
 
-/** has it a house battery on (its frame's mount for one, with the part on it) */
+/** has it a deep-cycle battery (bat_house) fitted in its unified battery mount */
 export function hasHouseBattery(v: ModVehicle): boolean {
-  return v.view.frame.mounts.some((m) => m.cat === 'houseBattery' && !!v.build.parts[m.id]);
+  return v.view.frame.mounts.some((m) => m.cat === 'battery' && v.build.parts[m.id]?.part === 'bat_house');
+}
+
+export interface PowerCardStatus {
+  text: string;
+  tone: 'ok' | 'info' | 'warn';
+  inVehicle: boolean;
+  powered: boolean;
 }
 
 export class Power implements System<GameContext> {
   readonly id = 'power';
   readonly budget = { cpuMs: 0.2 };
   private ctx: GameContext | null = null;
-  /** the vehicles whose batteries ran out with things on (said once, until there is power again) */
+  /** the vehicles whose batteries hit the 20% starter-keep cutoff (said once, until there is power again) */
   private readonly flat = new Set<ModVehicle>();
   /** what each electric thing riding in a vehicle has to draw on (0 … 1; null: nothing at all), by its uid: its card's */
   readonly levelOf = new Map<string, number | null>();
+  /** live power status line per electric item uid (vehicle net W or off-vehicle generator status) */
+  readonly statusOf = new Map<string, PowerCardStatus>();
+  /** fridge green/red status LED meshes cached per loose object (zero per-frame alloc) */
+  private readonly fridgeLeds = new WeakMap<THREE.Object3D, THREE.Mesh>();
   /** the watts drawn in each vehicle the last frame (telemetry, the harness) */
   private readonly drawn = new Map<ModVehicle, number>();
   private readonly byVehicle = new Map<ModVehicle, Loose[]>();
@@ -125,26 +143,57 @@ export class Power implements System<GameContext> {
     return null;
   }
 
-  /** what feeds a thing: in a vehicle 'on' or 'flat'; null out of one */
+  /** what feeds a thing: in a vehicle 'on' or 'flat'; off-vehicle 'on' if within 12 m of running generator, else null */
   at(l: Loose): 'on' | 'flat' | null {
     const v = this.vehicleOf(l);
-    if (!v) return null;
+    if (!v) {
+      return this.ctx?.generatorOnNear?.(l.x, l.z, GEN_POWER_RADIUS) ? 'on' : null;
+    }
     const lv = v.sys.applianceLevel();
     return lv !== null && lv > 0 ? 'on' : 'flat';
+  }
+
+  /** attach or update the green (powered) / red (unpowered) status LED on an nd_fridge mesh */
+  private syncFridgeLed(l: Loose, powered: boolean): void {
+    let led = this.fridgeLeds.get(l.obj);
+    if (!led) {
+      led = new THREE.Mesh(FRIDGE_LED_GEO, powered ? FRIDGE_LED_ON : FRIDGE_LED_OFF);
+      led.name = 'power:fridge_led';
+      led.position.set(0.345, 1.26, 0.22);
+      l.obj.add(led);
+      this.fridgeLeds.set(l.obj, led);
+    }
+    const want = powered ? FRIDGE_LED_ON : FRIDGE_LED_OFF;
+    if (led.material !== want) led.material = want;
   }
 
   step(dt: number, ctx: GameContext): void {
     const now = itemNow();
     this.stepCeiling(dt, ctx);
     for (const list of this.byVehicle.values()) list.length = 0;
+    for (const v of ctx.vehicles) v.sys.applianceW = v.domeOn ? CEILING_W : 0;
     this.levelOf.clear();
+    this.statusOf.clear();
     for (const l of ctx.loose.list) {
       const it = l.item;
       if (!it || !isElectric(it.item)) continue;
       const v = this.vehicleOf(l);
       if (!v) {
-        // (out of a vehicle a fridge keeps things cold as it always has)
-        if (it.item === ND_FRIDGE && setUnpowered(it, now, false)) ctx.loose.touch(l);
+        // Off-vehicle: powered ONLY when a running petrol generator is within 12 m
+        const genOn = !!ctx.generatorOnNear?.(l.x, l.z, GEN_POWER_RADIUS);
+        if (it.item === ND_FRIDGE) {
+          if (setUnpowered(it, now, !genOn)) ctx.loose.touch(l);
+          this.syncFridgeLed(l, genOn);
+        } else if (electric(it) && !genOn && fireOf(it) > 0) {
+          setFire(it, 0);
+          ctx.loose.touch(l);
+        }
+        this.statusOf.set(it.uid, {
+          text: genOn ? '外接发电机供电中' : '未通电 · 需车内或 12 m 内运行发电机',
+          tone: genOn ? 'ok' : 'warn',
+          inVehicle: false,
+          powered: genOn,
+        });
         continue;
       }
       let list = this.byVehicle.get(v);
@@ -160,15 +209,22 @@ export class Power implements System<GameContext> {
       let w = 0;
       for (const l of list) w += wattsOf(l.item!);
       const ok = dt > 0 && w > 0 ? v.sys.drawAppliances(w / 1000, dt) : (v.sys.applianceLevel() ?? 0) > 0;
+      v.sys.applianceW = (ok ? w : 0) + (v.domeOn ? CEILING_W : 0);
       this.drawn.set(v, ok ? w : 0);
       const level = v.sys.applianceLevel();
-      for (const l of list) this.levelOf.set(l.item!.uid, level);
+      const line = v.sys.powerStatusLine();
+      for (const l of list) {
+        const uid = l.item!.uid;
+        this.levelOf.set(uid, level);
+        this.statusOf.set(uid, { text: line.text, tone: line.tone, inVehicle: true, powered: ok });
+        if (l.item!.item === ND_FRIDGE) this.syncFridgeLed(l, ok);
+      }
       if (ok) {
         this.flat.delete(v);
         for (const l of list) if (l.item!.item === ND_FRIDGE && setUnpowered(l.item!, now, false)) ctx.loose.touch(l);
         continue;
       }
-      // nothing to draw on: everything in it stops
+      // nothing to draw on (hit 20% starter-keep protection): living appliances pause
       let stopped = false;
       for (const l of list) {
         const it = l.item!;
@@ -190,7 +246,7 @@ export class Power implements System<GameContext> {
         this.runOuts++;
         const here = ctx.player.aboard?.v === v || ctx.seated === v || Math.hypot(v.sim.px - ctx.player.walker.x, v.sim.pz - ctx.player.walker.z) < SAY_NEAR;
         if (here) {
-          ctx.ui.say(hasHouseBattery(v) ? '生活电瓶没电了：电器都停了' : '电瓶没电了：电器都停了', 3.5);
+          ctx.ui.say('电瓶留有 20% 打火保护，请启动引擎或晒太阳充电', 3.8);
           ctx.sound('power_off', 0.6);
         }
       }

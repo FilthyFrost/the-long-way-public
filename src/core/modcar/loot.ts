@@ -19,17 +19,29 @@ import { BASIC_PAINTS, PALETTE } from './palette';
 import { sprayFound } from './paint';
 import { keepInsideClean, PARTS, partDef } from './parts';
 import { newTool, type Tool, type ToolKind } from './tools';
-import type { PartDef, PartInstance } from './types';
+import type { PartDef, PartInstance, FuelType } from './types';
 import { findOdds, type FindRules } from './wrecks';
 import type { ScheduledThing } from './schedule';
 import { needOf, type Stocks } from './needs';
+import {
+  V8_COLD_MULT,
+  V8_ENG_KIT_KEEP,
+  V8_FOOD_KEEP,
+  V8_LOOSE_TYRE_KEEP,
+  V8_MED_KEEP,
+  V8_READY_SHARE,
+  V8_TIRE_KIT_KEEP,
+  V8_WATER_KEEP,
+  v8Curve,
+} from './v8Curves';
 
 /**
  * A thing found: an item (its id), a tool, or a part. An item may be found as a stack of `n`, of a quality `q`
- * (1-5 stars) and with its system's own `state`; without them it is one plain thing, as every table here gives.
- * Its freshness starts counting when it is found (where a Found becomes an instance: places.ts heldOfFound).
+ * (1-5 stars), optional partial liquid fill `litres`, and with its system's own `state`; without them it is one plain
+ * thing, as every table here gives. Its freshness starts counting when it is found (where a Found becomes an instance:
+ * places.ts heldOfFound).
  */
-export type Found = { item: string; n?: number; q?: number; state?: import('./items').ItemState } | { tool: Tool } | { part: PartInstance };
+export type Found = { item: string; n?: number; q?: number; litres?: number; state?: import('./items').ItemState } | { tool: Tool } | { part: PartInstance };
 
 type Pick =
   /** one of the items of a category (graded: better further on) */
@@ -38,7 +50,7 @@ type Pick =
   | { one: readonly string[] }
   /** junk of the place's own sort (a kitchen's mug, a garage's paint bucket) */
   | { junk: true }
-  | { tool: ToolKind }
+  | { tool: ToolKind; coolant?: boolean }
   /** a part of one of these categories (graded); optional ids excluded from narrow shelves */
   | { part: readonly string[]; exclude?: readonly string[] }
   /** something to cook with, of a shelf of the larder (addLarder: what the kitchen has registered), no better than the road allows this far */
@@ -168,6 +180,75 @@ const LOOT_TABLES_V7: Partial<Record<ContainerKind, Table>> = {
   },
 };
 
+/**
+ * World v8 container tables (FIX-1 / FIX-3 / D10):
+ * - garage adds coolant bottles, armor (`arm_planks`/`arm_plates`), and tow hitches (`hitch_ball`), resolving Ch.2-3 coolant drought & extinct parts;
+ * - toolbox & gas-station counter also stock coolant bottles;
+ * - semantic bait distribution across camps, shops, houses, fridges, coolboxes, and jetties (populated cleanly for v8).
+ */
+const LOOT_TABLES_V8: Partial<Record<ContainerKind, Table>> = {
+  ...LOOT_TABLES_V7,
+  garage: {
+    ...LOOT_TABLES_V7.garage!,
+    entries: [
+      ...LOOT_TABLES_V7.garage!.entries,
+      E({ tool: 'bottle', coolant: true }, 0.9),
+      E({ part: ['armor'] }, 0.45),
+      E({ part: ['hitch'] }, 0.35),
+    ],
+  },
+  toolbox: {
+    ...LOOT_TABLES.toolbox,
+    entries: [...LOOT_TABLES.toolbox.entries, E({ tool: 'bottle', coolant: true }, 0.55)],
+  },
+  counter: {
+    ...LOOT_TABLES.counter,
+    entries: [...LOOT_TABLES.counter.entries, E({ tool: 'bottle', coolant: true }, 0.5)],
+  },
+  crate: {
+    ...LOOT_TABLES.crate,
+    entries: [
+      ...LOOT_TABLES.crate.entries,
+      E({ one: ['bait_worm'] }, 0.5, 65_000, ['camp', 'jetty']),
+      E({ one: ['bait_spoon'] }, 0.35, 75_000, ['camp', 'jetty']),
+    ],
+  },
+  shelf: {
+    ...LOOT_TABLES.shelf,
+    entries: [
+      ...LOOT_TABLES.shelf.entries,
+      E({ one: ['bait_worm'] }, 0.45, 65_000, ['shop']),
+      E({ one: ['bait_bread'] }, 0.5, 65_000, ['shop']),
+      E({ one: ['bait_spoon'] }, 0.35, 75_000, ['shop']),
+    ],
+  },
+  cupboard: {
+    ...LOOT_TABLES_V7.cupboard!,
+    entries: [
+      ...LOOT_TABLES_V7.cupboard!.entries,
+      E({ one: ['bait_bread'] }, 0.45, 65_000, ['house', 'cabin', 'motel']),
+      E({ one: ['bait_worm'] }, 0.3, 65_000, ['house', 'cabin']),
+    ],
+  },
+  fridge: {
+    ...LOOT_TABLES.fridge,
+    entries: [
+      ...LOOT_TABLES.fridge.entries,
+      E({ one: ['bait_shrimp'] }, 0.85, 105_000, ['shop', 'station', 'motel', 'house', 'cabin']),
+      E({ one: ['bait_squid_strip'] }, 0.65, 140_000, ['shop', 'station', 'motel', 'house', 'cabin']),
+    ],
+  },
+  coolbox: {
+    ...LOOT_TABLES.coolbox,
+    entries: [
+      ...LOOT_TABLES.coolbox.entries,
+      E({ one: ['bait_worm'] }, 0.7, 65_000, ['camp', 'jetty', 'lighthouse']),
+      E({ one: ['bait_shrimp'] }, 0.9, 105_000, ['shop', 'station', 'motel', 'house', 'camp']),
+      E({ one: ['bait_squid_strip'] }, 0.7, 140_000, ['shop', 'station', 'motel', 'house', 'camp']),
+    ],
+  },
+};
+
 /** from where a garden gone wild behind a house still has something in its bed (m: the garden's chapter, crafting.ts CHAPTER_KM[4]) */
 export const BED_FROM_M = 50_000;
 
@@ -208,9 +289,26 @@ export const LOOT_V7: LootRules = {
   tables: LOOT_TABLES_V7,
 };
 
+/**
+ * World v8 survival & progression loot rules (FIX-1 / FIX-3):
+ * - Single-pass V8_READY_SHARE curve for ready-to-eat -> raw cooking transition;
+ * - larderTop(0) >= 1 so early ready->raw conversions always succeed;
+ * - ★5 star cap unlocked at Ch.7 (140 km) so roof_solar & top-tier parts never leak into Ch.1-6;
+ * - LOOT_TABLES_V8 fixes coolant/armor/hitch & full-map semantic bait.
+ */
+export const LOOT_V8: LootRules = {
+  version: 8,
+  farM: 250_000,
+  top: (s) => (s < 20_000 ? 2 : s < 60_000 ? 3 : s < 140_000 ? 4 : 5),
+  larderTop: (s) => (s < 35_000 ? 1 : s < 70_000 ? 2 : s < 120_000 ? 3 : s < 170_000 ? 4 : 5),
+  thickFromM: 60_000,
+  ready: (s) => v8Curve(V8_READY_SHARE, s),
+  tables: LOOT_TABLES_V8,
+};
+
 /** the rules of a world by its version */
 export function lootRules(worldVersion: number): LootRules {
-  return worldVersion >= 7 ? LOOT_V7 : LOOT_V6;
+  return worldVersion >= 8 ? LOOT_V8 : worldVersion >= 7 ? LOOT_V7 : LOOT_V6;
 }
 
 /** what the road is like where a place stands and a little way on, for what its wardrobe holds (docs/V3/plan/finish.md §二 4: 衣柜里的衣服看前方的气候) */
@@ -357,8 +455,12 @@ function tyreFor(rim: string): string | null {
 /** a part of one of the categories, of a grade by the distance, used but not wrecked */
 export function foundPart(r: Rng, cats: readonly string[], s: number, rules: LootRules = LOOT_V6, exclude?: readonly string[]): PartInstance | null {
   const g = Math.max(1, gradeRoll(r, s, rules));
-  const cands = PARTS.filter((p) => cats.includes(p.cat) && (!exclude || !exclude.includes(p.id)));
-  if (!cands.length) return null;
+  const rawCands = PARTS.filter((p) => cats.includes(p.cat) && (!exclude || !exclude.includes(p.id)));
+  if (!rawCands.length) return null;
+  // v8: enforce strict star ceiling so ★5 parts (e.g. roof_solar, eng_v12, turbo_big) never leak ahead of their chapter
+  const cap = rules.top(s);
+  const capped = rules.version >= 8 ? rawCands.filter((p) => partStars(p.id) <= cap) : rawCands;
+  const cands = capped.length ? capped : rawCands;
   // the grade rolled, else the nearest below, else above
   let pick: PartDef | null = null;
   for (const want of [g, g - 1, g + 1, g - 2, g + 2, g - 3, g + 3, g - 4, g + 4]) {
@@ -386,7 +488,7 @@ export function foundPart(r: Rng, cats: readonly string[], s: number, rules: Loo
 }
 
 /** a tool as one finds it: a spray can partly used, a jerrycan with a little in it, a worn scraper */
-export function foundTool(r: Rng, kind: ToolKind, s: number, rules: LootRules = LOOT_V6): Tool {
+export function foundTool(r: Rng, kind: ToolKind, s: number, rules: LootRules = LOOT_V6, coolant = false): Tool {
   switch (kind) {
     case 'spray': {
       const g = gradeRoll(r, s, rules);
@@ -403,25 +505,25 @@ export function foundTool(r: Rng, kind: ToolKind, s: number, rules: LootRules = 
     case 'oilcan':
       return newTool('oilcan', { litres: Math.round((0.3 + 3.2 * r.next()) * 10) / 10 });
     case 'bottle':
-      return newTool('bottle', { litres: Math.round(4 * r.next() * 10) / 10 });
+      return newTool('bottle', { litres: Math.round((coolant ? 1.5 + 2.5 * r.next() : 4 * r.next()) * 10) / 10, ...(coolant ? { coolant: true } : {}) });
     default:
       return newTool(kind, { life: 0.4 + 0.6 * r.next() });
   }
 }
 
 /**
- * A thing of the plan (schedule.ts) as it is found: an item, a can of petrol or coolant or oil as much in it as the
+ * A thing of the plan (schedule.ts) as it is found: an item, a can of petrol/diesel or coolant or oil as much in it as the
  * plan says, a spray can as one finds it, a part used but sound
  */
 export function foundScheduled(t: ScheduledThing, seed: number, s: number, rules: LootRules = LOOT_V6): Found {
   const r = new Rng(hash2(seed | 0, 0x5ced, 0x91));
   if ('item' in t) {
-    // (the supply of tins, further down the road of a world of version 7: as often something that keeps, to cook)
+    // (the supply of tins, further down the road of a world of version 7+: as often something that keeps, to cook)
     if (t.food && rules.ready(s) < 1 && !r.chance(rules.ready(s))) {
       const raw = larderOf(r, 'dry', rules.larderTop(s));
       if (raw) return raw;
     }
-    return { item: t.item };
+    return t.litres !== undefined ? { item: t.item, litres: t.litres } : { item: t.item };
   }
   // (a blueprint's place with nobody to say what has been learnt: the first sheet of its chapter — the game asks its
   // own, places.ts)
@@ -436,7 +538,7 @@ export function foundScheduled(t: ScheduledThing, seed: number, s: number, rules
     return { part: inst };
   }
   if (t.tool === 'spray') return { tool: foundTool(r, 'spray', s, rules) };
-  const tool = t.tool === 'jerrycan' ? newTool('jerrycan', { fuel: 'petrol', litres: t.litres ?? 15 }) : newTool(t.tool, { litres: t.litres ?? 3 });
+  const tool = t.tool === 'jerrycan' ? newTool('jerrycan', { fuel: t.fuel ?? 'petrol', litres: t.litres ?? 15 }) : newTool(t.tool, { litres: t.litres ?? 3 });
   if (t.tool === 'bottle' && t.coolant) tool.coolant = true;
   return { tool };
 }
@@ -505,13 +607,85 @@ export function foundKey(f: Found): string {
 }
 
 /**
+ * World v8 single-pass attenuation probability for a found thing (FIX-1):
+ * returns `null` when the thing is not gated by v8 consumable/wear curves (e.g. non-tyre parts, junk,
+ * furniture, clothing, seeds, blueprints, coolant bottles, empty/large water vessels gated at fill time).
+ */
+export function v8KeepProb(f: Found, s: number, supplyScale: number, isColdBox: boolean, factors?: Stocks, fuelType: FuelType = 'petrol'): number | null {
+  const coldMult = isColdBox ? V8_COLD_MULT : 1;
+  if ('part' in f) {
+    if (partDef(f.part.part).cat === 'tire') return Math.min(1, v8Curve(V8_LOOSE_TYRE_KEEP, s) * supplyScale);
+    return null;
+  }
+  if ('tool' in f) {
+    if (f.tool.kind === 'bottle') {
+      if (f.tool.coolant) return null;
+      return Math.min(1, v8Curve(V8_WATER_KEEP, s) * supplyScale * (factors?.water ?? 1));
+    }
+    if (f.tool.kind === 'jerrycan') {
+      const match = (f.tool.fuel ?? 'petrol') === (fuelType === 'diesel' ? 'diesel' : 'petrol');
+      return Math.min(1, PLACES_KEEP * supplyScale * (match ? (factors?.petrol ?? 1) : 1));
+    }
+    if (f.tool.kind === 'oilcan') return Math.min(1, PLACES_KEEP * supplyScale);
+    return null;
+  }
+  if (!hasItem(f.item)) return null;
+  if (f.item === 'nd_engine_kit') return Math.min(1, v8Curve(V8_ENG_KIT_KEEP, s) * supplyScale);
+  if (f.item === 'nd_tire_kit') return Math.min(1, v8Curve(V8_TIRE_KIT_KEEP, s) * supplyScale * (factors?.tyres ?? 1));
+  // Large reusable water containers stay physically present; their initial water fill is gated by V8_VESSEL_FILL.
+  if (f.item === 'nd_water_can' || f.item === 'nd_bucket' || f.item === 'nd_hand_pump') return null;
+  const d = ITEMS_BY_ID(f.item);
+  if (d.cat === 'med') return Math.min(1, V8_MED_KEEP * supplyScale * (factors?.meds ?? 1));
+  if (d.tags?.includes('ingredient') || (d.eat && d.eat.food > 0)) {
+    return Math.min(1, v8Curve(V8_FOOD_KEEP, s) * coldMult * supplyScale * (factors?.food ?? 1));
+  }
+  if (d.drink && !d.drink.empty) {
+    return Math.min(1, v8Curve(V8_WATER_KEEP, s) * coldMult * supplyScale * (factors?.water ?? 1));
+  }
+  return null;
+}
+
+/**
+ * World v8 L1 planned-supply gate (FIX-1, matching verify_v8_final.mts):
+ * Attenuates recurring consumables & repair kits in SCHEDULE_V8 along v8 distance curves so late-game
+ * scavenging decays cleanly and forces cooking/farming/rain-catching/crafting.
+ * Never attenuates rescues (`need:*`), lookahead safety drops (`ahead:*`), fuel, coolant, oil, gas, novelties, kits, or blueprints.
+ */
+export function plannedKeptV8(entry: string, s: number, seed: number, supplyScale = 1, factors?: Stocks): boolean {
+  let p = 1;
+  if (entry === 'food') p = v8Curve(V8_FOOD_KEEP, s) * 2.5 * supplyScale * (factors?.food ?? 1);
+  else if (entry === 'water') p = v8Curve(V8_WATER_KEEP, s) * 2.5 * supplyScale * (factors?.water ?? 1);
+  else if (entry === 'engine_kit') p = v8Curve(V8_ENG_KIT_KEEP, s) * supplyScale;
+  else if (entry === 'tyre_kit') p = v8Curve(V8_TIRE_KIT_KEEP, s) * supplyScale * (factors?.tyres ?? 1);
+  else if (entry === 'painkillers' || entry === 'bandage' || entry === 'stomach') p = V8_MED_KEEP * supplyScale * (factors?.meds ?? 1);
+  else if (entry === 'charger') p = 0.35 * supplyScale;
+  else return true;
+  if (p >= 1) return true;
+  return new Rng(hash2(seed | 0, 0x71b8, entry.length * 37 + entry.charCodeAt(0))).next() < Math.max(0, p);
+}
+
+/** Apply v8 per-item independent RNG attenuation across a container/furniture list (SIM-2). */
+function thinOutV8(found: Found[], seed: number, s: number, keep: number, isColdBox: boolean, factors?: Stocks, salt = 0x31, fuelType: FuelType = 'petrol'): Found[] {
+  if (keep >= 0.999 && !factors) return found;
+  const supplyScale = keep >= 0.999 ? 1 : keep / PLACES_KEEP;
+  return found.filter((f, i) => {
+    const p = v8KeepProb(f, s, supplyScale, isColdBox, factors, fuelType);
+    if (p === null) return true;
+    return p >= 1 || new Rng(hash2(seed | 0, i, salt)).next() < p;
+  });
+}
+
+/**
  * What a place's container holds of its own as one finds it: its roll by the rules of the world's version and by the
- * road ahead, what is still there of it (thinOut, a cold box's kept better: keepOf), and nothing that is kept back
+ * road ahead, what is still there of it (thinOut / thinOutV8), and nothing that is kept back
  * for now (`withheld`: a piece of a set whose earlier pieces have not been picked up — kits.ts); more or less of what
  * one lives on by what one is short of (`factors`: needs.ts supplyFactors). The game's and the robot traveller's.
  */
-export function ownFound(c: { readonly kind: ContainerKind; readonly seed: number; readonly plan?: boolean }, s: number, siteKind: string, rules: LootRules, climate: Climate, keep: number, withheld?: (key: string) => boolean, factors?: Stocks): Found[] {
-  const all = thinOut(ownRoll(c, s, siteKind, rules, climate), c.seed, keepOf(c.kind, keep), factors);
+export function ownFound(c: { readonly kind: ContainerKind; readonly seed: number; readonly plan?: boolean }, s: number, siteKind: string, rules: LootRules, climate: Climate, keep: number, withheld?: (key: string) => boolean, factors?: Stocks, fuelType: FuelType = 'petrol'): Found[] {
+  const rolled = ownRoll(c, s, siteKind, rules, climate);
+  const all = rules.version >= 8
+    ? thinOutV8(rolled, c.seed, s, keep, c.kind === 'fridge' || c.kind === 'coolbox', factors, 0x31, fuelType)
+    : thinOut(rolled, c.seed, keepOf(c.kind, keep), factors);
   return withheld ? all.filter((f) => !withheld(foundKey(f))) : all;
 }
 
@@ -670,25 +844,29 @@ const INSIDE: Readonly<Record<string, Readonly<Record<string, Table>>>> = {
  * thing of the plan's before its first). Null: this piece holds nothing of its own at a place of this sort (every
  * piece of a world made before version 7).
  */
-export function insideFound(item: string, sort: string, seed: number, s: number, rules: LootRules, keep: number, withheld?: (key: string) => boolean, factors?: Stocks): Found[] | null {
+export function insideFound(item: string, sort: string, seed: number, s: number, rules: LootRules, keep: number, withheld?: (key: string) => boolean, factors?: Stocks, fuelType: FuelType = 'petrol'): Found[] | null {
   const t = rules.version >= 7 ? INSIDE[sort]?.[item] : undefined;
   if (!t) return null;
   const r = new Rng(hash2(seed | 0, 0x9157, 0x4d));
   if (r.chance(t.empty)) return [];
   const n = t.picks[0] + r.int(t.picks[1] - t.picks[0] + 1);
-  const w = t.entries.map((x) => (x.from !== undefined && s < x.from ? 0 : x.w));
+  const entries = rules.version >= 8 && item === 'nd_fridge'
+    ? [...t.entries, E({ one: ['bait_shrimp'] }, 0.85, 105_000), E({ one: ['bait_squid_strip'] }, 0.65, 140_000)]
+    : t.entries;
+  const w = entries.map((x) => (x.from !== undefined && s < x.from ? 0 : x.w));
   const shelf: LarderShelf = item === 'nd_fridge' ? 'fresh' : 'dry';
   const all: Found[] = [];
   for (let i = 0; i < n; i++) {
-    const f = foundOf(r, t.entries[r.weighted(w)].pick, s, sort, rules, 'mild', shelf);
+    const f = foundOf(r, entries[r.weighted(w)].pick, s, sort, rules, 'mild', shelf);
     if (f && 'item' in f && hasItem(f.item) && !all.some((x) => 'item' in x && x.item === f.item)) all.push(f);
   }
-  const effKeep = item === 'nd_fridge' ? keepOf('fridge', keep) : keep;
-  const left = thinOut(all, seed, effKeep, factors);
+  const left = rules.version >= 8
+    ? thinOutV8(all, seed, s, keep, item === 'nd_fridge', factors, 0x33, fuelType)
+    : thinOut(all, seed, item === 'nd_fridge' ? keepOf('fridge', keep) : keep, factors);
   return withheld ? left.filter((f) => !withheld(foundKey(f))) : left;
 }
 
-/** is it one of what one lives on: food (what fills one), drink, a can of petrol or of oil — the medicines are not */
+/** is it one of what one lives on: food (what fills one), drink, water bottle, a can of petrol or of oil — the medicines are not */
 export function isConsumable(f: Found): boolean {
   if ('item' in f) {
     if (!hasItem(f.item)) return false;
@@ -696,7 +874,7 @@ export function isConsumable(f: Found): boolean {
     // (what is to cook with is food as much as a tin is, raw or not: rice went off the shelves with the beans)
     return (!!d.eat && d.eat.food > 0) || (!!d.drink && !d.drink.empty) || !!d.tags?.includes('ingredient');
   }
-  if ('tool' in f) return f.tool.kind === 'jerrycan' || f.tool.kind === 'oilcan';
+  if ('tool' in f) return f.tool.kind === 'jerrycan' || f.tool.kind === 'oilcan' || (f.tool.kind === 'bottle' && !f.tool.coolant);
   return false;
 }
 
@@ -717,7 +895,14 @@ export function thinOut(found: Found[], seed: number, keep: number, factors?: St
 }
 
 /** is a thing lying about still there: a consumable one only so often (as the boxes' are), the same every time */
-export function looseKept(f: Found, seed: number, keep: number, factors?: Stocks): boolean {
+export function looseKept(f: Found, seed: number, keep: number, factors?: Stocks, v8?: { s: number; rules: LootRules; fuelType?: FuelType }): boolean {
+  if (v8 && v8.rules.version >= 8) {
+    if (keep >= 0.999 && !factors) return true;
+    const supplyScale = keep >= 0.999 ? 1 : keep / PLACES_KEEP;
+    const p = v8KeepProb(f, v8.s, supplyScale, false, factors, v8.fuelType);
+    if (p === null) return true;
+    return p >= 1 || new Rng(hash2(seed | 0, 0x7418, 0x2d)).next() < p;
+  }
   if (!factors) return keep >= 1 || !isConsumable(f) || new Rng(hash2(seed | 0, 0x7418, 0x2d)).next() < keep;
   const need = needOf(f);
   const k = need ? factors[need] : 1;
@@ -803,10 +988,18 @@ function foundOf(r: Rng, p: Pick, s: number, siteKind: string, rules: LootRules 
     // (the better of a list further on: a pick of grade g takes the ones up to it)
     const g = gradeRoll(r, s, rules);
     const ok = p.one.filter((id) => (ITEMS.find((it) => it.id === id)?.stars ?? 0) <= Math.max(g, 1));
-    return { item: r.pick(ok.length ? ok : p.one) };
+    const id = r.pick(ok.length ? ok : p.one);
+    if (rules.version >= 8 && rules.ready(s) < 1 && hasItem(id)) {
+      const d = ITEMS_BY_ID(id);
+      if (d.cat === 'food' && d.eat && d.eat.food > 0 && !d.tags?.includes('ingredient') && !r.chance(rules.ready(s))) {
+        const raw = larderOf(r, shelf, rules.larderTop(s), climate);
+        if (raw) return raw;
+      }
+    }
+    return { item: id };
   }
   if ('junk' in p) return { item: r.pick(junkOf(siteKind)) };
-  if ('tool' in p) return { tool: foundTool(r, p.tool, s, rules) };
+  if ('tool' in p) return { tool: foundTool(r, p.tool, s, rules, !!p.coolant) };
   const part = foundPart(r, p.part, s, rules, p.exclude);
   return part ? { part } : null;
 }
@@ -824,9 +1017,18 @@ function foundOf(r: Rng, p: Pick, s: number, siteKind: string, rules: LootRules 
  */
 export function looseFound(old: string, seed: number, s: number, siteKind: string, rules: LootRules = LOOT_V6, climate: Climate = 'mild'): Found | null {
   if (!old.includes('.') && hasItem(old)) {
-    if (rules.version >= 7 && ITEMS_BY_ID(old).tags?.includes('ingredient')) {
+    const d = ITEMS_BY_ID(old);
+    if (rules.version >= 7 && d.tags?.includes('ingredient')) {
       const row = LARDER.find((x) => x.item === old);
       if (rules.larderTop(s) < (row ? row.star : 1)) return null;
+    }
+    // World v8 (FIX-1): ND loose ready-to-eat tins also obey V8_READY_SHARE -> raw cooking transition
+    if (rules.version >= 8 && d.cat === 'food' && d.eat && d.eat.food > 0 && !d.tags?.includes('ingredient') && rules.ready(s) < 1) {
+      const rr = new Rng(hash2(seed | 0, 0x1005f, 0x79));
+      if (!rr.chance(rules.ready(s))) {
+        const raw = larderOf(rr, 'dry', rules.larderTop(s), climate);
+        if (raw) return raw;
+      }
     }
     return { item: old };
   }
@@ -870,10 +1072,14 @@ export function looseFound(old: string, seed: number, s: number, siteKind: strin
   return { item: r.pick(junkOf(siteKind)) };
 }
 
-/** a filling station's tank (its old petrol, sites.ts SiteFuel): the litres of petrol and diesel its pumps give */
-export function stationFuel(litres: number, seed: number): { petrol: number; diesel: number } {
+/** a filling station's tank (its old petrol, sites.ts SiteFuel): the litres of petrol and diesel its pumps give (v8: mild decay 50->200 km to 0.45x when `s` passed) */
+export function stationFuel(litres: number, seed: number, s?: number): { petrol: number; diesel: number } {
   const r = new Rng(hash2(seed | 0, 0xf0e1, 0x3));
-  return { petrol: Math.round(30 + litres * 4 * (0.8 + 0.4 * r.next())), diesel: Math.round(20 + litres * 3 * (0.6 + 0.8 * r.next())) };
+  const rawP = 30 + litres * 4 * (0.8 + 0.4 * r.next());
+  const rawD = 20 + litres * 3 * (0.6 + 0.8 * r.next());
+  if (s === undefined) return { petrol: Math.round(rawP), diesel: Math.round(rawD) };
+  const scale = s <= 50_000 ? 1 : s >= 200_000 ? 0.45 : 1 - 0.55 * ((s - 50_000) / 150_000);
+  return { petrol: Math.max(20, Math.round(rawP * scale)), diesel: Math.max(15, Math.round(rawD * scale)) };
 }
 
 /** what a container is called */

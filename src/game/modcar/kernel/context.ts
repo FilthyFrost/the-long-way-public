@@ -104,6 +104,16 @@ export interface GameContext {
   // ---------------------------------------------------------------- the game
   /** what the address asked for: the world's seed, screenshots (`shot`), whether this is the player's kept game (`keep`) */
   readonly params: ModParams;
+  /** live difficulty supply multiplier (including live custom slider; default 1 when absent) */
+  supplyScale?(): number;
+  /** live difficulty garden/rain yield multiplier (default 1 when absent) */
+  gardenScale?(): number;
+  /** live supply factors (needs.ts) for v8 chest/loot gating */
+  supplyFactorsNow?(): import('../../../core/modcar/needs').Stocks | undefined;
+  /** true when a running roadside petrol generator stands within `radius` m (default 12 m) of (x, z) */
+  generatorOnNear?(x: number, z: number, radius?: number): boolean;
+  /** live effective body air & shelter snapshot for bed extreme-cold guard */
+  envBodyAir?(): { effC: number; coldLine: number; shelter: number };
   /** the renderer: the scene, the camera, the floating origin (place things with `core.place`, in lateUpdate) */
   readonly core: RenderCore;
   /**

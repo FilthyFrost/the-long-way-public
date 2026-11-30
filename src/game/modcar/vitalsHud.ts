@@ -8,7 +8,7 @@
  * whole view: the edges darken as stamina runs out, flash red when hurt, frost over when one is cold, glow when one is
  * hot, and dim for a moment now and then when one is sleepy.
  */
-import { EFFECT_ZH, feels, has, healthOf, sleepy, type HealthLoss, type Vitals } from '../../core/modcar/vitals';
+import { deathCapOf, EFFECT_ZH, feels, has, healthOf, sleepy, type HealthLoss, type Vitals } from '../../core/modcar/vitals';
 import { MATERIAL_IDS, MATERIALS, type Material } from '../../core/modcar/items';
 import { BUFFS, type ActiveBuff } from '../../core/v3/cooking/buffs';
 import type { BuffId } from '../../core/v3/cooking/types';
@@ -36,10 +36,29 @@ const CSS = `
 @keyframes mc-heal-aura { from { opacity: 0.32; transform: scale(0.985); } to { opacity: 0.88; transform: scale(1.035); } }
 @keyframes mc-heal-rise { 0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.75); } 22% { opacity: 1; transform: translate3d(0, 0, 0) scale(1.05); } 100% { opacity: 0; transform: translate3d(0, -22px, 0) scale(0.95); } }
 .mc-vit .dial .t { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
-.mc-vit .dial .t b { font: 800 25px var(--key-font); letter-spacing: -0.02em; text-shadow: var(--say-shadow); }
-.mc-vit .dial .t i { font-style: normal; font-size: 11px; color: var(--tx-2); margin-top: 3px; }
+.mc-vit .dial .t .tr-row { display: inline-flex; align-items: baseline; gap: 1px; }
+.mc-vit .dial .t b { font: 800 24px var(--key-font); letter-spacing: -0.02em; text-shadow: var(--say-shadow); }
+.mc-vit .dial .t em.tr { font-style: normal; font: 900 10px/1 var(--key-font); letter-spacing: -1px; margin-left: 1px; }
+.mc-vit .dial .t em.tr.up1 { color: #ffba66; }
+.mc-vit .dial .t em.tr.up2 { color: #ff5b3e; text-shadow: 0 0 6px rgba(255,90,50,0.85); }
+.mc-vit .dial .t em.tr.dn1 { color: #9adfff; }
+.mc-vit .dial .t em.tr.dn2 { color: #4ec2ff; text-shadow: 0 0 6px rgba(80,196,255,0.85); }
+.mc-vit .dial .t i { font-style: normal; font-size: 11px; color: var(--tx-2); margin-top: 2px; }
 .mc-vit .dial .t i.cold { color: #8fd0ff; }
 .mc-vit .dial .t i.hot { color: #ffc98a; }
+.mc-vit .dial .t .env-b { display: inline-flex; align-items: center; justify-content: center; margin-top: 2px; height: 13px; color: rgba(255,255,255,0.78); }
+.mc-vit .dial .t .env-b svg { width: 13px; height: 13px; display: block; }
+.mc-vit .dial .t .env-b.sun { color: #ffba42; filter: drop-shadow(0 0 4px rgba(255,150,40,0.75)); }
+.mc-vit .dial .t .env-b.ac { color: #7be2ff; }
+.mc-vit .dial .t .env-b.shade { color: #c8e6cf; }
+.mc-vit .dial .t .env-b.cold { color: #8fd8ff; filter: drop-shadow(0 0 4px rgba(120,210,255,0.75)); }
+.mc-vit .dial.is-hot { box-shadow: 0 0 0 2.5px rgba(255,112,56,0.9), 0 0 18px rgba(255,88,36,0.72), inset 0 0 14px rgba(255,120,48,0.34); animation: mc-dial-hot 0.9s ease-in-out infinite alternate; }
+.mc-vit .dial.is-heat .t .env-b { animation: mc-icon-shake 0.24s ease-in-out infinite; }
+.mc-vit .dial.is-cold { box-shadow: 0 0 0 2.5px rgba(132,216,255,0.92), 0 0 18px rgba(96,196,255,0.72), inset 0 0 14px rgba(168,232,255,0.36); animation: mc-dial-cold 1.1s ease-in-out infinite alternate; }
+.mc-vit .dial.is-hypo .t .env-b { animation: mc-icon-shake 0.18s ease-in-out infinite; }
+@keyframes mc-dial-hot { from { box-shadow: 0 0 0 2px rgba(255,112,56,0.7), 0 0 12px rgba(255,88,36,0.48), inset 0 0 8px rgba(255,120,48,0.22); } to { box-shadow: 0 0 0 3px rgba(255,140,62,0.98), 0 0 24px rgba(255,76,30,0.85), inset 0 0 16px rgba(255,130,52,0.42); } }
+@keyframes mc-dial-cold { from { box-shadow: 0 0 0 2px rgba(132,216,255,0.7), 0 0 12px rgba(96,196,255,0.48), inset 0 0 8px rgba(168,232,255,0.24); } to { box-shadow: 0 0 0 3px rgba(180,236,255,0.98), 0 0 22px rgba(108,208,255,0.85), inset 0 0 16px rgba(190,240,255,0.45); } }
+@keyframes mc-icon-shake { 0% { transform: translate3d(-1px, 0, 0); } 50% { transform: translate3d(1px, -0.5px, 0); } 100% { transform: translate3d(-1px, 0.5px, 0); } }
 .mc-vit .dial .why { position: absolute; width: 15px; height: 15px; margin: -7.5px 0 0 -7.5px; color: #f2efe8; display: none; filter: drop-shadow(0 0 1.5px rgba(23,18,15,0.95)); }
 .mc-vit .dial .why svg { display: block; width: 15px; height: 15px; }
 .mc-vit .sap { animation: mc-vit-sap 0.7s steps(2, jump-none) infinite; }
@@ -76,8 +95,8 @@ const CSS = `
 .mc-fx { position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: hidden; }
 .mc-fx .vig { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 52%, rgba(12,8,6,0.85) 100%); opacity: 0; transition: opacity 0.4s; }
 .mc-fx .hurt { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(160,10,0,0) 45%, rgba(170,20,10,0.65) 100%); opacity: 0; }
-.mc-fx .frost { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(220,240,255,0) 50%, rgba(214,236,255,0.75) 100%); opacity: 0; transition: opacity 1s; }
-.mc-fx .glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(255,190,90,0) 48%, rgba(255,150,60,0.5) 100%); opacity: 0; transition: opacity 1s; }
+.mc-fx .frost { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(220,240,255,0) 48%, rgba(168,224,255,0.52) 84%, rgba(214,242,255,0.86) 100%); opacity: 0; transition: opacity 0.45s; will-change: opacity; }
+.mc-fx .glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(255,190,90,0) 46%, rgba(255,134,48,0.42) 82%, rgba(255,88,32,0.76) 100%); opacity: 0; transition: opacity 0.45s; will-change: opacity; }
 .mc-fx .doze { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(10,8,14,0.35) 20%, rgba(6,4,10,0.96) 100%); opacity: 0; }
 /* GPU-composited Minecraft-style sleep eyelids & golden dawn glow: zero layout reflow, driven by --lid & --dawn */
 .mc-lids { position: absolute; inset: 0; pointer-events: none; overflow: hidden; --lid: 0; --dawn: 0; }
@@ -128,6 +147,9 @@ const ICON = {
 const SICK = '<path d="M8 4c-2 3 2 4 0 7s-4 6 1 8M15 4c-2 3 2 4 0 7s-4 6 1 8" />';
 const SNOW = '<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9" />';
 const SUN = '<circle cx="12" cy="12" r="4" /><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" />';
+const ROOF = '<path d="M3 12l9-7 9 7M6 10.5V19h12v-8.5" />';
+const RESTED = '<path d="M15.5 3.5a8.5 8.5 0 1 0 5 14.6A7.5 7.5 0 0 1 15.5 3.5z" />';
+const PILL_IC = '<rect x="5" y="9" width="14" height="6" rx="3" transform="rotate(-35 12 12)" /><path d="M10.5 10.5l3 3" />';
 const FX_ICON: Record<string, string> = {
   sick: SICK,
   cold: SNOW,
@@ -243,6 +265,13 @@ const LIFE_SPAN = 160;
 
 type Need = 'food' | 'water';
 
+export interface ThermalHudState {
+  tempRate: number;
+  sunLoadC: number;
+  inAcCab: boolean;
+  sheltered: boolean;
+}
+
 export class VitalsHud {
   private readonly el: HTMLDivElement;
   private readonly fx: HTMLDivElement;
@@ -250,12 +279,16 @@ export class VitalsHud {
   private readonly hp: SVGPathElement;
   private readonly hpGlow: SVGPathElement;
   private readonly lost: SVGPathElement;
+  private readonly dscar: SVGPathElement;
   private readonly st: SVGPathElement;
   private readonly needle: SVGGElement;
   private readonly why: HTMLElement;
   private readonly temp: HTMLElement;
+  private readonly trend: HTMLElement;
   private readonly unit: HTMLElement;
+  private readonly envBadge: HTMLElement;
   private readonly tiles: Record<Need, HTMLElement>;
+  private lastEnvBadge = '';
   private readonly fxList: HTMLDivElement;
   private readonly buffRow: HTMLDivElement;
   private readonly buffNodes = new Map<BuffId, { el: HTMLDivElement; arc: SVGCircleElement; lastOff: number; exp: boolean }>();
@@ -315,6 +348,7 @@ export class VitalsHud {
         <svg class="ring" viewBox="0 0 114 114">
           <path d="${arc(57, 57, 52, 190, 350)}" stroke="rgba(0,0,0,0.55)" stroke-width="7" fill="none" stroke-linecap="round" />
           <path d="${arc(57, 57, 52, 170, 10)}" stroke="rgba(0,0,0,0.55)" stroke-width="7" fill="none" stroke-linecap="round" />
+          <path class="dscar" stroke="rgba(196,52,52,0.88)" stroke-width="5" stroke-dasharray="2 2.2" fill="none" />
           <path class="lost" stroke="rgba(239,230,211,0.5)" stroke-width="5" stroke-dasharray="3 2.5" fill="none" />
           <path class="hp-glow" stroke="#8fffaa" stroke-width="8.5" fill="none" stroke-linecap="round" />
           <path class="hp" stroke="#55cf6a" stroke-width="5" fill="none" stroke-linecap="round" />
@@ -322,7 +356,7 @@ export class VitalsHud {
           <g class="nd"><path d="M57 2 l-4.5 -7 h9 z" fill="#f2efe8" stroke="#17120f" stroke-width="1.5" /></g>
         </svg>
         <div class="heal-ticks"><i>+</i><i>+</i><i>+</i><i>+</i></div>
-        <div class="t"><b>37.5</b><i>°C</i></div>
+        <div class="t"><div class="tr-row"><b>37.5</b><em class="tr"></em></div><i>°C</i><span class="env-b"></span></div>
         <span class="why"></span>
       </div>
       <div class="side">
@@ -335,11 +369,14 @@ export class VitalsHud {
     this.hp = this.el.querySelector('path.hp')!;
     this.hpGlow = this.el.querySelector('path.hp-glow')!;
     this.lost = this.el.querySelector('path.lost')!;
+    this.dscar = this.el.querySelector('path.dscar')!;
     this.st = this.el.querySelector('path.st')!;
     this.needle = this.el.querySelector('g.nd')!;
     this.why = this.el.querySelector('.why')!;
     this.temp = this.el.querySelector('.t b')!;
+    this.trend = this.el.querySelector('.t em.tr')!;
     this.unit = this.el.querySelector('.t i')!;
+    this.envBadge = this.el.querySelector('.t .env-b')!;
     const q = (k: string): HTMLElement => this.el.querySelector(`[data-k="${k}"]`)!;
     this.tiles = { food: q('food'), water: q('water') };
     this.buffRow = this.el.querySelector('.buffs')!;
@@ -388,20 +425,23 @@ export class VitalsHud {
     this.sapT = 1.6;
   }
 
-  /** draw the body as it is; ambientC = the air round one; buffs: active timed buffs with countdowns */
-  update(v: Vitals, ambientC: number, dt: number, buffs: readonly Readonly<ActiveBuff>[] = []): void {
-    // life up the left from the bottom: lit as far as there is life, grey and dashed from where health ends
-    const cap = Math.max(0, Math.min(100, healthOf(v)));
+  /** draw the body as it is; ambientC = the air round one; buffs: active timed buffs; thermal: sun/AC/trend telemetry */
+  update(v: Vitals, ambientC: number, dt: number, buffs: readonly Readonly<ActiveBuff>[] = [], thermal?: ThermalHudState): void {
+    // life up the left from the bottom: lit as far as hp, pale dashed [cap..deathCap], crimson dashed [deathCap..100]
+    const dCap = Math.max(0, Math.min(100, deathCapOf(v)));
+    const cap = Math.max(0, Math.min(dCap, healthOf(v)));
     const hp = Math.max(0, Math.min(cap, v.hp));
     const st = Math.max(0, Math.min(1, v.stamina / 100));
     const capA = LIFE_A0 + (LIFE_SPAN * cap) / 100;
+    const dCapA = LIFE_A0 + (LIFE_SPAN * dCap) / 100;
     const hpD = hp > 0.5 ? arc(57, 57, 52, LIFE_A0, LIFE_A0 + (LIFE_SPAN * hp) / 100) : '';
     if (hpD !== this.lastHpD) {
       this.lastHpD = hpD;
       this.hp.setAttribute('d', hpD);
       this.hpGlow.setAttribute('d', hpD);
     }
-    this.lost.setAttribute('d', cap < 99.5 ? arc(57, 57, 52, capA, LIFE_A0 + LIFE_SPAN) : '');
+    this.lost.setAttribute('d', dCap - cap > 0.5 ? arc(57, 57, 52, capA, dCapA) : '');
+    this.dscar.setAttribute('d', dCap < 99.5 ? arc(57, 57, 52, dCapA, LIFE_A0 + LIFE_SPAN) : '');
     this.st.setAttribute('d', st > 0.005 ? arc(57, 57, 52, 170, 170 - 160 * st) : '');
     this.hp.setAttribute('stroke', hp < 20 ? '#ff6b5a' : '#55cf6a');
     if (this.lastHpVal >= 0 && dt > 0) {
@@ -415,14 +455,15 @@ export class VitalsHud {
       this.dial.classList.toggle('is-healing', healing);
       this.dial.dataset.healing = healing ? '1' : '0';
     }
-    // (what the scripts read: life and health, in hundredths)
+    // (what the scripts read: life, acute cap, permanent deathCap)
     this.dial.dataset.hp = hp.toFixed(1);
     this.dial.dataset.cap = cap.toFixed(1);
+    this.dial.dataset.deathCap = dCap.toFixed(1);
     const ill = has(v, 'sick1') || has(v, 'sick2');
     this.sapT = Math.max(0, this.sapT - dt);
-    const taking = this.sapT > 0 || (cap < 100 && (ill || has(v, 'hypo') || has(v, 'heat')));
+    const taking = this.sapT > 0 || (cap < dCap && (ill || has(v, 'hypo') || has(v, 'heat')));
     this.lost.classList.toggle('sap', taking);
-    const why = 100 - cap >= 0.5 && v.capWhy ? v.capWhy : '';
+    const why = dCap - cap >= 0.5 && v.capWhy ? v.capWhy : '';
     if (why !== this.lastWhy) {
       this.lastWhy = why;
       this.why.innerHTML = why ? svg(WHY_ICON[why], 2.6) : '';
@@ -440,9 +481,31 @@ export class VitalsHud {
     const a = Math.max(-60, Math.min(60, ((ambientC + 30) / 70) * 120 - 60));
     this.needle.setAttribute('transform', `rotate(${a.toFixed(1)} 57 57)`);
     this.temp.textContent = v.temp.toFixed(1);
+    // Live body temp trend arrow (▲/▲▲ orange-red, ▼/▼▼ ice-blue)
+    const rate = thermal?.tempRate ?? 0;
+    const trText = rate > 0.06 ? '▲▲' : rate > 0.008 ? '▲' : rate < -0.06 ? '▼▼' : rate < -0.008 ? '▼' : '';
+    const trCls = rate > 0.06 ? 'tr up2' : rate > 0.008 ? 'tr up1' : rate < -0.06 ? 'tr dn2' : rate < -0.008 ? 'tr dn1' : 'tr';
+    if (this.trend.textContent !== trText) this.trend.textContent = trText;
+    if (this.trend.className !== trCls) this.trend.className = trCls;
+    this.dial.dataset.tempRate = rate.toFixed(3);
+    this.dial.dataset.sun = (thermal?.sunLoadC ?? 0).toFixed(1);
+    // Sun / AC / shade / frost mini-badge inside dial
+    const isColdDial = v.temp < 34.5 || has(v, 'hypo');
+    const isHotDial = !isColdDial && (v.temp > 38.3 || has(v, 'heat'));
+    this.dial.classList.toggle('is-hot', isHotDial);
+    this.dial.classList.toggle('is-heat', has(v, 'heat'));
+    this.dial.classList.toggle('is-cold', isColdDial);
+    this.dial.classList.toggle('is-hypo', has(v, 'hypo'));
+    const envKind = has(v, 'hypo') || v.temp < 34.5 ? 'cold' : (thermal?.sunLoadC ?? 0) > 2 ? 'sun' : thermal?.inAcCab ? 'ac' : thermal?.sheltered ? 'shade' : '';
+    if (envKind !== this.lastEnvBadge) {
+      this.lastEnvBadge = envKind;
+      this.envBadge.className = envKind ? `env-b ${envKind}` : 'env-b';
+      this.envBadge.innerHTML =
+        envKind === 'sun' ? svg(SUN, 2.3) : envKind === 'cold' ? svg(SNOW, 2.3) : envKind === 'ac' ? svg(SNOW, 2.1) : envKind === 'shade' ? svg(ROOF, 2.2) : '';
+    }
     const feel = feels(v);
     const cold = v.temp < 35;
-    const hot = !cold && (feel === 'heat' || v.temp > 38.5);
+    const hot = !cold && (feel === 'heat' || v.temp > 38.3);
     this.unit.className = cold ? 'cold' : hot ? 'hot' : '';
     this.unit.textContent = cold ? '°C 好冷' : hot ? '°C 好热' : '°C';
     // the needs: a tile each, always there
@@ -526,6 +589,8 @@ export class VitalsHud {
     if (feel === 'chilly' || feel === 'frozen') fx.push([FX_ICON.cold, feel === 'frozen' ? 'bad' : 'cold', feel === 'frozen' ? EFFECT_ZH.hypo : '有点冷', feel]);
     if (feel === 'warm' || feel === 'heat') fx.push([FX_ICON.hot, feel === 'heat' ? 'bad' : 'hot', feel === 'heat' ? EFFECT_ZH.heat : '有点热', feel]);
     if (has(v, 'hurt')) fx.push([FX_ICON.hurt, 'bad', EFFECT_ZH.hurt, 'hurt']);
+    if (has(v, 'pain')) fx.push([PILL_IC, 'good', EFFECT_ZH.pain, 'pain']);
+    if (has(v, 'rested')) fx.push([RESTED, 'good', EFFECT_ZH.rested, 'rested']);
     if (has(v, 'wet')) fx.push([FX_ICON.wet, 'cold', EFFECT_ZH.wet, 'wet']);
     if (has(v, 'drunk')) fx.push([FX_ICON.drunk, 'bad', EFFECT_ZH.drunk, 'drunk']);
     let key = '';
@@ -539,12 +604,14 @@ export class VitalsHud {
     void sleepy;
     void this.dozeIn;
     void this.dozeT;
-    // over the view: tired, hurt, cold, hot
+    // over the view: tired, hurt, cold (34.5 -> 28 °C), hot (38.5 -> 42 °C pulsing heatwave)
     this.vig.style.opacity = v.stamina < 35 ? ((35 - v.stamina) / 35 * 0.9).toFixed(2) : '0';
     this.hurtT = Math.max(0, this.hurtT - dt);
     this.hurtEl.style.opacity = (this.hurtT > 0 ? (this.hurtT / 0.45) * 0.9 : hp < 20 ? 0.25 + 0.12 * Math.sin(performance.now() / 260) : 0).toFixed(2);
-    this.frost.style.opacity = v.temp < 34 ? Math.min(1, (34 - v.temp) / 2).toFixed(2) : '0';
-    this.glow.style.opacity = v.temp > 38.7 ? Math.min(0.9, (v.temp - 38.7) / 1.6).toFixed(2) : '0';
+    this.frost.style.opacity = v.temp < 34.5 ? Math.min(1, (34.5 - v.temp) / 6.5).toFixed(2) : '0';
+    const hotFrac = v.temp > 38.5 ? Math.min(1, (v.temp - 38.5) / 3.5) : 0;
+    const hotPulse = hotFrac > 0 ? 0.85 + 0.15 * Math.sin(performance.now() / 320) : 0;
+    this.glow.style.opacity = (hotFrac * hotPulse).toFixed(2);
   }
 }
 

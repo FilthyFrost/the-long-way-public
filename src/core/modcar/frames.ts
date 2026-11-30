@@ -130,7 +130,6 @@ export const CAT_LABEL: Record<Category, Text> = {
   ignition: { zh: '点火开关', en: 'ignition' },
   hitch: { zh: '挂钩', en: 'tow hitch' },
   ladder: { zh: '梯子', en: 'ladder' },
-  houseBattery: { zh: '生活电瓶', en: 'house battery' },
 };
 const SEAT_LABEL: Record<string, Text> = {
   seat_driver: { zh: '驾驶座', en: "driver's seat" },

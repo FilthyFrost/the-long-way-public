@@ -113,7 +113,6 @@ const PART_SCRAP: Record<Category, readonly [number, number, number, number, num
   ignition: [1, 2, 3, 4, 5],
   hitch: [2, 3, 4, 6, 8],
   ladder: [2, 3, 4, 5, 7],
-  houseBattery: [4, 6, 8, 11, 14],
 };
 
 /**
@@ -126,10 +125,9 @@ const PART_COMPONENTS: Partial<Record<Category, readonly [number, number, number
   turbo: [2, 4, 6, 9, 12],
   battery: [1, 1, 2, 2, 3],
   radio: [2, 3, 3, 4, 4],
-  houseBattery: [2, 3, 4, 5, 6],
 };
-/** …and of a part by itself (a solar panel is a roof's part: a roof gives none) */
-const PART_COMPONENTS_OWN: Readonly<Record<string, number>> = { roof_solar: 5 };
+/** …and of a part by itself (a solar panel is a roof's part: a roof gives none; deep-cycle battery yields 5) */
+const PART_COMPONENTS_OWN: Readonly<Record<string, number>> = { roof_solar: 5, bat_house: 5 };
 
 /** a part's grade (its card's stars), 1 at least */
 export function partStars(id: string): number {
@@ -210,50 +208,49 @@ const part = (id: string): Makes => ({ kind: 'part', part: id });
  * grill, the pegboard and the cupboard, the bench for a vehicle, the two-burner stove) comes in with the thing itself.
  */
 export const RECIPES: readonly Recipe[] = [
-  // known from the start
+  // known from the start (Ch.0)
   R('scraper_1', '塑料铲', 'Plastic scraper', 0, { kind: 'tool', tool: 'scraper', tier: 1 }, { scrap: 50 }, { open: true }),
-  // 1 — first steps on the road, 0–12 km: three practical starter blueprints
+  // 1 — first steps on the road, 0–12 km: exploration trio (no early survival shortcut)
   R('crowbar', '撬棍', 'Crowbar', 1, item('nd_crowbar'), { scrap: 40 }),
   R('jerrycan', '油桶', 'Jerrycan', 1, { kind: 'tool', tool: 'jerrycan', fuel: 'petrol' }, { scrap: 60 }),
-  R('tire_kit', '轮胎修理包', 'Tyre repair kit', 1, item('nd_tire_kit'), { scrap: 35 }),
-  // 2 — a bigger vehicle, 12–30 km: the recycler and the bench come into their own
+  R('flashlight', '手电筒', 'Flashlight', 1, item('nd_flashlight'), { scrap: 30, components: 2 }),
+  // 2 — refit & overhaul, 12–30 km: grinder/polisher moved forward to serve car restoration
   R('roof_rack', '车顶行李架', 'Roof rack', 2, part('roof_rack'), { scrap: 70 }),
-  R('flashlight', '手电筒', 'Flashlight', 2, item('nd_flashlight'), { scrap: 30, components: 2 }),
-  // 3 — coffee and the first meal, 30–50 km
-  R('engine_kit', '引擎修理包', 'Engine repair kit', 3, item('nd_engine_kit'), { scrap: 60, components: 3 }),
-  R('charger', '电瓶充电器', 'Battery charger', 3, item('nd_charger'), { scrap: 40, components: 4 }),
-  R('ladder', '梯子', 'Ladder', 3, part('ladder'), { scrap: 45 }),
+  R('grinder', '打磨机', 'Grinder', 2, item('nd_grinder'), { scrap: 90, components: 8 }),
+  R('polisher', '抛光机', 'Polisher', 2, item('nd_polisher'), { scrap: 90, components: 8 }),
+  R('ladder', '梯子', 'Ladder', 2, part('ladder'), { scrap: 45 }),
+  // 3 — camp & storage, 30–50 km
+  R('cot', '折叠床', 'Folding cot', 3, item('nd_cot'), { scrap: 70 }),
+  R('battery', '电池', 'Battery cell', 3, item('nd_battery'), { scrap: 20, components: 2 }),
+  R('wall_shelf', '壁挂置物架', 'Wall shelf', 3, item('nd_wall_shelf'), { scrap: 40 }),
+  R('pegboard', '工具挂板', 'Tool board', 3, item('nd_pegboard'), { scrap: 40 }),
   R('moto_rack', '摩托车架', 'Motorcycle rack', 3, part('moto_rack'), { scrap: 80 }),
-  // (parts to get one home on: a plain wheel, a battery, a radiator)
-  R('wheel_road', '普通车轮', 'Plain wheel', 3, { kind: 'part', part: 'rim_steel13', tire: 'tire_road' }, { scrap: 80 }),
-  R('bat_std', '电瓶', 'Car battery', 3, part('bat_std'), { scrap: 40 }),
-  R('rad_std', '水箱', 'Radiator', 3, part('rad_std'), { scrap: 60 }),
-  // 4 — the garden, 50–75 km
-  R('cot', '折叠床', 'Folding cot', 4, item('nd_cot'), { scrap: 70 }),
-  R('battery', '电池', 'Battery cell', 4, item('nd_battery'), { scrap: 20, components: 2 }),
-  // (the bucket that fills in the rain: for the garden's water — docs/V3/plan/finish.md §六 2 接雨桶)
+  // 4 — first survival relay, 50–75 km: tyre repair + rain catching + shovel
+  R('tire_kit', '轮胎修理包', 'Tyre repair kit', 4, item('nd_tire_kit'), { scrap: 35 }),
   R('rain_bucket', '接雨桶', 'Rain bucket', 4, item('nd_bucket'), { scrap: 50, components: 2 }),
-  // 5 — fishing, 75–105 km
-  R('shovel', '铁锹', 'Shovel', 5, item('nd_shovel'), { scrap: 50 }),
+  R('hitch_ball', '挂钩', 'Tow hitch', 4, part('hitch_ball'), { scrap: 40 }),
+  R('shovel', '铁锹', 'Shovel', 4, item('nd_shovel'), { scrap: 50 }),
+  // 5 — second survival relay & fishing, 75–105 km: engine repair + spare wheel + fishing tackle
+  R('engine_kit', '引擎修理包', 'Engine repair kit', 5, item('nd_engine_kit'), { scrap: 60, components: 3 }),
+  R('wheel_road', '普通车轮', 'Plain wheel', 5, { kind: 'part', part: 'rim_steel13', tire: 'tire_road' }, { scrap: 80 }),
   R('creel', '鱼篓', 'Creel', 5, item('fishing_creel'), { scrap: 30 }),
   R('spoon', '亮片', 'Spoon lure', 5, item('bait_spoon'), { scrap: 15 }),
-  R('hitch_ball', '挂钩', 'Tow hitch', 5, part('hitch_ball'), { scrap: 40 }),
-  // 6 — a home, 105–140 km
-  R('rod_swift', '「飞燕」碳素竿', 'Swift carbon rod', 6, item('rod_swift'), { scrap: 120, components: 6 }),
-  R('grinder', '打磨机', 'Grinder', 6, item('nd_grinder'), { scrap: 90, components: 8 }),
-  R('polisher', '抛光机', 'Polisher', 6, item('nd_polisher'), { scrap: 90, components: 8 }),
-  R('wall_shelf', '壁挂置物架', 'Wall shelf', 6, item('nd_wall_shelf'), { scrap: 40 }),
-  // (a home on wheels' own, docs/V3/plan/finish.md §十一 2: the tool board, the rod rack, a cupboard, the van workbench)
-  R('pegboard', '工具挂板', 'Tool board', 6, item('nd_pegboard'), { scrap: 40 }),
-  R('rod_rack', '鱼竿架', 'Rod rack', 6, item('nd_rod_rack'), { scrap: 30 }),
-  R('locker', '储物柜', 'Cupboard', 6, item('nd_cabinet'), { scrap: 90 }),
+  R('rod_rack', '鱼竿架', 'Rod rack', 5, item('nd_rod_rack'), { scrap: 30 }),
+  // 6 — mobile home, 105–140 km: van workbench + 2.4 kWh deep-cycle battery + fallback fridge blueprint
   R('van_bench', '车载工作台', 'Van workbench', 6, item('nd_workbench'), { scrap: 150, components: 10 }),
-  // 7 — craft, 140–190 km
+  R('bat_house', '深循环大电瓶', 'Deep-cycle battery', 6, part('bat_house'), { scrap: 80, components: 10 }),
+  R('fridge', '圆顶冰箱', 'Round-top fridge', 6, item('nd_fridge'), { scrap: 100, components: 12 }),
+  R('charger', '电瓶充电器', 'Battery charger', 6, item('nd_charger'), { scrap: 40, components: 4 }),
+  R('bat_std', '电瓶', 'Car battery', 6, part('bat_std'), { scrap: 40 }),
+  R('rad_std', '水箱', 'Radiator', 6, part('rad_std'), { scrap: 60 }),
+  R('locker', '储物柜', 'Cupboard', 6, item('nd_cabinet'), { scrap: 90 }),
+  R('rod_swift', '「飞燕」碳素竿', 'Swift carbon rod', 6, item('rod_swift'), { scrap: 120, components: 6 }),
+  // 7 — solar endgame & electric cooking, 140–190 km: solar roof + fallback induction hob blueprint + detector
+  R('roof_solar', '太阳能板', 'Solar panel', 7, part('roof_solar'), { scrap: 120, components: 15 }),
+  R('hob', '车载电磁炉', 'Induction hob', 7, item('kit_hob'), { scrap: 80, components: 8 }),
   R('metal_detector', '金属探测器', 'Metal detector', 7, item('nd_metal_detector'), { scrap: 110, components: 12 }),
   R('rod_pro', '「镜心」专业竿', 'Mirrorheart pro rod', 7, item('rod_pro'), { scrap: 220, components: 14 }),
-  R('bat_house', '生活电瓶', 'House battery', 7, part('bat_house'), { scrap: 80, components: 10 }),
-  R('roof_solar', '太阳能板', 'Solar panel', 7, part('roof_solar'), { scrap: 120, components: 15 }),
-  // 8 — far away, from 190 km
+  // 8 — far horizon, from 190 km
   R('rod_sea', '「镇海」海竿', 'Sea Anchor boat rod', 8, item('rod_sea'), { scrap: 350, components: 24 }),
   // (the night rod's sheet is in the chest the third lake's master gives up)
   R('rod_heron', '「夜鹭」夜钓竿', 'Night Heron rod', 8, item('rod_heron'), { scrap: 280, components: 20 }, { rare: true }),

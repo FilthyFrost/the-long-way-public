@@ -340,7 +340,8 @@ export class Wrecks {
     const out: BesidePart[] = [];
     for (const sp of this.finds()?.at(site) ?? []) {
       if (!sp.find) continue;
-      const fr = rollFound(sp.find.frame, sp.find.seed, sp.find.tier);
+      const v8 = (this.host.world?.rules?.version ?? 1) >= 8 ? { s: sp.s } : undefined;
+      const fr = rollFound(sp.find.frame, sp.find.seed, sp.find.tier, v8);
       const size = frameSize(sp.find.frame);
       // (the sim's yaw: forward is (cos yaw, −sin yaw), its right side (sin yaw, cos yaw))
       const fx = Math.cos(sp.yaw);
@@ -417,7 +418,8 @@ export class Wrecks {
     } else {
       // (a vehicle to find: its planned frame, bare, its parts beside it — besideAt; the world's wrecks as they roll)
       if (sp.find) {
-        const fr = rollFound(sp.find.frame, sp.find.seed, sp.find.tier);
+        const v8 = (this.host.world?.rules?.version ?? 1) >= 8 ? { s: sp.s } : undefined;
+        const fr = rollFound(sp.find.frame, sp.find.seed, sp.find.tier, v8);
         roll = { build: fr.build, items: [], tools: [], special: false, finds: [] };
       } else roll = rollWreck(sp.seed, sp.type, sp.stripped, sp.s, false, lootRules(this.host.world?.rules?.version ?? 1));
       v = this.host.addVehicle(roll.build, sp.x, sp.z, sp.yaw);

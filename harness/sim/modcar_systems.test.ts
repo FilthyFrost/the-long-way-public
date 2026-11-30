@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { decodeBuild, fitPart, fitSub, newInstance, removePart, stockBuild } from '../../src/core/modcar/build';
+import { gripByTread } from '../../src/core/modcar/derive';
 import { installSeconds, PARTS, partDef, TYRE_SWAP_S } from '../../src/core/modcar/parts';
 import { ModSystems, type ModEnv } from '../../src/core/modcar/systems';
 import type { Build } from '../../src/core/modcar/types';
@@ -47,8 +48,10 @@ describe('ModCar systems', () => {
     run(r, 25, { throttle: 1 });
     expect(r.sim.kmh).toBeGreaterThan(70);
     expect(r.sys.dash.fuel).toBeLessThan(fuel0);
-    run(r, 120, { throttle: 0.45 });
-    expect(r.sys.coolantC).toBeGreaterThan(70);
+    run(r, 120, { throttle: 0.85 });
+    expect(r.sys.heat).toBeGreaterThan(35);
+    expect(r.sys.heat).toBeLessThan(80);
+    expect(r.sys.coolantC).toBeGreaterThan(60);
     expect(r.sys.coolantC).toBeLessThan(108);
     expect(r.sys.dash.message).toBeNull();
   });
@@ -81,30 +84,44 @@ describe('ModCar systems', () => {
     expect(r.sys.running).toBe(false);
   });
 
-  it('a water-cooled V8 without a radiator boils and wears itself out, then limps (J7: it does not seize); an air-cooled six does not care', () => {
+  it('a water-cooled V8 without a radiator overheats to 95% and locks out immediately (unlocking <= 55%); a worn-out engine still limps; an air-cooled six does not care', () => {
     const r = rig(decodeBuild('stock:sedan;engine=eng_v8;-radiator', { fuel: 1 }));
     start(r);
     r.sim.setParkBrake(false);
+    let maxHeat = 0;
     let maxC = 0;
-    for (let t = 0; t < 600 && r.sys.build.parts.engine.cond > 0; t += 5) {
-      run(r, 5, { throttle: 0.9 });
-      maxC = Math.max(maxC, r.sys.coolantC);
+    const inp: VehicleInput = { steer: 0, throttle: 0.9, brake: 0, handbrake: 0 };
+    for (let i = 0; i < 200 * 120 && r.sys.running; i++) {
+      r.sim.substep(inp, r.ground);
+      if (i % 4 === 3) {
+        r.sys.update(4 / 120, ENV);
+        maxHeat = Math.max(maxHeat, r.sys.heat);
+        maxC = Math.max(maxC, r.sys.coolantC);
+      }
     }
-    expect(maxC).toBeGreaterThan(112);
-    expect(r.sys.build.parts.engine.cond).toBe(0);
-    // worn out, it still runs — a limp, no faster than 38 km/h
-    expect(r.sys.running).toBe(true);
-    run(r, 25, { throttle: 0, brake: 1 });
-    run(r, 40, { throttle: 1 });
-    expect(r.sim.kmh).toBeGreaterThan(10);
-    expect(r.sim.kmh).toBeLessThan(42);
+    expect(maxHeat).toBeGreaterThanOrEqual(95);
+    expect(maxC).toBeGreaterThanOrEqual(124.5);
+    expect(r.sys.running).toBe(false);
+    expect(r.sys.overheatLock).toBe(true);
+    expect(r.sys.build.parts.engine.cond).toBeLessThan(1);
+    expect(r.sys.startNow()).toBe(false);
+
+    // a worn-out engine with cooling still limps (no faster than 38 km/h)
+    const w = rig(decodeBuild('stock:sedan', { fuel: 1 }));
+    w.sys.build.parts.engine.cond = 0;
+    start(w);
+    w.sim.setParkBrake(false);
+    run(w, 40, { throttle: 1 });
+    expect(w.sim.kmh).toBeGreaterThan(10);
+    expect(w.sim.kmh).toBeLessThan(42);
 
     const a = rig(decodeBuild('stock:sedan;engine=eng_flat6;-radiator', { fuel: 1 }));
     start(a);
     a.sim.setParkBrake(false);
     run(a, 120, { throttle: 0.6 });
     expect(a.sys.running).toBe(true);
-    expect(a.sys.coolantC).toBeLessThan(112);
+    expect(a.sys.heat).toBeLessThan(85);
+    expect(a.sys.coolantC).toBeLessThan(113.5);
   });
 
   it('no gearbox: the engine revs and nothing moves', () => {
@@ -212,7 +229,8 @@ describe('ModCar hands and wear', () => {
     // (as if the miles had worn it: the next stretch of road puts the grip it has left in force)
     tyre.tread = 0.2;
     run(r, 1, { throttle: 0.5 });
-    expect(r.sim.mods.mu[0]).toBeCloseTo((mu0 * (0.75 + 0.25 * tyre.tread)) / (0.75 + 0.25 * 1), 3);
+    expect(gripByTread(0.2)).toBeCloseTo(0.5 + 0.5 * Math.pow(0.2, 0.65), 6);
+    expect(r.sim.mods.mu[0]).toBeCloseTo(mu0 * gripByTread(tyre.tread), 3);
   });
 });
 

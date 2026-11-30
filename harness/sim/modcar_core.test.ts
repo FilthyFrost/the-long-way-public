@@ -48,7 +48,6 @@ const STATS_KEY: Record<Category, string> = {
   ignition: 'ignition',
   hitch: 'hitch',
   ladder: 'ladder',
-  houseBattery: 'battery',
 };
 
 /** a small deterministic random source for the fuzzing */

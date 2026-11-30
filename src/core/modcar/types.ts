@@ -40,8 +40,7 @@ export type Category =
   | 'gearLever'
   | 'ignition'
   | 'hitch'
-  | 'ladder'
-  | 'houseBattery';
+  | 'ladder';
 
 export const CATEGORIES: readonly Category[] = [
   'engine',
@@ -75,7 +74,6 @@ export const CATEGORIES: readonly Category[] = [
   'ignition',
   'hitch',
   'ladder',
-  'houseBattery',
 ];
 
 /** categories that sit on another part rather than on the frame: the tyre on a rim, the turbo on an engine */
@@ -557,10 +555,18 @@ export interface PartInstance {
   /** tyres: tread left 0…1, and a puncture */
   tread?: number;
   flat?: boolean;
+  /** tyres: cumulative km driven while flat before shredding to bare rim (3.5 km) */
+  flatKm?: number;
   /** parts on its sub-mounts: 'tire' on a rim, 'turbo' on an engine */
   sub: Record<string, PartInstance>;
   /** panels: the frame whose opening it was last fitted to (its shape when carried or lying about) */
   shapeOf?: string;
+  /** engines: persistent thermal level (0…100) carried when detached, cooled on ground/hand/cargo, or swapped */
+  heat?: number;
+  /** engines (legacy): old block temperature (°C) — kept optional strictly for lossless load migration */
+  tempC?: number;
+  /** engines: persisted overheat lockout flag — blocks cranking across saves/swaps until heat <= 55 */
+  overheatLock?: boolean;
 }
 
 /** a vehicle: a frame and what is fitted to it */

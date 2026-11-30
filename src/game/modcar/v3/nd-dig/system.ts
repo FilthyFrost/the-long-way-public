@@ -753,7 +753,13 @@ export class NdDig implements System<GameContext>, InteractSource {
       it.state.chest.filled = true;
       const seed = hash2(this.hashStr(it.state.chest.from ?? it.uid), 0x5eed, 0);
       // (the keepsakes dealt to it first, in place of as many of its own: a bobblehead, a tape)
-      const own = chestLoot(seed, it.item === ND_CHEST_RARE);
+      const isV8 = (ctx.world?.rules.version ?? 0) >= 8;
+      const chestS = ctx.world ? ctx.world.spine.sAtX(b.l.x) : 0;
+      const own = chestLoot(
+        seed,
+        it.item === ND_CHEST_RARE,
+        isV8 ? { s: chestS, supply: ctx.supplyScale?.() ?? 1, factors: ctx.supplyFactorsNow?.() } : undefined,
+      );
       const dealt: string[] = [];
       for (const deal of chestDealers) dealt.push(...deal(it.item === ND_CHEST_RARE));
       for (const id of [...dealt, ...own.slice(dealt.length)]) putInside(it, newItem(id), itemNow());

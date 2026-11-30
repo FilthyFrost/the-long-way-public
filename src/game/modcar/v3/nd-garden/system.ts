@@ -605,10 +605,11 @@ export class NdGarden implements System<GameContext>, InteractSource {
   step(dt: number, ctx: GameContext): void {
     this.time += dt;
     this.refresh(ctx);
+    const scale = ctx.gardenScale?.() ?? 1;
     for (const p of this.all) {
       if (!growing(p.item, p.bed)) continue;
       const wasStage = stageOf(p.item, p.bed);
-      if (potStep(p.item, dt, this.sunOn(p, ctx), p.bed)) {
+      if (potStep(p.item, dt * scale, this.sunOn(p, ctx), p.bed)) {
         p.popT = 0;
         p.recoil = 0.7;
         ctx.loose.touch(p.l);
@@ -627,7 +628,14 @@ export class NdGarden implements System<GameContext>, InteractSource {
     if (this.time - p.sunAt < SUN_EVERY) return p.sun;
     p.sunAt = this.time;
     const day = smoothstep(0.12, 0.6, (ctx.env.sky as unknown as { daylight?: number }).daylight ?? 1);
-    const roofed = !p.l.riding && !!ctx.world && !!ctx.world.sites.coverAt(p.l.x, p.l.y + 1.2, p.l.z);
+    // v8 FIX-7b: inside an enclosed vehicle cabin without grow light -> 15% sunlight (roof rack / open truck bed gets 100%)
+    if (p.l.riding) {
+      const carrier = ctx.vehicles.find((v) => (v as unknown) === p.l.riding!.on);
+      const enclosed = carrier && carrier.view.frame.enclosed > 0 && p.l.riding.pos.y < carrier.view.frame.body.top - 0.15;
+      p.sun = day * (enclosed ? 0.15 : 1);
+      return p.sun;
+    }
+    const roofed = !!ctx.world && !!ctx.world.sites.coverAt(p.l.x, p.l.y + 1.2, p.l.z);
     p.sun = day * (roofed ? UNDER_ROOF : 1);
     return p.sun;
   }

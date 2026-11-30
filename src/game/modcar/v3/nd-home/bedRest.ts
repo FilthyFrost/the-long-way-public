@@ -223,6 +223,8 @@ export class BedRest {
       (held?.kind === 'item' && (!!this.isFurniture?.(held.item.item) || itemDef(held.item.item).carry === 'large')) ||
       (held?.kind === 'part' && partDef(held.inst.part).carry === 'large');
     const isNight = isNightHour(ctx.clock.hour);
+    const air = ctx.envBodyAir?.();
+    const outdoorCold = !!air && air.shelter < 0.5 && air.effC < air.coldLine - 10;
 
     const check = preCheckBedRest({
       kmh: this.kmhOf(live.loose),
@@ -232,6 +234,7 @@ export class BedRest {
       isNight,
       food: ctx.body.food,
       water: ctx.body.water,
+      outdoorCold,
     });
     if (!check.ok) {
       ctx.player.flashWhy(check.why[ctx.ui.lang ?? 'zh']);
@@ -275,9 +278,8 @@ export class BedRest {
       this.emitFx(0, 0, false);
       ctx.ui.showBanner?.('准备入睡', '保持不动 5 秒睡到天亮', 'sleep', 1.3);
     } else {
-      const hungry = ctx.body.food < BED_REST.safeFloor || ctx.body.water < BED_REST.safeFloor;
-      this.emitFx(0, 0, !full && !hungry);
-      ctx.ui.showBanner?.('白天小憩', full ? '精力充沛 · 夜间可睡到天亮' : '生命值快速恢复中', 'heal', 1.3);
+      this.emitFx(0, 0, false);
+      ctx.ui.showBanner?.('白天小憩', '避暑避雨回复体力 · 夜间睡到天亮', 'info', 1.3);
     }
 
     // Apply initial pin immediately so frame 0 holds position
@@ -400,18 +402,22 @@ export class BedRest {
     } else {
       const res = stepDayHeal(ctx.body, dt);
       this.lastHp = ctx.body.hp;
-      if (res.hungry && !this.hungryNotified) {
-        this.hungryNotified = true;
-        ctx.ui.say('太饿或太渴了，先吃点东西再恢复。', 2.5);
-      } else if (!res.hungry) {
-        this.hungryNotified = false;
+      if (BED_REST.dayHealPerS > 0) {
+        if (res.hungry && !this.hungryNotified) {
+          this.hungryNotified = true;
+          ctx.ui.say('太饿或太渴了，先吃点东西再恢复。', 2.5);
+        } else if (!res.hungry) {
+          this.hungryNotified = false;
+        }
+        if (res.full && !this.wasFull) {
+          this.wasFull = true;
+          ctx.sound('clean_ding', 0.4);
+          ctx.ui.showBanner?.('生命已恢复', '', 'heal', 1.1);
+        }
+        this.emitFx(0, 0, !res.full && !res.hungry);
+      } else {
+        this.emitFx(0, 0, false);
       }
-      if (res.full && !this.wasFull) {
-        this.wasFull = true;
-        ctx.sound('clean_ding', 0.4);
-        ctx.ui.showBanner?.('生命已恢复', '', 'heal', 1.1);
-      }
-      this.emitFx(0, 0, !res.full && !res.hungry);
     }
   }
 
@@ -419,7 +425,8 @@ export class BedRest {
   private finishNightSleep(): void {
     const ctx = this.ctx;
     const hrs = hoursUntilDawn(ctx.clock.hour, BED_REST.dawnHour);
-    settleNightRest(ctx.body, hrs);
+    const portable = !!this.pose?.loose;
+    const res = settleNightRest(ctx.body, hrs, undefined, { portable });
     this.lastHp = ctx.body.hp;
 
     // Stand up while eyelids are at lid = 1 (pitch black) BEFORE sleepToDawn autosaves so reloads wake standing cleanly
@@ -435,7 +442,13 @@ export class BedRest {
     this.emitFx(1, 0.15, false);
 
     ctx.sound('clean_ding', 0.45);
-    ctx.ui.showBanner?.('天亮了', '清晨 06:00 · 精神焕发', 'dawn', 1.5);
+    const capDelta = Math.round(res.deathCapAfter - res.deathCapBefore);
+    const sub = res.rested
+      ? capDelta > 0
+        ? `清晨 06:00 · 生命上限 +${capDelta} · 安眠精力`
+        : '清晨 06:00 · 安眠精力生效'
+      : '清晨 06:00 · 带伤病或饥渴未能充分恢复';
+    ctx.ui.showBanner?.('天亮了', sub, 'dawn', 1.8);
   }
 
   /** Cancel resting cleanly, stand up safely, and smoothly reverse-open eyelids if partially closed */

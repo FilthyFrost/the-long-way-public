@@ -40,6 +40,32 @@ const CROWD = 0.05;
 const BURN: readonly number[] = [0, 0.5, 1];
 /** under this many seconds of gas the flame gutters */
 export const GAS_LOW = 45;
+/** v8: boiling soup in kit_pot requires & consumes 0.25 L of water (max pot holds 1.0 L) */
+export const SOUP_WATER_L = 0.25;
+export const POT_WATER_MAX = 1.0;
+
+export function potWaterOf(inst: ItemInstance): number {
+  return kitOf(inst).water ?? 0;
+}
+
+export function addPotWater(inst: ItemInstance, litres: number): number {
+  if (wayOf(inst) !== 'boil' || litres <= 0) return 0;
+  const s = kitState(inst);
+  const cur = s.water ?? 0;
+  const add = Math.max(0, Math.min(litres, POT_WATER_MAX - cur));
+  if (add > 0) s.water = Math.round((cur + add) * 1000) / 1000;
+  return add;
+}
+
+export function spendPotWater(inst: ItemInstance, litres = SOUP_WATER_L): boolean {
+  const s = inst.state?.kit;
+  if (!s || (s.water ?? 0) < litres - 1e-6) return false;
+  const next = Math.max(0, (s.water ?? 0) - litres);
+  if (next <= 1e-4) delete s.water;
+  else s.water = Math.round(next * 1000) / 1000;
+  tidy(inst);
+  return true;
+}
 
 // ------------------------------------------------------------------ what a thing is
 
@@ -252,6 +278,8 @@ export function putVessel(stove: ItemInstance, vessel: ItemInstance, yaw?: numbe
   else delete s.onYaw;
   const pot = kitOf(vessel).pot;
   if (pot && pot.items.length) s.pot = pot;
+  const w = kitOf(vessel).water;
+  if (w && w > 1e-4) s.water = w;
   return true;
 }
 
@@ -259,9 +287,13 @@ export function putVessel(stove: ItemInstance, vessel: ItemInstance, yaw?: numbe
 export function takeVessel(stove: ItemInstance): ItemInstance | null {
   const s = kitState(stove);
   if (!s.on) return null;
-  const v = s.pot && s.pot.items.length ? newItem(s.on, { state: { kit: { pot: s.pot } } }) : newItem(s.on);
+  const kitCarry: KitState = {};
+  if (s.pot && s.pot.items.length) kitCarry.pot = s.pot;
+  if (s.water && s.water > 1e-4) kitCarry.water = s.water;
+  const v = Object.keys(kitCarry).length ? newItem(s.on, { state: { kit: kitCarry } }) : newItem(s.on);
   delete s.on;
   delete s.pot;
+  delete s.water;
   delete s.onYaw;
   if (s.under) {
     s.on = s.under;
@@ -294,7 +326,7 @@ export function addPortion(inst: ItemInstance, p: Portion): boolean {
   const s = kitState(inst);
   const pot = (s.pot ??= { items: [] });
   const n = pot.items.length;
-  pot.items.push(p.cut ? { id: p.id, cut: 1 } : { id: p.id });
+  pot.items.push({ id: p.id, ...(p.cut ? { cut: 1 as const } : {}), ...(p.food !== undefined ? { food: p.food } : {}) });
   if (pot.done) pot.done = (pot.done * n) / (n + 1);
   if (pot.toss) pot.toss = (pot.toss * n) / (n + 1);
   return true;
@@ -420,7 +452,8 @@ export function outcomeOf(inst: ItemInstance, classOf?: ClassOf): Outcome {
   const way = wayOf(inst);
   const pot = potOf(inst);
   if (!way || !pot) return cook({ way: way ?? 'fry', items: [] });
-  return cook({ way, items: pot.items.map((p) => p.id), done: effective(way, pot), cut: cutShare(pot), seasoned: !!pot.season?.length }, classOf);
+  const itemFoods = pot.items.some((p) => p.food !== undefined) ? pot.items.map((p) => p.food) : undefined;
+  return cook({ way, items: pot.items.map((p) => p.id), itemFoods, done: effective(way, pot), cut: cutShare(pot), seasoned: !!pot.season?.length }, classOf);
 }
 
 /** servings still in the pot */
@@ -480,6 +513,10 @@ export function dishUp(inst: ItemInstance, ware: string, classOf?: ClassOf): Ser
   };
   const item = newItem(id, { state: { meal: mealState } });
   const items = pot.items.map((p) => p.id);
+  if (way === 'boil' && !pot.waterSpent && (s.water ?? 0) >= SOUP_WATER_L - 1e-6) {
+    spendPotWater(inst, SOUP_WATER_L);
+    pot.waterSpent = 1;
+  }
   pot.out = (pot.out ?? 0) + 1;
   const last = pot.out >= outcome.servings;
   if (last) delete s.pot;
@@ -502,7 +539,7 @@ export interface StoveTick {
 }
 
 /** a stove's frame: gas burnt, the pot on it cooked. `out` is written and returned (the caller's own, used again). */
-export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick): StoveTick {
+export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick, needBoilWater = false): StoveTick {
   out.burning = false;
   out.ranOut = false;
   out.before = null;
@@ -533,10 +570,16 @@ export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick): Stov
   const way = k.on ? WAY_OF[k.on] : null;
   const pot = k.pot;
   if (!way || !pot || !pot.items.length || !WAYS[way].heats) return out;
+  // v8: boiling soup in kit_pot requires 0.25 L of water
+  if (needBoilWater && way === 'boil' && !pot.waterSpent && (k.water ?? 0) < SOUP_WATER_L - 1e-6) return out;
   out.before = phaseOf(stove);
   const asking = asksStir(stove);
   const rate = (BURN[fire] * (1 + CUT_BOOST * cutShare(pot)) * Math.max(0.5, 1 - CROWD * (pot.items.length - 1))) / COOK_S[way];
   pot.done = (pot.done ?? 0) + rate * lit;
+  if (needBoilWater && way === 'boil' && !pot.waterSpent && pot.done >= DONE_RIGHT[0]) {
+    spendPotWater(stove, SOUP_WATER_L);
+    pot.waterSpent = 1;
+  }
   out.after = phaseOf(stove);
   out.asked = !asking && asksStir(stove);
   return out;

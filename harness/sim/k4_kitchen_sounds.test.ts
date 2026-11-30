@@ -14,7 +14,7 @@ import { CUE_SPEC } from '../../src/core/audio/cueSpec';
 import { newItem } from '../../src/core/modcar/items';
 import { newBook } from '../../src/core/v3/kitchen/book';
 import { ingItem, PLATE, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
-import { asksStir, fireOf, phaseOf, putVessel, takeVessel } from '../../src/core/v3/kitchen/kit';
+import { addPotWater, asksStir, fireOf, phaseOf, putVessel, takeVessel } from '../../src/core/v3/kitchen/kit';
 import { FOLEY_LOOPS, FOLEY_SHOTS, foleyLevel, recipe, type FoleyLoop, type FoleyShot } from '../../src/game/modcar/foley';
 import { measure, Rng } from '../../src/game/modcar/synth';
 import { kitchen } from '../../src/game/modcar/v3/kitchen/index';
@@ -191,7 +191,9 @@ describe('the kitchen’s sounds', () => {
     // a pot of water on the flame: the potato plops in, and it comes to the boil
     const pan = takeVessel(stove.item)!;
     expect(pan.item).toBe(VESSEL.fry);
-    putVessel(stove.item, newItem(VESSEL.boil));
+    const pot = newItem(VESSEL.boil);
+    addPotWater(pot, 0.5);
+    putVessel(stove.item, pot);
     rig.aim(stove, 'knob');
     rig.pressE();
     heard();

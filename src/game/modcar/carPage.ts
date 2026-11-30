@@ -12,7 +12,7 @@ import type { Build, Category } from '../../core/modcar/types';
 import type { TabPage } from './kernel/context';
 
 const CSS = `
-.mc-carpage { position: absolute; z-index: 6; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 620px; max-height: 560px; padding: 16px 22px 12px; display: none; flex-direction: column; pointer-events: none; font-size: 14px; }
+.mc-carpage { position: absolute; z-index: 6; left: 50%; top: 53%; transform: translate(-50%, -50%); width: 620px; max-height: 540px; padding: 16px 22px 12px; display: none; flex-direction: column; pointer-events: auto; font-size: 14px; }
 .mc-carpage.open { display: flex; }
 .mc-carpage h3 { margin: 0; font-size: 21px; font-weight: 700; display: flex; align-items: baseline; gap: 14px; }
 .mc-carpage h3 small { font-size: 14px; font-weight: 400; color: var(--tx-2); }

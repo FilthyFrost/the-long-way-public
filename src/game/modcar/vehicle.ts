@@ -55,6 +55,18 @@ export class ModVehicle implements Carrier {
   knocksHeard = 0;
   /** blow-outs already heard (its systems count them) */
   burstsHeard = 0;
+  /** flat-tyre shreds to bare rim already handled (its systems count them) */
+  shredsHeard = 0;
+  /** cached local anchors for EngineVfx (zero per-frame alloc) */
+  private vfxAnchorCache: {
+    exhaustUid: string;
+    exhaustMeasured: boolean;
+    engPos: { x: number; y: number; z: number };
+    radPos: { x: number; y: number; z: number };
+    hoodLocal: { y: number; halfZ: number } | null;
+    exhaustPos: { x: number; y: number; z: number } | null;
+    isRearEngine: boolean;
+  } | null = null;
 
   constructor(
     core: RenderCore,
@@ -130,10 +142,78 @@ export class ModVehicle implements Carrier {
       return;
     }
     // (left with its lights, dome light or radio on, it stays awake: they run the battery down)
-    if (!driven && this.awake <= 0 && !this.sys.running && !this.radioOn && !this.sys.lightsOn && !this.domeOn) return;
+    const passiveSys = this.sys.heat > 0.5 || this.sys.overheatLock || env.ambientC < 0 || (env.sun > 0.05 && this.sys.hasPart('roof'));
+    if (!driven && this.awake <= 0 && !this.sys.running && !this.radioOn && !this.sys.lightsOn && !this.domeOn) {
+      if (passiveSys) this.sys.update(dt, env);
+      return;
+    }
     const n = this.sim.update(dt, input ?? IDLE, ground);
     this.sys.update(n * this.sim.h, env);
     if (driven || this.sys.running || this.sim.speed > 0.05) this.awake = Math.max(this.awake, 1.5);
     else this.awake -= dt;
+  }
+
+  /** Cached local engine/radiator/hood/exhaust anchors for EngineVfx (zero per-frame alloc). */
+  vfxAnchors(): {
+    engPos: { x: number; y: number; z: number };
+    radPos: { x: number; y: number; z: number };
+    hoodLocal: { y: number; halfZ: number } | null;
+    exhaustPos: { x: number; y: number; z: number } | null;
+    isRearEngine: boolean;
+  } | null {
+    const mounts = this.view.frame.mounts;
+    const engMount = mounts.find((m) => m.cat === 'engine');
+    if (!engMount) return null;
+    const exhMount = mounts.find((m) => m.cat === 'exhaust');
+    const exhInst = exhMount ? this.build.parts[exhMount.id] : undefined;
+    const exhUid = exhInst?.uid ?? '';
+    let c = this.vfxAnchorCache;
+    if (!c) {
+      const radMount = mounts.find((m) => m.cat === 'radiator');
+      const hoodMount = mounts.find((m) => m.id === 'hood');
+      const isRearEngine = engMount.pos.x < 0;
+      const halfZ = hoodMount?.fit ? Math.max(0.42, Math.min(0.76, hoodMount.fit[1] * 0.44)) : 0.54;
+      c = {
+        exhaustUid: '',
+        exhaustMeasured: false,
+        engPos: { x: engMount.pos.x, y: engMount.pos.y, z: engMount.pos.z },
+        radPos: radMount ? { x: radMount.pos.x, y: radMount.pos.y, z: radMount.pos.z } : { x: engMount.pos.x, y: engMount.pos.y + 0.14, z: engMount.pos.z },
+        hoodLocal: hoodMount ? { y: hoodMount.pos.y, halfZ } : null,
+        exhaustPos: null,
+        isRearEngine,
+      };
+      this.vfxAnchorCache = c;
+    }
+    if (!exhMount || !exhInst) {
+      c.exhaustUid = '';
+      c.exhaustMeasured = false;
+      c.exhaustPos = null;
+      return c;
+    }
+    if (c.exhaustUid !== exhUid || !c.exhaustMeasured) {
+      c.exhaustUid = exhUid;
+      const node = this.view.nodeOf(exhMount.id);
+      if (node && node.children.length > 0) {
+        this.view.model.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(node);
+        if (!box.isEmpty()) {
+          const inv = new THREE.Matrix4().copy(this.view.model.matrixWorld).invert();
+          box.applyMatrix4(inv);
+          const tallStack = box.max.y - box.min.y > 1.1;
+          c.exhaustPos = tallStack
+            ? { x: (box.min.x + box.max.x) * 0.5, y: box.max.y + 0.04, z: (box.min.z + box.max.z) * 0.5 }
+            : { x: box.min.x - 0.04, y: (box.min.y + box.max.y) * 0.5, z: (box.min.z + box.max.z) * 0.5 };
+          c.exhaustMeasured = true;
+        }
+      }
+      if (!c.exhaustMeasured) {
+        c.exhaustPos = {
+          x: exhMount.pos.x - (c.isRearEngine ? 0.2 : 1.2),
+          y: exhMount.pos.y,
+          z: exhMount.pos.z,
+        };
+      }
+    }
+    return c;
   }
 }

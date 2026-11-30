@@ -53,7 +53,7 @@ export const ITEM_CATS: Record<ItemCat, Text> = {
 export type DrinkLiquid = 'water' | 'soda' | 'cola' | 'energy' | 'coffee' | 'milk' | 'beer' | 'spirit' | 'alcohol';
 
 /** effects that last a while (the vitals: docs/MODCAR.md §13) */
-export type EffectId = 'warm1' | 'warm2' | 'sick1' | 'sick2';
+export type EffectId = 'warm1' | 'warm2' | 'sick1' | 'sick2' | 'pain';
 
 /** where a piece of clothing is worn */
 export type WearSlot = 'hat' | 'jacket' | 'pants' | 'shoes' | 'gloves';
@@ -189,6 +189,7 @@ interface Opt {
   pack?: ItemDef['pack'];
   lamp?: ItemDef['lamp'];
   gear?: ItemDef['gear'];
+  perish?: ItemDef['perish'];
 }
 
 const ALL: ItemDef[] = [];
@@ -212,8 +213,8 @@ I('food_biscuits', 'food', '苏打饼干', 'Soda crackers', 1, 0.2, {}, '一包�
 I('food_chips_ginger', 'food', '姜汁虾片', 'Ginger prawn crackers', 3, 0.15, {}, '加了老姜的虾片，吃完立刻暖身抗寒 25 秒。', { model: 'food_chips', paint: 0xb85c3e, paint2: 0xf0c23c, eat: { food: 26, hp: 3, temp: 2, sec: EAT, buffs: [{ id: 'warm', sec: 25, strength: 1.0, slot: 'other' }] } });
 I('food_chips_ginger_xl', 'food', '姜汁虾片（大包）', 'Ginger prawn crackers, family bag', 4, 0.3, {}, '一大包老姜虾片，管饱还带 35 秒强效暖身！', { paint: 0x9e3b2f, paint2: 0xf0c23c, eat: { food: 40, hp: 5, temp: 3, sec: EAT, buffs: [{ id: 'warm', sec: 35, strength: 1.4, slot: 'other' }] } });
 I('food_licorice', 'food', '甘草糖', 'Liquorice twists', 2, 0.2, {}, '黑乎乎的甘草糖，嚼着带点好运气（幸运星 25 秒）。', { paint: 0x2f3236, paint2: 0xc8323a, eat: { food: 20, hp: 4, sec: EAT, buffs: [{ id: 'lucky', sec: 25, strength: 1.0, slot: 'other' }] } });
-I('food_nuggets', 'food', '冻鸡块', 'Frozen chicken nuggets', 2, 0.75, {}, '一盒冻鸡块，直接啃也能吃，丢平底锅煎成「香酥热鸡块」更香更补！', { paint: 0xf0c23c, paint2: 0xc8323a, eat: { food: 22, hp: 2, sec: EAT } });
-I('food_dumplings', 'food', '冻饺子', 'Frozen dumplings', 2, 0.75, {}, '一袋冻饺子，生啃顶饿；进平底锅煎锅贴、进汤锅煮热汤水饺直接升级！', { paint: 0x7fb3d5, paint2: 0xf4efe2, eat: { food: 22, hp: 2, sec: EAT } });
+I('food_nuggets', 'food', '冻鸡块', 'Frozen chicken nuggets', 2, 0.75, {}, '一盒冻鸡块，直接啃也能吃，丢平底锅煎成「香酥热鸡块」更香更补！', { paint: 0xf0c23c, paint2: 0xc8323a, eat: { food: 22, hp: 2, sec: EAT }, perish: { hours: 96 } });
+I('food_dumplings', 'food', '冻饺子', 'Frozen dumplings', 2, 0.75, {}, '一袋冻饺子，生啃顶饿；进平底锅煎锅贴、进汤锅煮热汤水饺直接升级！', { paint: 0x7fb3d5, paint2: 0xf4efe2, eat: { food: 22, hp: 2, sec: EAT }, perish: { hours: 96 } });
 I('food_fish_can', 'food', '鲭鱼罐头', 'Tin of mackerel', 3, 0.5, {}, '一罐厚实的油浸鲭鱼，吃完立刻大力士 25 秒！', { paint: 0x3e8e87, paint2: 0xede3c8, eat: { food: 44, hp: 6, sec: EAT, buffs: [{ id: 'sturdy', sec: 25, strength: 1.1, slot: 'other' }] } });
 I('food_dog_old', 'food', '过期狗粮', 'Out-of-date dog food', 0, 0.4, {}, '早就过期的狗粮。实在饿了也能吃，代价是拉肚子。', { paint: 0xb9915f, paint2: 0x9e3b2f, eat: { food: 22, hp: 0, sec: EAT, effect: 'sick1' } });
 I('food_cat_old', 'food', '过期猫粮', 'Out-of-date cat food', 0, 0.5, {}, '一罐过期猫粮，闻着就不太对劲。', { model: 'food_dog_old', paint: 0xa99bc9, paint2: 0x6b4a73, eat: { food: 22, hp: 0, sec: EAT, effect: 'sick1' } });
@@ -233,9 +234,9 @@ I('drink_energy', 'drink', '能量饮料', 'Energy drink', 3, 0.05, {}, '高能�
 // (five in all — docs/V3/plan/finish.md §三.3: a bandage, painkillers and a warming patch here; the stomach pills and
 // the first-aid box are the ones on the road's shelves, src/core/v3/nd/items.ts. What a save holds of the eight
 // others is read as the nearest of the five.)
-I('med_bandage', 'med', '绷带', 'Bandage', 2, 0.1, {}, '一卷绷带：摔了撞了，包扎好就不瘸了。', { model: 'med_kit', paint: 0xf7f7f2, paint2: 0xc8323a, eat: { food: 0, hp: 0, sec: PILL }, heal: { hp: 25, treat: true } });
-I('med_pain_2', 'med', '止痛片', 'Painkillers', 3, 0.1, {}, '一板止痛片，吃两粒，伤口就不那么疼了。', { model: 'med_pain', paint: 0xf7f7f2, paint2: 0xc8323a, eat: { food: 0, hp: 0, sec: PILL }, heal: { hp: 40, treat: true } });
-I('med_warm_2', 'med', '暖身贴', 'Warming patch', 2, 0.1, {}, '撕开贴在身上，一会儿就暖过来了。', { model: 'med_warm', paint: 0xd4a53b, paint2: 0xede3c8, eat: { food: 0, hp: 0, sec: PILL }, heal: { hp: 0, warm: 5 } });
+I('med_bandage', 'med', '绷带', 'Bandage', 2, 0.1, {}, '一卷绷带：摔了撞了，包扎好就能止伤不瘸。', { model: 'med_kit', paint: 0xf7f7f2, paint2: 0xc8323a, eat: { food: 0, hp: 0, sec: PILL }, heal: { hp: 20, treat: true } });
+I('med_pain_2', 'med', '止痛片', 'Painkillers', 3, 0.1, {}, '一板止痛片：缓痛回血、压制 5 分钟瘸腿，但不能治好外伤。', { model: 'med_pain', paint: 0xf7f7f2, paint2: 0xc8323a, eat: { food: 0, hp: 0, sec: PILL, effect: 'pain' }, heal: { hp: 15 } });
+I('med_warm_2', 'med', '暖身贴', 'Warming patch', 2, 0.1, {}, '撕开贴在身上，迅速回暖并抵御严寒。', { model: 'med_warm', paint: 0xd4a53b, paint2: 0xede3c8, eat: { food: 0, hp: 0, sec: PILL, buffs: [{ id: 'warm', sec: 180, strength: 1.5, slot: 'other' }] }, heal: { hp: 0, warm: 5 } });
 
 // ------------------------------------------------------------------ clothes (each slot's warmth lowers the cold one feels)
 
@@ -859,15 +860,89 @@ export function stampFresh(inst: ItemInstance, nowS: number): void {
   const d = itemDef(inst.item);
   if (d.perish) {
     if (inst.fresh === undefined) inst.fresh = 1;
-    if (inst.t0 === undefined) inst.t0 = nowS;
+    if (inst.t0 === undefined) {
+      inst.t0 = nowS;
+      if (inst.fk === undefined) {
+        const openK = effectiveDecayOf(null);
+        if (openK !== 1) inst.fk = openK;
+      }
+    }
   }
   const list = inst.inside;
   if (!list) return;
   const k = boxDecay(inst);
   for (let i = 0; i < list.length; i++) {
     const x = list[i];
-    if (k !== 1 && x.t0 === undefined && x.fk === undefined && itemDef(x.item).perish) x.fk = k;
+    if (x.t0 === undefined && x.fk === undefined && itemDef(x.item).perish && k !== 1) x.fk = k;
     stampFresh(x, nowS);
+  }
+}
+
+// ------------------------------------------------------------------ World v8 3-zone ambient perishing (hysteresis 1.5°C)
+
+export type PerishBand = 'cold' | 'normal' | 'hot';
+
+export const PERISH_BAND_MULT: Readonly<Record<PerishBand, number>> = {
+  cold: 0.45,
+  normal: 1.0,
+  hot: 1.6,
+};
+
+/** 3-zone ambient temperature band with 1.5°C hysteresis: Cold (< 5°C -> 0.45x), Normal (5-27°C -> 1.0x), Hot (> 27°C -> 1.6x). */
+export function stepPerishBand(tempC: number, prev: PerishBand): PerishBand {
+  if (prev === 'cold') {
+    if (tempC < 6.5) return 'cold';
+    return tempC > 27 ? 'hot' : 'normal';
+  }
+  if (prev === 'hot') {
+    if (tempC > 25.5) return 'hot';
+    return tempC < 5 ? 'cold' : 'normal';
+  }
+  if (tempC < 5) return 'cold';
+  if (tempC > 27) return 'hot';
+  return 'normal';
+}
+
+let activePerishBand: PerishBand = 'normal';
+let activePerishScale = 1;
+
+export function perishEnv(): { band: PerishBand; envMult: number; scale: number } {
+  return { band: activePerishBand, envMult: PERISH_BAND_MULT[activePerishBand], scale: activePerishScale };
+}
+
+export function setPerishEnv(band: PerishBand, scale = activePerishScale): void {
+  activePerishBand = band;
+  activePerishScale = Math.max(0, scale);
+}
+
+const roundRate = (k: number): number => Math.round(Math.max(0, k) * 10000) / 10000;
+
+/**
+ * Effective perish rate multiplier for an item in `box` (null = open air):
+ *   - Open air / unpowered fridge: 1.00 * envBand * scale
+ *   - kit_cooler (0 W):            0.50 * min(1.25, envBand) * scale
+ *   - powered nd_fridge (45 W):    0.12 * scale (constant temperature, immune to desert heat!)
+ *   - other containers (creel):    holds.decay * envBand * scale
+ */
+export function effectiveDecayOf(box: ItemInstance | null, band: PerishBand = activePerishBand, scale: number = activePerishScale): number {
+  const envK = PERISH_BAND_MULT[band];
+  if (!box || box.state?.unpowered) return roundRate(envK * scale);
+  if (box.item === 'nd_fridge') return roundRate((itemDef(box.item).holds?.decay ?? 0.12) * scale);
+  if (box.item === 'kit_cooler') return roundRate((itemDef(box.item).holds?.decay ?? 0.5) * Math.min(1.25, envK) * scale);
+  return roundRate((itemDef(box.item).holds?.decay ?? 1) * envK * scale);
+}
+
+/**
+ * Rebase every perishable item (and nested `inside` items) to `nowS` and update its `fk` to the current
+ * `perishEnv()` rate without any sudden freshness jump (called on 3-zone temp transitions & live perish slider edits).
+ */
+export function rebaseAllFresh(items: Iterable<ItemInstance>, nowS: number, parentBox: ItemInstance | null = null): void {
+  const rate = effectiveDecayOf(parentBox);
+  for (const inst of items) {
+    setFreshRate(inst, nowS, rate);
+    if (inst.inside?.length) {
+      rebaseAllFresh(inst.inside, nowS, inst);
+    }
   }
 }
 
@@ -909,8 +984,7 @@ function ranOutAt(inst: ItemInstance, hours: number): number {
  * things by power and has none now (ItemState.unpowered: a fridge in a vehicle whose batteries are flat)
  */
 export function boxDecay(box: ItemInstance): number {
-  if (box.state?.unpowered) return 1;
-  return itemDef(box.item).holds?.decay ?? 1;
+  return effectiveDecayOf(box);
 }
 
 /**
@@ -1271,7 +1345,7 @@ export function takeInside(box: ItemInstance, i: number, nowS: number, k?: numbe
     if (!list.length) delete box.inside;
     out = s;
   }
-  setFreshRate(out, nowS, 1);
+  setFreshRate(out, nowS, effectiveDecayOf(null));
   return out;
 }
 

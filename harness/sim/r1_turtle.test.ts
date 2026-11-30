@@ -114,9 +114,9 @@ describe('R1: the Turtle and the beds', () => {
     expect(b.energy).toBe(100);
     expect(a.cap).toBe(68);
     expect(b.cap).toBe(80);
-    // (life comes back as it does awake, never over one's health)
-    expect(a.hp).toBe(68);
-    expect(b.hp).toBeCloseTo(40 + 400 / 12, 6);
+    // (v8: night sleep restores HP slowly at +4/h when fed & uninjured, never over cap)
+    expect(a.hp).toBe(56);
+    expect(b.hp).toBe(56);
   });
 
   it('the plan: at 50–70 km the Whale or the Turtle, about as often each', () => {

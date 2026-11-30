@@ -95,7 +95,7 @@ describe('F5: what the recycler gives (the plan\'s table)', () => {
 
   it('components only from what has a motor or a board in it', () => {
     const cats = new Set(PARTS.filter((p) => (partSalvage(newInstance(p.id)).components ?? 0) > 0 && p.id !== 'roof_solar').map((p) => p.cat));
-    expect([...cats].sort()).toEqual(['battery', 'engine', 'gearbox', 'houseBattery', 'radio', 'turbo']);
+    expect([...cats].sort()).toEqual(['battery', 'engine', 'gearbox', 'radio', 'turbo']);
     const things = ITEMS.filter((d) => (d.salvage.components ?? 0) > 0)
       .map((d) => d.id)
       .sort();
@@ -119,14 +119,13 @@ describe('F5: what the bench makes', () => {
     expect(RECIPES.filter((r) => recipeOpen(r)).map((r) => r.id)).toEqual(['scraper_1']);
     expect(recipeDef('scraper_1').cost).toEqual({ scrap: 50 });
     const table: Record<string, [number, number, number]> = {
-      crowbar: [1, 40, 0], jerrycan: [1, 60, 0], tire_kit: [1, 35, 0], roof_rack: [2, 70, 0], flashlight: [2, 30, 2],
-      engine_kit: [3, 60, 3], charger: [3, 40, 4], ladder: [3, 45, 0], moto_rack: [3, 80, 0], wheel_road: [3, 80, 0], bat_std: [3, 40, 0], rad_std: [3, 60, 0],
-      cot: [4, 70, 0], battery: [4, 20, 2], rain_bucket: [4, 50, 2],
-      shovel: [5, 50, 0], creel: [5, 30, 0], spoon: [5, 15, 0], hitch_ball: [5, 40, 0],
-      rod_swift: [6, 120, 6], grinder: [6, 90, 8], polisher: [6, 90, 8], wall_shelf: [6, 40, 0],
-      // (a home on wheels' own, docs/V3/plan/finish.md §十一 2: 工具挂板、储物柜 40–90, 车载工作台 150 and 10; the rod rack with them)
-      pegboard: [6, 40, 0], rod_rack: [6, 30, 0], locker: [6, 90, 0], van_bench: [6, 150, 10],
-      metal_detector: [7, 110, 12], rod_pro: [7, 220, 14], bat_house: [7, 80, 10], roof_solar: [7, 120, 15],
+      crowbar: [1, 40, 0], jerrycan: [1, 60, 0], flashlight: [1, 30, 2],
+      roof_rack: [2, 70, 0], grinder: [2, 90, 8], polisher: [2, 90, 8], ladder: [2, 45, 0],
+      cot: [3, 70, 0], battery: [3, 20, 2], wall_shelf: [3, 40, 0], pegboard: [3, 40, 0], moto_rack: [3, 80, 0],
+      tire_kit: [4, 35, 0], rain_bucket: [4, 50, 2], hitch_ball: [4, 40, 0], shovel: [4, 50, 0],
+      engine_kit: [5, 60, 3], wheel_road: [5, 80, 0], creel: [5, 30, 0], spoon: [5, 15, 0], rod_rack: [5, 30, 0],
+      van_bench: [6, 150, 10], bat_house: [6, 80, 10], fridge: [6, 100, 12], charger: [6, 40, 4], bat_std: [6, 40, 0], rad_std: [6, 60, 0], locker: [6, 90, 0], rod_swift: [6, 120, 6],
+      roof_solar: [7, 120, 15], hob: [7, 80, 8], metal_detector: [7, 110, 12], rod_pro: [7, 220, 14],
       rod_sea: [8, 350, 24], rod_heron: [8, 280, 20],
     };
     expect(BLUEPRINT_RECIPES.map((r) => r.id)).toEqual(Object.keys(table));
@@ -236,13 +235,13 @@ describe('F5: the sheets down the road', () => {
   it('the next sheet: the first not learnt, of a chapter one has come to; never the one a lake\'s master has', () => {
     const none = new Set<string>();
     expect(nextBlueprint(1, none)?.id).toBe('crowbar');
-    expect(nextBlueprint(1, new Set(['crowbar', 'jerrycan', 'tire_kit']))).toBeNull();
+    expect(nextBlueprint(1, new Set(['crowbar', 'jerrycan', 'flashlight']))).toBeNull();
     expect(nextBlueprint(2, none)?.id).toBe('crowbar');
     expect(nextBlueprint(2, new Set(['crowbar']))?.id).toBe('jerrycan');
-    expect(nextBlueprint(2, new Set(['crowbar', 'jerrycan', 'tire_kit', 'roof_rack', 'flashlight']))).toBeNull();
-    expect(nextBlueprint(3, new Set(['crowbar', 'jerrycan', 'tire_kit', 'roof_rack', 'flashlight']))?.id).toBe('engine_kit');
+    expect(nextBlueprint(2, new Set(['crowbar', 'jerrycan', 'flashlight', 'roof_rack', 'grinder', 'polisher', 'ladder']))).toBeNull();
+    expect(nextBlueprint(3, new Set(['crowbar', 'jerrycan', 'flashlight', 'roof_rack', 'grinder', 'polisher', 'ladder']))?.id).toBe('cot');
     // (one in the hands, one lying at a place just passed: the one after)
-    expect(nextBlueprint(2, none, (r) => r === 'crowbar' || r === 'jerrycan')?.id).toBe('tire_kit');
+    expect(nextBlueprint(2, none, (r) => r === 'crowbar' || r === 'jerrycan')?.id).toBe('flashlight');
     const all = new Set(BLUEPRINT_RECIPES.filter((r) => !r.rare).map((r) => r.id));
     expect(nextBlueprint(8, all)).toBeNull();
   });
@@ -257,9 +256,9 @@ describe('F5: the sheets down the road', () => {
     expect(kept.get('a')).toEqual({ r: 'crowbar', s: 13_000 });
     // the first one's learnt: asked again (one comes back), that place has the next one neither learnt nor at the other
     learned.add('crowbar');
-    expect(sheetAt('a', 2, 13_000, learned, kept)?.id).toBe('tire_kit');
+    expect(sheetAt('a', 2, 13_000, learned, kept)?.id).toBe('flashlight');
     // one in the hands is not given again
-    expect(sheetAt('c', 2, 20_000, learned, kept, (r) => r === 'roof_rack')?.id).toBe('flashlight');
+    expect(sheetAt('c', 2, 20_000, learned, kept, (r) => r === 'roof_rack')?.id).toBe('grinder');
     // further on than SHEET_KEPT_M from where it lay, a sheet not learnt comes again: the jerrycan's, left at b
     expect(SHEET_KEPT_M).toBe(15_000);
     expect(sheetAt('d', 3, 16_000 + SHEET_KEPT_M + 500, learned, kept)?.id).toBe('jerrycan');

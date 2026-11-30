@@ -1082,6 +1082,59 @@ function drawSchematic(g: CanvasRenderingContext2D, r: Recipe): void {
       break;
     }
 
+    case 'fridge': {
+      // Round-top 24-slot 45W mobile refrigerator with curved crown, handle, shelves & status LED
+      g.beginPath();
+      g.roundRect(-52, -76, 104, 152, [28, 28, 6, 6]);
+      g.fill();
+      g.stroke();
+      g.beginPath();
+      g.moveTo(-52, -16);
+      g.lineTo(52, -16);
+      g.stroke();
+      // Door handle & status LED
+      g.strokeRect(30, -48, 8, 22);
+      g.beginPath();
+      g.arc(34, -60, 4, 0, Math.PI * 2);
+      g.stroke();
+      // Interior shelf dashed hints
+      g.setLineDash([4, 3]);
+      for (const y of [8, 34, 58]) {
+        g.beginPath();
+        g.moveTo(-40, y);
+        g.lineTo(40, y);
+        g.stroke();
+      }
+      g.setLineDash([]);
+      drawDim(g, -52, 84, 52, 84, '24 SLOTS · 45W', 10);
+      break;
+    }
+
+    case 'hob': {
+      // Pure-electric induction hob (450W / 850W) with concentric coil rings & power dial
+      g.beginPath();
+      g.roundRect(-94, -56, 188, 112, 8);
+      g.fill();
+      g.stroke();
+      // Induction coil zone
+      for (const r of [40, 26, 12]) {
+        g.beginPath();
+        g.arc(-18, 0, r, 0, Math.PI * 2);
+        g.stroke();
+      }
+      // Control panel & rotary dial on right
+      g.strokeRect(42, -40, 38, 80);
+      g.beginPath();
+      g.arc(61, 14, 11, 0, Math.PI * 2);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(61, 14);
+      g.lineTo(61, 4);
+      g.stroke();
+      drawDim(g, -94, 68, 94, 68, '450 / 850W', 10);
+      break;
+    }
+
     case 'van_bench': {
       // Compact vehicle workbench with bench vice, top slab, lower shelf & peg backboard
       // Backboard

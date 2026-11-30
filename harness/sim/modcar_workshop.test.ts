@@ -105,7 +105,8 @@ describe('ModCar workshop', () => {
     expect(g.on).toBe(false);
     const r = newGenerator(ROADSIDE_GENERATOR, 3);
     r.on = true;
-    expect(generatorLeft(r, ROADSIDE_GENERATOR)).toBeCloseTo(600, 0);
+    // v8: roadside generator low idle burn 0.0025 L/s (3 L = 1200 s; initial 0.5 L = 200 s) + per-process fuel deduction
+    expect(generatorLeft(r, ROADSIDE_GENERATOR)).toBeCloseTo(1200, 0);
   });
 
   it('pulling the rope: a cold one may need more than one pull, never more than three; no fuel only turns it over; diesel coughs', () => {

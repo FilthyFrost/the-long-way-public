@@ -22,7 +22,8 @@
  * Pure: no three, no DOM.
  */
 import { hash2, Rng } from '../../math/rng';
-import { itemsOf, type ItemDef } from '../../modcar/items';
+import { hasItem, itemDef, itemsOf, type ItemDef } from '../../modcar/items';
+import { V8_CHEST_KEEP, V8_CHEST_KIT_MULT, V8_ENG_KIT_KEEP, V8_MED_KEEP, V8_TIRE_KIT_KEEP, v8Curve } from '../../modcar/v8Curves';
 
 export const ND_SHOVEL = 'nd_shovel';
 export const ND_DETECTOR = 'nd_metal_detector';
@@ -261,8 +262,17 @@ export function keyFor(chest: string): string {
   return chest === ND_CHEST_RARE ? ND_KEY_RARE : ND_KEY;
 }
 
+export interface ChestLootV8 {
+  /** road distance (m) */
+  s: number;
+  /** difficulty supply multiplier (default 1) */
+  supply?: number;
+  /** dynamic needs factors (optional) */
+  factors?: { food: number; water: number; tyres: number; meds: number };
+}
+
 /** what the first opening finds: three or four things (four or five in a rare one), each of a different kind of thing, none twice */
-export function chestLoot(seed: number, rare = false): string[] {
+export function chestLoot(seed: number, rare = false, v8?: ChestLootV8): string[] {
   const r = new Rng(hash2(seed | 0, 0xc4e5, 0x2b));
   const n = (rare ? 4 : 3) + (r.next() < 0.5 ? 1 : 0);
   // (Nomad Drive's classes: food, water, medicine, power, utility, valuable, comfort — common and uncommon)
@@ -287,7 +297,21 @@ export function chestLoot(seed: number, rare = false): string[] {
     if (!pool.length) continue;
     out.push(pool[Math.floor(r.next() * pool.length) % pool.length]);
   }
-  return out;
+  if (!v8) return out;
+  // Layer 6 buried chest v8 gate (FIX-1): gate food/drink by V8_CHEST_KEEP, repair kits by 0.35x, meds by V8_MED_KEEP
+  const sup = v8.supply ?? 1;
+  const chestKeep = v8Curve(V8_CHEST_KEEP, v8.s);
+  return out.filter((id, i) => {
+    const ri = new Rng(hash2(seed | 0, i, 0x32));
+    if (id === 'nd_engine_kit') return ri.chance(Math.min(1, v8Curve(V8_ENG_KIT_KEEP, v8.s) * sup * V8_CHEST_KIT_MULT));
+    if (id === 'nd_tire_kit') return ri.chance(Math.min(1, v8Curve(V8_TIRE_KIT_KEEP, v8.s) * sup * (v8.factors?.tyres ?? 1) * V8_CHEST_KIT_MULT));
+    if (!hasItem(id)) return true;
+    const d = itemDef(id);
+    if (d.cat === 'med') return ri.chance(Math.min(1, V8_MED_KEEP * sup * (v8.factors?.meds ?? 1)));
+    if ((d.eat && d.eat.food > 0) || d.tags?.includes('ingredient')) return ri.chance(Math.min(1, chestKeep * sup * (v8.factors?.food ?? 1)));
+    if (d.drink && !d.drink.empty) return ri.chance(Math.min(1, chestKeep * sup * (v8.factors?.water ?? 1)));
+    return true;
+  });
 }
 
 function ofCat(cat: string, stars: number): string[] {

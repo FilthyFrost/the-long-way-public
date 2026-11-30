@@ -37,13 +37,13 @@ describe('R3: the Camel', () => {
     // (a conventional bus: the engine ahead of the driver, over the front axle)
     expect(at('engine').pos.x).toBeGreaterThan(at('seat_driver').pos.x + 0.8);
     expect(Math.abs(at('engine').pos.x - at('hub_FL').pos.x)).toBeLessThan(0.3);
-    for (const cat of ['roof', 'ladder', 'houseBattery', 'trunk', 'hood', 'radiator']) expect(f.mounts.some((m) => m.cat === cat), cat).toBe(true);
+    for (const cat of ['roof', 'ladder', 'battery', 'trunk', 'hood', 'radiator']) expect(f.mounts.some((m) => m.cat === cat), cat).toBe(true);
     expect(f.mounts.filter((m) => m.cat === 'door').map((m) => m.id)).toEqual(['door_side']);
     const b = stockBuild('camel');
     expect(b.parts.engine.part).toBe('eng_d6');
     expect(partDef(b.parts.engine.part).engine!.fuel).toBe('diesel');
     expect(partDef(b.parts.hub_RL.part).rim?.dual).toBe(true);
-    expect(b.parts.houseBattery.part).toBe('bat_house');
+    expect(b.parts.battery.part).toBe('bat_truck');
     for (const m of ['seat_driver', 'door_side', 'trunk', 'hood', 'radiator', 'battery']) expect(b.parts[m], m).toBeTruthy();
   });
 

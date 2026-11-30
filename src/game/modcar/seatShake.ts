@@ -17,7 +17,7 @@ import { SURFACES } from '../../core/world/ground';
 /** what it reads off the simulation (a VehicleSim is one) */
 export interface ShakeSim {
   readonly speed: number;
-  readonly wheels: readonly { readonly contact: boolean; readonly surface: number }[];
+  readonly wheels: readonly { readonly contact: boolean; readonly surface: number; readonly spin?: number; readonly omega?: number }[];
   readonly feel: {
     readonly suspRms: number;
     readonly buzz: number;
@@ -32,6 +32,12 @@ export interface ShakeSim {
   };
   readonly hits: number;
   readonly lastHitSpeed: number;
+}
+
+/** optional per-wheel tyre state for flat-spot thump and worn-tread hum (matches Dash['tyres']) */
+export interface ShakeTyre {
+  readonly flat: boolean;
+  readonly tread: number;
 }
 
 /** the engine as the seat feels it */
@@ -135,7 +141,7 @@ export class SeatShake {
     this.vr += size * tilt * w;
   }
 
-  update(dt: number, sim: ShakeSim, engine: ShakeEngine | null): void {
+  update(dt: number, sim: ShakeSim, engine: ShakeEngine | null, tyres?: readonly ShakeTyre[]): void {
     if (dt <= 0) return;
     if (dt > 0.05) dt = 0.05;
     this.t += dt;
@@ -195,22 +201,49 @@ export class SeatShake {
       this.jp += this.vp * h;
       this.jr += this.vr * h;
     }
-    // ---- the road
+    // ---- the road + flat-tyre revolution thump + worn-tread high-speed hum
     let rough = 0;
     let nc = 0;
-    for (const wh of sim.wheels) {
+    let flatY = 0;
+    let flatRoll = 0;
+    let wornSum = 0;
+    const v = sim.speed;
+    const t = this.t;
+    const flatSpdK = Math.min(1, Math.abs(v) / 12);
+    const ws = sim.wheels;
+    for (let i = 0; i < ws.length; i++) {
+      const wh = ws[i];
       if (!wh.contact) continue;
       rough += SURFACES[wh.surface]?.rough ?? 0;
       nc++;
+      const ty = tyres?.[i];
+      if (!ty) continue;
+      if (ty.flat) {
+        const omega = wh.omega ?? 0;
+        if (Math.abs(omega) > 1.2 && flatSpdK > 0) {
+          const spin = wh.spin ?? t * omega;
+          const c = 0.5 + 0.5 * Math.cos(spin);
+          const c2 = c * c;
+          const pulse = c2 * c2;
+          flatY += 0.004 * pulse * flatSpdK;
+          const wSide = i % 2 === 0 ? -1 : 1;
+          flatRoll += wSide * 0.0032 * pulse * flatSpdK;
+        }
+      } else if (ty.tread >= 0 && ty.tread < 0.5 && v > 19.44) {
+        wornSum += Math.min(1, (0.5 - ty.tread) / 0.25);
+      }
     }
     rough = nc ? rough / nc : 0;
-    const v = sim.speed;
+    if (flatY > 0.0055) flatY = 0.0055;
+    if (flatRoll > 0.0045) flatRoll = 0.0045;
+    else if (flatRoll < -0.0045) flatRoll = -0.0045;
+    const wornHum = nc > 0 && wornSum > 0 ? (wornSum / nc) * Math.min(1, (v - 19.44) / 14) * 0.00075 : 0;
     const pace = Math.min(1.6, v / 20) * Math.min(1, v / 3);
-    const road = (ROAD_PER_ROUGH * rough * pace + ROAD_PER_SUSP * Math.max(0, f.suspRms - 0.05) + 0.0004 * f.buzz * Math.min(1, v / 10)) * Math.sqrt(Math.max(0.3, this.stiffness));
-    const t = this.t;
+    const road = (ROAD_PER_ROUGH * rough * pace + ROAD_PER_SUSP * Math.max(0, f.suspRms - 0.05) + 0.0004 * f.buzz * Math.min(1, v / 10) + wornHum) * Math.sqrt(Math.max(0.3, this.stiffness));
     const ry = noise1(t * ROAD_HZ[0], 11) + 0.6 * noise1(t * ROAD_HZ[1], 23);
     const rp = noise1(t * ROAD_HZ[0] * 0.8, 37);
     const rr = noise1(t * ROAD_HZ[0] * 0.7, 41);
+    const wornRipple = wornHum > 0 ? wornHum * 0.45 * Math.sin(t * 2 * Math.PI * 19.5) : 0;
     // ---- the engine: its firing felt (folded down to what a frame can show), a rough idle more than revs
     let eng = 0;
     let ey = 0;
@@ -225,17 +258,22 @@ export class SeatShake {
       er = noise1(t * fire * 0.5, 59);
     }
     const sc = this.scale * this.cushion;
-    this.raw.road = road;
+    this.raw.road = road + flatY;
     this.raw.engine = eng;
     this.raw.jolt = Math.abs(this.jy);
-    this.parts.road = road * sc;
+    if (sc === 0) {
+      this.parts.road = this.parts.engine = this.parts.jolt = 0;
+      this.x = this.y = this.z = this.pitch = this.roll = this.yaw = 0;
+      return;
+    }
+    this.parts.road = (road + flatY) * sc;
     this.parts.engine = eng * sc;
     this.parts.jolt = Math.abs(this.jy) * sc;
-    this.y = (road * ry + eng * ey + this.jy) * sc;
+    this.y = (road * ry + eng * ey + this.jy - flatY + wornRipple) * sc;
     this.x = (road * 0.3 * noise1(t * 6.1, 61) + eng * 0.4 * er) * sc;
     this.z = (road * 0.35 * noise1(t * 5.3, 67) + eng * 0.6 * er) * sc;
     this.pitch = (road * 0.9 * rp + this.jp) * sc;
-    this.roll = (road * 1.1 * rr + eng * 2.2 * er + this.jr) * sc;
+    this.roll = (road * 1.1 * rr + eng * 2.2 * er + this.jr + flatRoll) * sc;
     this.yaw = road * 0.25 * noise1(t * 4.3, 71) * sc;
   }
 }

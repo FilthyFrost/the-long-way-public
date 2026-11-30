@@ -15,7 +15,7 @@ export function applyToSim(sim: VehicleSim, d: Derived, first = false): void {
   sim.rollGuard = true;
 }
 
-/** grip, rolling resistance and radius differences of each wheel, and the steering's free play */
+/** grip, rolling resistance and radius differences of each wheel, plus steering free play and steady pull */
 export function applyWheelMods(sim: VehicleSim, d: Derived): void {
   const m = sim.mods;
   for (let i = 0; i < 4; i++) {
@@ -29,4 +29,5 @@ export function applyWheelMods(sim: VehicleSim, d: Derived): void {
     m.wheelFit[i] = w.fit;
   }
   m.steerPlay = d.steerPlayRad;
+  m.steerPull = d.steerPull;
 }

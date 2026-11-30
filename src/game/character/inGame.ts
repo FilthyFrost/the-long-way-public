@@ -187,7 +187,7 @@ export class HerInGame {
    */
   handsFor: ((cam: THREE.Camera) => { l?: HandTarget; r?: HandTarget } | null) | null = null;
 
-  update(dt: number, w: WalkerLike, seat: SeatLike | null, cam: THREE.Camera, view: 'first' | 'third' | 'outside', held: HeldLike | null = null, wear: Wear[] = []): void {
+  update(dt: number, w: WalkerLike, seat: SeatLike | null, cam: THREE.Camera, view: 'first' | 'third' | 'outside', held: HeldLike | null = null, wear: Wear[] = [], studio = false): void {
     if (!this.ready || !this.rig || !this.anim || !this.dress) return;
     const o = this.core.origin;
     // the world moved under the render (a rebase): the cloth moves with it
@@ -197,9 +197,23 @@ export class HerInGame {
     }
     this.wardrobe?.set(wear);
     const d = this.drive;
-    d.firstPerson = view === 'first';
+    d.firstPerson = !studio && view === 'first';
     d.hands = undefined;
-    if (seat) {
+    if (studio) {
+      d.mode = 'foot';
+      d.pos.set(w.x - o.x, w.y - o.y, w.z - o.z);
+      d.vel.set(0, 0, 0);
+      d.grounded = true;
+      d.crouch = false;
+      d.yaw = this.anim.bodyYaw;
+      d.pitch = 0;
+      d.wheel = undefined;
+      d.bars = undefined;
+      d.seatRoll = 0;
+      d.pos.y += this.wardrobe?.sole ?? 0;
+      const footY = d.pos.y;
+      d.ground = () => footY;
+    } else if (seat) {
       d.mode = 'seat';
       // the hip point: below and a little ahead of the eye, along the vehicle's own axes
       d.pos.copy(seat.eye).addScaledVector(seat.up, -0.69).addScaledVector(seat.fwd, 0.03).sub(this.tmp.set(o.x, o.y, o.z));
@@ -273,7 +287,7 @@ export class HerInGame {
       d.ground = () => footY;
     }
     // first-person arms are kept for seated driving (wheel + dashboard reach), while on-foot held items float cleanly without hands/arms
-    const first = view === 'first';
+    const first = !studio && view === 'first';
     const seatFirst = first && !!seat;
     if (this.reach.w > 0.02 && seatFirst) {
       this.reachBoth.r = this.reachTarget(cam);
@@ -281,13 +295,13 @@ export class HerInGame {
     }
     this.anim.update(dt, d);
     // in a seat, from her own eyes: the view is from where her eyes are as she sits (leaning over a tank, looking round)
-    if (seat && view === 'first') this.eyeToHers(seat, cam);
+    if (!studio && seat && view === 'first') this.eyeToHers(seat, cam);
     // (on foot, from her own eyes: the view is where her eyes are by the look alone — FOOT_VIEW, the walker's)
     this.swingHair(dt);
-    this.dress.sitting = !!seat || d.crouch;
+    this.dress.sitting = !studio && (!!seat || d.crouch);
     this.dress.update(dt);
     // in a closed cab she is lit as the cab's inside is
-    const inCab = seat?.cab ? 1 : 0;
+    const inCab = !studio && seat?.cab ? 1 : 0;
     this.wardrobe?.update(first, seatFirst, inCab);
     for (const m of [this.rig.skin, this.rig.hairMat, this.dress.skinnedMat, this.dress.skirtMat]) m.uniforms.uInCab.value = inCab;
     if (this.rig.helmet) (this.rig.helmet.material as THREE.ShaderMaterial).uniforms.uInCab.value = inCab;
@@ -299,6 +313,7 @@ export class HerInGame {
     this.dress.setHidden(seatFirst);
     for (const m of [this.rig.skin, this.dress.skinnedMat, this.dress.skirtMat]) (m.uniforms.uSeeView.value as THREE.Vector3).set(fade, rt.width, rt.height);
     this.wardrobe?.firstPersonBody(seatFirst, fade, rt.width, rt.height);
+    if (studio) this.seeThrough(0);
     this.rig.arms.l.visible = this.rig.arms.r.visible = seatFirst;
     const armMat = this.rig.arms.l.material as THREE.ShaderMaterial;
     armMat.uniforms.uInCab.value = inCab;

@@ -16,6 +16,7 @@ import { BLUEPRINT_RECIPES, CHAPTER_KM } from './crafting';
 import { DIFFICULTY, type Difficulty } from './difficulty';
 import { frameDef } from './frames';
 import { roadParts } from './startKit';
+import type { FuelType } from './types';
 import { foundLayout } from './wrecks';
 
 /**
@@ -28,8 +29,8 @@ export type ScheduledThing =
    * `food`: it is something to eat that keeps one going (the supply of tins) — further down the road of a world of
    * version 7 it is as often something to cook instead, as the places' own are (loot.ts foundScheduled, LootRules.ready)
    */
-  | { item: string; food?: true }
-  | { tool: 'jerrycan' | 'bottle' | 'oilcan' | 'spray'; coolant?: boolean; litres?: number }
+  | { item: string; food?: true; litres?: number }
+  | { tool: 'jerrycan' | 'bottle' | 'oilcan' | 'spray'; coolant?: boolean; fuel?: FuelType; litres?: number }
   | { part: string; shapeOf?: string }
   | { blueprint: number };
 
@@ -254,9 +255,15 @@ export const SCHEDULE_V7: readonly ScheduleEntry[] = [
   { id: 'stove2', thing: I('kit_stove2'), novelty: true, chapter: 6, firstKm: [137, 139.5], everyKm: [50, 70], themes: HOME },
 ];
 
-/** the plan of a world by its version: version 7's by chapters, the one before it for every world made before */
+/** World v8 schedule: extends v7 chapters with guaranteed 8–10 cooking gas canisters per 300 km once cooking unlocks (~40 km) */
+export const SCHEDULE_V8: readonly ScheduleEntry[] = [
+  ...SCHEDULE_V7,
+  { id: 'gas', thing: I('kit_gas'), novelty: false, firstKm: [38, 43], everyKm: [27, 33], themes: [...CAMP, 'shop', 'house'] },
+];
+
+/** the plan of a world by its version: v8 chapters + gas cadence, v7 chapters, or legacy schedule */
 export function scheduleOf(worldVersion: number): readonly ScheduleEntry[] {
-  return worldVersion >= 7 ? SCHEDULE_V7 : SCHEDULE;
+  return worldVersion >= 8 ? SCHEDULE_V8 : worldVersion >= 7 ? SCHEDULE_V7 : SCHEDULE;
 }
 
 /** a vehicle to find: of which sort, the tier of the parts beside it, its own roll's seed (core/modcar/wrecks.ts rollFound) */
@@ -377,8 +384,8 @@ export function startExtras(seed: number): PlannedFind[] {
  * The plan the places lay (places.ts): the things (plan) and the panels missing from the vehicles to find, by where
  * each is due — and, by version 7's table, the rest of the car one starts with (startExtras)
  */
-export function placesPlan(seed: number, toKm: number, difficulty: Difficulty = 'normal', table: readonly ScheduleEntry[] = SCHEDULE): PlannedFind[] {
-  return [...plan(seed, toKm, difficulty, table), ...vehicleExtras(seed, toKm), ...(table === SCHEDULE_V7 ? startExtras(seed) : [])].sort((a, b) => a.s - b.s);
+export function placesPlan(seed: number, toKm: number, difficulty: Difficulty = 'standard', table: readonly ScheduleEntry[] = SCHEDULE): PlannedFind[] {
+  return [...plan(seed, toKm, difficulty, table), ...vehicleExtras(seed, toKm), ...(table === SCHEDULE_V7 || table === SCHEDULE_V8 ? startExtras(seed) : [])].sort((a, b) => a.s - b.s);
 }
 
 /**
@@ -386,8 +393,8 @@ export function placesPlan(seed: number, toKm: number, difficulty: Difficulty = 
  * a bigger one than the plan's canvas rucksack, for it
  */
 const HELD_KIN: Readonly<Record<string, string>> = { nd_bobble_2: 'nd_bobble_1', nd_bobble_3: 'nd_bobble_1', nd_bobble_4: 'nd_bobble_1', pack_hike: 'pack_std' };
-/** the new things that are a building's furnishing (its table and chairs, its shelf, its kitchen's fridge and cabinets): never held back */
-const FURNISHING: ReadonlySet<string> = new Set(['furniture', 'shelves', 'fridge', 'kitchen2', 'oven']);
+/** the new things that are a building's furnishing: FIX-8b removes 'fridge' so nd_fridge strictly unlocks in Ch.6 (121.5-127 km) */
+const FURNISHING: ReadonlySet<string> = new Set(['furniture', 'shelves', 'kitchen2', 'oven']);
 
 /**
  * How far down the road a place's own may first have each of the new things (§六 3: 新东西按里程放出): where the plan's
@@ -458,7 +465,7 @@ export const NOVELTY_GAP_KM = 3.5;
  * apart (a later one pushed on), what comes after one guaranteed within its kilometres, and what comes with one in the
  * same box rolled now. Sorted by where each is due.
  */
-export function plan(seed: number, toKm: number, difficulty: Difficulty = 'normal', table: readonly ScheduleEntry[] = SCHEDULE): PlannedFind[] {
+export function plan(seed: number, toKm: number, difficulty: Difficulty = 'standard', table: readonly ScheduleEntry[] = SCHEDULE): PlannedFind[] {
   const out: PlannedFind[] = [];
   const supply = DIFFICULTY[difficulty].supply;
   const firsts: { e: ScheduleEntry; km: number }[] = [];
@@ -534,13 +541,21 @@ export function takesSorts(kind: PlaceSort, sorts: readonly PlaceSort[] | undefi
   return !sorts || sorts.includes(kind) || !OWN_SORTS.has(kind);
 }
 
-/** may this place take this find: a box of its own, or the ground by a wreck for what may lie by the road — and room for it; never a place that keeps to its own and is not named */
+/** true for a blueprint slot or explicit blueprint item (e.g. bp_moto_rack) */
+const isBlueprintFind = (f: PlannedFind): boolean =>
+  'blueprint' in f.thing || ('item' in f.thing && f.thing.item.startsWith('bp_'));
+
+/** may this place take this find: a box of its own, or the ground by a wreck for what may lie by the road — and room for it; blueprints stay at big places (never roadside/lookout/pier) */
 function fits(f: PlannedFind, p: Pick<PlanPlace, 'kind' | 'boxes' | 'ground' | 'room'>): boolean {
+  if (isBlueprintFind(f) && f.themes && !f.themes.includes(p.kind)) return false;
   return takesSorts(p.kind, f.themes) && (p.boxes > 0 || (!!p.ground && (!f.themes || f.themes.includes(p.kind)))) && (!p.room || p.room(f));
 }
 
 /** how far a planned find waits for a place of its own sort before it takes any (m: Nomad Drive's) */
 export const THEME_WAIT_M = 600;
+/** blueprints wait up to 2,500 m for a themed big place and never overflow to roadside (v8 FIX-9) */
+export const BLUEPRINT_THEME_WAIT_M = 2500;
+const themeWaitOf = (f: PlannedFind): number => (isBlueprintFind(f) ? BLUEPRINT_THEME_WAIT_M : THEME_WAIT_M);
 
 /**
  * The plan laid over a world's places as one comes down the road (the game's; placeFinds does the same at once): fed
@@ -577,7 +592,7 @@ export class SitePlanner {
         const f = this.pending[i];
         if (!fits(f, p)) continue;
         const sorts = f.any || !f.themes || f.themes.includes(p.kind);
-        if (!sorts && p.s < f.s + THEME_WAIT_M) continue;
+        if (!sorts && p.s < f.s + themeWaitOf(f)) continue;
         const list = this.at.get(p.id) ?? [];
         list.push(f);
         this.at.set(p.id, list);
@@ -620,9 +635,10 @@ export class SitePlanner {
 
 /** where the planner's rule lays a find among these places (road order): the place's distance down the road (m), or Infinity: none takes it */
 function laidWhere(f: PlannedFind, places: readonly PlanPlace[]): number {
+  const wait = themeWaitOf(f);
   for (const p of places) {
     if (p.s < f.s - 1 || !fits(f, p)) continue;
-    if (f.any || !f.themes || f.themes.includes(p.kind) || p.s >= f.s + THEME_WAIT_M) return p.s;
+    if (f.any || !f.themes || f.themes.includes(p.kind) || p.s >= f.s + wait) return p.s;
   }
   return Infinity;
 }
@@ -657,15 +673,16 @@ export function placeFinds(finds: readonly PlannedFind[], places: readonly PlanP
   const out = new Map<number, PlannedFind[]>();
   let from = 0;
   for (const f of finds) {
+    const wait = themeWaitOf(f);
     while (from < places.length && places[from].s < f.s - 1) from++;
     let at = -1;
-    for (let i = from; i < places.length && places[i].s <= f.s + THEME_WAIT_M; i++) {
+    for (let i = from; i < places.length && places[i].s <= f.s + wait; i++) {
       if (fits(f, places[i]) && (f.any || !f.themes || f.themes.includes(places[i].kind))) {
         at = i;
         break;
       }
     }
-    if (at < 0) for (let i = from; i < places.length; i++) if (fits(f, places[i]) && places[i].s >= f.s + (f.themes && !f.any ? THEME_WAIT_M : 0)) {
+    if (at < 0) for (let i = from; i < places.length; i++) if (fits(f, places[i]) && places[i].s >= f.s + (f.themes && !f.any ? wait : 0)) {
       at = i;
       break;
     }

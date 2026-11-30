@@ -73,7 +73,7 @@ describe('R2: the Old Elephant', () => {
     const at = (cat: string) => f.mounts.filter((m) => m.cat === cat);
     expect(at('roof')).toHaveLength(1);
     expect(at('ladder')).toHaveLength(1);
-    expect(at('houseBattery')).toHaveLength(1);
+    expect(at('battery')).toHaveLength(1);
     expect(at('trunk')).toHaveLength(0);
     // (a pusher: the engine behind the rear axle, under the bed)
     const eng = at('engine')[0];
@@ -82,7 +82,7 @@ describe('R2: the Old Elephant', () => {
     const b = stockBuild('elephant');
     expect(b.parts.engine.part).toBe('eng_v8');
     expect(b.parts.gearbox.part).toBe('gb_3');
-    expect(b.parts.houseBattery.part).toBe('bat_house');
+    expect(b.parts.battery.part).toBe('bat_truck');
     expect(partDef(b.parts.hub_RL.part).rim?.dual).toBe(true);
     expect(partDef(b.parts.hub_FL.part).rim?.dual).toBeFalsy();
     for (const m of ['seat_driver', 'seat_pass', 'door_side', 'door_FL', 'door_FR', 'hood', 'battery', 'radiator']) expect(b.parts[m], m).toBeTruthy();
@@ -147,47 +147,35 @@ describe('R2: the Old Elephant', () => {
   });
 });
 
-describe('R2: the house battery', () => {
-  it('charged by the alternator while the engine runs, and by a solar roof — the solar all the house battery’s', () => {
+describe('R2: unified single battery (v8)', () => {
+  it('bat_house (2.4 kWh) fits standard battery mounts, charges via 1100W alternator while running and 250W solar roof in sun', () => {
     const b = stockBuild('elephant');
-    b.parts.houseBattery.fluids.charge = 0.2;
-    b.parts.battery.fluids.charge = 0.9;
+    fitPart(b, 'battery', newInstance('bat_house'));
+    expect(partDef('bat_house').battery?.kWh).toBe(2.4);
+    b.parts.battery.fluids.charge = 0.25;
     const r = rig(b);
     // (night, the engine off: nothing)
     run(r, 10, NIGHT);
-    expect(charge(b, 'houseBattery')).toBeCloseTo(0.2, 6);
+    expect(charge(b, 'battery')).toBeCloseTo(0.25, 6);
     r.sys.crank(true);
     run(r, 1.5, NIGHT);
     r.sys.crank(false);
     expect(r.sys.running).toBe(true);
-    const h0 = charge(b, 'houseBattery');
+    const h0 = charge(b, 'battery');
     run(r, 60, NIGHT);
-    expect(charge(b, 'houseBattery')).toBeGreaterThan(h0 + 0.05);
-    // a solar panel on the roof: in the sun, the engine off, the house battery charges and the starter does not
+    expect(charge(b, 'battery')).toBeGreaterThan(h0 + 0.03);
+    // a solar panel on the roof: in the sun, the engine off, charges the single unified battery
     r.sys.stop('');
     fitPart(b, 'roof', newInstance('roof_solar'));
     const r2 = rig(b);
-    const h1 = charge(b, 'houseBattery');
-    const s1 = charge(b, 'battery');
+    const h1 = charge(b, 'battery');
     run(r2, 60, NOON);
-    expect(charge(b, 'houseBattery')).toBeGreaterThan(h1 + 0.01);
-    expect(charge(b, 'battery')).toBeCloseTo(s1, 6);
+    expect(charge(b, 'battery')).toBeGreaterThan(h1 + 0.005);
   });
 
-  it('the appliances draw on the house battery; with none, on the starter battery only down to what it keeps to crank on', () => {
-    const b = stockBuild('elephant');
-    b.parts.houseBattery.fluids.charge = 0.5;
-    const r = rig(b);
-    expect(r.sys.applianceLevel()).toBeCloseTo(0.5, 6);
-    const s0 = charge(b, 'battery');
-    expect(r.sys.drawAppliances(1, 60)).toBe(true);
-    expect(charge(b, 'houseBattery')).toBeLessThan(0.5);
-    expect(charge(b, 'battery')).toBe(s0);
-    // (flat: nothing drawn)
-    b.parts.houseBattery.fluids.charge = 0;
-    expect(r.sys.drawAppliances(1, 1)).toBe(false);
-    // no house battery: the starter, down to its keep
+  it('appliances draw on the unified battery only down to STARTER_KEEP (20%) so starter always works', () => {
     const w = stockBuild('rv');
+    fitPart(w, 'battery', newInstance('bat_house'));
     w.parts.battery.fluids.charge = STARTER_KEEP + 0.1;
     const rw = rig(w);
     expect(rw.sys.applianceLevel()).toBeCloseTo(0.1 / (1 - STARTER_KEEP), 6);
@@ -200,19 +188,19 @@ describe('R2: the house battery', () => {
     expect(rig(w).sys.applianceLevel()).toBeNull();
   });
 
-  it('a fridge with no power keeps nothing cold: what is in it goes off at the open air’s rate, and back', () => {
+  it('a fridge with no power keeps nothing cold: what is in it goes off at the open air’s rate, and back (v8: 0.12x powered)', () => {
     const fridge = newItem(ND_FRIDGE);
-    expect(boxDecay(fridge)).toBe(0.25);
+    expect(boxDecay(fridge)).toBe(0.12);
     const milk = newItem('ing_milk');
     expect(putInside(fridge, milk, 100)).toBe(0);
     const inside = fridge.inside![0];
-    expect(inside.fk).toBe(0.25);
+    expect(inside.fk).toBe(0.12);
     expect(setUnpowered(fridge, 200, true)).toBe(true);
     expect(boxDecay(fridge)).toBe(1);
     expect(inside.fk ?? 1).toBe(1);
     expect(setUnpowered(fridge, 210, true)).toBe(false);
     expect(setUnpowered(fridge, 300, false)).toBe(true);
-    expect(inside.fk).toBe(0.25);
+    expect(inside.fk).toBe(0.12);
     expect(fridge.state).toBeUndefined();
   });
 

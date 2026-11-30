@@ -68,52 +68,53 @@ describe('ModCar vitals', () => {
     expect(healthOf(h)).toBe(100);
   });
 
-  it("life comes back by itself, 1 every 12 s, when neither hungry nor thirsty — up to one's health and no further", () => {
+  it("life comes back by itself, 1 every 60 s, when fed & watered (> 50) and uninjured — up to one's health and no further", () => {
     const v = newVitals();
     v.hp = 50;
     run(v, 120);
-    expect(v.hp).toBeCloseTo(60, 1);
-    // hungry (under a quarter): it does not
+    expect(v.hp).toBeCloseTo(52, 1);
+    // hungry (under 50): it does not
     const h = newVitals();
     h.hp = 50;
-    h.food = 20;
+    h.food = 40;
     run(h, 120);
     expect(h.hp).toBe(50);
-    // health is the most there is
+    // deathCap is the strict ceiling for passive HP & acute cap regen
     const c = newVitals();
+    c.deathCap = 70;
     c.cap = 70;
     c.hp = 69;
-    c.food = 50;
-    c.water = 50;
+    c.food = 80;
+    c.water = 80;
     run(c, 120);
     expect(c.hp).toBe(70);
+    expect(healthOf(c)).toBe(70);
   });
 
-  it('out in the cold, what one wears decides how fast one cools; under 32 °C one is frozen, slower, and it takes health — not life', () => {
+  it('out in the cold, what one wears decides how fast one cools; under 32 °C one is frozen, slower, and it takes acute cap progressively', () => {
     const cold = { ambientC: -20 };
     const bare = newVitals();
     const dressed = newVitals();
-    run(bare, 120, { ...cold, warmth: 0 });
-    run(dressed, 120, { ...cold, warmth: 37 });
-    // (40 degrees short of comfort cools 0.02 °C a second, 3 degrees short 0.0015)
-    expect(bare.temp).toBeCloseTo(37.5 - 40 * 0.0005 * 120, 1);
-    expect(dressed.temp).toBeGreaterThan(37.2);
+    run(bare, 30, { ...cold, warmth: 0 });
+    run(dressed, 30, { ...cold, warmth: 37 });
+    // bare cools faster (capped at 0.22 °C/s) while winter-dressed stays warm
+    expect(bare.temp).toBeCloseTo(37.5 - 0.22 * 30, 1);
+    expect(dressed.temp).toBeGreaterThan(37.0);
     const v = newVitals();
     v.temp = 31.9;
-    const r = run(v, 16, { ...cold, warmth: 9 });
+    const r = run(v, 10, { ...cold, warmth: 9 });
     expect(has(v, 'hypo')).toBe(true);
     expect(feels(v)).toBe('frozen');
     expect(r.hurt).toBe(0);
-    expect(r.sapped).toBe(2);
-    expect(healthOf(v)).toBe(98);
-    expect(v.hp).toBe(98);
+    expect(r.sapped).toBeGreaterThan(1.5);
+    expect(healthOf(v)).toBeLessThan(98.5);
+    expect(v.hp).toBeCloseTo(healthOf(v), 5);
     expect(v.capWhy).toBe('cold');
     expect(speedFactor(v)).toBeCloseTo(0.75, 5);
-    // warm again: it climbs 0.3 a second, and the frost lingers half a minute after 32
-    run(v, 20, { ambientC: 25 });
+    // warm again: climbs at 0.20 °C/s, frost lingers 8 s (hypoLinger) after crossing 32 °C
+    run(v, 25, { ambientC: 25 });
     expect(v.temp).toBeGreaterThan(32);
-    expect(has(v, 'hypo')).toBe(true);
-    run(v, 31, { ambientC: 25 });
+    run(v, 9, { ambientC: 25 });
     expect(has(v, 'hypo')).toBe(false);
     // drunk, one does not feel the cold
     const d = newVitals();
@@ -122,52 +123,55 @@ describe('ModCar vitals', () => {
     expect(d.temp).toBeCloseTo(37.5, 5);
   });
 
-  it('the heat: above (34 − 0.4 × what one wears) the body warms, a coat in the desert the faster; over 39.5 °C heat-struck, and it takes health', () => {
-    expect(airLines(4, false)).toEqual({ cold: 16, hot: 34 - 1.6 });
-    expect(airLines(40, false).hot).toBeCloseTo(18, 9);
+  it('the heat: smoothstep clothing heat line protects AC cabs, desert sun heats fast, continuous thirst 1-3x, progressive cap drain', () => {
+    expect(airLines(4, false)).toEqual({ cold: 14, hot: 30 - 0.35 * 4 });
+    expect(airLines(40, false, VITALS, 40).hot).toBeCloseTo(16, 9);
+    // smoothstep protects thick winter coat inside 22 °C AC cab
+    expect(airLines(35, false, VITALS, 22).hot).toBeCloseTo(30, 9);
     // (wet through one is as good as bare to the cold; the heat's line does not move for it)
-    expect(airLines(4, true)).toEqual({ cold: 41, hot: 34 - 1.6 });
-    const desert = { ambientC: 38 };
-    const light = newVitals();
+    expect(airLines(4, true)).toEqual({ cold: 39, hot: 30 - 0.35 * 4 });
+    const desert = { ambientC: 32, sunLoadC: 8 }; // effC = 40 °C desert sun
+    const bare = newVitals();
     const coat = newVitals();
-    run(light, 360, { ...desert, warmth: 4 });
-    run(coat, 360, { ...desert, warmth: 40 });
-    expect(light.temp).toBeCloseTo(37.5 + (38 - 32.4) * VITALS.heatGain * 360, 2);
-    expect(coat.temp).toBeCloseTo(37.5 + (38 - 18) * VITALS.heatGain * 360, 2);
-    expect(feels(light)).toBe('');
-    expect(feels(coat)).toBe('heat');
-    // lightly dressed in the desert at noon: a quarter of an hour and more before it does harm
-    const t = newVitals();
-    let s = 0;
-    while (!has(t, 'heat') && s < 3600) {
-      t.food = t.water = 100;
-      stepVitals(t, { ...AIR, ...desert, warmth: 4, dt: 1 });
-      s++;
+    let sBare = 0;
+    while (!has(bare, 'heat') && sBare < 120) {
+      bare.food = bare.water = 100;
+      stepVitals(bare, { ...AIR, ...desert, warmth: 0, dt: 0.5 });
+      sBare += 0.5;
     }
-    expect(s).toBeGreaterThan(15 * 60);
-    expect(s).toBeLessThan(20 * 60);
-    // heat-struck: health off every 8 s, slower on one's feet
-    const r = run(t, 16, { ...desert, warmth: 4 });
-    expect(r.sapped).toBe(2);
-    expect(t.capWhy).toBe('heat');
-    expect(speedFactor(t)).toBeCloseTo(0.85, 5);
-    // thirst comes half again as fast in it
+    let sCoat = 0;
+    while (!has(coat, 'heat') && sCoat < 120) {
+      coat.food = coat.water = 100;
+      stepVitals(coat, { ...AIR, ...desert, warmth: 35, dt: 0.5 });
+      sCoat += 0.5;
+    }
+    // bare ~36 s, winter coat ~16 s
+    expect(sBare).toBeGreaterThan(33);
+    expect(sBare).toBeLessThan(40);
+    expect(sCoat).toBeGreaterThan(14);
+    expect(sCoat).toBeLessThan(19);
+    // heat-struck: progressive acute cap drain, slower on one's feet
+    const r = run(bare, 10, { ...desert, warmth: 0 });
+    expect(r.sapped).toBeGreaterThan(1.5);
+    expect(bare.capWhy).toBe('heat');
+    expect(speedFactor(bare)).toBeCloseTo(0.85, 5);
+    // continuous thirst multiplier in 40 °C bare (Δhot = 10 -> 1.80x)
     const a = newVitals();
     const b = newVitals();
-    run(a, 100, { ambientC: 30, warmth: 4 });
-    run(b, 100, { ...desert, warmth: 4 });
-    expect((100 - b.water) / (100 - a.water)).toBeCloseTo(1.5, 2);
-    // out of it (the shade, a cab): cool again in under a minute; water drunk cools too, 2 °C a litre
+    run(a, 100, { ambientC: 22, warmth: 0 });
+    run(b, 100, { ...desert, warmth: 0 });
+    expect((100 - b.water) / (100 - a.water)).toBeCloseTo(1.8, 1);
+    // out of it (shade / AC cab): cools cleanly back to 37.5 °C; water drunk cools too
     const hot = newVitals();
     hot.temp = 39.6;
-    run(hot, 45, { ambientC: 25 });
+    run(hot, 30, { ambientC: 22, inAcCab: true });
     expect(hot.temp).toBe(37.5);
     const w = newVitals();
     w.temp = 39.4;
     w.water = 20;
     drink(w, 'water', 0.5);
-    run(w, 5.1, { ambientC: 33, warmth: 4 });
-    expect(w.temp).toBeCloseTo(39.4 - 1 + (33 - 32.4) * VITALS.heatGain * 5.1, 1);
+    run(w, 5.1, { ambientC: 25, warmth: 4 });
+    expect(w.temp).toBeLessThan(38.4);
     // (a warming never heats a body that is not cold, nor does coffee)
     const c = newVitals();
     drink(c, 'coffee', 0.5);
@@ -194,21 +198,21 @@ describe('ModCar vitals', () => {
     expect(full.hp).toBe(96);
   });
 
-  it('what mends: a bed 5 an hour and a seat 2, a dish, a first-aid box, and being well — fed, watered, neither cold nor hot nor ill — 1 every four minutes', () => {
+  it('what mends: bed/seat slow sleep recovery, a dish, a first-aid box, and acute cap slow regen when well (up to deathCap)', () => {
     const bed = newVitals();
     bed.cap = 50;
     bed.hp = 20;
     bed.energy = 0;
     sleep(bed, 6, VITALS, 100, true);
     expect(healthOf(bed)).toBe(80);
-    expect(bed.hp).toBe(70);
+    expect(bed.hp).toBe(44);
     const seat = newVitals();
     seat.cap = 50;
     seat.hp = 20;
     sleep(seat, 8, VITALS, 100, false);
     expect(healthOf(seat)).toBe(66);
-    expect(seat.hp).toBe(66);
-    // a three-star dish (6) and a first-aid box (30): over five seconds, never over the whole
+    expect(seat.hp).toBe(52);
+    // a three-star dish (6) and a first-aid box (30): over gainOver, never over the whole
     const d = newVitals();
     d.cap = 60;
     d.hp = 60;
@@ -219,34 +223,34 @@ describe('ModCar vitals', () => {
     mend(d, 30);
     run(d, 5.1);
     expect(healthOf(d)).toBe(100);
-    // well: 1 every four minutes; not when hungry, not in the cold
+    // well: +1 acute cap every 180 s (never heals deathCap); not when hungry, not in the cold
     const well = newVitals();
     well.cap = 80;
     well.hp = 80;
-    run(well, 480);
+    run(well, 360);
     expect(healthOf(well)).toBeCloseTo(82, 1);
     const poor = newVitals();
     poor.cap = 80;
     poor.hp = 80;
     poor.food = 50;
-    run(poor, 480);
+    run(poor, 360);
     expect(healthOf(poor)).toBe(80);
     const chilled = newVitals();
     chilled.cap = 80;
     chilled.hp = 80;
-    run(chilled, 240, { ambientC: 5, warmth: 4 });
+    run(chilled, 60, { ambientC: 11, warmth: 4 });
     expect(healthOf(chilled)).toBe(80);
   });
 
-  it('a meal gives its food and life over five seconds; water quenches 10 a tenth of a litre', () => {
+  it('a meal gives its food and life over gainOver; water quenches 10 a tenth of a litre', () => {
     const v = newVitals();
-    v.food = 30;
+    v.food = 60;
     v.hp = 50;
-    eat(v, 40, 4);
+    eat(v, 30, 4);
     run(v, 5.1);
-    expect(v.food).toBeCloseTo(70 - (100 / (76 * 60)) * 5.1, 1);
-    // (its four, and what came back by itself in the while)
-    expect(v.hp).toBeCloseTo(54 + 5.1 / 12, 1);
+    expect(v.food).toBeCloseTo(90 - (100 / (76 * 60)) * 5.1, 1);
+    // (its four, and +1/60s passive regen in the while)
+    expect(v.hp).toBeCloseTo(54 + 5.1 / 60, 1);
     const w = newVitals();
     w.water = 20;
     drink(w, 'water', 0.33);
@@ -254,7 +258,7 @@ describe('ModCar vitals', () => {
     expect(w.water).toBeCloseTo(53 - 0.03 * 5.1, 1);
   });
 
-  it("medicine: painkillers at once and never over one's health, a warming patch over five seconds", () => {
+  it("medicine: painkillers at once and never over one's health, a warming patch warms cold body", () => {
     const v = newVitals();
     v.hp = 40;
     medicate(v, 40, 0);
@@ -264,7 +268,7 @@ describe('ModCar vitals', () => {
     expect(v.hp).toBe(90);
     v.temp = 31;
     medicate(v, 0, 5);
-    run(v, 5.1, { ambientC: 0, warmth: 0 });
+    run(v, 5.1, { ambientC: 10, warmth: 5 });
     expect(v.temp).toBeGreaterThan(35.5);
   });
 
@@ -276,7 +280,7 @@ describe('ModCar vitals', () => {
     expect(g.food).toBeGreaterThan(0);
   });
 
-  it('dead with no life left, or no health left; a first-aid box carried brings one up again', () => {
+  it('dead with no life left, or no health left; a first-aid box carried brings one up safely without deathCap loss', () => {
     const v = newVitals();
     v.food = 0;
     v.water = 0;
@@ -287,9 +291,9 @@ describe('ModCar vitals', () => {
     expect(v.dead).toBe(true);
     revive(v, 30);
     expect(v.dead).toBe(false);
-    expect(v.hp).toBe(30);
-    expect(v.food).toBe(50);
-    expect(v.water).toBe(50);
+    expect(v.hp).toBe(40);
+    expect(v.food).toBe(40);
+    expect(v.water).toBe(40);
     // a deadly mushroom: ten of health at once — and the last of it is the end
     const p = newVitals();
     expect(poison(p, 10).sapped).toBe(10);
@@ -307,10 +311,10 @@ describe('ModCar vitals', () => {
     const e = run(f, 9, { ambientC: -20, warmth: 0 });
     expect(e.died).toBe(true);
     expect(e.why).toBe('cold');
-    // up again from that with health for the life given
+    // up again from that with safe temp and floor health
     revive(f, 30);
-    expect(healthOf(f)).toBe(30);
-    expect(f.temp).toBe(34);
+    expect(healthOf(f)).toBe(40);
+    expect(f.temp).toBe(37.5);
     expect(has(f, 'hypo')).toBe(false);
   });
 

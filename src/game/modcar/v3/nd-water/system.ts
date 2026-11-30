@@ -22,6 +22,7 @@ import type { System } from '../../../../core/kernel/systems';
 import type { SaveSlice } from '../../../../core/kernel/slices';
 import { hash2 } from '../../../../core/math/rng';
 import { itemDef, type DrinkLiquid } from '../../../../core/modcar/items';
+import { V8_VESSEL_FILL, v8Curve } from '../../../../core/modcar/v8Curves';
 import type { Text } from '../../../../core/modcar/types';
 import {
   catchRain,
@@ -105,10 +106,6 @@ function keyOf(l: Loose): string {
 }
 function heldKey(h: NonNullable<Held>): string {
   return h.kind === 'item' ? h.item.item : h.kind === 'tool' ? `tool:${h.tool.kind}` : '';
-}
-function levelText(v: Vessel): string {
-  const q = v.liquid;
-  return `${v.litres.toFixed(v.holds >= 5 ? 1 : 2)} / ${v.holds} L${q ? ` ${LIQUID[q].zh}` : ''}`;
 }
 function hashStr(s: string): number {
   let h = 0x811c9dc5;
@@ -405,8 +402,12 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       seen.add(l);
       l.device = true;
       if (this.lying.has(l)) continue;
-      // (found where a place laid it: by where, the same every visit)
-      if (l.item && foundFill(l.item, hash2(Math.round(l.x * 20), Math.round(l.z * 20), seed))) this.rev = -1;
+      // (found where a place laid it: by where, the same every visit; v8 gates large vessel fill by V8_VESSEL_FILL)
+      const fillChance =
+        ctx.world && ctx.world.rules.version >= 8
+          ? Math.min(1, v8Curve(V8_VESSEL_FILL, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
+          : 1;
+      if (l.item && foundFill(l.item, hash2(Math.round(l.x * 20), Math.round(l.z * 20), seed), fillChance)) this.rev = -1;
       const open = openingsOf(l);
       const rainMin = (l.item && VESSELS[l.item.item]?.rainMin) || 0;
       const ly: Lying = { l, v: looseVessel(l)!, thing: null as unknown as VesselThing, open, rainMin, catcher: rainMin ? newCatcher(hashStr(l.uid)) : null, disc: null, wet: false };
@@ -430,7 +431,12 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   private addPump(l: Loose, seed: number): void {
     // (a pump is known by where it stands: Nomad Drive's fixture key)
     const key = `${Math.round(l.x * 10)},${Math.round(l.z * 10)}`;
-    const start = pumpFound(seed, hashStr(key));
+    const ctx = this.ctx!;
+    const fillScale =
+      ctx.world && ctx.world.rules.version >= 8
+        ? Math.min(1, v8Curve(V8_VESSEL_FILL, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
+        : 1;
+    const start = pumpFound(seed, hashStr(key), fillScale);
     const p: Pump = {
       l,
       key,
@@ -873,7 +879,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     const rain = ctx.env.state.rain ?? 0;
     for (const ly of this.lying.values()) {
       if (ly.catcher) {
-        const got = catchRain(ly.catcher, ly.v, ly.rainMin, rain, dt, !ly.l.shut, () => this.sheltered(ly));
+        const got = catchRain(ly.catcher, ly.v, ly.rainMin, rain, dt * (ctx.gardenScale?.() ?? 1), !ly.l.shut, () => this.sheltered(ly));
         if (got > 0) {
           this.caught += got;
           if (!ly.wet) {

@@ -40,12 +40,12 @@ describe('8 distinct drinks & hot coffee overhaul', () => {
     expect(itemDef('coffee_pot').drink?.liquid).toBe('coffee');
     expect(itemDef('ing_milk').drink?.liquid).toBe('milk');
 
-    // Milk cures sick2 immediately
+    // Milk hydrates & feeds cleanly, without replacing stomach pills (D3 / FIX-6b)
     const sick = newVitals();
     eat(sick, 10, 0, 'sick2');
     expect(has(sick, 'sick2')).toBe(true);
     drink(sick, 'milk', 0.2);
-    expect(has(sick, 'sick2')).toBe(false);
+    expect(has(sick, 'sick2')).toBe(true);
 
     // Soda cools a hot body & hydrates well
     const hot = newVitals();

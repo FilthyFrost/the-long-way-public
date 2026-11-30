@@ -66,11 +66,11 @@ function readGlbJson(rel: string): { nodes?: { name?: string; translation?: numb
 }
 
 describe('Pillar 1 — Petrol Generator & Roadside Workshop Hardening', () => {
-  it('defaults to petrol, runs cleanly on petrol, rejects diesel with p4_words-clean reason, and runs 400s on 2L roadside petrol', () => {
+  it('defaults to petrol, runs cleanly on petrol, rejects diesel with p4_words-clean reason, and runs 800s on 2L / 200s on 0.5L roadside petrol (v8)', () => {
     const g = newGenerator(ROADSIDE_GENERATOR, 2.0);
     expect(g.tank.fuel.petrol).toBeCloseTo(2.0, 6);
     expect(generatorFuel(g)).toMatchObject({ empty: false, runs: true, wrong: 0, burnK: 1 });
-    expect(generatorLeft(g, ROADSIDE_GENERATOR)).toBeCloseTo(400, 1);
+    expect(generatorLeft(g, ROADSIDE_GENERATOR)).toBeCloseTo(800, 1);
 
     const diesel = newGenerator(GARAGE_GENERATOR, 3.0, 'diesel');
     const df = generatorFuel(diesel);
@@ -79,12 +79,14 @@ describe('Pillar 1 — Petrol Generator & Roadside Workshop Hardening', () => {
     expect(df.why?.zh).not.toMatch(/[（）()：:·]/);
     expect(pullCord(diesel, 0)).toBe('cough');
 
-    // Run roadside 2.0 L petrol generator until dry
-    g.on = true;
+    // Run roadside 0.5 L initial petrol generator until dry (~200 s idle so players can read recipes)
+    const g0 = newGenerator(ROADSIDE_GENERATOR, 0.5);
+    expect(generatorLeft(g0, ROADSIDE_GENERATOR)).toBeCloseTo(200, 1);
+    g0.on = true;
     let ev = '';
-    for (let t = 0; t < 410 && !ev; t++) ev = stepGenerator(g, ROADSIDE_GENERATOR, 1);
+    for (let t = 0; t < 210 && !ev; t++) ev = stepGenerator(g0, ROADSIDE_GENERATOR, 1);
     expect(ev).toBe('dry');
-    expect(g.on).toBe(false);
+    expect(g0.on).toBe(false);
   });
 
   it('removes all legacy 柴油发电机 labels from runtime workshop UI and wires ROADSIDE_GENERATOR in ModGame', () => {
@@ -92,7 +94,7 @@ describe('Pillar 1 — Petrol Generator & Roadside Workshop Hardening', () => {
     expect(wsSrc).not.toContain('柴油发电机');
     const mgSrc = fs.readFileSync(path.join(ROOT, 'src/game/modcar/ModGame.ts'), 'utf8');
     expect(mgSrc).toContain('spec: ROADSIDE_GENERATOR');
-    expect(mgSrc).toContain('initLitres: 2.0');
+    expect(mgSrc).toContain('initLitres: 0.5');
   });
 });
 
@@ -378,46 +380,47 @@ describe('Pillar 5 — Minecraft-Style Night Sleep & Daytime Rapid-Heal Pure Sta
     expect(preCheckBedRest({ kmh: 0, slopeDeg: 5, inWater: false, holdingLarge: false, isNight: false, food: 4, water: 80 }).ok).toBe(true);
   });
 
-  it('settles night sleep safely (hp=cap, temp=37, food/water floor >= 15) and steps daytime rapid-heal (+12 HP/s)', () => {
+  it('settles night sleep safely (v8 FIX-6b: +12/+6 deathCap & +4 HP/h when healthy/fed, never clears hurt/sick, dayHeal=0)', () => {
     const v = newVitals();
+    v.deathCap = 80;
+    v.cap = 80;
     v.hp = 30;
     v.temp = 35.1;
-    v.food = 20;
-    v.water = 18;
-    settleNightRest(v, 8);
-    expect(v.hp).toBeCloseTo(healthOf(v), 4);
+    v.food = 50;
+    v.water = 50;
+    const res = settleNightRest(v, 8);
+    expect(res.rested).toBe(true);
+    expect(v.deathCap).toBe(92);
+    expect(v.hp).toBeCloseTo(62, 4);
     expect(v.temp).toBeCloseTo(37.0, 2);
     expect(v.food).toBeGreaterThanOrEqual(BED_REST.safeFloor);
     expect(v.water).toBeGreaterThanOrEqual(BED_REST.safeFloor);
 
-    // Already low (< 15) never drains further to kill player
+    // Already low (< 15) never drains further to kill player and skips healthy recovery
     const low = newVitals();
+    low.hp = 30;
     low.food = 10;
     low.water = 9;
     settleNightRest(low, 8);
     expect(low.food).toBe(10);
     expect(low.water).toBe(9);
+    expect(low.hp).toBe(30);
 
-    // Daytime rapid-heal +12 HP/s up to cap, pausing if hungry
+    // Daytime rest heals 0 HP/s (D3 / FIX-6b) while recovering stamina
     const day = newVitals();
     day.hp = 40;
+    day.stamina = 40;
     day.food = 50;
     day.water = 50;
     const r1 = stepDayHeal(day, 2.0);
-    expect(r1.healed).toBeCloseTo(24, 2);
-    expect(day.hp).toBeCloseTo(64, 2);
-    expect(r1.full).toBe(false);
-    const r2 = stepDayHeal(day, 4.0);
-    expect(r2.full).toBe(true);
-    expect(day.hp).toBeCloseTo(healthOf(day), 4);
+    expect(r1.healed).toBe(0);
+    expect(day.hp).toBe(40);
+    expect(day.stamina).toBeGreaterThan(60);
 
-    // Hungry pause guard
-    const hungry = newVitals();
-    hungry.hp = 50;
-    hungry.food = 10;
-    const r3 = stepDayHeal(hungry, 1.0);
-    expect(r3.hungry).toBe(true);
-    expect(r3.healed).toBe(0);
+    // Outdoor extreme cold blocks sleep with p4_words-clean reason
+    const coldCheck = preCheckBedRest({ kmh: 0, slopeDeg: 0, inWater: false, holdingLarge: false, isNight: true, food: 60, water: 60, outdoorCold: true });
+    expect(coldCheck.ok).toBe(false);
+    if (!coldCheck.ok) expect(coldCheck.why.zh).toBe('太冷睡不着');
 
     // 5-candidate stand-up offsets
     const cands = standCandidates(10, 20, 0, 0.35, 0.95);

@@ -371,31 +371,6 @@
     1.0
    ]
   },
-  "houseBattery": {
-   "cat": "houseBattery",
-   "note": "the house battery: on the floor by the left wall, where the dinette's footwell was",
-   "pos": [
-    -0.61,
-    0.62,
-    -0.98
-   ],
-   "quat": [
-    0.0,
-    0.0,
-    0.0,
-    1.0
-   ],
-   "space_max": [
-    0.26,
-    0.13,
-    0.26
-   ],
-   "space_min": [
-    -0.26,
-    -0.13,
-    0.0
-   ]
-  },
   "hub_FL": {
    "axle": "front",
    "cat": "rim",

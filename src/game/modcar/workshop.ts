@@ -18,7 +18,7 @@ import { isFoodOrConsumableDef, itemDef, itemPaint, MATERIAL_IDS, MATERIALS, new
 import { partDef } from '../../core/modcar/parts';
 import { newTool, SCRAPERS, tankLitres, toolName } from '../../core/modcar/tools';
 import type { Text } from '../../core/modcar/types';
-import { BLOW_S, CRAFT, flushIngests, GARAGE_GENERATOR, generatorFuel, generatorLeft, ingestPose, newGenerator, newIngest, pullCord, RECYCLE, stepGenerator, stepIngests, stopGenerator, type GeneratorSpec, type GeneratorState, type Ingest } from '../../core/modcar/workshop';
+import { BLOW_S, burnGeneratorProcess, CRAFT, flushIngests, GARAGE_GENERATOR, GEN_CRAFT_FUEL_L, GEN_RECYCLE_FUEL_L, generatorFuel, generatorLeft, ingestPose, newGenerator, newIngest, pullCord, RECYCLE, stepGenerator, stepIngests, stopGenerator, type GeneratorSpec, type GeneratorState, type Ingest } from '../../core/modcar/workshop';
 import { applyGhost, type CarLook } from '../render/carMaterials';
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from '../render/shadow';
 import { cloneModel, machineGlb, toolGlb } from './assets';
@@ -340,6 +340,9 @@ export class Workshop {
   readonly devices: GarageDevice[] = [];
   readonly tanks: TankPort[] = [];
   readonly gen: GeneratorState;
+  get generatorPos(): { x: number; z: number } {
+    return this.plan.generator;
+  }
   private readonly spec: GeneratorSpec;
   private readonly mats = new CarMaterials();
   private readonly gm: Machine;
@@ -810,6 +813,7 @@ export class Workshop {
     const start = from?.clone() ?? cam.getWorldPosition(new THREE.Vector3()).add(this.v1.set(0, -0.25, -0.55).applyQuaternion(cam.quaternion));
     const g: InGoing = { core: newIngest(y), obj: null, owner, from: start, seed: Math.random() * 10, grind: grindOf(h), shredded: false };
     this.going.push(g);
+    burnGeneratorProcess(this.gen, GEN_RECYCLE_FUEL_L);
     this.host.sound('putdown', 2);
     // its model, as it would lie
     void this.host.loose.objectFor(h).then((obj) => {
@@ -1037,6 +1041,7 @@ export class Workshop {
       return;
     }
     spend(s, r.cost);
+    burnGeneratorProcess(this.gen, GEN_CRAFT_FUEL_L);
     const delta: Cost = {};
     for (const m of MATERIAL_IDS) if (r.cost[m]) delta[m] = -(r.cost[m] ?? 0);
     this.host.stockChanged(delta);

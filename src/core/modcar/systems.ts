@@ -9,6 +9,7 @@
  */
 import type { VehicleSim } from '../vehicle/sim';
 import { BRAKE_HEAT, brakeBite, heatKindOf, stepBrakeHeat, type BrakeHeatKind } from './brakeHeat';
+import { syncTireCond } from './build';
 import { frameDef } from './frames';
 import { derive, SURFACE_N, tankFuel, type Derived } from './derive';
 import { burstPerKm, SLIDE_WEAR, wearPerMetre, wetGrip } from './tyres';
@@ -22,38 +23,78 @@ const GAME = 5;
 /** how much tread a tyre loses before its grip is derived again (a fraction of new) */
 const GRIP_TREAD_STEP = 0.005;
 const AMBIENT_DEFAULT = 15;
-/** heat capacity of block + coolant (kJ/K): how slowly the temperature moves */
-const HEAT_CAP = 100;
-/** heat runs a little faster than real time (a boil-over takes a minute, not five) */
-const HEAT_TIME = 2;
-const NORMAL_C = 90;
-/** above this the engine loses power; past SEIZE_C for SEIZE_S seconds it seizes */
-const HOT_C = 112;
-const SEIZE_C = 128;
-const SEIZE_S = 4;
+const HARD_SURFACES = [Surface.Asphalt, Surface.Gravel] as const;
+
+/** decoupled 0..100 engine thermal thresholds & cooling rates */
+export const HEAT_WARN = 65;
+export const HEAT_HOT = 85;
+export const HEAT_SHUTDOWN = 95;
+export const HEAT_UNLOCK = 55;
+export const GROUND_COOL_DRY = 2.6;
+export const GROUND_COOL_WET = 3.6;
+export const HAND_COOL_RATE = 0.9;
+export const CARGO_COOL_RATE = 0.6;
+export const REFILL_ABSORB_WATER = 3.5;
+export const REFILL_ABSORB_COOLANT = 5.5;
+export const REFILL_ABSORB_CAP = 25;
+/** cumulative km driven on a flat tyre before the shredded rubber comes off (bare rim) */
+export const FLAT_SHRED_KM = 3.5;
+
 /**
- * J7 (docs/V3/plan/growth.md §五, Nomad Drive's): running wears an engine 14 points an hour (seven hours from new to
- * nothing), heat past HOT_C much more (a point a minute a degree); worn out it does not seize: it limps, no faster
- * than LIMP_KMH. It burns oil by how worn it is: OIL_SOUND litres an hour sound, up to OIL_WORN worn out. The radiator
- * loses water running (WATER_H an hour), coolant three times slower, and coolant cools a sixth better.
+ * World v8 four-system wear:
+ *   - Engine: 0.08/h time wear + 0.0020/km distance wear (x wearK); overheat past 85% heat wears 0.00045/s per point x wearK;
+ *     oil burn 0.08 L/h (new) -> 1.0 L/h (worn) x wearK; low oil (<15%) wears 0.004/s x wearK.
+ *   - Radiator (stateless, no temperature/boiling): WATER_H = 0.38 L/h, COOLANT_H = 0.08 L/h, scaled by engine
+ *     displacement/heat & hot ambient (>25°C) x wearK; pure water ages radiator 0.05/h (coolant 0.02/h);
+ *     cond scales cooling via 2c - c^2 and leaks < 0.35.
  */
-const ENGINE_WEAR_H = 0.14;
-const HOT_WEAR_S = 0.01 / 60;
+const ENGINE_WEAR_H = 0.08;
+const ENGINE_WEAR_KM = 0.002;
 const LIMP_KMH = 38;
-const OIL_SOUND = 0.02;
-const OIL_WORN = 1;
-const WATER_H = 0.25;
+const OIL_SOUND = 0.08;
+const OIL_WORN = 1.0;
+const WATER_H = 0.38;
 const COOLANT_H = 0.08;
 /** pushed with the engine off: the battery takes this much a metre, up to PUSH_CHARGE_TO (enough to crank once) */
 const PUSH_CHARGE_M = 0.001;
 const PUSH_CHARGE_TO = 0.12;
-/** starter draw at game scale (kW) and the alternator's charge while running (kW) */
+/** starter draw at game scale (kW) and unified alternator output while running (1,100 W at game scale) */
 const STARTER_KW = 1.6 * GAME;
-const ALTERNATOR_KW = 0.35 * GAME;
-/** what the alternator gives a house battery besides (kW at game scale: docs/V3/plan/rv.md R2 — an hour or two of driving fills an empty one) */
-const HOUSE_ALTERNATOR_KW = 1.2 * GAME;
-/** the share of the starter battery the appliances leave it, to crank on, when there is no house battery */
-export const STARTER_KEEP = 0.3;
+export const ALTERNATOR_W = 1100;
+const ALTERNATOR_KW = (ALTERNATOR_W / 1000) * GAME;
+/** the share of the unified battery that living appliances preserve so the engine can always crank */
+export const STARTER_KEEP = 0.2;
+
+/** displacement & heat coolant evaporation multiplier for water-cooled engines (0.75..2.0) */
+export function engineCoolantScale(oilL: number, cylinders: number, heat: number): number {
+  const s = Math.pow(Math.max(0.2, oilL) / 3.5, 0.45) * Math.pow(Math.max(1, cylinders) / 4, 0.35) * heat;
+  return Math.max(0.75, Math.min(2.0, s));
+}
+
+/** authoritative 0..100 engine thermal level (migrates legacy tempC losslessly if heat is absent) */
+export function engineHeatOf(inst: PartInstance | null | undefined): number {
+  if (!inst) return 0;
+  if (typeof inst.heat === 'number' && Number.isFinite(inst.heat)) {
+    return Math.max(0, Math.min(100, inst.heat));
+  }
+  if (typeof inst.tempC === 'number' && Number.isFinite(inst.tempC)) {
+    return Math.max(0, Math.min(100, (inst.tempC - 20) / 1.1));
+  }
+  return 0;
+}
+
+/** cool a detached (loose, held, or cargo-stowed) hot engine linearly down to 0 and unlock <= 55% */
+export function coolLooseEngine(inst: PartInstance, dt: number, wet = false, mode: 'ground' | 'hand' | 'cargo' = 'ground'): number {
+  if (!partDef(inst.part).engine) return engineHeatOf(inst);
+  const cur = engineHeatOf(inst);
+  if (inst.tempC !== undefined) delete inst.tempC;
+  const rate = mode === 'ground' ? (wet ? GROUND_COOL_WET : GROUND_COOL_DRY) : mode === 'hand' ? HAND_COOL_RATE : CARGO_COOL_RATE;
+  const step = Number.isFinite(dt) && dt > 0 ? dt * rate : 0;
+  const next = cur <= step ? 0 : Math.max(0, cur - step);
+  inst.heat = next < 0.01 ? 0 : next;
+  if (inst.overheatLock && inst.heat <= HEAT_UNLOCK) delete inst.overheatLock;
+  return inst.heat;
+}
 
 /** what is still in the tank when the gauge's needle is at the bottom (L): two litres, an eighth of a small tank */
 export function fuelReserve(tankL: number): number {
@@ -77,6 +118,8 @@ export interface ModEnv {
   surface?: number;
   /** the time of day (h, 0…24), for the cab's clock */
   hour?: number;
+  /** true when bonnet is absent or propped open (empty-radiator stopped cooling: 0.90/s vs 0.55/s closed) */
+  hoodOpen?: boolean;
 }
 
 export interface Dash {
@@ -128,12 +171,25 @@ export class ModSystems {
   radioOn = false;
   /** assist: stopped, S drives backwards (else the gear lever has to go to R) */
   assistReverse = true;
-  coolantC = AMBIENT_DEFAULT;
+  /** authoritative engine thermal level (0..100) */
+  heat = 0;
+  /** one-way legacy dashboard projection (20 + heat * 1.1) for analog cab gauges */
+  coolantC = 20;
   /** turbo spool 0…1 */
   boost = 0;
-  /** seconds the starter has turned; seconds over the seizing temperature */
+  /** seconds the starter has turned */
   private crankT = 0;
-  private hotT = 0;
+  /** overheat thermal lockout (heat >= 95%) — blocks cranking until cooled <= 55% or cold engine swapped */
+  overheatLock = false;
+  private engineUid = '';
+  private lockedUid = '';
+  /** cumulative heat absorbed via radiator refills in current stopped/overheat cycle (capped at REFILL_ABSORB_CAP) */
+  private refillAbsorbed = 0;
+  /** live electrical telemetry (W at 1x player-facing wattage scale) for HUD power readouts */
+  altW = 0;
+  solarW = 0;
+  carLoadW = 0;
+  applianceW = 0;
   /** coughing on bad fuel: seconds until it dies */
   private sputter = -1;
   private message: Dash['message'] = null;
@@ -146,6 +202,9 @@ export class ModSystems {
   /** tyres that blew so far (the game hears each one), and the wheel of the last (0 FL, 1 FR, 2 RL, 3 RR) */
   bursts = 0;
   burstWheel = -1;
+  /** flat tyres shredded off to bare rims so far, and the wheel of the last (0 FL, 1 FR, 2 RL, 3 RR) */
+  shreds = 0;
+  shredWheel = -1;
   /** the road's wetness the worn tyres' grip was last set for (−1: still to set) */
   private wetWas = -1;
   /** the dice for a blow-out: a sequence of its own (the same drive on the same tyres, the same luck) */
@@ -166,7 +225,7 @@ export class ModSystems {
     odoKm: 0,
     outC: 20,
     hour: 12,
-    coolantC: AMBIENT_DEFAULT,
+    coolantC: 20,
     battery: 0,
     oil: 0,
     running: false,
@@ -193,9 +252,30 @@ export class ModSystems {
     this.derived = derive(build);
     this.noteGripTread();
     this.noteBrakes();
+    const ei = this.instOf('engine');
+    this.engineUid = ei?.uid ?? '';
+    this.heat = engineHeatOf(ei);
+    if (ei && ei.tempC !== undefined) {
+      ei.heat = this.heat;
+      delete ei.tempC;
+    }
+    if (ei?.overheatLock && this.heat > HEAT_UNLOCK) {
+      this.overheatLock = true;
+      this.lockedUid = ei.uid;
+    } else if (ei?.overheatLock && this.heat <= HEAT_UNLOCK) {
+      delete ei.overheatLock;
+    }
+    this.syncDashHeat();
     let h = 0x811c9dc5;
     for (let i = 0; i < build.uid.length; i++) h = Math.imul(h ^ build.uid.charCodeAt(i), 0x01000193);
     this.dice = (h >>> 0) || 1;
+  }
+
+  /** one-way NaN-safe projection of authoritative 0..100 heat onto legacy dashboard coolantC */
+  private syncDashHeat(): void {
+    this.heat = Number.isFinite(this.heat) ? Math.max(0, Math.min(100, this.heat)) : 0;
+    this.coolantC = 20 + this.heat * 1.1;
+    this.dash.coolantC = this.coolantC;
   }
 
   /** 0…1 (xorshift) */
@@ -235,6 +315,28 @@ export class ModSystems {
     this.noteGripTread();
     this.noteBrakes();
     this.wetWas = -1;
+    // Sync engine thermal state & overheat lockout on engine mount/swap
+    const ei = this.instOf('engine');
+    const uid = ei?.uid ?? '';
+    if (uid !== this.engineUid) {
+      this.engineUid = uid;
+      this.heat = engineHeatOf(ei);
+      if (ei && ei.tempC !== undefined) {
+        ei.heat = this.heat;
+        delete ei.tempC;
+      }
+      this.refillAbsorbed = 0;
+      const partLocked = !!ei && (!!ei.overheatLock || ei.uid === this.lockedUid) && this.heat > HEAT_UNLOCK;
+      this.overheatLock = partLocked;
+      if (partLocked && ei) {
+        ei.overheatLock = true;
+        this.lockedUid = ei.uid;
+      } else {
+        if (ei?.overheatLock) delete ei.overheatLock;
+        if (!partLocked && this.lockedUid === uid) this.lockedUid = '';
+      }
+      this.syncDashHeat();
+    }
     const sim = this.sim;
     if (sim) {
       this.syncFuelOut();
@@ -245,6 +347,38 @@ export class ModSystems {
     // an engine taken out, or its fuel or battery, stops it
     if (this.running && (crankProblems(this.build).some((p) => p.code === 'no_engine') || !this.derived.engine)) this.stop('');
     return this.derived;
+  }
+
+  /**
+   * Instant thermal absorption when pouring water or coolant into the radiator.
+   * Capped at REFILL_ABSORB_CAP per stopped/overheat cycle (reset once running) to prevent
+   * siphon-pour exploits while yielding ~10–16 s total unlock alongside radiator liquid cooling.
+   */
+  absorbRadiatorFill(litres: number, isCoolant: boolean): number {
+    if (!Number.isFinite(litres) || litres <= 0) return 0;
+    if (!Number.isFinite(this.heat)) {
+      this.heat = 0;
+      this.syncDashHeat();
+    }
+    if (!Number.isFinite(this.refillAbsorbed)) this.refillAbsorbed = 0;
+    const ei = this.instOf('engine');
+    if (!ei || this.heat <= 0) return 0;
+    const avail = Math.max(0, REFILL_ABSORB_CAP - this.refillAbsorbed);
+    if (avail <= 0) return 0;
+    const perL = isCoolant ? REFILL_ABSORB_COOLANT : REFILL_ABSORB_WATER;
+    const drop = Math.min(avail, litres * perL, this.heat);
+    if (!Number.isFinite(drop) || drop <= 0) return 0;
+    this.heat = Math.max(0, this.heat - drop);
+    this.refillAbsorbed += drop;
+    this.syncDashHeat();
+    ei.heat = this.heat;
+    if (ei.tempC !== undefined) delete ei.tempC;
+    if (this.overheatLock && this.heat <= HEAT_UNLOCK) {
+      this.overheatLock = false;
+      this.lockedUid = '';
+      if (ei.overheatLock) delete ei.overheatLock;
+    }
+    return drop;
   }
 
   /** each wheel's brake (its axle's: brakes_F the front two, brakes_R the back two): a new one comes on cold */
@@ -303,6 +437,14 @@ export class ModSystems {
       return;
     }
     if (this.running) return;
+    if (this.overheatLock) {
+      this.sayText('overheat_lock', {
+        zh: `引擎过热保护中（${Math.round(this.heat)}%），请冷却至 ${HEAT_UNLOCK}% 以下或更换冷引擎`,
+        en: `Engine overheat lockout (${Math.round(this.heat)}%): cool below ${HEAT_UNLOCK}% or swap engine.`,
+      });
+      this.cranking = false;
+      return;
+    }
     const blocking = crankProblems(this.build);
     if (blocking.length) {
       this.say(blocking[0]);
@@ -323,9 +465,11 @@ export class ModSystems {
 
   /** start straight away (tests, the robot driver, ?start=road): only if it could start */
   startNow(): boolean {
+    if (this.overheatLock) return false;
     if (crankProblems(this.build).length || runProblems(this.build).some((p) => p.severity === 'block')) return false;
     this.running = true;
     this.cranking = false;
+    this.refillAbsorbed = 0;
     if (this.sim) this.sim.engineOn = true;
     return true;
   }
@@ -385,6 +529,7 @@ export class ModSystems {
     if (this.messageT > 0) this.messageT -= dt;
     if (this.messageT <= 0) this.message = null;
     if (!sim) return;
+    if (!Number.isFinite(this.heat)) this.heat = 0;
 
     this.knocks(sim);
 
@@ -393,15 +538,16 @@ export class ModSystems {
     this.lastFuelUsed = sim.fuelUsedL;
     if (used > 0) this.burn(used);
 
-    // starter: turns the engine over; it catches if it can run
+    // starter: turns the engine over; it catches if it can run (cold cranking below 0°C draws 2x)
     const bat = this.instOf('battery');
     if (this.cranking) {
       this.crankT += dt;
-      this.drain(STARTER_KW * dt);
+      const coldCrankMul = env.ambientC < 0 ? 2 : 1;
+      this.drain(STARTER_KW * coldCrankMul * dt);
       if (!bat || (bat.fluids.charge ?? 0) < 0.02) {
         this.cranking = false;
         this.sayText('battery_flat', { zh: '电瓶没电了', en: 'The battery gave out: the starter stops turning.' });
-      } else if (this.crankT > (this.coolantC < 5 ? 1.6 : 0.8)) {
+      } else if (this.crankT > (env.ambientC < 5 && this.heat < 15 ? 1.6 : 0.8)) {
         const run = runProblems(b).find((p) => p.severity === 'block');
         if (!run) {
           this.running = true;
@@ -437,13 +583,13 @@ export class ModSystems {
       } else torqueMul *= q.power;
       const ei = this.instOf('engine');
       if (ei && q.wear > 0) ei.cond = Math.max(0, ei.cond - q.wear * dt * GAME / 3600);
-      // running wears it (docs/V3/plan/growth.md §五); short of oil, fast — worn out, it limps (below), it does not seize
+      // running wears it (v8: time + distance hybrid wear); short of oil wears rapidly (x wearK); worn out limps
       if (ei) ei.cond = Math.max(0, ei.cond - (ENGINE_WEAR_H / 3600) * dt * this.wearK);
       if (ei && eng.engine!.oilL > 0 && (ei.fluids.oilL ?? 0) < eng.engine!.oilL * 0.15) {
-        ei.cond = Math.max(0, ei.cond - 0.004 * dt);
+        ei.cond = Math.max(0, ei.cond - 0.004 * dt * this.wearK);
         if (this.messageT <= 0) this.sayText('no_oil', { zh: '机油快没了！', en: 'Nearly out of oil!' });
       }
-      // the oil it burns: a sound engine hardly any, a worn one up to a litre an hour
+      // the oil it burns: 0.08 L/h sound, up to 1.0 L/h worn out (x wearK)
       if (ei && ei.fluids.oilL !== undefined) ei.fluids.oilL = Math.max(0, ei.fluids.oilL - ((OIL_SOUND + (OIL_WORN - OIL_SOUND) * (1 - ei.cond)) / 3600) * dt * this.wearK);
       if (ei) torqueMul *= 0.55 + 0.45 * ei.cond;
       // worn out: a limp — weak, and no faster than a jog of a car
@@ -457,10 +603,15 @@ export class ModSystems {
     }
     if (!eng) canRun = false;
 
-    // heat: what the engine makes against what the radiator (or its own fins) sheds
-    const amb = env.ambientC;
-    const air = 0.35 + Math.min(1, sim.speed / 22);
-    let shed = 0;
+    // heat: decoupled 0..100 engine thermal model; radiator has no temperature and only provides cooling capacity
+    if (!Number.isFinite(this.heat)) this.heat = 0;
+    const amb = Number.isFinite(env.ambientC) ? env.ambientC : AMBIENT_DEFAULT;
+    const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const eiNow = this.instOf('engine');
+    const vK = Math.min(1, sim.speed / 28);
+    let radEff = 0;
+    let radHasLiquid = false;
+    let qCool = 0;
     if (eng?.engine) {
       const e = eng.engine;
       const scoop = this.hoodCooling();
@@ -468,33 +619,74 @@ export class ModSystems {
         const ri = this.instOf('radiator');
         if (ri) {
           const rs = partDef(ri.part).radiator!;
-          const level = Math.min(1, (ri.fluids.coolantL ?? 0) / rs.coolantL);
+          const coolantL = ri.fluids.coolantL ?? 0;
+          radHasLiquid = coolantL > 0.01;
+          const level = Math.max(0, Math.min(1, coolantL / rs.coolantL));
           const mix = ri.fluids.coolantMix ?? 0;
-          shed = rs.coolKw * air * (0.15 + 0.85 * level) * (1 + scoop) * (1 + 0.15 * mix);
-          // a hot engine boils a little coolant off; running, a little goes all the time (water faster than coolant)
-          if (this.coolantC > 104) ri.fluids.coolantL = Math.max(0, (ri.fluids.coolantL ?? 0) - 0.002 * dt * GAME);
-          if (this.running) ri.fluids.coolantL = Math.max(0, (ri.fluids.coolantL ?? 0) - ((WATER_H * (1 - mix) + COOLANT_H * mix) / 3600) * dt * this.wearK);
-        } else shed = 4 * air;
-      } else shed = (e.selfCoolKw ?? 20) * air * (1 + scoop);
+          const cRad = Math.max(0, Math.min(1, ri.cond));
+          const condK = 2 * cRad - cRad * cRad;
+          const engScale = engineCoolantScale(e.oilL, e.cylinders, e.heat);
+          const ambEvap = 1 + Math.max(0, (amb - 25) * 0.06);
+          radEff = level * condK * (1 + 0.3 * mix) * Math.pow(rs.coolKw / 75, 0.3);
+          qCool = 0.96 * radEff * (1 + scoop);
+          if (this.running) {
+            ri.fluids.coolantL = Math.max(0, coolantL - ((WATER_H * (1 - mix) + COOLANT_H * mix) / 3600) * engScale * ambEvap * stepDt * this.wearK);
+            // non-boiling radiator aging: pure water ages 2.5x faster than coolant
+            const radAge = ((0.05 * (1 - mix) + 0.02 * mix) / 3600) * stepDt * this.wearK;
+            ri.cond = Math.max(0, ri.cond - radAge);
+          }
+          // corroded radiator (< 0.35 cond) slowly leaks coolant
+          if (ri.cond < 0.35 && (ri.fluids.coolantL ?? 0) > 0) {
+            ri.fluids.coolantL = Math.max(0, (ri.fluids.coolantL ?? 0) - (0.15 / 3600) * stepDt * this.wearK);
+          }
+        }
+      } else {
+        const airScale = Math.max(0.85, Math.min(1.15, Math.pow((e.selfCoolKw ?? 20) / Math.max(8, d.peakKw * 0.55), 0.25)));
+        qCool = 0.96 * airScale * (0.9 + 0.22 * vK) * (1 + scoop);
+      }
     }
-    // about half of the power turns into heat the coolant (or the fins) must carry; until the thermostat
-    // opens only the small loop round the block warms, so a cold engine comes up to temperature quickly
-    const heatIn = this.running && eng ? sim.engineKw * (eng.engine?.heat ?? 1) * 0.55 + 2.5 : 0;
-    const k = Math.max(0, (this.coolantC - amb) / (NORMAL_C - amb));
-    const open = this.coolantC >= NORMAL_C - 6;
-    const cap = open ? HEAT_CAP : HEAT_CAP * 0.3;
-    this.coolantC += ((heatIn - shed * k * (open ? 1 : 0.04)) / cap) * dt * HEAT_TIME;
-    if (!this.running) this.coolantC += (amb - this.coolantC) * Math.min(1, dt / 240);
-    this.coolantC = Math.max(amb - 5, Math.min(140, this.coolantC));
-    if (this.coolantC > HOT_C) torqueMul *= Math.max(0.45, 1 - (this.coolantC - HOT_C) / 28);
-    // past 112 °C it wears, the hotter the faster (docs/V3/plan/growth.md §五: worn out it limps, it does not seize)
-    if (this.coolantC > HOT_C && this.running) {
-      const ei = this.instOf('engine');
-      if (ei) ei.cond = Math.max(0, ei.cond - (this.coolantC - HOT_C) * HOT_WEAR_S * dt * this.wearK);
-      if (this.coolantC > SEIZE_C - 8 && this.messageT <= 0) this.sayText('overheat', { zh: '水温爆表了！快停车！', en: 'It is boiling over: stop now!' });
-      this.hotT += dt;
-    } else this.hotT = 0;
-    void SEIZE_S;
+    if (this.running) this.refillAbsorbed = 0;
+    if (this.running && eng?.engine) {
+      const e = eng.engine;
+      const load = Math.max(0, Math.min(1, Math.max(sim.throttle * 0.45, sim.engineKw / Math.max(1, d.peakKw))));
+      const kEng = Math.pow(e.heat ?? 1, 0.6);
+      const cEng = eiNow ? Math.max(0, Math.min(1, eiNow.cond)) : 1;
+      const kAmb = Math.max(0.82, Math.min(1.18, 1 - (amb - 20) * 0.005));
+      const heatGen = (1.5 + (1.98 - 1.5) * load) * kEng * (1 + 0.22 * (1 - cEng));
+      const airCool = 0.12 + 0.14 * vK;
+      const dH = heatGen - airCool - qCool - 1.05 * (this.heat / 100) * kAmb;
+      this.heat = Math.max(0, Math.min(100, this.heat + dH * stepDt));
+    } else if (this.heat > 0) {
+      const coolRate = radHasLiquid ? 1.8 + 0.6 * Math.max(0, Math.min(1, radEff)) : env.hoodOpen ? 0.9 : 0.55;
+      this.heat = Math.max(0, this.heat - coolRate * stepDt);
+      if (this.heat < 0.01) this.heat = 0;
+    }
+    this.syncDashHeat();
+    if (eiNow) {
+      eiNow.heat = this.heat;
+      if (eiNow.tempC !== undefined) delete eiNow.tempC;
+    }
+    if (this.overheatLock && this.heat <= HEAT_UNLOCK) {
+      this.overheatLock = false;
+      this.lockedUid = '';
+      if (eiNow?.overheatLock) delete eiNow.overheatLock;
+    }
+    if (this.heat > HEAT_HOT) torqueMul *= Math.max(0.45, 1 - (this.heat - HEAT_HOT) / 22);
+    if (this.heat >= HEAT_HOT && this.running) {
+      if (eiNow && this.heat > HEAT_HOT) eiNow.cond = Math.max(0, eiNow.cond - (this.heat - HEAT_HOT) * 0.00045 * stepDt * this.wearK);
+      if (this.heat >= HEAT_SHUTDOWN) {
+        this.overheatLock = true;
+        this.lockedUid = eiNow?.uid ?? '';
+        if (eiNow) eiNow.overheatLock = true;
+        this.stop('overheat_lock', {
+          zh: '引擎过热已自动关闭！请拆放地面或给水箱加水散热',
+          en: 'Engine overheated and shut down! Cool on ground or refill radiator.',
+        });
+        canRun = false;
+      } else if (this.messageT <= 0) {
+        this.sayText('overheat', { zh: '引擎温度过高！注意散热！', en: 'Engine overheating!' });
+      }
+    }
 
     // turbo: boost follows the throttle and the revs with its lag
     const ti = this.instOf('engine')?.sub.turbo;
@@ -507,7 +699,8 @@ export class ModSystems {
       torqueMul *= (1 + (t.boost - 1) * this.boost * smooth(t.spoolRpm, t.spoolRpm + 1200, sim.rpm)) / full;
     } else this.boost = 0;
 
-    // electricity: lamps, radio, horn draw; the alternator and a solar roof give
+    // electricity (v8 unified single battery): lamps/radio/horn draw (can reach 0%), cold self-discharge (< 0°C),
+    // unified 1,100 W alternator while running, and 250 W solar roof direct into the single battery
     let loadKw = 0;
     if (this.lightsOn) {
       for (const m of d.frame.mounts) {
@@ -523,15 +716,17 @@ export class ModSystems {
     const radio = this.instOf('radio');
     if (radio && this.radioOn) loadKw += (partDef(radio.part).radio?.watts ?? 0) / 1000;
     this.drain(loadKw * GAME * dt);
+    if (!this.running && amb < 0 && bat && (bat.fluids.charge ?? 0) > 0) {
+      bat.fluids.charge = Math.max(0, (bat.fluids.charge ?? 0) - (((0 - amb) * 0.0018 * this.wearK) / 3600) * dt);
+    }
     if (this.running) this.drain(-ALTERNATOR_KW * dt);
     const roof = this.instOf('roof');
     const solar = roof ? (partDef(roof.part).roof?.solarW ?? 0) : 0;
-    // (a house battery takes the solar roof's charge and a share of the alternator's of its own; the starter keeps its)
-    const house = this.instOf('houseBattery');
-    if (house) {
-      if (this.running) this.drainHouse(-HOUSE_ALTERNATOR_KW * dt);
-      if (solar > 0) this.drainHouse((-solar / 1000) * env.sun * GAME * dt);
-    } else if (solar > 0) this.drain((-solar / 1000) * env.sun * GAME * dt);
+    const sunEff = Math.max(0, env.sun);
+    if (solar > 0 && sunEff > 0) this.drain((-solar / 1000) * sunEff * GAME * dt);
+    this.altW = this.running ? ALTERNATOR_W : 0;
+    this.solarW = solar > 0 ? solar * sunEff : 0;
+    this.carLoadW = loadKw * 1000;
 
     this.heatBrakes(sim, dt);
 
@@ -611,6 +806,32 @@ export class ModSystems {
       ri.fluids.coolantL = (ri.fluids.coolantL ?? 0) * 0.3;
       broke.push('水箱（在漏水）');
     }
+    if (v >= 6) {
+      const hubs = this.derived.wheels;
+      const i0 = front ? 0 : 2;
+      const i1 = front ? 1 : 3;
+      const h0 = hubs[i0].hub;
+      const h1 = hubs[i1].hub;
+      const tireDmg = Math.min(0.35, (v - 5) * 0.018 * (1 - 0.5 * ram));
+      let tyreChanged = false;
+      const hitWheel = (wheelIdx: number, hubId: string): void => {
+        const tyre = b.parts[hubId]?.sub.tire;
+        if (!tyre) return;
+        tyre.tread = Math.max(0, (tyre.tread ?? 1) - tireDmg);
+        syncTireCond(tyre);
+        tyreChanged = true;
+        if (!tyre.flat && (tyre.tread <= 0 || (tyre.tread < 0.25 && this.rand() < Math.min(0.85, 0.25 + (v - 6) * 0.06)))) {
+          tyre.flat = true;
+          syncTireCond(tyre);
+          this.bursts++;
+          this.burstWheel = wheelIdx;
+          broke.push(`${WHEEL_ZH[wheelIdx]}（爆胎）`);
+        }
+      };
+      hitWheel(i0, h0);
+      if (h1 !== h0) hitWheel(i1, h1);
+      if (tyreChanged) this.syncWheelsNow(this.wetWas < 0 ? 0 : this.wetWas, false);
+    }
     if (broke.length) this.sayText('crash', { zh: `撞坏了：${broke.join('、')}`, en: 'The crash broke something.' });
   }
 
@@ -625,24 +846,40 @@ export class ModSystems {
     return h ? (partDef(h.part).panel?.cooling ?? 0) : 0.05;
   }
 
-  /** kWh out of the house battery (negative = in): as drain, the house battery's */
-  private drainHouse(kWh: number): void {
-    const bi = this.instOf('houseBattery');
-    if (!bi) return;
-    const cap = partDef(bi.part).battery!.kWh;
-    bi.fluids.charge = Math.min(1, Math.max(0, (bi.fluids.charge ?? 0) - kWh / 3600 / cap));
-  }
-
   /**
-   * What the appliances riding in it have to draw on (docs/V3/plan/rv.md R2): its house battery's charge (0 … 1), or
-   * with none the starter battery's above the share it keeps to crank on, as a share of the rest; null: no battery.
+   * Unified single-battery share available to living appliances (0..1 above STARTER_KEEP = 0.20; null: no battery).
+   * Appliances never drain past 20% so the vehicle can always crank.
    */
   applianceLevel(): number | null {
-    const house = this.instOf('houseBattery');
-    if (house) return house.fluids.charge ?? 0;
     const bi = this.instOf('battery');
     if (!bi) return null;
     return Math.max(0, ((bi.fluids.charge ?? 0) - STARTER_KEEP) / (1 - STARTER_KEEP));
+  }
+
+  /** live net power status line for appliance/fridge/hob cards */
+  powerStatusLine(): { text: string; tone: 'ok' | 'info' | 'warn'; charge: number; netW: number } {
+    const bi = this.instOf('battery');
+    if (!bi) return { text: '车辆未装电瓶', tone: 'warn', charge: 0, netW: 0 };
+    const charge = bi.fluids.charge ?? 0;
+    const cap = partDef(bi.part).battery!.kWh;
+    const pct = Math.round(charge * 100);
+    const genW = this.altW + this.solarW;
+    const drawW = this.carLoadW + this.applianceW;
+    const netW = Math.round(genW - drawW);
+    if (netW > 0) {
+      const src = this.altW > 0 && this.solarW >= 10 ? '引擎+太阳能' : this.altW > 0 ? '引擎' : this.solarW > 0 ? '太阳能' : '供电';
+      return { text: `电量 ${pct}% · 充电中 (+${netW.toLocaleString()} W ${src})`, tone: 'ok', charge, netW };
+    }
+    if (charge <= STARTER_KEEP + 0.002) {
+      return { text: `电量 ${pct}% · 20% 打火保护（请启引擎或晒太阳）`, tone: 'warn', charge, netW };
+    }
+    if (netW === 0) {
+      return { text: `电量 ${pct}% · 供需平衡 (0 W)`, tone: 'info', charge, netW };
+    }
+    const availKwh = Math.max(0, charge - STARTER_KEEP) * cap;
+    const realMin = Math.max(1, Math.round((availKwh * 60000) / (Math.abs(netW) * GAME)));
+    const timeStr = realMin >= 60 ? `${(realMin / 60).toFixed(1)} 小时` : `${realMin} 分`;
+    return { text: `电量 ${pct}% · 耗电中 (${netW.toLocaleString()} W，可撑 ${timeStr})`, tone: realMin < 15 ? 'warn' : 'info', charge, netW };
   }
 
   /** the appliances riding in it draw kw (at game scale) for dt seconds: true when there was the charge for it */
@@ -651,12 +888,9 @@ export class ModSystems {
     const level = this.applianceLevel();
     if (level === null || level <= 0) return false;
     const kWh = kw * GAME * dt;
-    if (this.instOf('houseBattery')) this.drainHouse(kWh);
-    else {
-      const bi = this.instOf('battery')!;
-      const cap = partDef(bi.part).battery!.kWh;
-      bi.fluids.charge = Math.max(STARTER_KEEP, (bi.fluids.charge ?? 0) - kWh / 3600 / cap);
-    }
+    const bi = this.instOf('battery')!;
+    const cap = partDef(bi.part).battery!.kWh;
+    bi.fluids.charge = Math.max(STARTER_KEEP, (bi.fluids.charge ?? 0) - kWh / 3600 / cap);
     return true;
   }
 
@@ -712,13 +946,48 @@ export class ModSystems {
     }
   }
 
+  /** immediately push wheel grip, flat squash, radius offset, steerPull, and wet grip to sim */
+  private syncWheelsNow(wet: number, fullRebuild = false): void {
+    const sim = this.sim;
+    if (!sim) return;
+    if (fullRebuild) {
+      this.rebuild();
+    } else {
+      const d = derive(this.build);
+      this.derived.wheels = d.wheels;
+      this.derived.radiusDrop = d.radiusDrop;
+      this.derived.radiusOffset = d.radiusOffset;
+      this.derived.steerPull = d.steerPull;
+      applyWheelMods(sim, this.derived);
+      this.noteGripTread();
+    }
+    this.wetWas = wet;
+    const hubs = this.derived.wheels;
+    for (let i = 0; i < 4; i++) {
+      const tyre = this.build.parts[hubs[i].hub]?.sub.tire;
+      const effTread = tyre?.flat ? 0 : (tyre?.tread ?? 1);
+      for (let j = 0; j < HARD_SURFACES.length; j++) {
+        const k = HARD_SURFACES[j];
+        sim.mods.mu[i * SURFACE_N + k] = (this.derived.wheels[i].grip[k] ?? 1) * wetGrip(effTread, wet, k);
+      }
+    }
+  }
+
   private wear(metres: number, env: ModEnv): void {
     const sim = this.sim!;
     if (metres <= 0) return;
-    // tyres (tyres.ts, Drive Beyond Horizons'): tread per distance rolled on the ground it rolls on, six times
-    // as fast sliding; in its last stage a tyre may blow
+    // tyres (tyres.ts): tread per distance rolled on the ground it rolls on, six times as fast sliding,
+    // scaled by overload (loadK) and hot weather; 0% tread guarantees blowout; driving 3.5 km flat shreds to bare rim
+    const eiDrive = this.instOf('engine');
+    if (this.running && eiDrive && metres > 0) {
+      eiDrive.cond = Math.max(0, eiDrive.cond - ENGINE_WEAR_KM * (metres / 1000) * this.wearK);
+    }
+    const hotTyreK = env.ambientC > 32 ? 1.15 : 1.0;
+    const loadK = Math.max(1.0, Math.min(1.6, this.derived.mass / Math.max(1, this.derived.stockMass)));
     const hubs = this.derived.wheels;
+    const share = this.derived.frame.balance ? 0.5 : 1;
     let regrip = false;
+    let shredded = false;
     for (let i = 0; i < 4; i++) {
       const w = sim.wheels[i];
       const dr = w.rolled - this.rolled[i];
@@ -727,45 +996,61 @@ export class ModSystems {
       this.slid[i] = w.slid;
       const hub = this.build.parts[hubs[i].hub];
       const tyre = hub?.sub.tire;
-      if (!tyre || tyre.tread === undefined) continue;
+      if (!tyre) continue;
+      if (tyre.tread === undefined) tyre.tread = Number.isFinite(tyre.cond) ? Math.max(0, Math.min(1, tyre.cond)) : 1;
       const def = partDef(tyre.part).tire!;
-      // motorcycles list each wheel twice: halve so a wheel is not worn twice as fast
-      const share = this.derived.frame.balance ? 0.5 : 1;
       const surface = w.contact ? w.surface : Surface.Asphalt;
-      tyre.tread = Math.max(0, tyre.tread - share * wearPerMetre(def, surface) * (dr + ds * SLIDE_WEAR));
-      if (Math.abs(tyre.tread - this.gripTread[i]) > GRIP_TREAD_STEP) regrip = true;
-      // the last stage: it may go at any moment, the balder the likelier (a puncture, rolling or sliding)
-      if (!tyre.flat && tyre.tread <= 0.25 && dr + ds > 0) {
-        const p = burstPerKm(tyre.tread, surface) * ((dr + ds) / 1000) * share;
-        if (this.rand() < p) {
-          tyre.flat = true;
-          this.bursts++;
-          this.burstWheel = i;
+      const moved = dr + ds;
+      if (!tyre.flat) {
+        tyre.tread = Math.max(0, tyre.tread - share * wearPerMetre(def, surface) * (dr + ds * SLIDE_WEAR) * loadK * hotTyreK * this.wearK);
+        syncTireCond(tyre);
+        if (Math.abs(tyre.tread - this.gripTread[i]) > GRIP_TREAD_STEP) regrip = true;
+        if (moved > 0) {
+          if (tyre.tread <= 0) {
+            tyre.flat = true;
+            syncTireCond(tyre);
+            this.bursts++;
+            this.burstWheel = i;
+            regrip = true;
+            this.sayText('tyre_burst', { zh: `砰！${WHEEL_ZH[i]}磨穿爆胎了！`, en: 'Bang! A worn tyre blew out!' });
+          } else if (tyre.tread <= 0.25) {
+            const p = burstPerKm(tyre.tread, surface) * (moved / 1000) * share;
+            if (this.rand() < p) {
+              tyre.flat = true;
+              syncTireCond(tyre);
+              this.bursts++;
+              this.burstWheel = i;
+              regrip = true;
+              this.sayText('tyre_burst', { zh: `砰！${WHEEL_ZH[i]}爆胎了。`, en: 'Bang! A tyre blew.' });
+            }
+          }
+        }
+      } else if (moved > 0) {
+        syncTireCond(tyre);
+        tyre.flatKm = (tyre.flatKm ?? 0) + (moved / 1000) * share * (Math.abs(sim.kmh) > 50 ? 2 : 1);
+        if (tyre.flatKm >= FLAT_SHRED_KM) {
+          delete hub.sub.tire;
+          this.shreds++;
+          this.shredWheel = i;
+          shredded = true;
           regrip = true;
-          this.sayText('tyre_burst', { zh: `砰！${WHEEL_ZH[i]}爆胎了。`, en: 'Bang! A tyre blew.' });
+          this.sayText('tyre_shred', { zh: `${WHEEL_ZH[i]}胎皮彻底磨烂脱落，只剩裸钢圈！`, en: 'The flat tyre shredded off — bare rim!' });
         }
       }
     }
-    // a worn tyre in the wet: the grip it keeps besides, on the hard ground (asphalt, gravel), wheel by wheel
+    // apply wet grip on hard ground; when tread/flat/shred changed, sync wheels immediately
     const wet = env.wet ?? 0;
-    if (wet !== this.wetWas || regrip) {
+    if (regrip) {
+      this.syncWheelsNow(wet, shredded);
+    } else if (wet !== this.wetWas) {
       this.wetWas = wet;
       for (let i = 0; i < 4; i++) {
-        const tread = this.build.parts[hubs[i].hub]?.sub.tire?.tread ?? 1;
-        for (const k of [Surface.Asphalt, Surface.Gravel]) sim.mods.mu[i * SURFACE_N + k] = (this.derived.wheels[i].grip[k] ?? 1) * wetGrip(tread, wet, k);
-      }
-    }
-    // (a step of wear or a blow-out puts the grip it leaves in force: derive again, the wheels' facts only (and a flat
-    // tyre's sag); the wet's share on top again)
-    if (regrip) {
-      const d = derive(this.build);
-      this.derived.wheels = d.wheels;
-      this.derived.radiusDrop = d.radiusDrop;
-      applyWheelMods(sim, this.derived);
-      this.noteGripTread();
-      for (let i = 0; i < 4; i++) {
-        const tread = this.build.parts[hubs[i].hub]?.sub.tire?.tread ?? 1;
-        for (const k of [Surface.Asphalt, Surface.Gravel]) sim.mods.mu[i * SURFACE_N + k] = (this.derived.wheels[i].grip[k] ?? 1) * wetGrip(tread, wet, k);
+        const tyre = this.build.parts[hubs[i].hub]?.sub.tire;
+        const effTread = tyre?.flat ? 0 : (tyre?.tread ?? 1);
+        for (let j = 0; j < HARD_SURFACES.length; j++) {
+          const k = HARD_SURFACES[j];
+          sim.mods.mu[i * SURFACE_N + k] = (this.derived.wheels[i].grip[k] ?? 1) * wetGrip(effTread, wet, k);
+        }
       }
     }
     // dirt: dust and mud by the ground (docs/MODCAR.md §15): two hours and more of road to very dirty (0.8),
@@ -834,7 +1119,7 @@ export class ModSystems {
     const keyOn = this.running || this.cranking;
     dd.lamps.battery = keyOn && (!this.running || dd.battery < 0.15);
     dd.lamps.oil = keyOn && dd.oil < 0.2;
-    dd.lamps.temp = this.coolantC > HOT_C - 4;
+    dd.lamps.temp = this.heat >= HEAT_HOT;
     dd.lamps.fuel = t.total < Math.max(rsv * 1.5, dd.tankL * 0.1);
     dd.lamps.check = keyOn && this.firstProblem() !== null;
     const hubs = this.derived.wheels;

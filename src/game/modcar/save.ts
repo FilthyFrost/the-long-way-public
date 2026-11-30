@@ -23,10 +23,11 @@
  * not know, and `loadRefusal` says why. What is done with a save of a revision other than this build's is in
  * worldSave.ts.
  */
-import { fitAxles, reserveUids } from '../../core/modcar/build';
+import { fitAxles, reserveUids, syncTireCond } from '../../core/modcar/build';
 import { frameDef } from '../../core/modcar/frames';
 import { cleanItem, forEachItem, hasItem, newItem, reserveItemUids, retiredKind, stampFresh, type ItemInstance, type LoadLoss } from '../../core/modcar/items';
-import type { Difficulty } from '../../core/modcar/difficulty';
+import { difficultyOf, type Difficulty } from '../../core/modcar/difficulty';
+import { engineHeatOf, HEAT_UNLOCK } from '../../core/modcar/systems';
 import type { BuffsSave } from '../../core/v3/cooking/buffs';
 import type { WearSlot } from '../../core/modcar/items';
 import type { Vitals } from '../../core/modcar/vitals';
@@ -43,7 +44,7 @@ import type { Build, PartInstance, Text } from '../../core/modcar/types';
 import { WorldClock, type ClockSave } from '../../core/kernel/clock';
 import type { SliceRecord } from '../../core/kernel/slices';
 import { handRegions } from '../../core/world/biomes';
-import { rulesFor, type WorldVersion } from '../../core/world/rules';
+import { NEWEST_WORLD, rulesFor, type WorldVersion } from '../../core/world/rules';
 import { itemNow } from './itemTime';
 import type { JournalSave } from './journal';
 import { backupKeyOf, putKept, saveKeyOf } from './slots';
@@ -125,7 +126,7 @@ export interface SaveV1 {
   sleptAt?: number;
   /** what a good meal left behind, still going (core/v3/cooking/buffs.ts) */
   buffs?: BuffsSave;
-  /** how hard the journey is (core/modcar/difficulty.ts; absent in older saves: the normal one) */
+  /** how hard the journey is (core/modcar/difficulty.ts; single baseline 'standard', legacy values coerced on load) */
   difficulty?: Difficulty;
   /** how the workshop was laid out when the game began (absent in saves from before J5: the classic one) */
   kit?: 'j5' | 'classic';
@@ -303,7 +304,7 @@ function checkWorld(s: SaveV1): void {
     rulesFor(version, { regionCount: w.regionCount });
   } catch {
     const known = handRegions();
-    if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6) throw new Refusal({ zh: `这个存档的世界是第 ${String(version)} 版生成的，这个版本的游戏做不出来：存档已另存，开始了新游戏。`, en: `the save is of a world of generator version ${String(version)}, which this build does not have: set aside, a new game begun` });
+    if (!Number.isInteger(version) || version < 1 || version > NEWEST_WORLD) throw new Refusal({ zh: `这个存档的世界是第 ${String(version)} 版生成的，这个版本的游戏做不出来：存档已另存，开始了新游戏。`, en: `the save is of a world of generator version ${String(version)}, which this build does not have: set aside, a new game begun` });
     throw new Refusal({ zh: `这个存档的世界有 ${String(w.regionCount)} 种区域，这个版本的游戏只有 ${known} 种，做不出来：存档已另存，开始了新游戏。`, en: `the save is of a world of ${String(w.regionCount)} regions and this build's registry holds ${known}: set aside, a new game begun` });
   }
 }
@@ -337,6 +338,33 @@ function unknownKinds(raw: unknown, into: Set<string>): void {
   if (Array.isArray(r.inside)) for (const x of r.inside) if (x && typeof x === 'object' && typeof (x as { item?: unknown }).item === 'string' && gone((x as { item: string }).item)) into.add((x as { item: string }).item);
 }
 
+/**
+ * World v8 unified single battery: migrate legacy `build.parts.houseBattery` losslessly.
+ * If the vehicle's main `battery` mount is empty or holds a smaller-capacity battery than the legacy houseBattery,
+ * promote the legacy houseBattery into `battery` (preserving charge) and return any displaced old battery to ride
+ * loose in the vehicle. Otherwise return the legacy houseBattery to ride loose. Zero lost parts!
+ */
+export function migrateHouseBattery(build: Build): PartInstance[] {
+  const legacy = build.parts.houseBattery;
+  if (!legacy) return [];
+  delete build.parts.houseBattery;
+  const f = frameDef(build.frame);
+  const batMount = f.mounts.find((m) => m.cat === 'battery');
+  if (!batMount) return [legacy];
+  const cur = build.parts[batMount.id];
+  const legacyKwh = partDef(legacy.part).battery?.kWh ?? 0;
+  const curKwh = cur ? (partDef(cur.part).battery?.kWh ?? 0) : -1;
+  if (!cur) {
+    build.parts[batMount.id] = legacy;
+    return [];
+  }
+  if (legacyKwh > curKwh) {
+    build.parts[batMount.id] = legacy;
+    return [cur];
+  }
+  return [legacy];
+}
+
 /** the parts of a build on mounts its frame does not have (a frame made anew since): taken off it, and given back */
 function offMounts(build: Build): PartInstance[] {
   const f = frameDef(build.frame);
@@ -359,9 +387,24 @@ function offMounts(build: Build): PartInstance[] {
 function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
   const partIds: string[] = [];
   const part = (i: PartInstance): void => {
-    partDef(i.part);
+    const def = partDef(i.part);
     // (what goes inside a car is clean now: docs/V3/plan/hands.md §五)
     keepInsideClean(i);
+    if (def.engine) {
+      if (i.heat !== undefined || i.tempC !== undefined) {
+        i.heat = engineHeatOf(i);
+        if (i.tempC !== undefined) delete i.tempC;
+      }
+      if (i.overheatLock && engineHeatOf(i) <= HEAT_UNLOCK) delete i.overheatLock;
+    }
+    if (def.tire) {
+      if (i.tread === undefined || !Number.isFinite(i.tread)) {
+        i.tread = Math.max(0, Math.min(1, Number.isFinite(i.cond) ? i.cond : 1));
+      } else {
+        i.tread = Math.max(0, Math.min(1, i.tread));
+      }
+      syncTireCond(i);
+    }
     partIds.push(i.uid);
     for (const sub of Object.values(i.sub ?? {})) part(sub);
   };
@@ -371,13 +414,12 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
     partIds.push(v.build.uid);
     for (const i of Object.values(v.build.parts)) part(i);
   }
-  // (a part on a mount its frame no longer has — the Whale's rear bench: a bed stands there since docs/V3/plan/
-  // finish.md §十一 1 — is taken off and rides in the vehicle as a thing, to be put in where there is room: no place given)
+  // (v8: migrate legacy houseBattery losslessly before stripping retired mounts into loose cargo)
   s.vehicles.forEach((v, i) => {
-    for (const p of offMounts(v.build)) (s.loose ??= []).push({ part: p, x: v.x, y: 0, z: v.z, yaw: 0, on: i });
+    for (const p of [...migrateHouseBattery(v.build), ...offMounts(v.build)]) (s.loose ??= []).push({ part: p, x: v.x, y: 0, z: v.z, yaw: 0, on: i });
   });
   for (const w of Object.values(s.wrecks?.kept ?? {})) {
-    const off = offMounts(w.build);
+    const off = [...migrateHouseBattery(w.build), ...offMounts(w.build)];
     if (off.length) (w.loose = Array.isArray(w.loose) ? w.loose : []).push(...off.map((p) => ({ part: p, x: w.x, y: 0, z: w.z, yaw: 0 })));
   }
   // (lists that are no lists hold nothing: the game that reads them takes them for lists)
@@ -464,6 +506,8 @@ function readSave(raw: string): SaveV1 {
   if (s?.v !== 1 || !Array.isArray(s.vehicles) || !s.vehicles.length || !Array.isArray(s.loose)) throw new Error('not a save');
   // (a world this build cannot make again: nothing of the save is read)
   checkWorld(s);
+  if (s.difficulty !== undefined) s.difficulty = difficultyOf(s.difficulty);
+  delete (s as unknown as Record<string, unknown>).customDiff;
   const loss = { unknown: 0 };
   const kinds = new Set<string>();
   readThings(s, loss, kinds);

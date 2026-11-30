@@ -50,7 +50,7 @@ describe('J6: the body', () => {
     expect(speedFactor(v)).toBeCloseTo(1, 6);
   });
 
-  it('sleep: rested, health back two an hour in a seat and life with it, hunger and thirst at half their pace while it lasts', () => {
+  it('sleep: rested, health back two an hour in a seat and slow HP (+4/h), hunger and thirst at half their pace while it lasts', () => {
     const v = newVitals();
     v.energy = 0;
     v.hp = 30;
@@ -59,12 +59,11 @@ describe('J6: the body', () => {
     sleep(v, 8, VITALS, 100);
     expect(v.energy).toBe(100);
     expect(healthOf(v)).toBe(86);
-    // (life as it comes back awake, one every twelve seconds — 800 s of it —, and never over one's health)
-    expect(v.hp).toBe(86);
+    expect(v.hp).toBe(62);
     const low = newVitals();
     low.hp = 10;
     sleep(low, 2, VITALS, 100);
-    expect(low.hp).toBeCloseTo(10 + 200 / 12, 6);
+    expect(low.hp).toBeCloseTo(18, 6);
     expect(v.food).toBeCloseTo(100 - VITALS.foodDrain * 0.5 * 800, 6);
     expect(v.water).toBeCloseTo(100 - VITALS.waterDrain * 0.5 * 800, 6);
     const half = newVitals();
@@ -115,15 +114,15 @@ describe('J6: the body', () => {
     expect(ev.why).toBe('fall');
   });
 
-  it('the medicine: five in all — a bandage, painkillers, stomach pills, a warming patch, a first-aid box; a save\'s others read as the nearest', () => {
+  it('the medicine: five orthogonal meds — bandage treats hurt, painkillers suppress limp only, pills cure sick, warming patch warms, first-aid restores +25 cap/+60 HP', () => {
     const meds = ITEMS.filter((d) => d.cat === 'med').map((d) => d.id).sort();
     expect(meds).toEqual(['med_bandage', 'med_pain_2', 'med_warm_2', 'nd_first_aid', 'nd_pills']);
-    expect(itemDef('med_bandage')).toMatchObject({ name: { zh: '绷带' }, heal: { hp: 25, treat: true } });
-    expect(itemDef('med_pain_2')).toMatchObject({ name: { zh: '止痛片' }, heal: { hp: 40, treat: true } });
+    expect(itemDef('med_bandage')).toMatchObject({ name: { zh: '绷带' }, heal: { hp: 20, treat: true } });
+    expect(itemDef('med_pain_2')).toMatchObject({ name: { zh: '止痛片' }, eat: { effect: 'pain' }, heal: { hp: 15 } });
+    expect(itemDef('med_pain_2').heal?.treat).toBeFalsy();
     expect(itemDef('nd_pills')).toMatchObject({ name: { zh: '肠胃药' }, heal: { hp: 0, cure: true } });
     expect(itemDef('med_warm_2')).toMatchObject({ name: { zh: '暖身贴' }, heal: { hp: 0, warm: 5 } });
-    // (the box: thirty of health back used by hand, or carried, one up again when one falls)
-    expect(itemDef('nd_first_aid')).toMatchObject({ name: { zh: '急救箱' }, heal: { hp: 0, cap: 30 }, revive: { hp: 30 } });
+    expect(itemDef('nd_first_aid')).toMatchObject({ name: { zh: '急救箱' }, heal: { hp: 60, cap: 25, treat: true }, revive: { hp: 30 } });
     const was: Record<string, string> = { med_pain_1: 'med_pain_2', med_pain_3: 'med_pain_2', med_warm_1: 'med_warm_2', med_warm_3: 'med_warm_2', med_stomach: 'nd_pills', med_kit_1: 'nd_first_aid', med_kit_2: 'nd_first_aid', med_kit_3: 'nd_first_aid' };
     for (const [old, now] of Object.entries(was)) {
       expect(hasItem(old), old).toBe(false);

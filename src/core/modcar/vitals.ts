@@ -89,6 +89,10 @@ export interface VitalsRules {
   /** what sleep gives back of health an hour: in a seat, in a bed */
   sleepCap: number;
   sleepCapBed: number;
+  /** difficulty thermal exposure multiplier (cold/heat body temp drift; default 1) */
+  coldMul?: number;
+  /** difficulty extreme-temp / injury damage multiplier (default 1) */
+  hurtMul?: number;
 }
 
 export const VITALS: VitalsRules = {
@@ -104,27 +108,27 @@ export const VITALS: VitalsRules = {
   starveEvery: 6,
   thirstHp: 1,
   thirstEvery: 3,
-  regenEvery: 12,
-  fedAbove: 25,
-  wellEvery: 240,
+  regenEvery: 60,
+  fedAbove: 50,
+  wellEvery: 180,
   wellAbove: 60,
   tempNormal: 37.5,
   tempFloor: 28,
   tempCeil: 42,
-  tempComfort: 20,
-  tempLoss: 0.0005,
-  tempGain: 0.3,
-  heatLine: 34,
-  heatPerWarmth: 0.4,
-  heatGain: 0.00033,
-  tempCool: 0.05,
+  tempComfort: 18,
+  tempLoss: 0.011,
+  tempGain: 0.2,
+  heatLine: 30,
+  heatPerWarmth: 0.35,
+  heatGain: 0.0055,
+  tempCool: 0.08,
   heatThirst: 1.5,
   drinkCool: 2,
   hypoBelow: 32,
   heatAbove: 39.5,
   hypoHp: 1,
   hypoEvery: 8,
-  hypoLinger: 30,
+  hypoLinger: 8,
   gainOver: 2.5,
   energyDrain: 80 / 3600,
   energySit: 0.03,
@@ -135,10 +139,12 @@ export const VITALS: VitalsRules = {
   vomitWater: 6,
   sleepCap: 2,
   sleepCapBed: 5,
+  coldMul: 1,
+  hurtMul: 1,
 };
 
 /** what lasts a while */
-export type VitalEffect = 'drunk' | 'energy' | 'sick1' | 'sick2' | 'warm1' | 'warm2' | 'hypo' | 'heat' | 'wet' | 'hurt' | 'awake';
+export type VitalEffect = 'drunk' | 'energy' | 'sick1' | 'sick2' | 'warm1' | 'warm2' | 'hypo' | 'heat' | 'wet' | 'hurt' | 'pain' | 'rested' | 'awake';
 
 export const EFFECT_ZH: Record<VitalEffect, string> = {
   drunk: '醉了',
@@ -151,20 +157,24 @@ export const EFFECT_ZH: Record<VitalEffect, string> = {
   heat: '中暑了',
   wet: '淋湿了',
   hurt: '受伤',
+  pain: '止痛生效',
+  rested: '安眠精力',
   awake: '清醒',
 };
 
 /** how long each lasts when it starts (s); frozen and heat-struck last while the body is */
-const EFFECT_S: Record<VitalEffect, number> = { drunk: 30, energy: 30, sick1: 240, sick2: 480, warm1: 180, warm2: 300, hypo: 0, heat: 0, wet: 60, hurt: 300, awake: 1800 };
+const EFFECT_S: Record<VitalEffect, number> = { drunk: 30, energy: 30, sick1: 240, sick2: 480, warm1: 180, warm2: 300, hypo: 0, heat: 0, wet: 60, hurt: 300, pain: 300, rested: 600, awake: 1800 };
 
 /** what took health: the mark at the bar's grey end */
 export type HealthLoss = 'sick' | 'cold' | 'heat' | 'poison';
 
 export interface Vitals {
-  /** life: the lit part of the bar, never over one's health */
+  /** life: the lit part of the bar, never over one's health (`cap`) */
   hp: number;
-  /** health: the most life one can have now (absent in older saves: all of it) */
+  /** acute health ceiling: the most life one can have now (`0 <= hp <= cap <= deathCap <= 100`) */
   cap?: number;
+  /** permanent death-scar ceiling (`deathCap`, default 100): -20% on death, recovered only by night sleep / first-aid / cooked dishes */
+  deathCap?: number;
   /** what took health last (absent: nothing has) */
   capWhy?: HealthLoss;
   stamina: number;
@@ -179,22 +189,29 @@ export interface Vitals {
   /** effects running: seconds left */
   effects: Partial<Record<VitalEffect, number>>;
   /** what a meal, a drink or a warming is still giving, a share each second until it is spent (temp: warming above nothing, cooling below) */
-  gains: { food: number; hp: number; water: number; temp: number; cap?: number; left: number }[];
+  gains: { food: number; hp: number; water: number; temp: number; cap?: number; deathCap?: number; left: number }[];
   /** the clocks of what hurts or helps every few seconds */
   ticks: { starve: number; thirst: number; cold: number; sick: number; warm: number; vomit?: number; heat?: number };
   /** frozen goes on this long after one is warm again (s), heat-struck after one has cooled */
   coldHold: number;
   heatHold?: number;
+  /** post-revive invulnerability & sun immunity countdown (s) */
+  spawnSafe?: number;
   dead: boolean;
 }
 
 export function newVitals(): Vitals {
-  return { hp: 100, cap: 100, stamina: 100, food: 100, water: 100, temp: 37.5, energy: 100, rest: 99, effects: {}, gains: [], ticks: { starve: 0, thirst: 0, cold: 0, sick: 0, warm: 0, vomit: 0, heat: 0 }, coldHold: 0, heatHold: 0, dead: false };
+  return { hp: 100, cap: 100, deathCap: 100, stamina: 100, food: 100, water: 100, temp: 37.5, energy: 100, rest: 99, effects: {}, gains: [], ticks: { starve: 0, thirst: 0, cold: 0, sick: 0, warm: 0, vomit: 0, heat: 0 }, coldHold: 0, heatHold: 0, dead: false };
 }
 
-/** one's health: the most life one can have now */
+/** permanent death-scar ceiling (`deathCap`, default 100 for older saves) */
+export function deathCapOf(v: Vitals, R: VitalsRules = VITALS): number {
+  return Math.max(0, Math.min(R.hpMax, v.deathCap ?? R.hpMax));
+}
+
+/** one's acute health ceiling (`cap`, strictly <= `deathCap`) */
 export function healthOf(v: Vitals, R: VitalsRules = VITALS): number {
-  return v.cap ?? R.hpMax;
+  return Math.max(0, Math.min(deathCapOf(v, R), v.cap ?? R.hpMax));
 }
 
 /** what one is doing and what is round one, this step */
@@ -206,7 +223,15 @@ export interface VitalsInput {
   jumped: boolean;
   /** the air round one (°C): the weather's, a room's, the shade's, a cab with its heater */
   ambientC: number;
-  /** what one wears keeps this much of the cold out (each point lowers the comfortable air by a degree, and the air that is too hot by 0.4) */
+  /** direct outdoor solar thermal load (+0..8 °C when unsheltered under sun; 0 inside roofed cab/building/rain) */
+  sunLoadC?: number;
+  /** outdoor wind chill (-0..6 °C when unsheltered and airC < 12 °C) */
+  windChillC?: number;
+  /** inside a closed cab with running A/C or heater (faster body temperature recovery) */
+  inAcCab?: boolean;
+  /** near a lit stove/fire (faster cold recovery) */
+  hasFire?: boolean;
+  /** what one wears keeps this much of the cold out */
   warmth: number;
   /** out in the rain */
   rain: boolean;
@@ -273,6 +298,8 @@ export interface VitalsEvents {
   died: boolean;
   /** sick up this step (ill) */
   vomit?: boolean;
+  /** instantaneous body temperature rate of change (°C/s) for HUD thermometer trend arrows */
+  tempRate?: number;
 }
 
 function add(v: Vitals, e: VitalEffect, s = EFFECT_S[e]): void {
@@ -283,9 +310,22 @@ export function has(v: Vitals, e: VitalEffect): boolean {
   return (v.effects[e] ?? 0) > 0;
 }
 
-/** the air that is too cold and the air that is too hot for what one wears (°C), wet through or not */
-export function airLines(worn: number, wet: boolean, R: VitalsRules = VITALS): { cold: number; hot: number } {
-  return { cold: R.tempComfort - (worn - (wet ? 25 : 0)), hot: R.heatLine - R.heatPerWarmth * Math.max(0, worn) };
+function smoothstep01(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * The air that is too cold and the air that is too hot for what one wears (°C), wet through or not.
+ * When `effC` is given, clothing heat penalty smoothly ramps over 23..28 °C (`smoothstep(23, 28, effC)`)
+ * so wearing a thick winter coat inside a 22-25 °C AC cab or garage NEVER causes false heatstroke!
+ */
+export function airLines(worn: number, wet: boolean, R: VitalsRules = VITALS, effC?: number): { cold: number; hot: number } {
+  const hotWearScale = effC === undefined ? 1 : smoothstep01(23, 28, effC);
+  return {
+    cold: R.tempComfort - (worn - (wet ? 25 : 0)),
+    hot: R.heatLine - R.heatPerWarmth * Math.max(0, worn) * hotWearScale,
+  };
 }
 
 /** health off, for a cause: life goes down with it when it is above it */
@@ -301,10 +341,12 @@ function sap(v: Vitals, n: number, why: HealthLoss, ev: VitalsEvents, R: VitalsR
 
 /** step the body by dt */
 export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS): VitalsEvents {
-  const ev: VitalsEvents = { hurt: 0, why: '', sapped: 0, died: false };
+  const ev: VitalsEvents = { hurt: 0, why: '', sapped: 0, died: false, tempRate: 0 };
   if (v.dead) return ev;
   const dt = inp.dt;
   const m = inp.mods;
+  if (v.spawnSafe && v.spawnSafe > 0) v.spawnSafe = Math.max(0, v.spawnSafe - dt);
+  const safe = (v.spawnSafe ?? 0) > 0;
   // stamina: spent sprinting and jumping, back two seconds after
   if (inp.sprinting && v.stamina > 0) {
     v.stamina = Math.max(0, v.stamina - R.sprintCost * (m?.sprintK ?? 1) * dt);
@@ -316,17 +358,24 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   }
   if (!inp.sprinting && !inp.jumped) v.rest += dt;
   if (v.rest >= R.staminaDelay) v.stamina = Math.min(R.staminaMax, v.stamina + R.staminaBack * (m ? m.staminaK : 1) * dt);
-  // the air: too cold or too hot for what one wears (wet through, one is as good as bare; drunk, one does not feel the cold)
-  // Warmth buffs lower the cold threshold without penalizing the heat threshold!
+  // effective felt temperature: air + sun exposure (immune during post-revive protection) - wind chill
   if (inp.rain) add(v, 'wet');
-  const lines = airLines(inp.warmth, has(v, 'wet'), R);
-  const coldLine = lines.cold - (m ? m.warmth : 0);
+  const sunC = safe ? 0 : (inp.sunLoadC ?? 0);
+  const windC = inp.windChillC ?? 0;
+  const effC = inp.ambientC + sunC - windC;
+  const rested = has(v, 'rested');
+  const lines = airLines(inp.warmth, has(v, 'wet'), R, effC);
+  const coldLine = lines.cold - (m ? m.warmth : 0) - (rested ? 3 : 0);
   const hotLine = lines.hot + (m ? m.heatLineBonus : 0);
-  const cold = inp.ambientC < coldLine && !has(v, 'drunk');
-  const hot = !cold && inp.ambientC > hotLine;
-  // food and water go down (water half again as fast in the heat)
-  v.food = Math.max(0, v.food - R.foodDrain * (m ? m.foodK : 1) * dt);
-  v.water = Math.max(0, v.water - R.waterDrain * (m ? m.waterK * (inp.ambientC > HOT_AIR ? m.heatWaterK : 1) : 1) * (hot ? R.heatThirst : 1) * dt);
+  const cold = effC < coldLine && !has(v, 'drunk');
+  const hot = !cold && effC > hotLine;
+  const dHot = hot ? effC - hotLine : 0;
+  const dCold = cold ? coldLine - effC : 0;
+  // continuous heat thirst multiplier: 1 + min(2.0, 0.08 * Δhot) -> 1.0x .. 3.0x
+  const heatThirstMult = hot ? 1 + Math.min(2.0, 0.08 * dHot) : 1;
+  const restDrainK = rested ? 0.85 : 1;
+  v.food = Math.max(0, v.food - R.foodDrain * (m ? m.foodK : 1) * restDrainK * dt);
+  v.water = Math.max(0, v.water - R.waterDrain * (m ? m.waterK * (effC > HOT_AIR ? m.heatWaterK : 1) : 1) * heatThirstMult * restDrainK * dt);
   // (sleep mechanic removed 2026-11-27: energy stays full, no drowsy state)
   v.energy = 100;
   // what a meal or a drink is still giving (in-place compaction: zero per-frame array allocations at 240fps)
@@ -335,8 +384,12 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
     const g = v.gains[i];
     const k = Math.min(1, dt / Math.max(1e-6, g.left));
     v.food = Math.max(0, Math.min(100, v.food + g.food * k));
+    if (g.deathCap) {
+      v.deathCap = Math.min(R.hpMax, deathCapOf(v, R) + g.deathCap * k);
+      g.deathCap -= g.deathCap * k;
+    }
     if (g.cap) {
-      v.cap = Math.min(R.hpMax, healthOf(v, R) + g.cap * k);
+      v.cap = Math.min(deathCapOf(v, R), healthOf(v, R) + g.cap * k);
       g.cap -= g.cap * k;
     }
     v.hp = Math.min(healthOf(v, R), v.hp + g.hp * k);
@@ -351,13 +404,32 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
     if (g.left > 1e-6) v.gains[gw++] = g;
   }
   v.gains.length = gw;
-  // body temperature: down in the cold, up in the heat, back to its own between them
-  if (cold) v.temp = v.temp > R.tempNormal ? Math.max(R.tempNormal, v.temp - R.tempCool * dt) : Math.max(R.tempFloor, v.temp - (coldLine - inp.ambientC) * R.tempLoss * dt);
-  else if (hot) v.temp = v.temp < R.tempNormal ? Math.min(R.tempNormal, v.temp + R.tempGain * dt) : Math.min(R.tempCeil, v.temp + (inp.ambientC - hotLine) * R.heatGain * dt);
-  else v.temp = v.temp < R.tempNormal ? Math.min(R.tempNormal, v.temp + R.tempGain * dt) : Math.max(R.tempNormal, v.temp - R.tempCool * dt);
+  // body temperature: dynamic capped heating/cooling + comfort recovery (faster in AC cab / near fire)
+  const coldMul = R.coldMul ?? 1;
+  const hurtMul = R.hurtMul ?? 1;
+  const tempBefore = v.temp;
+  const coolBack = inp.inAcCab ? 0.12 : R.tempCool;
+  const warmBack = inp.inAcCab || inp.hasFire ? 0.28 : R.tempGain;
+  let activeDrive = 0;
+  if (cold) {
+    const coolRate = Math.min(0.22 * coldMul, R.tempLoss * dCold);
+    activeDrive = -coolRate;
+    v.temp = v.temp > R.tempNormal ? Math.max(R.tempNormal, v.temp - coolBack * dt) : Math.max(R.tempFloor, v.temp - coolRate * dt);
+  } else if (hot) {
+    const heatRate = Math.min(0.14 * coldMul, R.heatGain * dHot);
+    activeDrive = heatRate;
+    v.temp = v.temp < R.tempNormal ? Math.min(R.tempNormal, v.temp + warmBack * dt) : Math.min(R.tempCeil, v.temp + heatRate * dt);
+  } else {
+    v.temp = v.temp < R.tempNormal ? Math.min(R.tempNormal, v.temp + warmBack * dt) : Math.max(R.tempNormal, v.temp - coolBack * dt);
+  }
   // gentle buff-driven warming/cooling toward normal body temperature
   if (m && m.tempDrift > 0 && v.temp < R.tempNormal) v.temp = Math.min(R.tempNormal, v.temp + m.tempDrift * dt);
   else if (m && m.tempDrift < 0 && v.temp > R.tempNormal) v.temp = Math.max(R.tempNormal, v.temp + m.tempDrift * dt);
+  // Keep trend arrows alive when body temp is pinned at floor/ceiling under active cold/heat stress
+  let tempRate = dt > 1e-6 ? (v.temp - tempBefore) / dt : 0;
+  if (activeDrive > 0 && v.temp >= R.tempCeil - 1e-4) tempRate = Math.max(tempRate, activeDrive);
+  else if (activeDrive < 0 && v.temp <= R.tempFloor + 1e-4) tempRate = Math.min(tempRate, activeDrive);
+  ev.tempRate = tempRate;
   // a warming meal: five degrees every minute while it lasts (to a cold body)
   if (has(v, 'warm1') || has(v, 'warm2')) {
     v.ticks.warm += dt;
@@ -366,7 +438,7 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
       if (v.temp < R.tempNormal) v.temp = Math.min(R.tempNormal, v.temp + 5);
     }
   } else v.ticks.warm = 0;
-  // frozen under 32 °C, heat-struck over 39.5 °C, and half a minute after
+  // frozen under 32 °C, heat-struck over 39.5 °C, lingering only hypoLinger (8 s) once back in range
   if (v.temp < R.hypoBelow) {
     v.coldHold = R.hypoLinger;
     v.effects.hypo = 1;
@@ -383,6 +455,7 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   } else v.effects.heat = 0;
   // what takes life: hunger and thirst at nothing
   const hurt = (hp: number, why: VitalsEvents['why']): void => {
+    if (safe) return;
     v.hp = Math.max(0, v.hp - hp);
     ev.hurt += hp;
     ev.why = why;
@@ -401,24 +474,18 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
       hurt(R.thirstHp, 'thirst');
     }
   } else v.ticks.thirst = 0;
-  // what takes health: frozen, heat-struck, ill
-  if (has(v, 'hypo')) {
-    v.ticks.cold += dt;
-    if (v.ticks.cold >= R.hypoEvery - 1e-6) {
-      v.ticks.cold -= R.hypoEvery;
-      sap(v, R.hypoHp, 'cold', ev, R);
-    }
-  } else v.ticks.cold = 0;
-  if (has(v, 'heat')) {
-    v.ticks.heat = (v.ticks.heat ?? 0) + dt;
-    if (v.ticks.heat >= R.hypoEvery - 1e-6) {
-      v.ticks.heat -= R.hypoEvery;
-      sap(v, R.hypoHp, 'heat', ev, R);
-    }
-  } else v.ticks.heat = 0;
+  // progressive acute cap drain under extreme body temperature: (0.15 + 0.65 * sev) * hurtMul pts/s
+  if (has(v, 'hypo') && !safe) {
+    const sev = Math.max(0, Math.min(1, (R.hypoBelow - v.temp) / Math.max(0.5, R.hypoBelow - R.tempFloor)));
+    sap(v, (0.15 + 0.65 * sev) * hurtMul * dt, 'cold', ev, R);
+  }
+  if (has(v, 'heat') && !safe) {
+    const sev = Math.max(0, Math.min(1, (v.temp - R.heatAbove) / Math.max(0.5, R.tempCeil - R.heatAbove)));
+    sap(v, (0.15 + 0.65 * sev) * hurtMul * dt, 'heat', ev, R);
+  }
   // ill: health off now and then, and sick up the odd time (twice as often badly)
   const ill = has(v, 'sick1') || has(v, 'sick2');
-  if (ill) {
+  if (ill && !safe) {
     const bad = has(v, 'sick2') ? 2 : 1;
     v.ticks.sick += dt;
     if (v.ticks.sick >= R.sickHpEvery / bad - 1e-6) {
@@ -433,16 +500,19 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
       v.water = Math.max(0, v.water - R.vomitWater);
       ev.vomit = true;
     }
-  } else {
+  } else if (!ill) {
     v.ticks.sick = 0;
     v.ticks.vomit = 0;
   }
-  // what gives back: life by itself when neither hungry nor thirsty, health by itself when one is well
+  // what gives back: passive HP regen (+1/min, paused while hurt/sick/hypo/heat); acute cap regens up to deathCap ONLY
+  const dCap = deathCapOf(v, R);
   const cap = healthOf(v, R);
+  if (v.cap !== undefined && v.cap > dCap) v.cap = dCap;
   if (v.hp > cap) v.hp = cap;
-  if (m && m.hpRegen > 0 && v.hp < cap) v.hp = Math.min(cap, v.hp + m.hpRegen * dt);
-  if (v.food > R.fedAbove && v.water > R.fedAbove && v.hp < cap) v.hp = Math.min(cap, v.hp + dt / R.regenEvery);
-  if (cap < R.hpMax && v.food > R.wellAbove && v.water > R.wellAbove && !ill && !has(v, 'hypo') && !has(v, 'heat') && !cold && !hot) v.cap = Math.min(R.hpMax, cap + dt / R.wellEvery);
+  const blocked = has(v, 'hurt') || ill || has(v, 'hypo') || has(v, 'heat');
+  if (m && m.hpRegen > 0 && !blocked && v.hp < cap) v.hp = Math.min(cap, v.hp + m.hpRegen * dt);
+  if (!blocked && v.food > R.fedAbove && v.water > R.fedAbove && v.hp < cap) v.hp = Math.min(cap, v.hp + dt / R.regenEvery);
+  if (cap < dCap && v.food > R.wellAbove && v.water > R.wellAbove && !blocked && !cold && !hot) v.cap = Math.min(dCap, cap + dt / R.wellEvery);
   // the effects run down
   for (const k of Object.keys(v.effects) as VitalEffect[]) {
     if (k === 'hypo' || k === 'heat') {
@@ -481,14 +551,14 @@ export function eat(
   return hp < 0 ? poison(v, -hp, R) : { hurt: 0, why: '', sapped: 0, died: false };
 }
 
-/** a cooked dish eaten: its food, and what a good one mends — that much health back and life with it — over five seconds */
+/** a cooked dish eaten: its food, and what a good one mends — restoring BOTH deathCap & acute cap (+2 * stars) and life with it */
 export function dine(v: Vitals, food: number, good: number, R: VitalsRules = VITALS): void {
-  if (food > 0 || good > 0) v.gains.push({ food, hp: good, water: 0, temp: 0, cap: good, left: R.gainOver });
+  if (food > 0 || good > 0) v.gains.push({ food, hp: good, water: 0, temp: 0, cap: good, deathCap: good, left: R.gainOver });
 }
 
-/** health given back (a first-aid box): over five seconds */
+/** health given back (a first-aid box): restores BOTH deathCap and acute cap */
 export function mend(v: Vitals, cap: number, R: VitalsRules = VITALS): void {
-  if (cap > 0) v.gains.push({ food: 0, hp: 0, water: 0, temp: 0, cap, left: R.gainOver });
+  if (cap > 0) v.gains.push({ food: 0, hp: 0, water: 0, temp: 0, cap, deathCap: cap, left: R.gainOver });
 }
 
 /** poison (a deadly mushroom): health off at once. What it did (the events, as stepVitals gives them). */
@@ -550,7 +620,6 @@ export function drink(v: Vitals, liquid: DrinkLiquid, litres: number, R: VitalsR
       break;
     case 'milk':
       pushGain(v, litres * MILK_FOOD, 0, litres * MILK_WATER, 0, R.gainOver);
-      cure(v);
       break;
     case 'beer':
       pushGain(v, litres * 22, 0, litres * 36, litres * 1.8, R.gainOver);
@@ -578,7 +647,7 @@ export const COFFEE_ENERGY = 160;
  */
 export function injure(v: Vitals, hp: number, why: 'fall' | 'crash' | 'thorn'): VitalsEvents {
   const ev: VitalsEvents = { hurt: 0, why: '', sapped: 0, died: false };
-  if (v.dead || hp <= 0) return ev;
+  if (v.dead || hp <= 0 || (v.spawnSafe ?? 0) > 0) return ev;
   v.hp = Math.max(0, v.hp - hp);
   ev.hurt = hp;
   ev.why = why;
@@ -622,13 +691,18 @@ export function sleep(v: Vitals, hours: number, R: VitalsRules = VITALS, seconds
   if (v.dead || hours <= 0) return;
   const s = hours * secondsPerHour;
   v.energy = 100;
-  v.cap = Math.min(R.hpMax, healthOf(v, R) + (bed ? R.sleepCapBed : R.sleepCap) * hours);
-  v.hp = Math.min(v.cap, v.hp + s / R.regenEvery);
+  const healthy = !has(v, 'hurt') && !has(v, 'sick1') && !has(v, 'sick2') && v.food >= 30 && v.water >= 30;
+  if (healthy && bed) v.deathCap = Math.min(R.hpMax, deathCapOf(v, R) + 12);
+  const dCap = deathCapOf(v, R);
+  if (healthy) {
+    v.cap = Math.min(dCap, healthOf(v, R) + (bed ? R.sleepCapBed : R.sleepCap) * hours);
+    v.hp = Math.min(v.cap, v.hp + 4 * hours);
+  }
   v.food = Math.max(0, v.food - R.foodDrain * 0.5 * s);
   v.water = Math.max(0, v.water - R.waterDrain * 0.5 * s);
   v.stamina = R.staminaMax;
   for (const k of Object.keys(v.effects) as VitalEffect[]) {
-    if (k === 'hypo' || k === 'heat') continue;
+    if (k === 'hypo' || k === 'heat' || k === 'hurt' || k === 'sick1' || k === 'sick2') continue;
     v.effects[k] = Math.max(0, (v.effects[k] ?? 0) - s);
     if (!v.effects[k]) delete v.effects[k];
   }
@@ -656,29 +730,62 @@ export const COFFEE_QUENCH = 7.15;
 export const COFFEE_FOOD = 14.3;
 export const COFFEE_WARM_C = 7.2;
 
-/** a first-aid box carried when one falls: up again with this much life (and health for it), half fed and half watered at least, neither frozen nor heat-struck */
+/** a first-aid box carried when one falls (Branch A): immune to -20% deathCap penalty, safe emergency revival */
 export function revive(v: Vitals, hp: number, R: VitalsRules = VITALS): void {
   v.dead = false;
-  v.cap = Math.max(healthOf(v, R), hp);
-  v.hp = hp;
+  const dCap = deathCapOf(v, R);
+  const floorHp = Math.max(40, hp);
+  v.cap = Math.min(dCap, Math.max(healthOf(v, R), floorHp));
+  v.hp = Math.min(v.cap, floorHp);
   v.energy = Math.max(v.energy ?? 100, 50);
-  v.food = Math.max(v.food, 50);
-  v.water = Math.max(v.water, 50);
-  v.temp = Math.min(Math.max(v.temp, 34), 38.5);
+  v.food = Math.max(v.food, 40);
+  v.water = Math.max(v.water, 40);
+  v.temp = R.tempNormal;
   v.coldHold = 0;
   v.heatHold = 0;
+  v.spawnSafe = 5;
   v.effects = {};
   v.gains = [];
 }
 
-/** how fast one goes on foot (a share of the usual): quicker on an energy drink, slower frozen, heat-struck, hurt or sleepy, never under 35 % */
+/**
+ * Dual-track soft death revival (Branch B, D11): subtracts `penalty` (default 20) from `deathCap`.
+ * If `deathCap > 0`, revives safely with `cap = deathCap`, `hp = max(15, round(deathCap * 0.75))`,
+ * `food/water >= 40`, `temp = 37.5°C`, negative effects cleared, and 5 s post-revive protection.
+ * If `deathCap <= 0`, returns `survived: false` so the formal DeathCard (Game Over) opens.
+ */
+export function softRevive(v: Vitals, penalty = 20, R: VitalsRules = VITALS): { survived: boolean; deathCap: number; hp: number } {
+  const nextDeathCap = Math.max(0, Math.round(deathCapOf(v, R) - Math.max(0, penalty)));
+  v.deathCap = nextDeathCap;
+  if (nextDeathCap <= 0) {
+    v.cap = 0;
+    v.hp = 0;
+    v.dead = true;
+    return { survived: false, deathCap: 0, hp: 0 };
+  }
+  v.dead = false;
+  v.cap = nextDeathCap;
+  v.hp = Math.min(nextDeathCap, Math.max(15, Math.round(nextDeathCap * 0.75)));
+  v.energy = Math.max(v.energy ?? 100, 60);
+  v.food = Math.max(v.food, 40);
+  v.water = Math.max(v.water, 40);
+  v.temp = R.tempNormal;
+  v.coldHold = 0;
+  v.heatHold = 0;
+  v.spawnSafe = 5;
+  v.effects = {};
+  v.gains = [];
+  return { survived: true, deathCap: nextDeathCap, hp: v.hp };
+}
+
+/** how fast one goes on foot (a share of the usual): quicker on an energy drink, slower frozen, heat-struck, hurt (unless painkillers active), never under 35 % */
 export function speedFactor(v: Vitals): number {
   let k = 1;
   if (has(v, 'energy')) k *= 1.5;
   if (has(v, 'hypo')) k *= 0.75;
   if (has(v, 'heat')) k *= 0.85;
-  // (hurt: a limp)
-  if (has(v, 'hurt')) k *= 0.85;
+  // (hurt: a limp — suppressed by med_pain_2 without curing the underlying wound!)
+  if (has(v, 'hurt') && !has(v, 'pain')) k *= 0.85;
   return Math.max(0.35, k);
 }
 

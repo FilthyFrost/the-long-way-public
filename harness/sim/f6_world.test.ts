@@ -33,10 +33,11 @@ function regionsTo(seed: number, version: 6 | 7, to: number): { id: string; kin:
 }
 
 describe('F6: a new game\'s world', () => {
-  it('is of version 7; a game gone on with keeps the world it was made in — version 6\'s its version, one from before there were versions its seed alone', () => {
-    expect(NEWEST_WORLD).toBe(7);
-    expect(rulesFor(NEWEST_WORLD).version).toBe(7);
+  it('is of version 8; a game gone on with keeps the world it was made in — version 7\'s & 6\'s their version, one from before there were versions its seed alone', () => {
+    expect(NEWEST_WORLD).toBe(8);
+    expect(rulesFor(NEWEST_WORLD).version).toBe(8);
     // (what a save says of its world: entry.ts makes the world again from this, whatever the newest is)
+    expect(savedWorldOf(modcarWorld(7, { worldVersion: 8 }).world, 7)).toMatchObject({ seed: 7, version: 8 });
     expect(savedWorldOf(modcarWorld(7, { worldVersion: 7 }).world, 7)).toMatchObject({ seed: 7, version: 7 });
     expect(savedWorldOf(modcarWorld(7, { worldVersion: 6 }).world, 7)).toMatchObject({ seed: 7, version: 6 });
     expect(savedWorldOf(modcarWorld(7, {}).world, 7)).toEqual({ seed: 7 });

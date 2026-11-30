@@ -168,7 +168,7 @@ export function warnings(build: Build): Problem[] {
   if (eng?.engine?.cooling === 'water') {
     const rad = firstMountOf(build, 'radiator');
     const ri = rad ? build.parts[rad] : undefined;
-    if (!ri) out.push({ code: 'no_radiator', severity: 'warn', mount: rad ?? undefined, text: T('水冷发动机没有散热器', 'A water-cooled engine with no radiator: it boils within minutes.') });
+    if (!ri) out.push({ code: 'no_radiator', severity: 'warn', mount: rad ?? undefined, text: T('水冷发动机没有散热器，行驶中会很快过热停机', 'A water-cooled engine with no radiator: it will overheat and shut down soon.') });
     else {
       const rs = partDef(ri.part).radiator!;
       if ((ri.fluids.coolantL ?? 0) < rs.coolantL * 0.3) out.push({ code: 'low_coolant', severity: 'warn', mount: rad ?? undefined, text: T('散热器缺水', 'The radiator is low: add some water.') });
