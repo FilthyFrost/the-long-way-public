@@ -14,6 +14,7 @@ import type { Action } from '../../hudItems';
 import type { Loose } from '../../loose';
 import { blenderBox, type PartBox } from '../../nd/kit';
 import { ND_CHAIR, ND_CHAIR_FOLD, ND_DINNER_CHAIR, ND_SOFA, ND_SOFA_2, ND_STOOL, ND_WC } from '../../../../core/v3/nd/items';
+import { hasSystemModifier, isTextInputTarget } from '../../../input';
 
 /** a seat of a piece: where the hips go (its model's frame: +x its front, y up), the box over its cushion one aims at */
 export interface SeatDef {
@@ -81,16 +82,23 @@ export class Sitting {
   constructor(private readonly ctx: GameContext) {
     if (typeof window === 'undefined') return;
     const down = (e: KeyboardEvent): void => {
+      if (isTextInputTarget(e.target) || hasSystemModifier(e) || this.ctx.isModalBlocked?.() || this.ctx.menuOpen) return;
       if (e.code === 'KeyQ' && !e.repeat) this.qDown = true;
     };
     const up = (e: KeyboardEvent): void => {
       if (e.code === 'KeyQ') this.qDown = false;
     };
+    const blur = (): void => {
+      this.qDown = false;
+      this.qT = 0;
+    };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
     this.off = () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
     };
   }
 
@@ -182,7 +190,11 @@ export class Sitting {
       if (d > lim) inp.lookYaw = seatYaw + lim;
       else if (d < -lim) inp.lookYaw = seatYaw - lim;
     }
-    // Q held: up again
+    // Q held: up again (suppressed while modal/menu open so held Q never leaks through pause overlay)
+    if (ctx.isModalBlocked?.() || ctx.menuOpen) {
+      this.qDown = false;
+      this.qT = 0;
+    }
     const fast = this.kmhOf(on.l) > SIT.maxKmh;
     this.qT = this.qDown ? this.qT + dt : 0;
     this.words[0] = fast ? { keys: ['Q'], hold: true, text: '起身', off: true, why: '车太快了' } : { keys: ['Q'], hold: true, text: '起身' };

@@ -85,7 +85,7 @@ describe('F6: the sets', () => {
     // (a battery, a shovel, a bucket: the torch wants the one, a chest in the ground the other)
     for (const key of ['nd_battery', 'nd_shovel', 'nd_bucket']) expect(kitHeld(st, key), key).toBe(false);
     // the main things themselves, and what is of no set
-    for (const key of ['nd_coffee_machine', 'kit_stove', 'rod_willow', 'part:radio_old', 'nd_crowbar', 'drink_water']) expect(kitHeld(st, key), key).toBe(false);
+    for (const key of ['nd_coffee_machine', 'kit_stove', 'rod_willow', 'part:radio_tape', 'nd_crowbar', 'drink_water']) expect(kitHeld(st, key), key).toBe(false);
     kitPicked(st, 'nd_coffee_machine', 32_000, 7);
     expect(kitHeld(st, 'coffee_pot')).toBe(false);
     // (a step at a time: the beans wait for the pot)
@@ -212,7 +212,7 @@ describe('F6: the sets', () => {
     expect(kitWanting('nd_coffee_machine', none)?.wanting).toEqual(['nd_coffee_machine', 'coffee_pot', 'nd_coffee_pack']);
     expect(kitWanting('coffee_pot', (k) => k === 'nd_coffee_machine')?.wanting).toEqual(['coffee_pot', 'nd_coffee_pack']);
     expect(kitWanting('nd_coffee_pack', () => true)?.wanting).toEqual([]);
-    expect(kitWanting('part:radio_old', (k) => k === 'part:radio_old')).toMatchObject({ kit: { id: 'music' }, wanting: ['nd_tape_01'] });
+    expect(kitWanting('part:radio_tape', (k) => k === 'part:radio_tape')).toMatchObject({ kit: { id: 'music' }, wanting: ['nd_tape_01'] });
   });
 });
 
@@ -258,12 +258,18 @@ describe('F6: the plan of a world of version 7', () => {
   });
 
   it('a set\'s main thing comes by itself, again every 22–30 km; what goes with it is not in the plan', () => {
+    // cooking step 2 includes an early usable kit_plate alongside kit_pan & kit_spice (P2-3)
+    expect(kitDef('cooking').steps[1].things.map(thingKey)).toContain('kit_plate');
     const later = new Set(KITS.flatMap((k) => k.steps.filter((s) => !s.free).flatMap((s) => s.things.map(thingKey))));
     for (const seed of SEEDS) {
       const p = plan(seed, 200, 'standard', SCHEDULE_V7);
       for (const f of p) {
         expect(later.has(thingKey(f.thing)), `seed ${seed}: ${f.entry} has ${thingKey(f.thing)}`).toBe(false);
-        for (const w of f.with ?? []) expect(later.has(thingKey(w)), `seed ${seed}: ${f.entry} with ${thingKey(w)}`).toBe(false);
+        for (const w of f.with ?? []) {
+          // kitchen2 (ch. 6 RV kitchen counter) intentionally keeps its extra bonus kit_plate
+          if (f.entry === 'kitchen2' && thingKey(w) === 'kit_plate') continue;
+          expect(later.has(thingKey(w)), `seed ${seed}: ${f.entry} with ${thingKey(w)}`).toBe(false);
+        }
       }
       const coffee = p.filter((f) => f.entry === 'coffee');
       expect(coffee.length).toBeGreaterThanOrEqual(5);

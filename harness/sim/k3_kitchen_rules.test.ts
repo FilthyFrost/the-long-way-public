@@ -7,9 +7,9 @@ import { POT_MAX } from '../../src/core/v3/kitchen/cook';
 import { DISH, DISHES } from '../../src/core/v3/kitchen/dishes';
 import { BOARD, BOWL, dishItem, GAS, GAS_FULL, PLATE, SPICE, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
 import {
-  addLack, addPortion, asksStir, bandsOf, boardLack, boardPut, boardTake, canister, chop, CHOPS, COOK_S, cutShare, dishUp, emptyPot, fireOf, gasOf, GAS_LOW,
+  addLack, addPortion, addPotWater, asksStir, bandsOf, boardLack, boardPut, boardTake, canister, chop, CHOPS, COOK_S, cutShare, dishUp, emptyPot, fireOf, gasOf, GAS_LOW,
   hasCanister, kitKind, kitOf, loadCanister, nextSeasoning, outcomeOf, phaseOf, potOf, putVessel, ready, removePortion, seasonPot, servingsLeft, setFire,
-  stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, vesselOf, wayOf, type StoveTick,
+  SOUP_WATER_L, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, vesselOf, wayOf, type StoveTick,
 } from '../../src/core/v3/kitchen/kit';
 import { SEASONINGS } from '../../src/core/v3/kitchen/pantry';
 import '../../src/game/modcar/v3/kitchen/index';
@@ -313,6 +313,7 @@ describe('what comes out of the pot', () => {
 
   it('gives two servings from a pot of four portions or more, and nothing goes in between them', () => {
     const stove = stoveWith(VESSEL.boil, 'potato', 'beef', 'tomato', 'onion');
+    addPotWater(stove, SOUP_WATER_L);
     burn(stove, COOK_S.boil);
     expect(servingsLeft(stove)).toBe(2);
     const a = dishUp(stove, BOWL)!;

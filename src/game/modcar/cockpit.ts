@@ -21,7 +21,9 @@ import * as THREE from 'three';
 import { partDef } from '../../core/modcar/parts';
 import { nearestMarked } from './aim';
 import type { MountDef } from '../../core/modcar/types';
-import { SONGS, stationLabel } from './radio';
+import type { ItemCard } from './itemInfo';
+import type { Loose, LooseThings } from './loose';
+import { carryOfLoose, heldName, heldOf } from './player';
 import type { ModUI } from './ui';
 import type { ModVehicle } from './vehicle';
 
@@ -36,7 +38,25 @@ export const CONTROL_PAD = 0.025;
 /** how far behind the first thing the ray meets a control may be met and still be the one (m) */
 export const SKIN_GRACE = 0.05;
 /** the hands' reach from a seat (m from the eye) */
-export const SEAT_REACH = 1.3;
+export const SEAT_REACH = 1.45;
+/** extended reach from a seat to a bus-style entry door (`door_side`) on frames with no front side doors (e.g. Camel) */
+export const BUS_DOOR_REACH = 2.8;
+
+/** true when `m` is a bus-style `door_side` on a frame that has no front cab doors (`door_FL` / `door_FR`) */
+export function isBusSideDoor(v: ModVehicle, m: MountDef): boolean {
+  if (m.cat !== 'door' || m.id !== 'door_side') return false;
+  const mounts = v.view.frame.mounts;
+  for (let i = 0; i < mounts.length; i++) {
+    const x = mounts[i];
+    if (x.cat === 'door' && (x.id.endsWith('FL') || x.id.endsWith('FR'))) return false;
+  }
+  return true;
+}
+
+/** cockpit ray reach for a mount from a seat (bus driver pneumatic control reaches `door_side` across the stairwell) */
+export function cockpitReach(v: ModVehicle, m: MountDef): number {
+  return isBusSideDoor(v, m) ? BUS_DOOR_REACH : SEAT_REACH;
+}
 
 /** which front seat one sits in */
 export type FrontSeat = 'driver' | 'pass';
@@ -83,40 +103,63 @@ export interface CockpitUse {
   claims(v: ModVehicle, m: MountDef): boolean;
   /** its words for the control (in place of the control's own) */
   actions(v: ModVehicle, m: MountDef): Action[];
+  /** optional info card shown while aimed (e.g. tape deck status card) */
+  card?(v: ModVehicle, m: MountDef): ItemCard | null;
   /** the button went down on it (right: the right button); true: taken */
   press?(v: ModVehicle, m: MountDef, right: boolean): boolean;
   /** the buttons went up */
   release?(v: ModVehicle): void;
   /** the wheel turned over it; true: taken */
   wheel?(v: ModVehicle, m: MountDef, delta: number): boolean;
+  /** hold progress ring 0..1 while holding on this control; <0 or omitted: none */
+  ring?(v: ModVehicle, m: MountDef): number;
 }
 
 export interface CockpitHost {
   readonly ui: ModUI;
   readonly origin: { x: number; y: number; z: number };
   sound(name: string, gain?: number, mount?: string): void;
-  getOut(): void;
+  getOut(force?: boolean): void;
   /** which front seat one sits in */
   readonly seatAt: FrontSeat;
   /** looking back from the seat into a living space one may step back into (docs/V3/nodes/M2-rv.md) */
   aftReady(v: ModVehicle): boolean;
   /** the key turned on a vehicle a system's rule keeps from starting (the Turtle's roof up): its why flashed, true */
   blockedStart?(v: ModVehicle): boolean;
+  /** a door/panel was opened or shut from inside the cab (triggers driving cargo solidification on close) */
+  panelOpened?(v: ModVehicle, mount: string, open: boolean): void;
+  /** loose things in the world (for direct seated pickup of small items riding inside the cab) */
+  readonly loose?: LooseThings;
+  /** pick up a loose item directly into the player's hands; returns true if any part was taken */
+  takeLoose?(l: Loose): boolean;
 }
 
 export class Cockpit {
   aimed: MountDef | null = null;
-  /** the mark is on the other front seat (aimed is that seat): E moves one over */
+  /** the mark is on the other front seat (aimed is that seat): LMB moves one over */
   aimedSeat = false;
-  /** looking back into the living space behind the seats, nothing else under the mark: E steps back into it */
+  /** looking back into the living space behind the seats, nothing else under the mark: LMB steps back into it */
   aimedAft = false;
+  /** small loose item riding inside the cab under the mark (dashboard / passenger seat) */
+  aimedLoose: Loose | null = null;
+  /** info card returned by the currently aimed CockpitUse (e.g. tape deck status) */
+  aimCard: ItemCard | null = null;
   /** the key held down through a click on it */
   private cranking = false;
   private readonly eye = new THREE.Vector3();
   private readonly dir = new THREE.Vector3();
+  private readonly worldEye = new THREE.Vector3();
   private readonly hits: { t: MountDef; d: number }[] = [];
+  private pickVeh: ModVehicle | null = null;
+  private readonly smallCabLoose = (l: Loose): boolean =>
+    l.riding?.on === this.pickVeh && !l.device && !l.shut && carryOfLoose(l) === 'small';
 
   constructor(private readonly host: CockpitHost) {}
+
+  clearLoose(): void {
+    this.aimedLoose = null;
+    this.aimCard = null;
+  }
 
   /** a mount the hands reach from the seat one sits in: a control there, one's own door, the other front seat */
   private reaches(v: ModVehicle, m: MountDef, seat: FrontSeat, other: MountDef | null): boolean {
@@ -136,14 +179,36 @@ export class Cockpit {
     const other = seatMount(v, seat === 'pass' ? 'driver' : 'pass');
     const hits = this.hits;
     hits.length = 0;
+    let otherDist = Infinity;
+    let maxReach = SEAT_REACH;
     for (const m of v.view.frame.mounts) {
       if (!this.reaches(v, m, seat, other)) continue;
-      const d = BOXED_CATS.has(m.cat) ? v.view.boxCast(m.id, eye, dir, CONTROL_PAD, SEAT_REACH) : v.view.castOn(m.id, eye, dir, SEAT_REACH);
-      if (d !== null) hits.push({ t: m, d });
+      const reach = cockpitReach(v, m);
+      const d = BOXED_CATS.has(m.cat) ? v.view.boxCast(m.id, eye, dir, CONTROL_PAD, reach) : v.view.castOn(m.id, eye, dir, reach);
+      if (d !== null) {
+        hits.push({ t: m, d });
+        if (d > maxReach) maxReach = d;
+        if (m === other) otherDist = d;
+      }
     }
     // (what of the vehicle the ray meets first of all: the dashboard, a pillar, one's own seat in front of a control hide it)
-    const best = hits.length ? nearestMarked(hits, v.view.castShown(eye, dir, SEAT_REACH)?.dist ?? null, SKIN_GRACE) : null;
+    const surfDist = hits.length || this.host.loose ? (v.view.castShown(eye, dir, maxReach)?.dist ?? null) : null;
+    let best = hits.length ? nearestMarked(hits, surfDist, SKIN_GRACE) : null;
     hits.length = 0;
+    this.aimedLoose = null;
+    // When no control in CONTROL_CATS was hit (either nothing hit, or only the other seat behind an item sitting on it),
+    // allow picking up reachable small loose items riding inside this vehicle (dashboard / passenger seat).
+    if ((best === null || best === other) && this.host.loose) {
+      const o = this.host.origin;
+      this.worldEye.set(eye.x + o.x, eye.y + o.y, eye.z + o.z);
+      this.pickVeh = v;
+      const hit = this.host.loose.pick(this.worldEye, dir, SEAT_REACH, this.smallCabLoose);
+      this.pickVeh = null;
+      if (hit && hit.dist <= (surfDist ?? Infinity) + 0.03 && (best === null || hit.dist < otherDist - 0.005)) {
+        this.aimedLoose = hit.loose;
+        best = null;
+      }
+    }
     this.aimedSeat = best !== null && best === other;
     return best;
   }
@@ -164,24 +229,42 @@ export class Cockpit {
   }
 
   update(dt: number, v: ModVehicle, cam: THREE.PerspectiveCamera, cockpit: boolean): void {
-    this.aimed = cockpit ? this.pick(v, cam) : null;
+    if (cockpit) {
+      this.aimed = this.pick(v, cam);
+    } else {
+      this.aimed = null;
+      this.aimedSeat = false;
+      this.aimedLoose = null;
+      this.aimCard = null;
+    }
     const ui = this.host.ui;
     const m = this.aimed;
     const acts: Action[] = [];
+    this.aimCard = null;
     if (m) {
       const name = partDef(v.build.parts[m.id].part).name[ui.lang];
       const s = v.sim;
       const use = this.useFor(v, m);
+      let ring = -1;
       if (this.aimedSeat) acts.push({ keys: ['LMB'], text: this.host.seatAt === 'pass' ? '坐到驾驶座' : '坐到副驾驶' });
-      else if (use) acts.push(...use.actions(v, m));
-      else if (m.cat === 'handbrake') acts.push({ keys: ['LMB'], text: `${s.parkBrake > 0 ? '松开' : '拉起'} <b>${name}</b>` });
+      else if (use) {
+        acts.push(...use.actions(v, m));
+        ring = use.ring?.(v, m) ?? -1;
+        this.aimCard = use.card?.(v, m) ?? null;
+      } else if (m.cat === 'handbrake') acts.push({ keys: ['LMB'], text: `${s.parkBrake > 0 ? '松开' : '拉起'} <b>${name}</b>` });
       else if (m.cat === 'ignition') acts.push(v.sys.running ? { keys: ['LMB'], text: `熄火 <b>${name}</b>` } : { keys: ['LMB'], hold: true, text: `打火 <b>${name}</b>` });
-      else if (m.cat === 'radio') acts.push(...(v.radioOn ? [{ keys: ['LMB'], text: `关掉 <b>${name}</b>` }, { keys: ['RMB'], text: '换台' }] as Action[] : [{ keys: ['LMB'], text: `打开 <b>${name}</b>` }] as Action[]));
       else if (m.cat === 'horn' || m.cat === 'steering') acts.push({ keys: ['LMB'], hold: true, text: '按喇叭' });
-      else if (m.cat === 'door') acts.push({ keys: ['LMB'], text: v.view.panelOpen(m.id) > 0.5 ? '关门' : '开门' }, { keys: ['Q'], hold: true, text: '下车' });
+      else if (m.cat === 'door') {
+        const open = v.view.panelOpen(m.id);
+        acts.push({ keys: ['LMB'], text: open > 0.5 ? '关门' : '开门' });
+        if (open >= 0.45) acts.push({ keys: ['Q'], hold: true, text: '下车' });
+      }
+      ui.prompt(true, '', ring);
+    } else if (cockpit && this.aimedLoose) {
+      acts.push({ keys: ['LMB'], text: `拿起 <b>${heldName(heldOf(this.aimedLoose))}</b>` });
       ui.prompt(true, '', -1);
     } else ui.prompt(cockpit, '', -1);
-    this.aimedAft = cockpit && !m && this.host.aftReady(v);
+    this.aimedAft = cockpit && !m && !this.aimedLoose && this.host.aftReady(v);
     if (this.aimedAft) acts.push({ keys: ['LMB'], text: '到车厢里' });
     ui.items.showActions(acts);
     // the parts that move
@@ -192,8 +275,17 @@ export class Cockpit {
   /** a click (or the button down) on what is aimed at; right = true for the right button */
   press(v: ModVehicle, right: boolean): boolean {
     const m = this.aimed;
-    if (!m) return false;
+    if (!m) {
+      if (!right && this.aimedLoose && this.host.takeLoose) {
+        const ok = this.host.takeLoose(this.aimedLoose);
+        if (ok) this.aimedLoose = null;
+        else this.host.ui.items.showDone?.('手满了', 1.5);
+        return true;
+      }
+      return false;
+    }
     if (this.useFor(v, m)?.press?.(v, m, right)) return true;
+    if (right) return false;
     const s = v.sim;
     if (m.cat === 'handbrake') {
       s.setParkBrake(s.parkBrake <= 0);
@@ -205,19 +297,13 @@ export class Cockpit {
         this.cranking = true;
       }
       this.host.sound('key');
-    } else if (m.cat === 'radio') {
-      // left: on / off; right while on: the next station
-      if (right && v.radioOn) v.radioSong = (v.radioSong + 1) % SONGS.length;
-      else v.radioOn = !v.radioOn;
-      this.host.sound('switch');
-      if (v.radioOn) this.host.ui.say(v.sys.dash.battery > 0.02 ? `收音机：「${stationLabel(v.radioSong)}」` : '收音机没反应：电瓶没电。', 2.5);
-    }
-    else if (m.cat === 'horn' || m.cat === 'steering') v.sys.setHorn(true);
+    } else if (m.cat === 'horn' || m.cat === 'steering') v.sys.setHorn(true);
     else if (m.cat === 'door') {
       const open = v.view.panelOpen(m.id) < 0.5;
       v.view.setPanelOpen(m.id, open);
       this.host.sound(open ? 'door_open' : 'door_close', 1, m.id);
-    }
+      this.host.panelOpened?.(v, m.id, open);
+    } else return false;
     return true;
   }
 
@@ -234,8 +320,8 @@ export class Cockpit {
   /**
    * What moves on the controls (the parts' movers, docs/MODCAR.md §6): the handbrake's LEVER comes up
    * (a drift lever goes back), the gear lever's LEVER leans with the gear, the KEY turns, a start
-   * button's guard flips up and the BUTTON goes in, the radio's volume knob turns. A stand-in part with
-   * no movers turns as a whole.
+   * button's guard flips up and the BUTTON goes in. A stand-in part with no movers turns as a whole.
+   * (The cassette deck's lid, cassette slide, and KNOB_L are driven solely by NdTape.pose.)
    */
   private pose(v: ModVehicle, dt: number): void {
     const ease = (key: string, target: number): number => {
@@ -277,14 +363,6 @@ export class Cockpit {
       const cover = ig.node.getObjectByName('COVER');
       if (cover) cover.rotation.z = ease('igc', on ? -1.6 : 0);
       if (!key && !btn) ig.node.rotation.x = a;
-    }
-    const radio = part('radio');
-    if (radio) {
-      const knob = radio.node.getObjectByName('KNOB_L');
-      if (knob) knob.rotation.x = ease('vol', v.radioOn ? 1.4 : 0);
-      // the tuning knob goes round to the station
-      const tune = radio.node.getObjectByName('KNOB_R');
-      if (tune) tune.rotation.x = ease('tune', v.radioOn ? 0.5 + 0.9 * (v.radioSong % SONGS.length) : 0);
     }
   }
 }

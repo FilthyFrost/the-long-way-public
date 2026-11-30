@@ -17,7 +17,7 @@ import { partDef } from '../../core/modcar/parts';
 import type { RenderCore } from '../render/core';
 import { applyGhost } from '../render/carMaterials';
 import type { Loose, LooseThings } from './loose';
-import { heldOf, type Held } from './player';
+import { heldOf, zoneOpen, type Held } from './player';
 import type { ModVehicle } from './vehicle';
 
 /** the floor grid's cell (m) */
@@ -151,17 +151,17 @@ export class CargoBay {
     const r = this.core.renderer;
     const scene = this.core.scene;
     const model = v.view.model;
-    model.updateMatrixWorld(true);
-    // the vehicle alone, on a layer of its own
-    const meshes: THREE.Object3D[] = [];
-    v.view.root.traverse((o) => {
-      // (a dashboard's: the windscreen over it is no floor)
-      if (zone.glassOver && isGlass(o)) return;
-      if ((o as THREE.Mesh).isMesh && o.visible && !o.name.startsWith('ghost:')) {
-        meshes.push(o);
-        o.layers.enable(FLOOR_LAYER);
-      }
-    });
+    v.view.root.updateMatrixWorld(true);
+    // the vehicle alone, on a layer of its own: exclude whole-vehicle MergedCar (which bakes closed panels and far-LOD
+    // interior stripping on parked wrecks), ghosts, and openable panel pivots/meshes; temporarily restore real unmerged
+    // full-detail source meshes hidden solely by MergedCar.hides(o).
+    const skipGlass = !!zone.glassOver || !zone.walls;
+    const { meshes, unhidden } = collectFloorMeshes(
+      v.view.root,
+      skipGlass,
+      (o) => !!v.view.isMergeHidden?.(o),
+      v.view.mergedGroup ?? null,
+    );
     // looking straight down from just under the zone's top: image x = model +z, image y = model +x
     const range = zone.top - zone.floor + 0.6;
     const cx = x0 + (nx * CELL) / 2;
@@ -196,6 +196,8 @@ export class CargoBay {
     const prevAuto = r.autoClear;
     const buf = new Uint8Array(nx * nz * 4);
     try {
+      for (let i = 0; i < meshes.length; i++) meshes[i].layers.enable(FLOOR_LAYER);
+      for (let i = 0; i < unhidden.length; i++) unhidden[i].visible = true;
       scene.overrideMaterial = this.mat;
       scene.background = null;
       r.setRenderTarget(rt);
@@ -210,17 +212,29 @@ export class CargoBay {
       r.setRenderTarget(prevTarget);
       r.setClearColor(prevClear, prevAlpha);
       r.autoClear = prevAuto;
-      for (const o of meshes) o.layers.disable(FLOOR_LAYER);
+      for (let i = 0; i < meshes.length; i++) meshes[i].layers.disable(FLOOR_LAYER);
+      for (let i = 0; i < unhidden.length; i++) unhidden[i].visible = false;
     }
+    const isSeat = zone.id === 'rear' || zone.id === 'pass';
+    const compact = !zone.walls && zone.id !== 'roof';
+    const clipped = isSeat ? new Uint8Array(nx * nz) : null;
     for (let py = 0; py < nx; py++) {
       for (let px = 0; px < nz; px++) {
         const k = (py * nz + px) * 4;
         const t = (buf[k] * 256 + buf[k + 1]) / 65535;
         // (cleared: nothing under it)
         if (t >= 0.9999) continue;
-        h[px * nx + py] = zone.top - t * range;
+        const y = zone.top - t * range;
+        // Reject near-plane roof/pillar/overhang clips on compact non-room zones
+        if (compact && y >= zone.top - 0.03) {
+          if (clipped) clipped[px * nx + py] = 1;
+          continue;
+        }
+        h[px * nx + py] = y;
       }
     }
+    // Smooth/clamp steep seat backrest spikes on seat cushions so restAt() sees a usable flat cushion
+    if (isSeat) smoothSeatBackrestSpikes(h, nx, nz, zone.floor, clipped);
     // Roof racks have thin crossbars with ~93% open gaps: ensure every cell inside the rack footprint has a flat deck at zone.floor.
     if (zone.id === 'roof') {
       for (let i = 0; i < h.length; i++) {
@@ -301,22 +315,32 @@ export class CargoBay {
    */
   /** the systems' own loads on a vehicle (a trailer on its hitch: the tow system), weighed with what rides in it */
   readonly extraLoads: ((v: ModVehicle) => readonly CargoMass[])[] = [];
+  /** listeners notified after a vehicle's cargo mass changed and its systems rebuilt (e.g. hitched trailer -> tow car) */
+  readonly onWeigh: ((v: ModVehicle) => void)[] = [];
+  private readonly weighing = new Set<ModVehicle>();
 
   weigh(v: ModVehicle): void {
-    const cargo: CargoMass[] = [];
-    for (const f of this.extraLoads) cargo.push(...f(v));
-    v.view.model.updateMatrix();
-    const inv = new THREE.Matrix4().copy(v.view.model.matrix).invert();
-    for (const l of this.ridersOf(v)) {
-      const p = new THREE.Vector3().copy(l.riding!.pos).applyMatrix4(inv);
-      cargo.push({ m: massOf(heldOf(l)), x: p.x, y: p.y + (l.mid ?? 0.1), z: p.z });
+    if (this.weighing.has(v)) return;
+    this.weighing.add(v);
+    try {
+      const cargo: CargoMass[] = [];
+      for (const f of this.extraLoads) cargo.push(...f(v));
+      v.view.model.updateMatrix();
+      const inv = new THREE.Matrix4().copy(v.view.model.matrix).invert();
+      for (const l of this.ridersOf(v)) {
+        const p = new THREE.Vector3().copy(l.riding!.pos).applyMatrix4(inv);
+        cargo.push({ m: massOf(heldOf(l)), x: p.x, y: p.y + (l.mid ?? 0.1), z: p.z });
+      }
+      const was = v.build.cargo ?? [];
+      const same = was.length === cargo.length && was.every((c, i) => Math.abs(c.m - cargo[i].m) < 0.01 && Math.abs(c.x - cargo[i].x) < 0.01);
+      if (same) return;
+      v.build.cargo = cargo;
+      v.sys.rebuild();
+      v.awake = Math.max(v.awake, 1);
+      for (const cb of this.onWeigh) cb(v);
+    } finally {
+      this.weighing.delete(v);
     }
-    const was = v.build.cargo ?? [];
-    const same = was.length === cargo.length && was.every((c, i) => Math.abs(c.m - cargo[i].m) < 0.01 && Math.abs(c.x - cargo[i].x) < 0.01);
-    if (same) return;
-    v.build.cargo = cargo;
-    v.sys.rebuild();
-    v.awake = Math.max(v.awake, 1);
   }
 
   /** what the load weighs (kg), as last weighed (asked every frame its list is open: nothing is allocated) */
@@ -347,12 +371,20 @@ export class CargoBay {
     const key = boxKey(h);
     if (this.boxes.has(key)) return this.boxes.get(key) ?? null;
     this.boxes.set(key, null);
-    void this.loose.objectFor(h).then((obj) => {
-      obj.updateMatrixWorld(true);
-      const b = new THREE.Box3().setFromObject(obj);
-      if (b.isEmpty()) return;
-      this.boxes.set(key, { minX: b.min.x, maxX: b.max.x, minY: b.min.y, maxY: b.max.y, minZ: b.min.z, maxZ: b.max.z });
-    });
+    void this.loose.objectFor(h).then(
+      (obj) => {
+        obj.updateMatrixWorld(true);
+        const b = new THREE.Box3().setFromObject(obj);
+        if (b.isEmpty()) {
+          if (this.boxes.get(key) === null) this.boxes.delete(key);
+          return;
+        }
+        this.boxes.set(key, { minX: b.min.x, maxX: b.max.x, minY: b.min.y, maxY: b.max.y, minZ: b.min.z, maxZ: b.max.z });
+      },
+      () => {
+        if (this.boxes.get(key) === null) this.boxes.delete(key);
+      },
+    );
     return null;
   }
 
@@ -365,8 +397,8 @@ export class CargoBay {
    */
   aim(vehicles: readonly ModVehicle[], ray: THREE.Ray, held: NonNullable<Held>, yaw: number, reach = AIM_REACH, inside: ModVehicle | null = null, exact?: { grid: number }): StowAim | null {
     let best: StowAim | null = null;
-    const box = this.boxOf(held);
     const carry = carryOf(held);
+    const box = this.boxOf(held) ?? roughBox(carry);
     for (const v of vehicles) {
       const zones = zonesFor(v.view.frame.id, v.build);
       if (!zones.length) continue;
@@ -448,20 +480,25 @@ export class CargoBay {
       d.copy(ray.direction).transformDirection(this.m4);
       for (const zone of zones) {
         if (zone.wall) continue;
+        if (!zone.walls && !zoneOpen(v, zone)) continue;
         const t = slab(o, d, zone);
         if (!t || t[0] > reach) continue;
         if (best && t[0] >= best.dist) continue;
         const g = this.grid(v, zone);
         const t1 = Math.min(t[1], reach + 1);
         let hitRoof = false;
+        const compact = !zone.walls && zone.id !== 'roof';
+        const closedSide = compact && closedSideEntry(v, zone, o);
         for (let s = Math.max(0, t[0]); s <= t1; s += 0.02) {
           const x = o.x + d.x * s;
           const y = o.y + d.y * s;
           const z = o.z + d.z * s;
           const f = gridAt(g, x, z);
           if (Number.isNaN(f) || y > f + 0.02) continue;
-          // (behind the vehicle's own wall or seat back: not this one)
-          if (s <= los + 0.06 && (!best || s < best.dist)) {
+          // (behind the vehicle's own wall or seat back: not this one; open compact cargo zones allow rays entering
+          // past rear bumper lips, door sills, or open lids without enabling X-ray through closed sides/hoods)
+          const visible = s <= los + 0.06 || (compact && !closedSide && t[0] <= los + 0.35 && s <= reach);
+          if (visible && (!best || s < best.dist)) {
             best = { v, zone, x, z, dist: s };
             hitRoof = true;
           }
@@ -485,9 +522,10 @@ export class CargoBay {
   }
 
   /** the height a thing would rest at in a zone with its origin at (x, z) turned yaw (frame model space), clear of what is there; null: it does not fit */
-  restIn(v: ModVehicle, zone: CargoZone, held: NonNullable<Held>, x: number, z: number, yaw: number): number | null {
-    const box = this.boxOf(held);
-    if (!box || !zoneTakes(zone, carryOf(held))) return null;
+  restIn(v: ModVehicle, zone: CargoZone, held: NonNullable<Held>, x: number, z: number, yaw: number, fallbackBox?: ThingBox): number | null {
+    const carry = carryOf(held);
+    if (!zoneTakes(zone, carry)) return null;
+    const box = this.boxOf(held) ?? fallbackBox ?? roughBox(carry);
     return restAt(zone, this.grid(v, zone), box, x, z, yaw, this.placedIn(v, zone.id));
   }
 
@@ -682,6 +720,103 @@ function lieMatrix(lie: Lie | undefined): THREE.Matrix4 {
   if (lie === 'z') return new THREE.Matrix4().makeRotationZ(Math.PI / 2);
   if (lie === 'x') return new THREE.Matrix4().makeRotationX(-Math.PI / 2);
   return new THREE.Matrix4();
+}
+
+/** whole-vehicle merges, openable panel pivots/meshes, and ghosts excluded from cached floor height grids */
+function skipFloorSubtree(name: string): boolean {
+  return (
+    name === 'merged' ||
+    name === 'merged:shadow-hull' ||
+    name === 'merged:far-one' ||
+    name.startsWith('ghost:') ||
+    name.startsWith('pivot_') ||
+    name.startsWith('P_trunk') ||
+    name.startsWith('P_door_') ||
+    name.startsWith('P_hood') ||
+    name.startsWith('PG_')
+  );
+}
+
+/**
+ * Collect real unmerged, full-detail, panel-free floor meshes under `root` for CargoBay.drawFloor().
+ * Excludes whole-vehicle MergedCar groups (which bake closed panels and far-LOD stripping on parked wrecks),
+ * ghosts, and openable panel subtrees; meshes hidden solely by MergedCar.hides(o) are returned in `unhidden`
+ * so drawFloor() can temporarily set `visible = true` during the height render and restore `visible = false` in `finally`.
+ */
+export function collectFloorMeshes(
+  root: THREE.Object3D,
+  skipGlass: boolean,
+  isMergeHidden?: (o: THREE.Object3D) => boolean,
+  mergedGroup?: THREE.Object3D | null,
+): { meshes: THREE.Object3D[]; unhidden: THREE.Object3D[] } {
+  const meshes: THREE.Object3D[] = [];
+  const unhidden: THREE.Object3D[] = [];
+  const collect = (o: THREE.Object3D): void => {
+    if (o === mergedGroup || skipFloorSubtree(o.name)) return;
+    const mesh = o as THREE.Mesh;
+    const mergeHidden = !o.visible && !!mesh.isMesh && !!isMergeHidden?.(o);
+    if (!o.visible && !mergeHidden) return;
+    const keepMesh = !!mesh.isMesh && !mesh.userData.ghostDepth && !mesh.userData.ghostXray && (!skipGlass || !isGlass(o));
+    if (keepMesh) meshes.push(o);
+    if (mergeHidden && (keepMesh || o.children.length > 0)) unhidden.push(o);
+    const ch = o.children;
+    for (let i = 0; i < ch.length; i++) collect(ch[i]);
+  };
+  collect(root);
+  return { meshes, unhidden };
+}
+
+/**
+ * Filter steep backrest/bolster spikes (> floor + 0.25 m or top-clipped) on seat cargo grids so flat seat
+ * cushions remain usable for placement; replaces flagged cells with the median of valid lower neighbors
+ * (falling back to zone.floor).
+ */
+export function smoothSeatBackrestSpikes(h: Float32Array, nx: number, nz: number, floor: number, clipped?: Uint8Array | null): void {
+  const cap = floor + 0.25;
+  const src = new Float32Array(h);
+  const vals: number[] = [];
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const idx = j * nx + i;
+      const cur = src[idx];
+      const flagged = cur > cap || !!(clipped && clipped[idx]);
+      if (!flagged) continue;
+      vals.length = 0;
+      for (let r = 1; r <= 2 && vals.length === 0; r++) {
+        const i0 = Math.max(0, i - r);
+        const i1 = Math.min(nx - 1, i + r);
+        const j0 = Math.max(0, j - r);
+        const j1 = Math.min(nz - 1, j + r);
+        for (let nj = j0; nj <= j1; nj++) {
+          for (let ni = i0; ni <= i1; ni++) {
+            const v = src[nj * nx + ni];
+            if (!Number.isNaN(v) && v <= cap) vals.push(v);
+          }
+        }
+      }
+      if (vals.length > 0) {
+        vals.sort((a, b) => a - b);
+        h[idx] = vals[vals.length >> 1];
+      } else {
+        h[idx] = floor;
+      }
+    }
+  }
+}
+
+/** true when the ray origin stands outside a closed side door of a multi-door compact zone (prevents opposite-side X-ray) */
+function closedSideEntry(v: ModVehicle, zone: CargoZone, o: THREE.Vector3): boolean {
+  const via = zone.via;
+  if (!via || via.length < 2) return false;
+  const open = (m: string): boolean => !v.build.parts[m] || !v.view.hasPanel(m) || v.view.panelOpen(m) > 0.5;
+  if (o.z < zone.z[0] - 0.05) {
+    const hasLeft = via.includes('door_RL') || via.includes('door_FL');
+    if (hasLeft && !via.some((m) => (m === 'door_RL' || m === 'door_FL') && open(m))) return true;
+  } else if (o.z > zone.z[1] + 0.05) {
+    const hasRight = via.includes('door_RR') || via.includes('door_FR') || via.includes('door_side');
+    if (hasRight && !via.some((m) => (m === 'door_RR' || m === 'door_FR' || m === 'door_side') && open(m))) return true;
+  }
+  return false;
 }
 
 /** a mesh of glass (by its name or its material's, as the frame's merge names them) */

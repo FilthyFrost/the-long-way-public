@@ -7,7 +7,7 @@
  */
 import { frameDef } from './frames';
 import { FACTORY_PAINT } from './palette';
-import { hasPart, partDef, PARTS } from './parts';
+import { hasPart, normalizePartId, partDef, PARTS } from './parts';
 import { SUB_CATEGORIES, type Build, type Category, type FrameDef, type MountDef, type PartDef, type PartInstance, type Text } from './types';
 
 let counter = 0;
@@ -51,10 +51,11 @@ export function syncTireCond(t: PartInstance): void {
 
 /** a new instance of a part, with its fluids where it holds any */
 export function newInstance(partId: string, o: InstanceOpts = {}): PartInstance {
-  const p = partDef(partId);
+  const id = normalizePartId(partId);
+  const p = partDef(id);
   const inst: PartInstance = {
     uid: newUid('p'),
-    part: partId,
+    part: id,
     cond: o.cond ?? 1,
     paint: o.paint ?? -1,
     dirt: o.dirt ?? 0,
@@ -283,16 +284,18 @@ export function decodeBuild(text: string, o: BuildOpts = {}): Build {
     }
     const [mountId, rhs] = f.split('=');
     if (!mountId || !rhs) throw new Error(`bad build field "${f}"`);
-    const [partId, ...subs] = rhs.split('+');
-    if (!hasPart(partId)) throw new Error(`bad build field "${f}": unknown part ${partId}`);
+    const [rawPartId, ...subs] = rhs.split('+');
+    const partId = normalizePartId(rawPartId);
+    if (!hasPart(partId)) throw new Error(`bad build field "${f}": unknown part ${rawPartId}`);
     const p = partDef(partId);
     const inst = newInstance(partId, { fuelL: p.fuelTank ? p.fuelTank.litres * (o.fuel ?? 0.6) : 0, fuelType: guessFuel(build) });
     for (const s of subs) {
-      const [sub, subPart] = s.split(':');
-      if (subPart === undefined) {
+      const [sub, rawSubPart] = s.split(':');
+      if (rawSubPart === undefined) {
         // a bare "+tyre" keeps the factory tyre: nothing to do
         continue;
       }
+      const subPart = normalizePartId(rawSubPart);
       if (subPart) fitSub(inst, sub, newInstance(subPart));
     }
     // a rim given without a tyre keeps the frame's factory tyre unless "+tire:" says none

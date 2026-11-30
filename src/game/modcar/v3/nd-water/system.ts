@@ -14,8 +14,6 @@
  *    seconds, looked at every two); one with an open top shows its level, in its liquid's colour.
  *  - A water can or a bucket is found a quarter to wholly full: by where its place laid it, the same every visit
  *    until it is one's own; one first seen in the hands by its own id.
- *  - A sponge worn by scrubbing comes good again in a bucket of water (Nomad Drive's: a tenth of it a second, a
- *    tenth of a litre a second — a litre for a whole sponge): with it in the hands, E held on the bucket.
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
@@ -30,21 +28,28 @@ import {
   foundFill,
   handleStep,
   intoHands,
+  itemCoolantRatio,
   newCatcher,
   newHandle,
   ND_PUMP,
   pour,
   pourS,
   PUMP,
+  PUMP_MIN_L,
   pumpFound,
   pumpVessel,
   RAIN,
+  toolCoolantRatio,
   VESSELS,
+  waterSourceKind,
   type Catcher,
   type FlowWhy,
   type Handle,
   type Vessel,
 } from '../../../../core/v3/nd/water';
+import { VESSEL } from '../../../../core/v3/kitchen/items';
+import { addPotWater, potWaterOf, POT_WATER_MAX } from '../../../../core/v3/kitchen/kit';
+import { TerrainPoint } from '../../../../core/world/terrain';
 import { Solid, solidWithin, type SolidSource } from '../../../../core/world/solids';
 import { surfaceMaterial } from '../../../render/materials';
 import type { GarageDevice } from '../../garageStub';
@@ -79,9 +84,28 @@ const BOX_PUMP = blenderBox(0.04, 0.0, 0.32, 0.34, 0.2, 0.62);
 const TIP: Record<string, number> = { nd_bucket: 1.0, nd_water_can: 1.15, nd_mug: 1.25, coffee_pot: 1.05, drink_water: 1.7, ing_milk: 1.6, 'tool:bottle': 1.5, 'tool:jerrycan': 1.15 };
 /** a pour shown this long after its last step */
 const SHOW_S = 0.12;
-/** a sponge in a bucket of water: so much of it comes good a second, on so much water a second (L) */
-const RINSE = 0.1;
-const RINSE_L = 0.1;
+/** freshwater lake/river scooping: immediate tap impulse (L) and continuous hold fill rate (L/s) */
+const SCOOP_TAP_L = 0.35;
+const SCOOP_RATE = 1.6;
+const SCOOP_MIN_M = 0.5;
+const SCOOP_MAX_M = 3.2;
+const SCOOP_STEP_M = 0.25;
+/** reusable zero-allocation scratch objects for lake/river terrain water probing */
+const scoopTp = new TerrainPoint();
+const scoopOrigin = new THREE.Vector3();
+const scoopDir = new THREE.Vector3();
+const ACT_SCOOP_FRESH: Action = { keys: ['LMB'], text: '舀水' };
+const ACT_SCOOP_SALT: Action = { keys: ['LMB'], text: '舀水', off: true, why: '海水不能喝' };
+const ACT_SCOOP_FROZEN: Action = { keys: ['LMB'], text: '舀水', off: true, why: '水面结冰了' };
+const ACT_FLIP: Action = { keys: ['Wheel'], text: '切换倒/抽方向' };
+
+interface ScoopHit {
+  kind: 'fresh' | 'salt' | 'frozen';
+  target: 'vessel' | 'pot';
+  wx: number;
+  wy: number;
+  wz: number;
+}
 
 const WHY: Record<Exclude<FlowWhy, 'ok'>, string> = {
   noOut: '它只进不出',
@@ -306,6 +330,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   private discGeo: THREE.CircleGeometry | null = null;
   private cylGeo: THREE.CylinderGeometry | null = null;
   private hvFor: Held | null = null;
+  private hvToolKey = 0;
   private hv: Vessel | null = null;
   private readonly ray = new THREE.Raycaster();
   private readonly hits: THREE.Intersection[] = [];
@@ -346,10 +371,19 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   private dumpMoved = 0;
   private dumpAt = -1;
   private readonly dumpMouth = new THREE.Vector3();
+  private scoopDown = false;
+  private scoopActive = false;
+  private scoopAt = -1;
+  private readonly scoopMouth = new THREE.Vector3();
+  private readonly scoopRes: ScoopHit = { kind: 'fresh', target: 'vessel', wx: 0, wy: 0, wz: 0 };
+  private readonly scoopActs: Action[] = [];
+  private readonly wordActs: Action[] = [];
   private readonly xferView: TransferView = { from: { name: '', amount: '', fill: 0 }, to: { name: '', amount: '', fill: 0 }, tone: 'water' };
   readonly hands: HandsUse = {
     id: 'nd-water',
-    claims: (h) => this.aimedWater(h) !== null || this.dumpInfo(h) !== null,
+    claims: (h) => this.aimedWater(h) !== null || this.scoopCheck(this.ctx, h) !== null || this.dumpInfo(h) !== null,
+    press: (h, from) => this.handPress(h, from),
+    release: (_h, _from) => this.handRelease(),
     takesF: (h) => this.aimedWater(h) !== null,
     wheel: (h) => {
       if (!this.canFlip(h)) return false;
@@ -359,6 +393,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       return true;
     },
     step: (h, dt, e, _rmb, empty) => this.handStep(h, dt, e, !!empty),
+    aims: (h) => this.handAims(h),
     words: (h) => this.handWords(h),
     transfer: (h) => this.activeTransfer(h),
     gone: () => {
@@ -368,6 +403,8 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       this.eHoldWas = false;
       this.dumpActive = false;
       this.dumpMoved = 0;
+      this.scoopDown = false;
+      this.scoopActive = false;
       this.unpin();
     },
   };
@@ -419,6 +456,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       if (seen.has(l)) continue;
       ly.disc?.removeFromParent();
       if (ly.open.open) loose.keepApart(l.uid, false);
+      l.device = false;
       this.lying.delete(l);
     }
     for (const [l, p] of [...this.pumps]) {
@@ -436,7 +474,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       ctx.world && ctx.world.rules.version >= 8
         ? Math.min(1, v8Curve(V8_VESSEL_FILL, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
         : 1;
-    const start = pumpFound(seed, hashStr(key), fillScale);
+    const start = Math.max(PUMP_MIN_L, pumpFound(seed, hashStr(key), fillScale));
     const p: Pump = {
       l,
       key,
@@ -474,11 +512,25 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     this.running = { from: { mouth }, into: false, at: this.time, liquid };
   }
 
-  /** the vessel in the hands (a view of it, made again only when the hands hold another thing) */
+  /** zero-alloc liquid/coolant/fuel eligibility bitmask for held liquid tools (detects in-place dump/siphon transitions) */
+  private toolKeyOf(h: Held | null): number {
+    if (!h || h.kind !== 'tool') return 0;
+    const tl = h.tool;
+    if (tl.kind !== 'bottle' && tl.kind !== 'jerrycan') return 0;
+    const hasLiquid = (tl.litres ?? 0) > 1e-4 ? 1 : 0;
+    const hasCoolant = toolCoolantRatio(tl) > 1e-4 ? 2 : 0;
+    const isWater = tl.water ? 4 : 0;
+    const hasFuel = tl.fuel ? 8 : 0;
+    return 16 | hasLiquid | hasCoolant | isWater | hasFuel;
+  }
+
+  /** the vessel in the hands (recomputed whenever the held ref or tool liquid/coolant/fuel state changes) */
   heldV(): Vessel | null {
     const h = this.ctx?.player.held ?? null;
-    if (h !== this.hvFor) {
+    const tk = this.toolKeyOf(h);
+    if (h !== this.hvFor || tk !== this.hvToolKey) {
       this.hvFor = h;
+      this.hvToolKey = tk;
       this.hv = heldVessel(h);
     }
     return this.hv;
@@ -509,30 +561,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     return into ? { into, src: ov, dst: hv } : { into, src: hv, dst: ov };
   }
 
-  /** the sponge in the hands, if that is what they hold */
-  spongeHeld(): { life?: number } | null {
-    const h = this.ctx?.player.held;
-    return h?.kind === 'tool' && h.tool.kind === 'sponge' ? h.tool : null;
-  }
-
-  /** why a sponge cannot be rinsed in this (null: it can) */
-  private rinseWhy(dev: WaterThing, sp: { life?: number }): string | null {
-    if (!(dev instanceof VesselThing) || dev.ly.l.item?.item !== 'nd_bucket') return '只能在水桶里洗';
-    const v = dev.ly.v;
-    if (v.litres < 0.01) return '桶里没水';
-    if (v.liquid !== 'water') return '桶里装的不是水';
-    if ((sp.life ?? 1) >= 0.999) return '海绵是干净的';
-    return null;
-  }
-
   holdAt(dev: WaterThing): number | undefined {
-    const sp = this.spongeHeld();
-    if (sp) {
-      if (this.rinseWhy(dev, sp)) return undefined;
-      const v = (dev as VesselThing).ly.v;
-      if (this.time - dev.pourAt > 0.25 || !dev.holdLen) dev.holdLen = Math.max(0.25, Math.min((1 - (sp.life ?? 1)) / RINSE, v.litres / RINSE_L));
-      return dev.holdLen;
-    }
     const w = this.wayAt(dev);
     if (!w || flowWhy(w.src, w.dst) !== 'ok') return undefined;
     // (the hold's length set as it begins: what runs then at the pouring one's speed — not shrinking as it runs)
@@ -541,22 +570,6 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   }
 
   holdingAt(dev: WaterThing, k: number): void {
-    const sp = this.spongeHeld();
-    if (sp && dev instanceof VesselThing) {
-      if (k < dev.pourK || this.time - dev.pourAt > 0.25) dev.pourK = 0;
-      const dt = Math.max(0, k - dev.pourK) * (dev.holdLen || 0);
-      dev.pourK = k;
-      dev.pourAt = this.time;
-      if (this.rinseWhy(dev, sp)) return;
-      // (as much as the water there is: a short bucket rinses it only that far)
-      const v = dev.ly.v;
-      const l = Math.min(v.litres, RINSE_L * dt);
-      v.litres -= l;
-      sp.life = Math.min(1, (sp.life ?? 1) + (RINSE * l) / RINSE_L);
-      this.ctx!.loose.touch(dev.ly.l);
-      this.ctx!.sound('scrub');
-      return;
-    }
     const fresh = k < dev.pourK || this.time - dev.pourAt > 0.25 || this.activeLock?.dev !== dev;
     if (fresh) {
       dev.pourK = 0;
@@ -598,11 +611,6 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   }
 
   takeAt(dev: WaterThing, held: NonNullable<Held>): { ok: boolean; word: Text } | null {
-    const sp = this.spongeHeld();
-    if (sp) {
-      const why = this.rinseWhy(dev, sp);
-      return why ? { ok: false, word: T(why, 'Rinse the sponge') } : null;
-    }
     const w = this.wayAt(dev);
     if (!w) return null;
     const why = flowWhy(w.src, w.dst);
@@ -629,8 +637,6 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     }
     const ly = (dev as VesselThing).ly;
     const name = nameOf(ly.l);
-    const sp = this.spongeHeld();
-    if (sp && ly.l.item?.item === 'nd_bucket') return T('洗海绵', 'Rinse the sponge');
     if (!w || !h) return T(`拿起 <b>${name}</b>`, `Pick up the ${name}`);
     return w.into ? T('灌水', 'Fill from it') : T(`倒进 <b>${name}</b>`, 'Pour into it');
   }
@@ -650,6 +656,150 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     if (!dev || !hv) return false;
     const ov = dev.vessel();
     return flowWhy(hv, ov, false) === 'ok' && flowWhy(ov, hv, false) === 'ok';
+  }
+
+  /** Whether a held item/tool can scoop freshwater directly from a lake or river (vessel vs kit_pot). */
+  private scoopTargetOf(h: NonNullable<Held>): 'vessel' | 'pot' | null {
+    if (h.kind === 'item' && h.item.item === VESSEL.boil) {
+      return potWaterOf(h.item) < POT_WATER_MAX - 0.01 ? 'pot' : null;
+    }
+    if (h.kind === 'item' && itemCoolantRatio(h.item) > 1e-4) return null;
+    const v = h === this.ctx?.player.held ? this.heldV() : heldVessel(h);
+    if (!v || v.way === 'out') return null;
+    if ((v.coolantRatio ?? 0) > 1e-4) return null;
+    if (v.liquid !== null && v.liquid !== 'water') return null;
+    if (v.holds - v.litres <= 0.01) return null;
+    return 'vessel';
+  }
+
+  /** Zero-allocation terrain water probe along look ray (0.5..3.2 m) and walker feet for freshwater scooping. */
+  scoopCheck(ctx: GameContext | null, held: NonNullable<Held>): ScoopHit | null {
+    if (!ctx || !ctx.world || ctx.player.target !== null || ctx.player.aside || ctx.seated) return null;
+    const target = this.scoopTargetOf(held);
+    if (!target) return null;
+    const world = ctx.world as typeof ctx.world & { terrain?: { sample?(x: number, z: number, out: TerrainPoint): void } };
+    const hasShape = typeof world.shape === 'function';
+    const hasSample = !hasShape && typeof world.terrain?.sample === 'function';
+    if (!hasShape && !hasSample) return null;
+    const eye = ctx.player.eye;
+    const dir = ctx.player.dir;
+    const w = ctx.player.walker;
+    scoopOrigin.set(eye.x, eye.y, eye.z);
+    scoopDir.set(dir.x, dir.y, dir.z);
+    for (let t = SCOOP_MIN_M; t <= SCOOP_MAX_M + 1e-6; t += SCOOP_STEP_M) {
+      const x = scoopOrigin.x + scoopDir.x * t;
+      const y = scoopOrigin.y + scoopDir.y * t;
+      const z = scoopOrigin.z + scoopDir.z * t;
+      scoopTp.wl = -Infinity;
+      scoopTp.wkind = 0;
+      scoopTp.frozen = 0;
+      scoopTp.bed = 0;
+      scoopTp.bridge = 0;
+      if (hasShape) world.shape(x, z, scoopTp);
+      else world.terrain!.sample!(x, z, scoopTp);
+      const kind = waterSourceKind(scoopTp.wkind, scoopTp.frozen, scoopTp.wl - scoopTp.bed);
+      if (kind !== null && scoopTp.bridge < 0.5 && y <= scoopTp.wl + 0.85 && y >= scoopTp.wl - 2.5 && w.y <= scoopTp.wl + 2.2) {
+        this.scoopRes.kind = kind;
+        this.scoopRes.target = target;
+        this.scoopRes.wx = x;
+        this.scoopRes.wy = scoopTp.wl;
+        this.scoopRes.wz = z;
+        return this.scoopRes;
+      }
+    }
+    scoopTp.wl = -Infinity;
+    scoopTp.wkind = 0;
+    scoopTp.frozen = 0;
+    scoopTp.bed = 0;
+    scoopTp.bridge = 0;
+    if (hasShape) world.shape(w.x, w.z, scoopTp);
+    else world.terrain!.sample!(w.x, w.z, scoopTp);
+    const feetKind = waterSourceKind(scoopTp.wkind, scoopTp.frozen, scoopTp.wl - scoopTp.bed);
+    if (feetKind !== null && scoopTp.bridge < 0.5 && w.y <= scoopTp.wl + 0.55) {
+      this.scoopRes.kind = feetKind;
+      this.scoopRes.target = target;
+      this.scoopRes.wx = w.x;
+      this.scoopRes.wy = scoopTp.wl;
+      this.scoopRes.wz = w.z;
+      return this.scoopRes;
+    }
+    return null;
+  }
+
+  private scoopFill(h: NonNullable<Held>, sc: ScoopHit, litres: number, playNow: boolean): number {
+    if (sc.kind !== 'fresh' || litres <= 0) return 0;
+    let moved = 0;
+    let full = false;
+    if (sc.target === 'pot' && h.kind === 'item') {
+      moved = addPotWater(h.item, litres);
+      full = potWaterOf(h.item) >= POT_WATER_MAX - 0.01;
+    } else {
+      const v = h === this.ctx?.player.held ? this.heldV() : heldVessel(h);
+      if (!v || v.way === 'out' || (v.coolantRatio ?? 0) > 1e-4 || (v.liquid !== null && v.liquid !== 'water')) return 0;
+      const room = Math.max(0, v.holds - v.litres);
+      moved = Math.min(room, litres);
+      if (moved > 0) {
+        if (v.liquid === null) v.liquid = 'water';
+        v.litres += moved;
+        if (h.kind === 'item' && VESSELS[h.item.item]?.found && !h.item.state?.found) {
+          (h.item.state ??= {}).found = true;
+        }
+      }
+      full = v.holds - v.litres <= 0.01;
+    }
+    if (moved > 0) {
+      this.poured += moved;
+      this.scoopActive = true;
+      this.scoopAt = this.time;
+      const ctx = this.ctx;
+      const o = ctx?.core?.origin;
+      if (o) {
+        this.scoopMouth.set(sc.wx - o.x, sc.wy - o.y, sc.wz - o.z);
+        this.running = { from: { mouth: this.scoopMouth, colour: LIQUID.water.hex }, into: true, at: this.time, liquid: 'water' };
+      }
+      if (playNow) ctx?.sound('pour_water', 0.8);
+      if (full) {
+        this.scoopDown = false;
+        ctx?.ui?.items?.showDone?.('已装满');
+      }
+    }
+    return moved;
+  }
+
+  private handPress(h: NonNullable<Held>, _from: 'key' | 'mouse'): boolean {
+    if (this.aimedWater(h)) return false;
+    const sc = this.scoopCheck(this.ctx, h);
+    if (!sc) return false;
+    if (sc.kind === 'salt') {
+      this.flash('海水不能喝');
+      return true;
+    }
+    if (sc.kind === 'frozen') {
+      this.flash('水面结冰了');
+      return true;
+    }
+    this.scoopDown = true;
+    this.scoopFill(h, sc, SCOOP_TAP_L, true);
+    return true;
+  }
+
+  private handRelease(): boolean {
+    if (!this.scoopDown) return false;
+    this.scoopDown = false;
+    return true;
+  }
+
+  private scoopActionFor(kind: ScoopHit['kind']): Action {
+    return kind === 'fresh' ? ACT_SCOOP_FRESH : kind === 'salt' ? ACT_SCOOP_SALT : ACT_SCOOP_FROZEN;
+  }
+
+  private handAims(h: NonNullable<Held>): Action[] | null {
+    if (this.aimedWater(h)) return null;
+    const sc = this.scoopCheck(this.ctx, h);
+    if (!sc) return null;
+    this.scoopActs.length = 0;
+    this.scoopActs.push(this.scoopActionFor(sc.kind));
+    return this.scoopActs;
   }
 
   /** Info for universal Hold-F dump-to-empty on any non-empty liquid container when not aimed at a vessel/pot/filler */
@@ -672,14 +822,15 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       const l = tl.litres ?? 0;
       if (l <= 0.005) return null;
       if (tl.kind === 'jerrycan') {
-        const isW = !!tl.water;
+        const isCool = toolCoolantRatio(tl) > 1e-4;
+        const isW = !!tl.water && !isCool;
         const f = tl.fuel ?? 'petrol';
         const fuelLabel = f === 'diesel' ? '柴油' : f === 'mix2t' ? '混合油' : '汽油';
-        const colour = isW ? LIQUID.water.hex : f === 'diesel' ? 0xd9c23c : f === 'mix2t' ? 0xc77ddb : 0xff9a2a;
-        const tone: Tone = isW ? 'water' : f;
+        const colour = isCool ? 0x36d6a8 : isW ? LIQUID.water.hex : f === 'diesel' ? 0xd9c23c : f === 'mix2t' ? 0xc77ddb : 0xff9a2a;
+        const tone: Tone = isCool ? 'charge' : isW ? 'water' : f;
         return {
-          name: isW ? '油桶 · 水' : `油桶 · ${fuelLabel}`,
-          liquidLabel: isW ? '水' : fuelLabel,
+          name: isCool ? '油桶 · 冷却液' : isW ? '油桶 · 水' : `油桶 · ${fuelLabel}`,
+          liquidLabel: isCool ? '冷却液' : isW ? '水' : fuelLabel,
           litres: l,
           holds: 20,
           rate: 4.5,
@@ -691,6 +842,10 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
               tl.litres = 0;
               delete tl.water;
               delete tl.fuel;
+              delete tl.coolant;
+              delete tl.coolantRatio;
+              this.hvFor = null;
+              this.hvToolKey = 0;
               return true;
             }
             tl.litres = Math.round(next * 1000) / 1000;
@@ -699,7 +854,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
         };
       }
       if (tl.kind === 'bottle') {
-        const isCool = !!tl.coolant;
+        const isCool = toolCoolantRatio(tl) > 1e-4;
         return {
           name: isCool ? '冷却液壶' : '水壶',
           liquidLabel: isCool ? '冷却液' : '水',
@@ -713,6 +868,9 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
             if (next <= 0.01) {
               tl.litres = 0;
               delete tl.coolant;
+              delete tl.coolantRatio;
+              this.hvFor = null;
+              this.hvToolKey = 0;
               return true;
             }
             tl.litres = Math.round(next * 1000) / 1000;
@@ -723,23 +881,29 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       return null;
     }
     if (h.kind === 'item') {
-      const v = this.heldV();
+      const v = h === this.ctx?.player.held ? this.heldV() : heldVessel(h);
       if (!v || v.litres <= 0.005) return null;
+      const isCool = itemCoolantRatio(h.item) > 1e-4;
       const q = v.liquid ?? 'water';
-      const label = LIQUID[q]?.zh ?? '液体';
+      const label = isCool ? '冷却液' : (LIQUID[q]?.zh ?? '液体');
       return {
         name: `${itemDef(h.item.item).name.zh} · ${label}`,
         liquidLabel: label,
         litres: v.litres,
         holds: v.holds,
         rate: Math.max(0.6, v.flow * 1.8),
-        colour: LIQUID[q]?.hex ?? LIQUID.water.hex,
-        tone: q === 'water' ? 'water' : q === 'coffee' ? 'oil' : q === 'milk' ? 'good' : 'mid',
+        colour: isCool ? 0x36d6a8 : (LIQUID[q]?.hex ?? LIQUID.water.hex),
+        tone: isCool ? 'charge' : q === 'water' ? 'water' : q === 'coffee' ? 'oil' : q === 'milk' ? 'good' : 'mid',
         drain: (amt) => {
           const next = Math.max(0, v.litres - amt);
           if (next <= 0.005) {
             v.litres = 0;
             v.liquid = null;
+            v.coolantRatio = 0;
+            if (h.item.state?.coolantRatio !== undefined) {
+              delete h.item.state.coolantRatio;
+              if (Object.keys(h.item.state).length === 0) delete h.item.state;
+            }
             return true;
           }
           v.litres = next;
@@ -753,6 +917,8 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   private handStep(h: NonNullable<Held>, dt: number, e: boolean, empty = false): void {
     const dev = this.aimedWater(h);
     if (dev) {
+      this.scoopDown = false;
+      this.scoopActive = false;
       if (!e) {
         if (this.eHoldWas) {
           this.eHoldWas = false;
@@ -780,6 +946,21 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       }
       return;
     }
+    // Freshwater lake/river continuous hold scooping on LMB
+    if (this.scoopDown) {
+      if (this.ctx?.isModalBlocked?.() || this.ctx?.menuOpen) {
+        this.scoopDown = false;
+        this.scoopActive = false;
+      } else {
+        const sc = this.scoopCheck(this.ctx, h);
+        if (sc && sc.kind === 'fresh' && dt > 0) {
+          this.scoopFill(h, sc, SCOOP_RATE * dt, false);
+          return;
+        }
+        this.scoopDown = false;
+      }
+    }
+    if (this.scoopActive && this.time - this.scoopAt >= 0.16) this.scoopActive = false;
     // Universal Hold-F dump-to-empty in open air (e.g. empty petrol jerrycan to refill with water for crops!)
     const dump = empty ? this.dumpInfo(h) : null;
     if (dump && dt > 0) {
@@ -814,18 +995,47 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   }
 
   private handWords(h: NonNullable<Held>): Action[] {
+    this.wordActs.length = 0;
     if (this.aimedWater(h)) {
-      return this.canFlip(h) ? [{ keys: ['Wheel'], text: '切换倒/抽方向' }] : [];
+      if (this.canFlip(h)) this.wordActs.push(ACT_FLIP);
+      return this.wordActs;
     }
+    const sc = this.scoopCheck(this.ctx, h);
+    if (sc) this.wordActs.push(this.scoopActionFor(sc.kind));
     const dump = this.dumpInfo(h);
     if (dump) {
-      return [{ keys: ['F'], hold: true, text: `倒空${dump.liquidLabel}` }];
+      this.wordActs.push({ keys: ['F'], hold: true, text: `倒空${dump.liquidLabel}` });
     }
-    return [];
+    return this.wordActs;
   }
 
-  /** Live TransferView ("转移液体") while pumping, transferring between vessels, or dumping to empty (zero allocations) */
+  /** Live TransferView ("转移液体") while pumping, transferring between vessels, scooping, or dumping to empty (zero allocations) */
   private activeTransfer(h: NonNullable<Held>): TransferView | null {
+    if (this.scoopActive && this.time - this.scoopAt < 0.16) {
+      const xv = this.xferView;
+      if (h.kind === 'item' && h.item.item === VESSEL.boil) {
+        const have = potWaterOf(h.item);
+        xv.from.name = '淡水';
+        xv.from.amount = '充足';
+        xv.from.fill = 1;
+        xv.to.name = itemDef(h.item.item).name.zh;
+        xv.to.amount = `${have.toFixed(2)} / ${POT_WATER_MAX} L`;
+        xv.to.fill = have / POT_WATER_MAX;
+        xv.tone = 'water';
+        return xv;
+      }
+      const hv = h === this.ctx?.player.held ? this.heldV() : heldVessel(h);
+      if (hv) {
+        xv.from.name = '淡水';
+        xv.from.amount = '充足';
+        xv.from.fill = 1;
+        xv.to.name = heldNameOf(h);
+        xv.to.amount = `${hv.litres.toFixed(hv.holds >= 5 ? 1 : 2)} / ${hv.holds} L`;
+        xv.to.fill = hv.litres / Math.max(1e-6, hv.holds);
+        xv.tone = 'water';
+        return xv;
+      }
+    }
     if (this.dumpActive && this.time - this.dumpAt < 0.16) {
       const dump = this.dumpInfo(h);
       if (dump) {

@@ -36,6 +36,35 @@ export interface Pot {
   readonly done?: number;
   readonly cut?: number;
   readonly seasoned?: boolean;
+  /** real cooking water in a boil pot (L, 0..0.25); omitted by pure recipe-book callers defaults to 0.25 L */
+  readonly waterL?: number;
+}
+
+/** Intrinsic hydration points per portion aligned with RAW_EAT_DEF (dry ingredients yield 0). */
+const INGREDIENT_MOISTURE: Readonly<Record<string, number>> = {
+  watermelon: 25,
+  milk: 20,
+  apple: 8,
+  lemon: 8,
+  tomato: 6,
+  lettuce: 6,
+  cabbage: 4,
+  onion: 2,
+  cucumber: 8,
+  cactus_fruit: 10,
+  saguaro_fruit: 10,
+  wild_berry: 6,
+  wild_grape: 6,
+  persimmon: 6,
+  watercress: 4,
+  purslane: 4,
+  dandelion: 3,
+  shepherds_purse: 3,
+};
+
+/** Intrinsic water points of one ingredient portion (aligned with RAW_EAT_DEF; dry garlic/bread/cheese = 0). */
+export function ingredientMoisture(id: string): number {
+  return INGREDIENT_MOISTURE[id] ?? 0;
 }
 
 export type Fail = 'mess' | 'burnt' | 'raw' | 'empty';
@@ -385,7 +414,9 @@ export function cook(pot: Pot, classOf?: ClassOf): Outcome {
   const portions = items.map((id) => portionOf(id, classOf));
   if (portions.some((p) => p === null || p.toxic)) return failed('mess');
   const ps = portions as Portion[];
-  // Undercooked check: heated vessels pulled off too early, OR unheated bowl containing raw meat / wild mushrooms / dry grains not explicitly allowed by a Layer-1 raw recipe (sashimi/tartare/lobster salad/caesar)
+  // Undercooked check: boil pots ALWAYS require real heat (>= DONE_UNDER) even for raw-safe ingredients;
+  // other heated vessels pulled off too early with unsafe raw items, OR unheated bowl containing unsafe raw items not allowed by Layer-1 raw recipes
+  if (pot.way === 'boil' && done < DONE_UNDER) return failed('raw');
   const uncooked = ps.filter((p) => !p.raw);
   if (way.heats && done < DONE_UNDER && uncooked.length > 0) return failed('raw');
 
@@ -414,10 +445,17 @@ export function cook(pot: Pot, classOf?: ClassOf): Outcome {
   const baseFood = Math.max(1, Math.min(perServingCap, Math.round(computed)));
   const food = Math.min(FOOD_CAP, Math.round(baseFood * (perfect ? 1.25 : 1)));
 
-  // Pot soups & chilled bowls naturally hydrate!
-  let water = way.water;
-  if (pot.way === 'mix' && ps.some((p) => p.id === 'watermelon' || p.id === 'milk' || p.id === 'lemon' || p.id === 'apple')) water = 38;
-  else if (pot.way === 'boil' && ps.some((p) => p.id === 'tomato' || p.id === 'milk')) water = 32;
+  // Strict volumetric water conservation: soups hydrate solely from real water added (0.25 L = 25 pts) + ingredient moisture;
+  // cold bowls hydrate solely from ingredient moisture (dry garlic/bread/cheese = 0); frying yields 0.
+  let ingWater = 0;
+  for (let i = 0; i < ps.length; i++) ingWater += ingredientMoisture(ps[i].id);
+  let water = 0;
+  if (pot.way === 'boil') {
+    const usedWaterL = pot.waterL !== undefined ? Math.max(0, Math.min(0.25, pot.waterL)) : 0.25;
+    water = Math.floor((usedWaterL * 100 + ingWater) / servings);
+  } else if (pot.way === 'mix') {
+    water = Math.floor(ingWater / servings);
+  }
 
   const buffs = mealBuffsOf(pot.way, ps, stars, perfect);
   const title = dish.emergent ? emergentName(pot.way, ps) : { zh: dish.zh, en: dish.en };

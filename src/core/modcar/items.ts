@@ -68,6 +68,8 @@ export interface ItemState {
    * what is in it goes off as in the open air until there is again (boxDecay; the power module sets it)
    */
   unpowered?: boolean;
+  /** volumetric coolant contamination ratio (0..1) on liquid vessels; > 1e-4 blocks drinking, watering, and cooking */
+  coolantRatio?: number;
 }
 
 export interface ItemDef {
@@ -117,7 +119,7 @@ export interface ItemDef {
   readonly heal?: { hp: number; warm?: number; cap?: number; cure?: true; treat?: true };
   /** a first-aid box carried: used up when one would die, one gets up again with this much life */
   readonly revive?: { hp: number };
-  readonly wear?: { slot: WearSlot; warmth: number };
+  readonly wear?: { slot: WearSlot; warmth: number; waterproof?: number };
   /** a backpack: hotbar slots it adds */
   readonly pack?: { slots: number };
   /** a head lamp: how far it reaches (m) */
@@ -225,8 +227,8 @@ I('food_nuts_old', 'food', '受潮的坚果', 'Damp nuts', 1, 0.35, {}, '一包�
 I('drink_soda', 'drink', '橘子汽水', 'Orange soda', 1, 0.05, {}, '一罐冰凉橘子汽水，解渴降温，附带 25 秒冰爽防中暑！', { paint: 0xe07b39, paint2: 0xf4efe2, drink: { litres: 0.33, liquid: 'soda', rate: 0.075 } });
 I('drink_cola', 'drink', '山谷可乐', 'Valley cola', 2, 0.05, {}, '谷里自酿的可乐，冰凉提神，喝完小疾风加速 20 秒！', { model: 'drink_soda', paint: 0x9e3b2f, paint2: 0xede3c8, drink: { litres: 0.33, liquid: 'cola', rate: 0.075 } });
 I('drink_water', 'drink', '大瓶矿泉水', 'Big bottle of water', 2, 0.2, {}, '两升纯净矿泉水，最解渴。喝完瓶子留着还能接水。', { paint: 0x7fb3d5, paint2: 0xf7f7f2, drink: { litres: 2, liquid: 'water', rate: 0.3 } });
-I('drink_beer', 'drink', '啤酒', 'Bottle of beer', 1, 0.35, {}, '一瓶冰啤酒：微醺暖身，酒壮怂人胆获 25 秒大力士！', { paint: 0x557a46, paint2: 0xf0c23c, drink: { litres: 0.55, liquid: 'beer', rate: 0.1 } });
-I('drink_spirit', 'drink', '高粱烈酒', 'Sorghum spirit', 2, 0.5, {}, '一瓶高粱烈酒，一口下去烈火暖身抗寒 35 秒，但会重度醉酒。', { paint: 0xf4efe2, paint2: 0xc8323a, drink: { litres: 1, liquid: 'spirit', rate: 0.1 } });
+I('drink_beer', 'drink', '啤酒', 'Bottle of beer', 1, 0.35, {}, '一瓶冰啤酒：微醺壮胆，可获最长 25 秒大力士；喝酒会加快失温，严寒慎饮。', { paint: 0x557a46, paint2: 0xf0c23c, drink: { litres: 0.55, liquid: 'beer', rate: 0.1 } });
+I('drink_spirit', 'drink', '高粱烈酒', 'Sorghum spirit', 2, 0.5, {}, '一瓶高粱烈酒，一口下去火辣上头，但会重度醉酒并加快失温，绝非御寒之物。', { paint: 0xf4efe2, paint2: 0xc8323a, drink: { litres: 1, liquid: 'spirit', rate: 0.1 } });
 I('drink_energy', 'drink', '能量饮料', 'Energy drink', 3, 0.05, {}, '高能功能饮料，喝完 30 秒超级疾风狂奔 + 体力飞速回复！', { paint: 0x2e4a6b, paint2: 0xa9d3b5, drink: { litres: 0.55, liquid: 'energy', rate: 0.1 } });
 
 // ------------------------------------------------------------------ medicine
@@ -246,18 +248,18 @@ I('wear_trapper', 'wear', '护耳帽', 'Trapper hat', 4, 0.45, { scrap: 3 }, '�
 I('wear_jacket_torn', 'wear', '破外套', 'Torn jacket', 0, 1, { scrap: 1 }, '袖子都磨破了，聊胜于无。', { model: 'wear_jacket', paint: 0x6f7a82, paint2: 0x5a3a2b, wear: { slot: 'jacket', warmth: 3 } });
 I('wear_sweater_torn', 'wear', '破毛衣', 'Torn sweater', 0, 0.8, { scrap: 1 }, '起球又破洞的毛衣，还能挡点风。', { paint: 0x7a7f45, paint2: 0xd8c29a, wear: { slot: 'jacket', warmth: 3 } });
 I('wear_jacket', 'wear', '夹克', 'Jacket', 1, 1, { scrap: 4 }, '一件结实的旧夹克，春秋天正好。', { paint: 0x9e3b2f, paint2: 0x2f3236, wear: { slot: 'jacket', warmth: 5 } });
-I('wear_padded', 'wear', '棉服', 'Padded jacket', 3, 1.2, { scrap: 6 }, '厚实的棉服，冬天出门就靠它了。', { paint: 0x2e4a6b, paint2: 0xd8c29a, wear: { slot: 'jacket', warmth: 7 } });
-I('wear_down', 'wear', '羽绒服', 'Down jacket', 4, 1.2, { scrap: 9 }, '鼓鼓囊囊的羽绒服，零下二十度也不怕。', { paint: 0xe07b39, paint2: 0x2f3236, wear: { slot: 'jacket', warmth: 10 } });
+I('wear_padded', 'wear', '棉服', 'Padded jacket', 3, 1.2, { scrap: 6 }, '厚实的棉服，冬天出门就靠它了。', { paint: 0x2e4a6b, paint2: 0xd8c29a, wear: { slot: 'jacket', warmth: 7, waterproof: 0.25 } });
+I('wear_down', 'wear', '羽绒服', 'Down jacket', 4, 1.2, { scrap: 9 }, '鼓鼓囊囊的羽绒服，零下二十度也不怕。', { paint: 0xe07b39, paint2: 0x2f3236, wear: { slot: 'jacket', warmth: 10, waterproof: 0.35 } });
 I('wear_pants_torn', 'wear', '破裤子', 'Torn trousers', 0, 0.8, { scrap: 1 }, '膝盖磨出洞的裤子。', { model: 'wear_pants', paint: 0x6f7a82, paint2: 0x5a3a2b, wear: { slot: 'pants', warmth: 3 } });
 I('wear_pants', 'wear', '工装裤', 'Work trousers', 1, 0.9, { scrap: 3 }, '口袋多、耐磨，修车穿正合适。', { paint: 0xb9915f, paint2: 0x5a3a2b, wear: { slot: 'pants', warmth: 5 } });
 I('wear_pants_lined', 'wear', '加绒裤', 'Fleece-lined trousers', 3, 1, { scrap: 5 }, '里面一层绒，腿再也不打哆嗦。', { model: 'wear_pants', paint: 0x2f3236, paint2: 0xc8323a, wear: { slot: 'pants', warmth: 7 } });
-I('wear_pants_snow', 'wear', '雪地裤', 'Snow trousers', 4, 1.1, { scrap: 7 }, '防水又保暖的雪地裤，雪里打滚都行。', { paint: 0x557a46, paint2: 0x2f3236, wear: { slot: 'pants', warmth: 10 } });
+I('wear_pants_snow', 'wear', '雪地裤', 'Snow trousers', 4, 1.1, { scrap: 7 }, '防水又保暖的雪地裤，雪里打滚都行。', { paint: 0x557a46, paint2: 0x2f3236, wear: { slot: 'pants', warmth: 10, waterproof: 0.45 } });
 I('wear_shoes_torn', 'wear', '破鞋', 'Worn-out shoes', 0, 0.8, { scrap: 2 }, '鞋底都快掉了。', { model: 'wear_shoes', paint: 0x5a3a2b, paint2: 0x6f7a82, wear: { slot: 'shoes', warmth: 3 } });
-I('wear_shoes', 'wear', '靴子', 'Boots', 1, 1.2, { scrap: 3 }, '一双结实的靴子，泥里雪里都能走。', { paint: 0x5a3a2b, paint2: 0xb9915f, wear: { slot: 'shoes', warmth: 3 } });
+I('wear_shoes', 'wear', '靴子', 'Boots', 1, 1.2, { scrap: 3 }, '一双结实的靴子，泥里雪里都能走。', { paint: 0x5a3a2b, paint2: 0xb9915f, wear: { slot: 'shoes', warmth: 3, waterproof: 0.15 } });
 I('wear_gloves_torn', 'wear', '破手套', 'Torn gloves', 0, 0.2, { scrap: 2 }, '手指头都露在外面。', { model: 'wear_gloves', paint: 0x6f7a82, paint2: 0x5a3a2b, wear: { slot: 'gloves', warmth: 1 } });
 I('wear_gloves', 'wear', '劳保手套', 'Work gloves', 1, 0.2, { scrap: 3 }, '修车搬东西都不怕磨手。', { paint: 0xd4a53b, paint2: 0x2f3236, wear: { slot: 'gloves', warmth: 3 } });
 I('wear_gloves_wool', 'wear', '毛线手套', 'Woollen gloves', 3, 0.25, { scrap: 5 }, '厚厚的毛线手套，冬天开车握方向盘不冰手。', { model: 'wear_gloves', paint: 0xc8323a, paint2: 0xede3c8, wear: { slot: 'gloves', warmth: 5 } });
-I('wear_gloves_ski', 'wear', '滑雪手套', 'Ski gloves', 4, 0.3, { scrap: 7 }, '防风防水的滑雪手套，最暖和的一双。', { model: 'wear_gloves', paint: 0x2e4a6b, paint2: 0xe07b39, wear: { slot: 'gloves', warmth: 7 } });
+I('wear_gloves_ski', 'wear', '滑雪手套', 'Ski gloves', 4, 0.3, { scrap: 7 }, '防风防水的滑雪手套，最暖和的一双。', { model: 'wear_gloves', paint: 0x2e4a6b, paint2: 0xe07b39, wear: { slot: 'gloves', warmth: 7, waterproof: 0.25 } });
 
 // ------------------------------------------------------------------ backpacks, head lamps
 
@@ -304,7 +306,7 @@ I('junk_ball', 'junk', '旧皮球', 'Old ball', 0, 0.5, { scrap: 1 }, '瘪了的
 I('junk_pillow', 'junk', '枕头', 'Pillow', 0, 1, { scrap: 1 }, '软乎乎的枕头。抱着睡一觉多好。', { paint: 0xf4efe2, paint2: 0x7fb3d5 });
 I('junk_pillow_s', 'junk', '小靠垫', 'Cushion', 0, 0.5, { scrap: 1 }, '沙发上的小靠垫。', { paint: 0xe8a3a8, paint2: 0xf4efe2 });
 I('junk_crate_plastic', 'junk', '塑料筐', 'Plastic crate', 0, 1, { scrap: 2 }, '红色的塑料周转筐。', { paint: 0xc8323a, paint2: 0x2f3236 });
-I('junk_plate', 'junk', '盘子', 'Plate', 0, 0.5, { scrap: 1 }, '一个搪瓷盘子。', { paint: 0xf4efe2, paint2: 0x2e4a6b });
+I('junk_plate', 'junk', '破搪瓷盘', 'Cracked enamel plate', 0, 0.5, { scrap: 1 }, '掉瓷开裂的旧搪瓷盘，不能用来盛菜，只能摆着或回收。', { paint: 0xf4efe2, paint2: 0x2e4a6b });
 I('junk_transceiver', 'junk', '电台', 'Radio transceiver', 0, 14, { scrap: 12, components: 4 }, '一台老式无线电台，拆开全是好元件。', { paint: 0x7a7f45, paint2: 0x2f3236 });
 I('junk_record', 'junk', '唱片机', 'Record player', 0, 4, { scrap: 6, components: 1 }, '手提箱式的唱片机。', { paint: 0xb85c3e, paint2: 0x2f3236 });
 I('junk_cage', 'junk', '小笼子', 'Small cage', 0, 2, { scrap: 3 }, '养鸟用的铁丝笼子。', { paint: 0xd8c29a, paint2: 0x6f7a82 });
@@ -1473,6 +1475,12 @@ function cleaned(raw: unknown, loss: LoadLoss, inner: boolean): ItemInstance | n
   }
   if (r.q !== undefined && (typeof r.q !== 'number' || !Number.isInteger(r.q) || r.q < 1 || r.q > 5)) delete inst.q;
   if (r.state !== undefined && (r.state === null || typeof r.state !== 'object' || Array.isArray(r.state) || !shallow(r.state, 0))) delete inst.state;
+  if (inst.state?.coolantRatio !== undefined) {
+    const cr = inst.state.coolantRatio;
+    if (typeof cr !== 'number' || !Number.isFinite(cr) || cr <= 1e-4) delete inst.state.coolantRatio;
+    else inst.state.coolantRatio = Math.min(1, cr);
+    if (Object.keys(inst.state).length === 0) delete inst.state;
+  }
   if (r.inside !== undefined) {
     const list: readonly unknown[] = Array.isArray(r.inside) ? r.inside : [];
     if (!d.holds || inner) {

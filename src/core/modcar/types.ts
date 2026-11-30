@@ -7,6 +7,7 @@
  * +x forward, +y up, +z right, metres (the body frame of src/core/vehicle/spec.ts, but with the origin on
  * the ground instead of at the centre of gravity — the CG depends on the parts and is derived).
  */
+import type { ItemInstance } from './items';
 
 /** what a mount takes and what a part is */
 export type Category =
@@ -567,6 +568,12 @@ export interface PartInstance {
   tempC?: number;
   /** engines: persisted overheat lockout flag — blocks cranking across saves/swaps until heat <= 55 */
   overheatLock?: boolean;
+  /** engines: cumulative heat absorbed via radiator refills in current stopped/overheat cycle (capped at REFILL_ABSORB_CAP) */
+  refillAbsorbed?: number;
+  /** a tape deck's: the tape in it, how far into its song it is (s), its volume (0…15; absent: ten) */
+  tape?: ItemInstance;
+  tapeAt?: number;
+  vol?: number;
 }
 
 /** a vehicle: a frame and what is fitted to it */

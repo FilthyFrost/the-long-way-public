@@ -96,7 +96,7 @@ export class FakeGame {
       core: { origin: this.origin } as GameContext['core'],
       env: { sky: this.sky } as GameContext['env'],
       world: null,
-      player: { walker: this.walker } as GameContext['player'],
+      player: { walker: this.walker, partUses: [] } as unknown as GameContext['player'],
       body: newVitals(),
       vehicles: [],
       get seated() {
@@ -119,7 +119,6 @@ export class FakeGame {
         return () => void this.radioSets.splice(this.radioSets.indexOf(sets), 1);
       },
       addSolids: () => () => {},
-      radioLevel: [],
       cockpit: { uses: [], aimed: null },
       heldThing: { lift: 0, hang: () => {}, model: null } as unknown as GameContext['heldThing'],
       lookZoom: 1,

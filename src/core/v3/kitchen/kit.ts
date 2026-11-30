@@ -439,11 +439,24 @@ export function toss(inst: ItemInstance): number {
   return pot.toss;
 }
 
-/** can it be dished up: a heated pot whenever there is something in it (what comes out is its own affair), a bowl once it is tossed */
+/** why a boil pot cannot be dished up yet ('water' missing cooking water, 'heat' not cooked yet, null ready or not a boil pot) */
+export function boilNotReadyWhy(inst: ItemInstance): 'water' | 'heat' | null {
+  if (wayOf(inst) !== 'boil') return null;
+  const s = kitOf(inst);
+  const pot = s.pot;
+  if (!pot || !pot.items.length) return null;
+  const hasWater = !!pot.waterSpent || (s.water ?? 0) >= SOUP_WATER_L - 1e-6;
+  if (!hasWater) return 'water';
+  if (effective('boil', pot) < DONE_UNDER) return 'heat';
+  return null;
+}
+
+/** can it be dished up: a boil pot once cooked with real water + heat, a pan whenever it holds food, a bowl once tossed */
 export function ready(inst: ItemInstance): boolean {
   const way = wayOf(inst);
   const pot = potOf(inst);
   if (!way || !pot || !pot.items.length) return false;
+  if (way === 'boil') return boilNotReadyWhy(inst) === null;
   return WAYS[way].heats ? true : (pot.toss ?? 0) >= 1;
 }
 
@@ -453,7 +466,8 @@ export function outcomeOf(inst: ItemInstance, classOf?: ClassOf): Outcome {
   const pot = potOf(inst);
   if (!way || !pot) return cook({ way: way ?? 'fry', items: [] });
   const itemFoods = pot.items.some((p) => p.food !== undefined) ? pot.items.map((p) => p.food) : undefined;
-  return cook({ way, items: pot.items.map((p) => p.id), itemFoods, done: effective(way, pot), cut: cutShare(pot), seasoned: !!pot.season?.length }, classOf);
+  const waterL = way === 'boil' ? (pot.waterSpent ? SOUP_WATER_L : Math.min(SOUP_WATER_L, kitOf(inst).water ?? 0)) : undefined;
+  return cook({ way, items: pot.items.map((p) => p.id), itemFoods, done: effective(way, pot), cut: cutShare(pot), seasoned: !!pot.season?.length, waterL }, classOf);
 }
 
 /** servings still in the pot */

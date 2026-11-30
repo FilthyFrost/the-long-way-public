@@ -104,12 +104,10 @@ export const ND_CATS = [
 
 const EAT = 3.9;
 /**
- * How the furniture is carried (Nomad Drive: no slower than with empty hands up to 5 kg of its weights, above that
- * 1 − (m − 5)/45.15 × 0.899 of the speed and no running from 10 kg): all of it at a walk as quick as ever, the
- * kitchen stand (its 10 kg) a tenth slower and not run with.
+ * How light furniture is carried (carried at normal walking speed with running allowed); heavy furniture (22–48 kg)
+ * omits carryWalk so player.ts applies real walkShare(kg) slowdown and disables sprint/jump unless sturdy buff is active.
  */
 const FREE = { share: 1, run: true } as const;
-const HEAVY = { share: 0.9, run: false } as const;
 /** taking pills (the game's own), opening a first-aid box and seeing to oneself (s) */
 const PILL_S = 2.2;
 const KIT_S = 4.5;
@@ -124,24 +122,24 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     // ---------------------------------------------------------------- furniture
     { id: ND_TABLE, cat: 'furniture', carryWalk: FREE, name: { zh: '农家餐桌', en: 'Farmhouse table' }, stars: 1, mass: 16, carry: 'large', salvage: { scrap: 2 }, blurb: '桌面是五块厚木板，两头压着横档，抽屉里偶尔还剩点小东西。', paint: 0x7f9a86, paint2: 0xe9dcc0, holds: { slots: 4, accepts: ['*'], maxKg: 8, shut: true } },
     { id: ND_CHAIR, cat: 'furniture', carryWalk: FREE, name: { zh: '梯背椅', en: 'Ladder-back chair' }, stars: 1, mass: 4.5, carry: 'medium', salvage: { scrap: 2 }, blurb: '三根弯横档的老木椅，草编的坐面磨得发亮。', paint: 0xb08a5a, paint2: 0xc9a86a },
-    { id: ND_SOFA, cat: 'furniture', carryWalk: FREE, name: { zh: '双人沙发', en: 'Two-seat sofa' }, stars: 2, mass: 32, carry: 'large', salvage: { scrap: 4 }, blurb: '圆扶手的双人沙发，坐下去就不想起来。', paint: 0x7b8f6a, paint2: 0xd9b26a },
-    { id: ND_BOOKSHELF, cat: 'furniture', carryWalk: FREE, name: { zh: '书架', en: 'Bookshelf' }, stars: 1, mass: 24, carry: 'large', salvage: { scrap: 3 }, blurb: '刷过漆的旧书架，上一家人的书都还在。', paint: 0xe6d6b4, paint2: 0x8a5a3c },
-    { id: ND_FRIDGE, cat: 'furniture', carryWalk: FREE, name: { zh: '圆顶冰箱', en: 'Round-top fridge' }, stars: 3, mass: 48, carry: 'large', salvage: { scrap: 18, components: 6 }, blurb: '24 格车载圆顶冰箱（45 W）：通电恒温 0.12× 腐坏免疫沙漠酷热；离车需 12 m 内运行发电机供电。', paint: 0xe9e2cf, paint2: 0x6c8fae, holds: { slots: 24, accepts: ['*'], maxKg: 50, decay: 0.12 } },
-    { id: ND_KITCHEN_STAND, cat: 'furniture', carryWalk: HEAVY, name: { zh: '橱柜', en: 'Kitchen stand' }, stars: 2, mass: 38, carry: 'large', salvage: { scrap: 4 }, blurb: '两门两抽屉的厨房矮柜，台面是一整块砧板木。', paint: 0x8fb0a6, paint2: 0xf1e8d4, holds: { slots: 8, accepts: ['*'], maxKg: 16, shut: true } },
+    { id: ND_SOFA, cat: 'furniture', name: { zh: '双人沙发', en: 'Two-seat sofa' }, stars: 2, mass: 32, carry: 'large', salvage: { scrap: 4 }, blurb: '圆扶手的双人沙发，坐下去就不想起来。', paint: 0x7b8f6a, paint2: 0xd9b26a },
+    { id: ND_BOOKSHELF, cat: 'furniture', name: { zh: '书架', en: 'Bookshelf' }, stars: 1, mass: 24, carry: 'large', salvage: { scrap: 3 }, blurb: '刷过漆的旧书架，上一家人的书都还在。', paint: 0xe6d6b4, paint2: 0x8a5a3c },
+    { id: ND_FRIDGE, cat: 'furniture', name: { zh: '圆顶冰箱', en: 'Round-top fridge' }, stars: 3, mass: 48, carry: 'large', salvage: { scrap: 18, components: 6 }, blurb: '24 格车载圆顶冰箱（45 W）：通电恒温 0.12× 腐坏免疫沙漠酷热；离车需 12 m 内运行发电机供电。', paint: 0xe9e2cf, paint2: 0x6c8fae, holds: { slots: 24, accepts: ['*'], maxKg: 50, decay: 0.12 } },
+    { id: ND_KITCHEN_STAND, cat: 'furniture', name: { zh: '橱柜', en: 'Kitchen stand' }, stars: 2, mass: 38, carry: 'large', salvage: { scrap: 4 }, blurb: '两门两抽屉的厨房矮柜，台面是一整块砧板木。', paint: 0x8fb0a6, paint2: 0xf1e8d4, holds: { slots: 8, accepts: ['*'], maxKg: 16, shut: true } },
     { id: ND_TOP_CABINET, cat: 'furniture', carryWalk: FREE, name: { zh: '吊柜', en: 'Wall cabinet' }, stars: 1, mass: 12, carry: 'large', salvage: { scrap: 2 }, blurb: '玻璃门的厨房吊柜，挂在墙上。', paint: 0x8fb0a6, paint2: 0xf1e8d4 },
-    { id: ND_COT, cat: 'furniture', carryWalk: FREE, name: { zh: '折叠床', en: 'Camp cot' }, stars: 1, mass: 9, carry: 'large', salvage: { scrap: 4 }, blurb: '折叠行军床：白天小憩仅回体力避险（0 回血）；夜间健康饱水睡眠恢复 +6 生命上限与体力。', paint: 0x557a46, paint2: 0xede3c8 },
+    { id: ND_COT, cat: 'furniture', carryWalk: FREE, name: { zh: '折叠床', en: 'Camp cot' }, stars: 1, mass: 9, carry: 'large', salvage: { scrap: 4 }, blurb: '折叠行军床：白天小憩可躺下恢复冲刺体力（0 回血）；夜间健康饱水睡眠跳过黑夜并恢复 +6 生命上限。', paint: 0x557a46, paint2: 0xede3c8 },
     { id: ND_NIGHTSTAND, cat: 'furniture', carryWalk: FREE, name: { zh: '床头柜', en: 'Nightstand' }, stars: 1, mass: 8, carry: 'medium', salvage: { scrap: 2 }, blurb: '一个抽屉、一层隔板的小床头柜，台面上放得下一盏灯。拉开抽屉，里面放得下几样小东西。', paint: 0x8fb0a6, paint2: 0xe9dcc0, holds: { slots: 3, accepts: ['*'], maxKg: 2.5, shut: true } },
     { id: ND_CHAIR_FOLD, cat: 'furniture', carryWalk: FREE, name: { zh: '折叠椅', en: 'Folding chair' }, stars: 1, mass: 3.5, carry: 'medium', salvage: { scrap: 2 }, blurb: '铝管帆布的露营折叠椅，扶手上带个杯托。', paint: 0x3e7f96, paint2: 0x5a5f66 },
     { id: ND_DINNER_TABLE, cat: 'furniture', carryWalk: FREE, name: { zh: '方餐桌', en: 'Kitchen table' }, stars: 1, mass: 9, carry: 'large', salvage: { scrap: 3 }, blurb: '铺着格子油布的小方桌，四个人挤一挤也能吃饭。', paint: 0xd8673a, paint2: 0xe9dcc0 },
     { id: ND_DINNER_CHAIR, cat: 'furniture', carryWalk: FREE, name: { zh: '餐椅', en: 'Kitchen chair' }, stars: 1, mass: 3, carry: 'medium', salvage: { scrap: 1 }, blurb: '弯木靠背的圆座椅子。', paint: 0x8a5a3c, paint2: 0xc8372f },
     { id: ND_STOOL, cat: 'furniture', carryWalk: FREE, name: { zh: '圆凳', en: 'Stool' }, stars: 1, mass: 2, carry: 'medium', salvage: { scrap: 1 }, blurb: '三条腿的高圆凳，脚底下有个铁环。', paint: 0xe8a23a, paint2: 0x8a5a3c },
-    { id: ND_SOFA_2, cat: 'furniture', carryWalk: FREE, name: { zh: '木框沙发', en: 'Wooden-frame sofa' }, stars: 2, mass: 28, carry: 'large', salvage: { scrap: 2 }, blurb: '方方正正的木框沙发，靠垫上钉着扣子。', paint: 0xc4973f, paint2: 0x6b4a2f },
-    { id: ND_WC, cat: 'furniture', carryWalk: FREE, name: { zh: '马桶', en: 'Toilet' }, stars: 1, mass: 25, carry: 'large', salvage: { scrap: 4 }, blurb: '高水箱的老式马桶，拉绳一拉哗啦一声。能坐。', paint: 0xf1ece0, paint2: 0x8a5a3c },
+    { id: ND_SOFA_2, cat: 'furniture', name: { zh: '木框沙发', en: 'Wooden-frame sofa' }, stars: 2, mass: 28, carry: 'large', salvage: { scrap: 2 }, blurb: '方方正正的木框沙发，靠垫上钉着扣子。', paint: 0xc4973f, paint2: 0x6b4a2f },
+    { id: ND_WC, cat: 'furniture', name: { zh: '马桶', en: 'Toilet' }, stars: 1, mass: 25, carry: 'large', salvage: { scrap: 4 }, blurb: '高水箱的老式马桶，拉绳一拉哗啦一声。能坐。', paint: 0xf1ece0, paint2: 0x8a5a3c },
     { id: ND_WALL_SHELF, cat: 'furniture', carryWalk: FREE, name: { zh: '壁挂置物架', en: 'Wall shelf' }, stars: 1, mass: 2.5, carry: 'medium', salvage: { scrap: 1 }, blurb: '两层木板的挂墙架子，挂到车厢墙上放杯子、磁带正好。', paint: 0x7d977a, paint2: 0x6b4a2f },
-    { id: ND_CABINET, cat: 'furniture', carryWalk: FREE, name: { zh: '双门柜', en: 'Cupboard' }, stars: 1, mass: 22, carry: 'large', salvage: { scrap: 3 }, blurb: '两扇门的矮柜，里面一层隔板，台面能放东西。', paint: 0x6c8fae, paint2: 0xf1e8d4 },
+    { id: ND_CABINET, cat: 'furniture', name: { zh: '双门柜', en: 'Cupboard' }, stars: 1, mass: 22, carry: 'large', salvage: { scrap: 3 }, blurb: '两扇门的矮柜，里面一层隔板，台面能放东西。', paint: 0x6c8fae, paint2: 0xf1e8d4 },
     { id: ND_PEGBOARD, cat: 'furniture', carryWalk: FREE, name: { zh: '工具挂板', en: 'Tool board' }, stars: 2, mass: 4, carry: 'medium', salvage: { scrap: 3 }, blurb: '挂到车厢墙上的洞洞板：撬棍、铁锹、探测器、清理铲、手电筒、打磨机各有一个钩子。', paint: 0xd9c9a3, paint2: 0x8a5a3c },
     { id: ND_ROD_RACK, cat: 'furniture', carryWalk: FREE, name: { zh: '鱼竿架', en: 'Rod rack' }, stars: 2, mass: 1.5, carry: 'medium', salvage: { scrap: 2 }, blurb: '挂在车厢墙上的竿架，三根鱼竿横着搁在上面。', paint: 0x6b4a2f, paint2: 0xd9c9a3 },
-    { id: ND_WORKBENCH, cat: 'furniture', carryWalk: FREE, name: { zh: '车载工作台', en: 'Van workbench' }, stars: 3, mass: 34, carry: 'large', salvage: { scrap: 20 }, blurb: '带台钳和灯的小工作台。放进有电的车里，路上也能照学会的图纸做东西。', paint: 0x4f6f8a, paint2: 0xb98a5a },
+    { id: ND_WORKBENCH, cat: 'furniture', name: { zh: '车载工作台', en: 'Van workbench' }, stars: 3, mass: 34, carry: 'large', salvage: { scrap: 20 }, blurb: '带台钳和灯的小工作台。放进有电的车里，路上也能照学会的图纸做东西。', paint: 0x4f6f8a, paint2: 0xb98a5a },
     // ---------------------------------------------------------------- photography
     { id: ND_CAMERA, cat: 'photo', name: { zh: '拍立得相机', en: 'Instant camera' }, stars: 4, mass: 0.6, carry: 'small', salvage: { scrap: 4, components: 1 }, blurb: '一台拍立得，照片十二秒显影。', paint: 0xe9e1cd, paint2: 0x3a3d42 },
     { id: ND_FILM, cat: 'photo', name: { zh: '拍立得相纸', en: 'Instant film' }, stars: 2, mass: 0.15, carry: 'small', salvage: { scrap: 1 }, blurb: '一盒十张的相纸。', paint: 0x2e4a6b, paint2: 0xf0e8d6 },
@@ -196,13 +194,11 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: 'nd_crowbar', cat: 'gear', name: { zh: '撬棍', en: 'Crowbar' }, stars: 3, mass: 1.4, carry: 'medium', salvage: { scrap: 5 }, blurb: '撬开卡住或锁着的门和盖子。撬五次就断了。', paint: 0xc8372f, paint2: 0x2f3236 },
     { id: 'nd_compass', cat: 'gear', name: { zh: '指南针', en: 'Compass' }, stars: 2, mass: 0.22, carry: 'small', salvage: { scrap: 2 }, blurb: '便携铜壳圆形指南针。拿在手里盖子自动弹开，红白指针实时指北。', paint: 0xc89a46, paint2: 0x2f3236 },
     { id: 'nd_engine_kit', cat: 'gear', name: { zh: '引擎修理包', en: 'Engine repair kit' }, stars: 3, mass: 2.4, carry: 'medium', salvage: { scrap: 6 }, blurb: '一次性的引擎修理包，修好一半（+50）。', paint: 0xc8372f, paint2: 0xf0c23c },
-    { id: 'nd_tire_kit', cat: 'gear', name: { zh: '轮胎修理包', en: 'Tyre repair kit' }, stars: 2, mass: 1.8, carry: 'medium', salvage: { scrap: 4 }, blurb: '一次性的补胎工具，修补爆胎并恢复 30% 胎纹与 50% 耐久。', paint: 0x3e6f8f, paint2: 0xf0c23c },
+    { id: 'nd_tire_kit', cat: 'gear', name: { zh: '轮胎修理包', en: 'Tyre repair kit' }, stars: 2, mass: 1.8, carry: 'medium', salvage: { scrap: 4 }, blurb: '一次性的补胎工具，修补爆胎并恢复 50% 轮胎耐久。', paint: 0x3e6f8f, paint2: 0xf0c23c },
     { id: ND_NOZZLE, cat: 'gear', name: { zh: '加油枪', en: 'Fuel nozzle' }, stars: 0, mass: 1.2, carry: 'small', salvage: { scrap: 2 }, blurb: '加油机的油枪，油管长八米，一秒两升。', paint: 0x2f3236, paint2: 0xefe6cf },
     { id: 'nd_charger', cat: 'gear', name: { zh: '电瓶充电器', en: 'Battery charger' }, stars: 3, mass: 2.6, carry: 'medium', salvage: { scrap: 5, components: 1 }, blurb: '一次性的充电器，给汽车电瓶充进 65% 的电。', paint: 0xe8a23a, paint2: 0x2f3236 },
     { id: 'nd_chest_1', cat: 'furniture', carryWalk: FREE, name: { zh: '宝箱', en: 'Treasure chest' }, stars: 3, mass: 5, carry: 'large', salvage: { scrap: 4 }, blurb: '从土里挖出来的木箱，箍着铁条，挂着锁。要一把钥匙才打得开；锁着的也能搬走。', paint: 0x8a5a3c, paint2: 0x5a5f66, holds: { slots: 16, accepts: ['*'], maxKg: 40 } },
-    { id: 'nd_chest_2', cat: 'furniture', carryWalk: FREE, name: { zh: '稀有宝箱', en: 'Rare treasure chest' }, stars: 4, mass: 5, carry: 'large', salvage: { scrap: 6 }, blurb: '漆成蓝色、镶着铜钉的箱子，要一把稀有钥匙。', paint: 0x3e5f8f, paint2: 0xd8b04a, holds: { slots: 16, accepts: ['*'], maxKg: 40 } },
     { id: 'nd_key_1', cat: 'gear', name: { zh: '钥匙', en: 'Key' }, stars: 2, mass: 0.05, carry: 'small', salvage: { scrap: 1 }, blurb: '一把旧铁钥匙。能开埋着的宝箱，也能开锁着的门；用一次就留在锁里了。', paint: 0x6f7a82, paint2: 0x5a5f66 },
-    { id: 'nd_key_2', cat: 'gear', name: { zh: '稀有钥匙', en: 'Rare key' }, stars: 4, mass: 0.05, carry: 'small', salvage: { scrap: 2 }, blurb: '一把镶着红石头的铜钥匙，开稀有宝箱用。', paint: 0xd8b04a, paint2: 0xc8372f },
     { id: 'nd_polisher', cat: 'gear', name: { zh: '抛光机', en: 'Polisher' }, stars: 4, mass: 2.6, carry: 'medium', salvage: { scrap: 9, components: 3 }, blurb: '充电式抛光机，让褪色发乌的漆面亮起来。满电 125，一节电池加 100。', paint: 0x3e7fb0, paint2: 0x2f3236 },
     // ---------------------------------------------------------------- tools
     { id: ND_BATTERY, cat: 'gear', name: { zh: '电池', en: 'Battery' }, stars: 1, mass: 0.4, carry: 'small', salvage: { scrap: 1 }, blurb: '一节大号电池，给打磨机、抛光机或手电充进 100 的电（没电了才换得上）。', paint: 0x2f6b4f, paint2: 0xe8d36a },
@@ -266,6 +262,9 @@ export function registerNdItems(): void {
   retireItem('junk_vinyl', 'nd_vinyl_01');
   // Retire 8 removed legacy seed packets cleanly into their closest golden crop seeds
   for (const [old, into] of Object.entries(RETIRED_CROPS)) retireItem(`nd_seeds_${old}`, `nd_seeds_${into}`);
+  // Retire unspawnable rare chest/key stubs cleanly into standard chest/key for legacy saves
+  retireItem('nd_chest_2', 'nd_chest_1');
+  retireItem('nd_key_2', 'nd_key_1');
   for (const c of ND_CATS) if (!hasItemCat(c.id)) registerItemCat(c);
   registerItems(ndItemRows(hasItemCat('kitchen') ? 'kitchen' : 'furniture'));
 }

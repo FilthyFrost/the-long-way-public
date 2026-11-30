@@ -136,8 +136,8 @@ export const SCHEDULE: readonly ScheduleEntry[] = [
     ],
     after: [{ thing: I('kit_gas'), km: [2, 6] }],
   },
-  // ---- 5–15 km: a radio (a tape later)
-  { id: 'radio', thing: { part: 'radio_old' }, novelty: true, firstKm: [5, 15], everyKm: [30, 50], themes: [...WORKSHOP, ...HOME], after: [{ thing: I('nd_tape_01'), km: [2, 6] }] },
+  // ---- 5–15 km: a tape deck (a tape later)
+  { id: 'radio', thing: { part: 'radio_tape' }, novelty: true, firstKm: [5, 15], everyKm: [30, 50], themes: [...WORKSHOP, ...HOME], after: [{ thing: I('nd_tape_01'), km: [2, 6] }] },
   // ---- 8–15 km: the coffee machine with its pot (beans and a mug after it)
   {
     id: 'coffee',
@@ -210,7 +210,7 @@ export const SCHEDULE_V7: readonly ScheduleEntry[] = [
   { id: 'bandage', thing: I('med_bandage'), novelty: false, firstKm: [3, 8], everyKm: [12, 20], themes: [...HOME, 'shop', ...MOTEL] },
   { id: 'camera', thing: I('nd_camera'), novelty: true, chapter: 1, firstKm: [7, 10.5], everyKm: [22, 30], kit: 'photo', themes: [...HOME, 'lookout', 'lighthouse', ...MOTEL] },
   // ---- chapter 2, to the 30th: a bigger vehicle (vehiclePlan), a radio, a bigger pack, paint
-  { id: 'radio', thing: { part: 'radio_old' }, novelty: true, chapter: 2, firstKm: [13, 18], everyKm: [22, 30], kit: 'music', themes: [...WORKSHOP, ...HOME] },
+  { id: 'radio', thing: { part: 'radio_tape' }, novelty: true, chapter: 2, firstKm: [13, 18], everyKm: [22, 30], kit: 'music', themes: [...WORKSHOP, ...HOME] },
   { id: 'pack', thing: I('pack_std'), novelty: true, chapter: 2, firstKm: [19, 24], everyKm: [40, 60], themes: [...HOME, ...CAMP, ...MOTEL] },
   { id: 'spray', thing: { tool: 'spray' }, novelty: true, chapter: 2, firstKm: [24.5, 28.5], everyKm: [6, 10], themes: [...WORKSHOP, 'station'] },
   // ---- chapter 3, to the 50th: coffee, and the first meal

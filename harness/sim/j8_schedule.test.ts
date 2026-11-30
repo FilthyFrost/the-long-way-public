@@ -165,6 +165,6 @@ describe('J8: the plan of what turns up', () => {
     expect(boxesOfFinds({ s: 1, kind: 'roadside', containers: [{ kind: 'glovebox', seed: 1 }] }, six)).toEqual([]);
     // (what is bigger than a hand never in the toolbox while the crate is there)
     const shop = { s: 9000, kind: 'station', containers: [{ kind: 'toolbox' as const, seed: 5 }, { kind: 'crate' as const, seed: 6 }] };
-    expect(boxesOfFinds(shop, [{ thing: { part: 'radio_old' } }, { thing: { item: 'nd_coffee_machine' } }])).toEqual([1, 1]);
+    expect(boxesOfFinds(shop, [{ thing: { part: 'radio_tape' } }, { thing: { item: 'nd_coffee_machine' } }])).toEqual([1, 1]);
   });
 });

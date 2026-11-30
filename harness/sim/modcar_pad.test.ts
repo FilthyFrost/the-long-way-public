@@ -98,7 +98,12 @@ describe('modcar · a gamepad', () => {
     tap(p, h, 1);
     tap(p, h, 8);
     tap(p, h, 11);
-    expect(log).toEqual(['use:true', 'use:false', 'horn:true', 'horn:false', 'camera', 'hazard', 'upright', 'primary:true', 'primary:false']);
+    tap(p, h, 12);
+    tap(p, h, 13);
+    // D-Pad Left (14) and Right (15) are reserved for ignition/lights in input.ts — must NOT cycle hotbar
+    tap(p, h, 14);
+    tap(p, h, 15);
+    expect(log).toEqual(['use:true', 'use:false', 'horn:true', 'horn:false', 'camera', 'hazard', 'upright', 'primary:true', 'primary:false', 'hotbar:-1', 'hotbar:1']);
     // (nothing on foot's held: the triggers and A are the pedals and the handbrake, the shared input's)
     p.update(h, [pad([6, 7, 0, 3])]);
     expect([p.take, p.drop, p.jump, p.run]).toEqual([false, false, false, false]);

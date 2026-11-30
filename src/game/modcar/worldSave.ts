@@ -60,6 +60,8 @@ const DRY_STEP = 12;
 const DRY_TRIES = 80;
 /** no id of a place is believed that names a stretch beyond this (20,000 km of road): the places are laid out from the road's start to the one asked for */
 const MAX_STRETCH = 16_000;
+/** untouched road sites and wrecks further behind the player than this (m) are pruned when saving */
+export const PRUNE_BEHIND_M = 2000;
 
 /** what `rehome` did, in numbers */
 export interface Rehomed {
@@ -101,13 +103,13 @@ function onPlot(world: World, x: number, z: number): boolean {
 }
 
 /** the place an id of the places' or the wrecks' memory belongs to: `site12p/c3`, `site12p`, `site12p/b0/d1` are all of site12p */
-function siteIdOf(id: string): string {
+export function siteIdOf(id: string): string {
   const cut = id.indexOf('/');
   return cut < 0 ? id : id.slice(0, cut);
 }
 
 /** the stretch of the road a place's id names (site12p: 12); −1 for what is no place's id, or names a stretch further than any journey goes */
-function stretchOf(siteId: string): number {
+export function stretchOf(siteId: string): number {
   const m = /^site(\d+)/.exec(siteId);
   const k = m ? Number(m[1]) : -1;
   return k <= MAX_STRETCH ? k : -1;
@@ -379,4 +381,114 @@ export function rehome(s: SaveV1, world: World): Rehomed {
   const w = worldOfSave(s);
   if (w) w.rev = WORLD_REV;
   return done;
+}
+
+const isMarkedTouched = (v: unknown): boolean => !!v && typeof v === 'object' && (v as { touched?: unknown }).touched === true;
+
+/**
+ * Prune untouched road sites, untouched kept wrecks, and orphaned `world.sites` metadata more than
+ * `maxBehind` metres behind `playerS` so 3 save slots + rotating `.bak1`/`.bak2` backups stay well
+ * under the browser's 5 MB localStorage budget. Player-modified sites and kept wrecks are preserved.
+ */
+export function pruneSaveBehind(
+  s: SaveV1,
+  playerS: number,
+  siteSOf: (siteId: string) => number | null,
+  maxBehind = PRUNE_BEHIND_M,
+  touchedSites?: ReadonlySet<string>,
+): { prunedSites: number; prunedWrecks: number } {
+  const cutoff = playerS - maxBehind;
+  if (!Number.isFinite(cutoff) || cutoff <= 0) return { prunedSites: 0, prunedWrecks: 0 };
+
+  const sCache = new Map<string, number | null>();
+  const siteS = (siteId: string): number | null => {
+    let at = sCache.get(siteId);
+    if (at === undefined) {
+      at = siteSOf(siteId);
+      sCache.set(siteId, at);
+    }
+    return at;
+  };
+  const isBehindSite = (siteId: string): boolean => {
+    const at = siteS(siteId);
+    return at !== null && Number.isFinite(at) && at < cutoff;
+  };
+
+  const touched = new Set<string>(touchedSites);
+  const pl = s.places;
+  if (pl) {
+    for (const id of pl.taken ?? []) touched.add(siteIdOf(id));
+    for (const id of Object.keys(pl.left ?? {})) touched.add(siteIdOf(id));
+    for (const [id, p] of Object.entries(pl.pumps ?? {})) {
+      if (isMarkedTouched(p)) touched.add(siteIdOf(id));
+    }
+    for (const [id, w] of Object.entries(pl.shops ?? {})) {
+      if (isMarkedTouched(w) || w?.gen?.on || (w?.gen?.pulls ?? 0) > 0 || w?.cap || w?.job) touched.add(siteIdOf(id));
+    }
+  }
+
+  const prunedSiteIds = new Set<string>();
+  let prunedWrecks = 0;
+
+  if (pl) {
+    const pruneList = (list: string[] | undefined): string[] | undefined => {
+      if (!list) return list;
+      const out: string[] = [];
+      for (const id of list) {
+        const sid = siteIdOf(id);
+        if (!touched.has(sid) && isBehindSite(sid)) {
+          prunedSiteIds.add(sid);
+          continue;
+        }
+        out.push(id);
+      }
+      return out;
+    };
+    const pruneRec = (rec: Record<string, unknown> | undefined): void => {
+      if (!rec) return;
+      for (const id of Object.keys(rec)) {
+        const sid = siteIdOf(id);
+        if (!touched.has(sid) && isBehindSite(sid)) {
+          delete rec[id];
+          prunedSiteIds.add(sid);
+        }
+      }
+    };
+    pl.searched = pruneList(pl.searched) ?? [];
+    if (pl.open) pl.open = pruneList(pl.open);
+    pruneRec(pl.doors);
+    pruneRec(pl.pumps);
+    pruneRec(pl.shops);
+  }
+
+  const wr = s.wrecks;
+  if (wr?.kept) {
+    for (const [id, w] of Object.entries(wr.kept)) {
+      const flag = (w as { touched?: unknown } | null)?.touched;
+      if (flag !== false) continue;
+      const explicitS = (w as { s?: unknown }).s;
+      const ws = typeof explicitS === 'number' && Number.isFinite(explicitS) ? explicitS : siteS(siteIdOf(id));
+      if (ws !== null && Number.isFinite(ws) && ws < cutoff) {
+        delete wr.kept[id];
+        prunedWrecks++;
+      }
+    }
+  }
+
+  const world = worldOfSave(s);
+  const worldSites = world?.sites;
+  if (worldSites) {
+    const referenced = new Set<string>();
+    for (const id of rememberedIds(s)) referenced.add(siteIdOf(id));
+    for (const siteId of Object.keys(worldSites)) {
+      if (referenced.has(siteId)) continue;
+      if (isBehindSite(siteId)) {
+        delete worldSites[siteId];
+        prunedSiteIds.add(siteId);
+      }
+    }
+    if (Object.keys(worldSites).length === 0) delete world!.sites;
+  }
+
+  return { prunedSites: prunedSiteIds.size, prunedWrecks };
 }

@@ -38,7 +38,7 @@ import type { PlannedFind } from '../../core/modcar/schedule';
 import type { WorkshopSave } from './workshop';
 import type { WrecksSave } from './wrecks';
 import type { PlacesSave } from './places';
-import { keepInsideClean, partDef } from '../../core/modcar/parts';
+import { keepInsideClean, normalizePartId, partDef } from '../../core/modcar/parts';
 import { TOOL_INFO, newTool, reserveToolUids, retireTool, type Tool } from '../../core/modcar/tools';
 import type { Build, PartInstance, Text } from '../../core/modcar/types';
 import { WorldClock, type ClockSave } from '../../core/kernel/clock';
@@ -47,7 +47,7 @@ import { handRegions } from '../../core/world/biomes';
 import { NEWEST_WORLD, rulesFor, type WorldVersion } from '../../core/world/rules';
 import { itemNow } from './itemTime';
 import type { JournalSave } from './journal';
-import { backupKeyOf, putKept, saveKeyOf } from './slots';
+import { activeSlot, backupKeyOf, putKept, rotateBackups, saveKeyOf } from './slots';
 
 export interface SavedVehicle {
   build: Build;
@@ -254,7 +254,25 @@ function walkThings(s: SaveV1, keep: (slot: SavedSlot) => boolean): void {
 
 /** every thing one carries that a save holds, wherever it is held, each with what is in it (nothing is changed) */
 export function forEachSavedItem(s: SaveV1, fn: (x: ItemInstance, box: ItemInstance | null) => void): void {
-  for (const { list } of thingLists(s)) for (const slot of list) if (slot && typeof slot === 'object' && slot.item) forEachItem(slot.item, fn);
+  const walkPart = (p: PartInstance | undefined): void => {
+    if (!p || typeof p !== 'object') return;
+    if (p.tape && typeof p.tape === 'object') forEachItem(p.tape, fn);
+    if (p.sub && typeof p.sub === 'object') for (const sub of Object.values(p.sub)) walkPart(sub);
+  };
+  if (Array.isArray(s.vehicles)) {
+    for (const v of s.vehicles) if (v?.build?.parts && typeof v.build.parts === 'object') for (const p of Object.values(v.build.parts)) walkPart(p);
+  }
+  const kept = s.wrecks?.kept;
+  if (kept && typeof kept === 'object') {
+    for (const w of Object.values(kept)) if (w?.build?.parts && typeof w.build.parts === 'object') for (const p of Object.values(w.build.parts)) walkPart(p);
+  }
+  for (const { list } of thingLists(s)) {
+    for (const slot of list) {
+      if (!slot || typeof slot !== 'object') continue;
+      if (slot.item) forEachItem(slot.item, fn);
+      if (slot.part) walkPart(slot.part);
+    }
+  }
   if (s.pack) forEachItem(s.pack, fn);
   for (const it of Object.values(s.worn ?? {})) if (it) forEachItem(it, fn);
 }
@@ -386,7 +404,12 @@ function offMounts(build: Build): PartInstance[] {
  */
 function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
   const partIds: string[] = [];
+  const items: ItemInstance[] = [];
+  const visitedParts = new Set<PartInstance>();
   const part = (i: PartInstance): void => {
+    if (visitedParts.has(i)) return;
+    visitedParts.add(i);
+    if (typeof i.part === 'string') i.part = normalizePartId(i.part);
     const def = partDef(i.part);
     // (what goes inside a car is clean now: docs/V3/plan/hands.md §五)
     keepInsideClean(i);
@@ -405,6 +428,19 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
       }
       syncTireCond(i);
     }
+    if (i.tape !== undefined) {
+      unknownKinds(i.tape, kinds);
+      const c = cleanItem(i.tape, loss);
+      if (c) {
+        i.tape = c;
+        items.push(c);
+      } else {
+        delete i.tape;
+        delete i.tapeAt;
+      }
+    }
+    if (i.tapeAt !== undefined && !Number.isFinite(i.tapeAt)) delete i.tapeAt;
+    if (i.vol !== undefined && !Number.isFinite(i.vol)) delete i.vol;
     partIds.push(i.uid);
     for (const sub of Object.values(i.sub ?? {})) part(sub);
   };
@@ -429,7 +465,6 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
   if (left && typeof left === 'object') for (const id of Object.keys(left)) if (!Array.isArray(left[id])) delete left[id];
 
   const tools: Tool[] = [];
-  const items: ItemInstance[] = [];
   walkThings(s, (slot) => {
     // one thing to a slot: the first there is, as the game takes them (a part, else a tool, else a thing)
     if (slot.part) {
@@ -580,7 +615,23 @@ export function writableSave(s: SaveV1): SaveV1 {
   });
   if (!bad) return s;
   const copy = JSON.parse(JSON.stringify(s)) as SaveV1;
+  const cleanPart = (p: PartInstance | undefined): void => {
+    if (!p || typeof p !== 'object') return;
+    if (p.tape && typeof p.tape === 'object' && usedUp(p.tape)) {
+      delete p.tape;
+      delete p.tapeAt;
+    }
+    if (p.sub && typeof p.sub === 'object') for (const sub of Object.values(p.sub)) cleanPart(sub);
+  };
+  if (Array.isArray(copy.vehicles)) {
+    for (const v of copy.vehicles) if (v?.build?.parts && typeof v.build.parts === 'object') for (const p of Object.values(v.build.parts)) cleanPart(p);
+  }
+  const kept = copy.wrecks?.kept;
+  if (kept && typeof kept === 'object') {
+    for (const w of Object.values(kept)) if (w?.build?.parts && typeof w.build.parts === 'object') for (const p of Object.values(w.build.parts)) cleanPart(p);
+  }
   walkThings(copy, (slot) => {
+    if (slot.part) cleanPart(slot.part);
     const x = slot.item;
     if (!x) return true;
     if (usedUp(x)) return false;
@@ -601,8 +652,17 @@ export function writeSave(s: SaveV1): boolean {
   } catch {
     return false;
   }
+  const slot = activeSlot();
+  const k = key();
+  let prev: string | null = null;
+  try {
+    prev = localStorage.getItem(k);
+  } catch {
+    prev = null;
+  }
+  if (prev && prev !== text) rotateBackups(slot);
   // (room made for it when the storage is full: the other places' restore points and older copies go first)
-  return putKept(key(), text);
+  return putKept(k, text, slot);
 }
 
 export function clearSave(): void {

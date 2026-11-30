@@ -13,14 +13,15 @@
 import type { System } from '../../../../core/kernel/systems';
 import type { SaveSlice } from '../../../../core/kernel/slices';
 import type { ItemInstance } from '../../../../core/modcar/items';
-import { partDef } from '../../../../core/modcar/parts';
 import type { MountDef, PartInstance } from '../../../../core/modcar/types';
-import { clock, DECK, deckFalloff, nextOf, tapeDeck, tapeOf, TAPES, volumeStep, type Tape } from '../../../../core/v3/nd/tapes';
+import { clock, DECK, deckFalloff, nextOf, STATION_GENRES, tapeDeck, tapeOf, TAPES, volumeStep, type Tape } from '../../../../core/v3/nd/tapes';
 import { chestDealers } from '../../nd/kit';
 import type { CockpitUse } from '../../cockpit';
 import type { Action } from '../../hudItems';
+import type { ItemCard } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
-import { renderSong, SONGS, songTitle, stationLabel, type Song } from '../../radio';
+import type { PartUse } from '../../player';
+import { renderSong, songTitle, type Song } from '../../radio';
 import { archiveUrl, soundArchive } from '../../soundArchive';
 import type { ModVehicle } from '../../vehicle';
 
@@ -31,21 +32,12 @@ declare module '../../../../core/modcar/items' {
   }
 }
 
-declare module '../../../../core/modcar/types' {
-  interface PartInstance {
-    /** a tape deck's: the tape in it, how far into its song it is (s), its volume (0…15; absent: ten) */
-    tape?: ItemInstance;
-    tapeAt?: number;
-    vol?: number;
-  }
-}
-
 /** how loud a deck is at full volume from a seat in its vehicle (the radio's 0.14 at ten of fifteen) */
 const SEAT_LEVEL = 0.21;
 /** each archive song brought to this loudness (RMS), as the radio does */
 const SONG_RMS = 0.2;
 
-const volOf = (inst: PartInstance): number => inst.vol ?? DECK.start;
+const volOf = (inst: PartInstance): number => (Number.isFinite(inst.vol) ? inst.vol! : DECK.start);
 
 /** the radio of a vehicle: its mount, the part in it (null: none) */
 function radioOf(v: ModVehicle): { m: MountDef; inst: PartInstance } | null {
@@ -56,8 +48,6 @@ function radioOf(v: ModVehicle): { m: MountDef; inst: PartInstance } | null {
   }
   return null;
 }
-
-const isDeck = (inst: PartInstance): boolean => !!partDef(inst.part).radio?.tape;
 
 /** a tape's song made up (no archive): its tempo, key and voices, eight bars from its seed */
 function madeUp(t: Tape): Song {
@@ -207,13 +197,22 @@ export class NdTape implements System<GameContext> {
   readonly found = new Set<string>();
   readonly dealt = new Set<string>();
   private rev = -1;
-  /** the left button held on a deck: which, how long, whether it has done its thing */
-  private hold: { v: ModVehicle; m: MountDef; t: number; done: boolean } | null = null;
+  /** the left button held on a loaded deck (Gesture G1: tap <=0.22s play/pause, hold 0.4s eject/swap) */
+  private hold: {
+    v: ModVehicle;
+    m: MountDef;
+    mode: 'seated' | 'foot';
+    intent: 'swap' | 'eject';
+    heldUid: string;
+    t: number;
+    graceT: number;
+    done: boolean;
+  } | null = null;
   /** the last step of the volume (s, its own clock) */
   private volT = -1;
   private time = 0;
-  /** each deck's lid and its tape's slide (0 out … 1 in), by the part */
-  private readonly lids = new WeakMap<PartInstance, { lid: number; slide: number }>();
+  /** each deck's lid, its tape's slide (0 out … 1 in), and lid foley state, by the part */
+  private readonly lids = new WeakMap<PartInstance, { lid: number; slide: number; wasLook: boolean; lidSoundAt: number }>();
 
   readonly slice: SaveSlice<{ had?: string[]; found?: string[]; dealt?: string[] }> = {
     id: 'nd-tape',
@@ -245,15 +244,9 @@ export class NdTape implements System<GameContext> {
   init(ctx: GameContext): void {
     this.ctx = ctx;
     ctx.cockpit.uses.push(this.use);
+    ctx.player.partUses?.push(this.partUse);
     // a buried chest's second keepsake: a tape not had yet
     chestDealers.push(() => [this.dealTape()]);
-    // the stations: FM plays on FM radios (radio_old), never on a tape deck (radio_tape requires a physical cassette #28)
-    ctx.radioLevel.push((v) => {
-      const r = radioOf(v);
-      if (!r) return 1;
-      if (isDeck(r.inst) || r.inst.tape) return 0;
-      return volOf(r.inst) / DECK.start;
-    });
   }
 
   dispose(): void {
@@ -261,7 +254,7 @@ export class NdTape implements System<GameContext> {
     this.voice = null;
   }
 
-  // ------------------------------------------------------------------ the deck from a seat
+  // ------------------------------------------------------------------ unified deck controller (seated + outside/aboard/pinned)
 
   private tapeInHands(): ItemInstance | null {
     const h = this.ctx?.player.held;
@@ -270,82 +263,187 @@ export class NdTape implements System<GameContext> {
 
   readonly use: CockpitUse = {
     claims: (v, m) => m.cat === 'radio' && !!v.build.parts[m.id],
-    actions: (v, m) => this.actions(v, m),
-    press: (v, m, right) => {
-      const inst = v.build.parts[m.id];
-      if (!inst) return false;
-      // right button: station tune on FM radio only; tape decks strictly play inserted physical cassettes
-      if (right) return isDeck(inst) || !!inst.tape;
-      this.hold = { v, m, t: 0, done: false };
-      return true;
-    },
-    release: (v) => {
-      const h = this.hold;
-      this.hold = null;
-      if (!h || h.done || h.v !== v) return;
-      const inst = v.build.parts[h.m.id];
-      if (!inst) return;
-      // Tape deck (#28): must insert a physical cassette to play; tapping while holding a cassette inserts it immediately
-      if (isDeck(inst) && !inst.tape) {
-        const inHands = this.tapeInHands();
-        if (inHands) {
-          this.insert(v, inst, inHands);
-          return;
-        }
-        v.radioOn = false;
-        this.ctx?.sound('switch', 0.45);
-        this.ctx?.player.flashWhy('先插入磁带');
-        return;
-      }
-      // a click: the tape (or FM station on radio_old) stops, or starts again
-      v.radioOn = !v.radioOn;
-      this.ctx?.sound('switch');
-      if (v.radioOn && !inst.tape) this.ctx?.ui.say(v.sys.dash.battery > 0.02 ? `「${stationLabel(v.radioSong)}」` : '电瓶没电', 2.2);
-    },
-    wheel: (v, m, delta) => {
-      const inst = v.build.parts[m.id];
-      if (!inst) return false;
-      const next = volumeStep(volOf(inst), delta < 0 ? 1 : -1, this.time, this.volT);
-      if (next !== null) {
-        this.volT = this.time;
-        if (next !== volOf(inst)) this.ctx?.sound('switch', 0.3);
-        inst.vol = next;
-      }
-      return true;
-    },
+    actions: (v, m) => this.actionsDeck(v, m),
+    card: (v, m) => this.cardDeck(v, m),
+    press: (v, m, right) => this.pressDeck(v, m, right, 'seated'),
+    release: (v) => this.releaseDeck(v),
+    wheel: (v, m, delta) => this.wheelDeck(v, m, delta),
+    ring: (v, m) => this.ringDeck(v, m),
   };
 
-  private actions(v: ModVehicle, m: MountDef): Action[] {
+  readonly partUse: PartUse = {
+    id: 'nd-tape',
+    claims: (v, m) => m.cat === 'radio' && !!v.build.parts[m.id],
+    boxCast: true,
+    allowMovingAboard: true,
+    actions: (v, m) => this.actionsDeck(v, m),
+    card: (v, m) => this.cardDeck(v, m),
+    press: (v, m, _held, right) => this.pressDeck(v, m, right, 'foot'),
+    release: (v) => this.releaseDeck(v),
+    wheel: (v, m, delta) => this.wheelDeck(v, m, delta),
+    ring: (v, m) => this.ringDeck(v, m),
+  };
+
+  private pressDeck(v: ModVehicle, m: MountDef, right: boolean, mode: 'seated' | 'foot'): boolean {
+    if (right) return false;
     const inst = v.build.parts[m.id];
-    const name = partDef(inst.part).name.zh;
-    const deck = isDeck(inst);
+    if (!inst) return false;
     const inHands = this.tapeInHands();
+    if (!inst.tape) {
+      if (inHands) {
+        this.insert(v, inst, inHands);
+        return true;
+      }
+      v.radioOn = false;
+      this.ctx?.sound('latch', 0.45);
+      this.ctx?.player.flashWhy('先手持一盘磁带');
+      return true;
+    }
+    this.hold = {
+      v,
+      m,
+      mode,
+      intent: inHands ? 'swap' : 'eject',
+      heldUid: inHands?.uid ?? '',
+      t: 0,
+      graceT: 0,
+      done: false,
+    };
+    return true;
+  }
+
+  private releaseDeck(v: ModVehicle | null): void {
+    const h = this.hold;
+    this.hold = null;
+    if (!h || h.done || (v && h.v !== v)) return;
+    const targetV = v ?? h.v;
+    const inst = targetV.build.parts[h.m.id];
+    if (!inst || !inst.tape) return;
+    if (h.t <= 0.22) {
+      if (!targetV.radioOn) {
+        if (targetV.sys.dash.battery <= 0.02) {
+          targetV.radioOn = false;
+          this.ctx?.sound('no_power', 0.5);
+          this.ctx?.player.flashWhy('电瓶没电');
+          return;
+        }
+        if (volOf(inst) <= 0) {
+          inst.vol = DECK.start;
+          targetV.radioOn = true;
+          this.ctx?.sound('tape_power_on', 0.6);
+        } else {
+          targetV.radioOn = true;
+          this.ctx?.sound('tape_power_on', 0.5);
+        }
+      } else {
+        targetV.radioOn = false;
+        this.ctx?.sound('tape_power_off', 0.5);
+      }
+    }
+  }
+
+  private wheelDeck(v: ModVehicle, m: MountDef, delta: number): boolean {
+    const inst = v.build.parts[m.id];
+    if (!inst) return false;
+    const prev = volOf(inst);
+    const next = volumeStep(prev, delta < 0 ? 1 : -1, this.time, this.volT);
+    if (next !== null) {
+      this.volT = this.time;
+      inst.vol = next;
+      if (next !== prev) {
+        if (next === 0 && prev > 0) {
+          v.radioOn = false;
+          this.ctx?.sound('tape_power_off', 0.55);
+        } else if (prev === 0 && next > 0) {
+          if (inst.tape) {
+            if (v.sys.dash.battery > 0.02) {
+              v.radioOn = true;
+              this.ctx?.sound('tape_power_on', 0.55);
+            } else {
+              v.radioOn = false;
+              this.ctx?.sound('switch', 0.3);
+              this.ctx?.player.flashWhy('电瓶没电');
+            }
+          } else {
+            v.radioOn = false;
+            this.ctx?.sound('switch', 0.3);
+          }
+        } else {
+          this.ctx?.sound('switch', 0.3);
+        }
+      }
+    }
+    return true;
+  }
+
+  private ringDeck(v: ModVehicle, m: MountDef): number {
+    const h = this.hold;
+    if (!h || h.done || h.v !== v || h.m !== m || h.t <= 0.15) return -1;
+    return Math.min(1, (h.t - 0.15) / (DECK.holdS - 0.15));
+  }
+
+  private actionsDeck(v: ModVehicle, m: MountDef): Action[] {
+    const inst = v.build.parts[m.id];
+    if (!inst) return [];
+    const inHands = this.tapeInHands();
+    const ht = inHands ? tapeOf(inHands.item) : null;
     const vol = `音量 ${Math.round((volOf(inst) / DECK.steps) * 100)}%`;
     const acts: Action[] = [];
     const t = inst.tape ? tapeOf(inst.tape.item) : null;
     if (t) {
-      const on = v.radioOn && this.heard === inst && this.voice?.tape === t.id;
-      const at = on ? this.voice!.at : (inst.tapeAt ?? 0);
-      const dur = on ? this.voice!.dur : 0;
-      const where = dur > 0 ? ` · ${clock(at)} / ${clock(dur)}` : '';
-      void where;
       acts.push({ keys: ['LMB'], text: v.radioOn ? `暂停《${t.title}》` : `播放《${t.title}》` });
-      acts.push({ keys: ['LMB'], hold: true, text: inHands ? '换磁带' : '退出磁带' });
-    } else if (deck) {
-      if (inHands) {
-        const ht = tapeOf(inHands.item);
-        acts.push({ keys: ['LMB'], text: `插入磁带 <b>《${ht?.title ?? ''}》</b>` });
-      } else {
-        acts.push({ keys: ['LMB'], text: '插入磁带', off: true, why: '先手持一盘磁带' });
-      }
+      acts.push({ keys: ['LMB'], hold: true, text: inHands ? `换带《${ht?.title ?? ''}》` : '退出磁带' });
+    } else if (inHands) {
+      acts.push({ keys: ['LMB'], text: `插入磁带 <b>《${ht?.title ?? ''}》</b>` });
     } else {
-      acts.push(v.radioOn ? { keys: ['LMB'], text: `关掉 <b>${name}</b>` } : { keys: ['LMB'], text: `打开 <b>${name}</b>` });
-      if (v.radioOn) acts.push({ keys: ['RMB'], text: '换台' });
-      if (inHands) acts.push({ keys: ['LMB'], hold: true, text: '放进磁带', off: true, why: '放不了磁带' });
+      acts.push({ keys: ['LMB'], text: '先手持一盘磁带', off: true, showOff: true, why: '先手持一盘磁带' });
     }
     acts.push({ keys: ['Wheel'], text: vol });
-    if (v.sys.dash.battery <= 0.02) acts.push({ keys: ['LMB'], text: '播放', off: true, why: '电瓶没电' });
+    if (t && v.sys.dash.battery <= 0.02) acts.push({ keys: ['LMB'], text: '播放', off: true, why: '电瓶没电' });
     return acts;
+  }
+
+  private cardDeck(v: ModVehicle, m: MountDef): ItemCard | null {
+    const inst = v.build.parts[m.id];
+    if (!inst) return null;
+    const t = inst.tape ? tapeOf(inst.tape.item) : null;
+    const vol = volOf(inst);
+    const hasPower = v.sys.dash.battery > 0.02;
+    const playing = !!t && v.radioOn && hasPower && vol > 0;
+    const active = playing && this.heard === inst && this.voice?.tape === t.id;
+    const at = active ? this.voice!.at : (inst.tapeAt ?? 0);
+    const dur = active ? this.voice!.dur : 0;
+    const status = !t ? '空仓' : !hasPower ? '电瓶没电' : playing ? '播放中' : '已暂停';
+    const statusTone: 'good' | 'bad' | undefined = !t ? undefined : !hasPower ? 'bad' : playing ? 'good' : undefined;
+    const rows = [
+      { label: '磁带', value: t ? `《${t.title}》` : '空仓 · 需插入物理磁带', ...(t ? { tone: 'good' as const } : {}) },
+      { label: '状态', value: status, ...(statusTone ? { tone: statusTone } : {}) },
+      { label: '音量', value: `${vol} / ${DECK.steps}` },
+    ];
+    const bars = t
+      ? [
+          {
+            label: '播放进度',
+            value: dur > 0 ? Math.min(dur, Math.max(0, at)) : 0,
+            max: Math.max(1, dur),
+            text: dur > 0 ? `${clock(at)} / ${clock(dur)}` : clock(at),
+            tone: 'good' as const,
+          },
+        ]
+      : [];
+    return {
+      key: `deck:${inst.uid}:${t?.id ?? ''}:${status}:${vol}`,
+      icon: 'electric',
+      cat: t ? `车载卡带机 · 《${t.title}》` : '车载卡带机 · 空仓',
+      name: t ? `《${t.title}》` : '车载卡带机',
+      stars: 2,
+      badges: [{ text: status, tone: !hasPower && t ? 'warn' : playing ? 'stock' : 'note' }],
+      blurb: t ? '左键点击播放/暂停，长按退带或换带，滚轮调音量。' : '手持物理磁带左键点击即可插入并播放。',
+      rows,
+      bars,
+      notes: !hasPower && t ? [{ text: '电瓶电量不足，无法播放。', tone: 'warn' }] : [],
+      foot: { cond: inst.cond, mass: 2 },
+    };
   }
 
   /** a tape from the hands into the deck (the one in it, if any, into the hands in its place) */
@@ -358,18 +456,24 @@ export class NdTape implements System<GameContext> {
     pl.slots[i] = old ? { kind: 'item', item: old } : null;
     inst.tape = item;
     inst.tapeAt = 0;
-    v.radioOn = true;
+    if (volOf(inst) <= 0) inst.vol = DECK.start;
+    const hasPower = v.sys.dash.battery > 0.02;
+    v.radioOn = hasPower;
     const st = this.lids.get(inst);
     if (st) st.slide = 0;
-    ctx.sound('container_open', 0.35);
+    ctx.sound('tape_insert', 0.7);
     const t = tapeOf(item.item)!;
     const first = !this.had.has(t.id);
     this.had.add(t.id);
-    ctx.ui.say(first ? `《${t.title}》· ${this.had.size} / ${TAPES.length}` : `《${t.title}》`, 2.4);
+    if (!hasPower) {
+      ctx.ui.say(`已插入《${t.title}》（电瓶没电）`, 2.4);
+    } else {
+      ctx.ui.say(first ? `《${t.title}》· ${this.had.size} / ${TAPES.length}` : `《${t.title}》`, 2.4);
+    }
   }
 
   /** the tape out of the deck into a free hand */
-  private eject(inst: PartInstance): void {
+  private eject(v: ModVehicle, inst: PartInstance): void {
     const ctx = this.ctx!;
     const item = inst.tape;
     if (!item) return;
@@ -380,9 +484,10 @@ export class NdTape implements System<GameContext> {
     pl.sel = free;
     delete inst.tape;
     delete inst.tapeAt;
+    v.radioOn = false;
     const st = this.lids.get(inst);
     if (st) st.slide = 1;
-    ctx.sound('container_open', 0.3);
+    ctx.sound('tape_eject', 0.7);
   }
 
   // ------------------------------------------------------------------ every frame
@@ -410,18 +515,40 @@ export class NdTape implements System<GameContext> {
       this.found.add(inHands.item);
       (inHands.state ??= {}).dealt = true;
     }
-    // the left button held on a deck from a seat
+    // left button held on a loaded deck (both seated and outside/aboard/pinned)
     const h = this.hold;
     if (h && !h.done) {
       const inst = h.v.build.parts[h.m.id];
-      if (ctx.seated !== h.v || ctx.cockpit.aimed !== h.m || !inst) this.hold = null;
-      else {
-        h.t += dt;
-        if (h.t >= DECK.holdS) {
-          h.done = true;
-          const inHands = this.tapeInHands();
-          if (inHands && isDeck(inst)) this.insert(h.v, inst, inHands);
-          else if (inst.tape) this.eject(inst);
+      const curUid = inHands?.uid ?? '';
+      const modeOk = h.mode === 'seated' ? ctx.seated === h.v : !ctx.seated;
+      if (!inst || !inst.tape || !modeOk || curUid !== h.heldUid) {
+        this.hold = null;
+      } else {
+        const pt = ctx.player.target;
+        const onSelf =
+          h.mode === 'seated'
+            ? ctx.cockpit.aimed === h.m
+            : pt?.kind === 'part' && pt.v === h.v && pt.mount === h.m;
+        const onOther =
+          h.mode === 'seated'
+            ? (ctx.cockpit.aimed !== null && ctx.cockpit.aimed !== h.m) || !!ctx.cockpit.aimedLoose
+            : pt !== null && !(pt.kind === 'part' && pt.v === h.v && pt.mount === h.m);
+        if (onSelf) {
+          h.graceT = 0;
+          h.t += dt;
+          if (h.t >= DECK.holdS) {
+            h.done = true;
+            if (h.intent === 'swap') {
+              if (inHands && inHands.uid === h.heldUid) this.insert(h.v, inst, inHands);
+            } else {
+              this.eject(h.v, inst);
+            }
+          }
+        } else if (!onOther) {
+          h.graceT += dt;
+          if (h.graceT > 0.2) this.hold = null;
+        } else {
+          this.hold = null;
         }
       }
     }
@@ -431,14 +558,21 @@ export class NdTape implements System<GameContext> {
 
   /** the deck heard: the loudest one playing a tape, its place in the song kept on it */
   private hear(dt: number, ctx: GameContext): void {
-    const au = ctx.audio;
-    if (!au?.context || !au.output) return;
     let best: { v: ModVehicle; inst: PartInstance; l: number } | null = null;
     const w = ctx.player.walker;
     for (const v of ctx.vehicles) {
       const r = radioOf(v);
-      if (!r?.inst.tape || !v.radioOn || v.sys.dash.battery <= 0.02) continue;
-      const vol = volOf(r.inst) / DECK.steps;
+      if (!r) {
+        if (v.radioOn) v.radioOn = false;
+        continue;
+      }
+      const vStep = volOf(r.inst);
+      if (v.radioOn && (!r.inst.tape || vStep <= 0)) {
+        v.radioOn = false;
+        continue;
+      }
+      if (!r.inst.tape || !v.radioOn || v.sys.dash.battery <= 0.02 || vStep <= 0) continue;
+      const vol = vStep / DECK.steps;
       let l: number;
       if (ctx.seated === v || ctx.player.aboard?.v === v) l = SEAT_LEVEL * vol;
       else {
@@ -448,6 +582,8 @@ export class NdTape implements System<GameContext> {
       }
       if (l > 0.0005 && (!best || l > best.l)) best = { v, inst: r.inst, l };
     }
+    const au = ctx.audio;
+    if (!au?.context || !au.output) return;
     this.voice ??= new TapeVoice(au.context, au.output);
     const voice = this.voice;
     if (!best) {
@@ -480,21 +616,30 @@ export class NdTape implements System<GameContext> {
     return s?.file ?? '';
   }
 
-  /** the decks' lids open while looked at from a seat, their tapes slid in, their volume knobs turned */
+  /** the decks' lids open while looked at (seated or outside), their tapes slid in, their volume knobs turned */
   private pose(dt: number, ctx: GameContext): void {
     const sv = ctx.seated;
+    const pt = ctx.player.target;
     for (const v of ctx.vehicles) {
       const r = radioOf(v);
-      if (!r || !isDeck(r.inst)) continue;
+      if (!r) continue;
       if (sv !== v && Math.hypot(v.sim.px - ctx.player.walker.x, v.sim.pz - ctx.player.walker.z) > 30) continue;
       const node = v.view.nodeOf(r.m.id);
       if (!node) continue;
       let st = this.lids.get(r.inst);
       if (!st) {
-        st = { lid: 0, slide: r.inst.tape ? 1 : 0 };
+        st = { lid: 0, slide: r.inst.tape ? 1 : 0, wasLook: false, lidSoundAt: -1 };
         this.lids.set(r.inst, st);
       }
-      const look = sv === v && ctx.cockpit.aimed === r.m ? 1 : 0;
+      const look = (sv === v && ctx.cockpit.aimed === r.m) || (!sv && pt?.kind === 'part' && pt.v === v && pt.mount === r.m) ? 1 : 0;
+      const nowLook = look > 0;
+      if (nowLook !== st.wasLook) {
+        st.wasLook = nowLook;
+        if (this.time - st.lidSoundAt >= 0.25) {
+          st.lidSoundAt = this.time;
+          ctx.sound(nowLook ? 'tape_lid_open' : 'tape_lid_close', 0.45);
+        }
+      }
       st.lid = look ? Math.min(1, st.lid + dt / DECK.lidOpenS) : Math.max(0, st.lid - dt / DECK.lidShutS);
       st.slide = r.inst.tape ? Math.min(1, st.slide + dt / DECK.slideS) : Math.max(0, st.slide - dt / DECK.slideS);
       const door = node.getObjectByName('TAPE_DOOR');
@@ -510,7 +655,7 @@ export class NdTape implements System<GameContext> {
         cas.position.x = (cas.userData.restX as number) - 0.03 * (1 - k);
       }
       const knob = node.getObjectByName('KNOB_L');
-      if (knob) knob.rotation.x = v.radioOn ? (DECK.knobDeg * Math.PI * (volOf(r.inst) / DECK.steps)) / 180 : 0;
+      if (knob) knob.rotation.x = v.radioOn && r.inst.tape ? (DECK.knobDeg * Math.PI * (volOf(r.inst) / DECK.steps)) / 180 : 0;
     }
   }
 
@@ -524,37 +669,38 @@ export class NdTape implements System<GameContext> {
       const v = this.ctx?.vehicles[vi];
       const r = v ? radioOf(v) : null;
       if (!v || !r) return null;
-      return { tape: r.inst.tape?.item ?? null, at: r.inst.tapeAt ?? 0, vol: volOf(r.inst), on: v.radioOn, deck: isDeck(r.inst) };
+      return { tape: r.inst.tape?.item ?? null, at: r.inst.tapeAt ?? 0, vol: volOf(r.inst), on: v.radioOn, deck: true };
     },
     /** what is heard now */
     heard: (): { tape: string; file: string; at: number; dur: number } => ({ tape: this.voice?.tape ?? '', file: this.voice?.file ?? '', at: this.voice?.at ?? 0, dur: this.voice?.dur ?? 0 }),
-    /** the tape in the hands put into the seated vehicle's deck at once (as the button held), or the one in it taken out */
+    /** the tape in the hands put into the seated vehicle's deck at once, or the one in it taken out */
     insert: (): boolean => {
       const v = this.ctx?.seated;
       const r = v ? radioOf(v) : null;
       const item = this.tapeInHands();
-      if (!v || !r || !item || !isDeck(r.inst)) return false;
+      if (!v || !r || !item) return false;
       this.insert(v, r.inst, item);
       return true;
     },
     eject: (): boolean => {
       const v = this.ctx?.seated;
       const r = v ? radioOf(v) : null;
-      if (!r?.inst.tape) return false;
-      this.eject(r.inst);
+      if (!v || !r?.inst.tape) return false;
+      this.eject(v, r.inst);
       return !r.inst.tape;
     },
     volume: (n: number): number => {
       const v = this.ctx?.seated;
       const r = v ? radioOf(v) : null;
-      if (!r) return -1;
+      if (!v || !r) return -1;
       r.inst.vol = Math.max(0, Math.min(DECK.steps, n));
+      if (r.inst.vol <= 0) v.radioOn = false;
       return r.inst.vol;
     },
     had: (): string[] => [...this.had],
     /** the tapes' song titles as the archive has them (where it has them) */
     songs: (): { id: string; title: string; file: string }[] => TAPES.map((t) => ({ id: t.id, title: songTitle(t.song), file: this.fileOf(t) })),
-    stations: (): number => SONGS.length,
+    stations: (): number => STATION_GENRES.length,
   };
 }
 

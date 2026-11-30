@@ -198,7 +198,20 @@ export type FoleyShot =
   /** an instant camera's mechanical two-curtain shutter click (~0.14 s) */
   | 'camera_shutter'
   /** an instant camera's motorized roller feeding and popping out a print (~1.2 s) */
-  | 'camera_eject';
+  | 'camera_eject'
+  // the cassette deck (v3/nd-tape): spring lid, cassette slide/latch, eject spring, rotary power detent
+  /** the cassette deck's hinged lid releasing and swinging open (~0.18 s) */
+  | 'tape_lid_open'
+  /** the cassette deck's lid closing onto the bezel and snapping home (~0.16 s) */
+  | 'tape_lid_close'
+  /** a cassette sliding along the deck's guides and locking onto the capstan (~0.34 s) */
+  | 'tape_insert'
+  /** the deck's eject catch firing, spring-popping and gliding the cassette out (~0.30 s) */
+  | 'tape_eject'
+  /** the deck's volume knob clicking off zero into power-on with a soft amp thump (~0.12 s) */
+  | 'tape_power_on'
+  /** the deck's volume knob snapping back to zero power-off (~0.11 s) */
+  | 'tape_power_off';
 
 export type FoleyLoop =
   | 'ratchet'
@@ -4641,6 +4654,128 @@ function cameraEject(): Recipe {
   };
 }
 
+/** the cassette deck's hinged plastic lid releasing and opening (~0.18 s) or closing onto the bezel and latching (~0.16 s) */
+function tapeLid(open: boolean): Recipe {
+  return (sr, rng) => {
+    const len = open ? 0.18 : 0.16;
+    const x = S(sr, len);
+    const n = x.length;
+    const flap = noise(n, rng);
+    biquad(flap, sr, 'bandpass', open ? 1250 : 1100, 1.2);
+    const rf = rmsOf(flap);
+    if (open) {
+      // light spring catch release click
+      burst(x, sr, Math.floor(0.002 * sr), 0.005, 0.55, rng, { attack: 0.0001, decay: 0.001, filter: [['highpass', 2200]] });
+      strike(x, sr, Math.floor(0.002 * sr), [[rng.range(2500, 2900), 1, 0.008], [rng.range(4100, 4700), 0.55, 0.005]], 0.45, rng);
+      // damped hinged flap swinging out
+      const f0 = 0.012;
+      const f1 = 0.112;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        if (t < f0 || t > f1) continue;
+        x[i] += ((0.22 * flap[i]) / rf) * Math.sin((Math.PI * (t - f0)) / (f1 - f0));
+      }
+      // soft plastic end-stop knock
+      const k = Math.floor(rng.range(0.105, 0.12) * sr);
+      burst(x, sr, k, 0.028, 0.65, rng, { attack: 0.0005, decay: 0.006, filter: [['bandpass', 820, 1.1]] });
+      strike(x, sr, k, [[rng.range(640, 760), 1, 0.018], [rng.range(1280, 1480), 0.5, 0.011]], 0.42, rng);
+      return normalize(edges(x, sr, 0.5, 16), 0.62);
+    }
+    // closing flap glide into bezel thock + crisp latch snap
+    const f0 = 0.002;
+    const f1 = 0.056;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      if (t < f0 || t > f1) continue;
+      x[i] += ((0.2 * flap[i]) / rf) * Math.sin((Math.PI * (t - f0)) / (f1 - f0));
+    }
+    const th = Math.floor(0.052 * sr);
+    thudInto(x, sr, 0.052, rng, 0.72, 360, 0.012);
+    strike(x, sr, th, [[rng.range(540, 640), 1, 0.02], [rng.range(1120, 1280), 0.6, 0.013], [rng.range(2000, 2300), 0.35, 0.008]], 0.48, rng);
+    latchInto(x, sr, rng.range(0.064, 0.074), rng, 0.65);
+    return normalize(edges(x, sr, 0.5, 16), 0.72);
+  };
+}
+
+/** a cassette sliding along the metal guide rails and seating home onto the capstan with a two-stage lock (~0.34 s) */
+function tapeInsert(): Recipe {
+  return (sr, rng) => {
+    const len = 0.34;
+    const x = S(sr, len);
+    const n = x.length;
+    const slide = noise(n, rng);
+    biquad(slide, sr, 'bandpass', 1950, 1.3);
+    biquad(slide, sr, 'peaking', 3300, 1.6, 3.5);
+    const rs = rmsOf(slide);
+    const s0 = 0.008;
+    const s1 = 0.21;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      if (t < s0 || t > s1) continue;
+      const u = (t - s0) / (s1 - s0);
+      x[i] += ((0.26 * slide[i]) / rs) * Math.sin(Math.PI * u) * (0.82 + 0.18 * Math.sin(2 * Math.PI * 28 * t));
+    }
+    // light hollow cassette shell tap as it enters the bay
+    strike(x, sr, Math.floor(0.036 * sr), [[rng.range(1080, 1240), 1, 0.022], [rng.range(2150, 2450), 0.45, 0.014]], 0.22, rng);
+    // seating bottom-out thock + spring lock click
+    const seat = rng.range(0.21, 0.224);
+    thudInto(x, sr, seat, rng, 0.68, 290, 0.014);
+    strike(x, sr, Math.floor(seat * sr), [[rng.range(680, 780), 1, 0.024], [rng.range(1480, 1680), 0.55, 0.014]], 0.44, rng);
+    latchInto(x, sr, seat + rng.range(0.016, 0.024), rng, 0.85);
+    return normalize(edges(x, sr, 0.5, 20), 0.78);
+  };
+}
+
+/** the eject catch snapping free, spring-popping the cassette out along the rails (~0.30 s) */
+function tapeEject(): Recipe {
+  return (sr, rng) => {
+    const len = 0.3;
+    const x = S(sr, len);
+    const n = x.length;
+    // eject release latch
+    latchInto(x, sr, 0.004, rng, 0.8);
+    // damped coiled spring kick + plastic housing knock
+    const kick = rng.range(0.02, 0.028);
+    thudInto(x, sr, kick, rng, 0.58, 340, 0.012);
+    strike(x, sr, Math.floor(kick * sr), [[rng.range(1380, 1560), 1, 0.022], [rng.range(2800, 3150), 0.55, 0.014], [rng.range(4400, 4900), 0.3, 0.008]], 0.48, rng);
+    // cassette gliding outward along rails
+    const slide = noise(n, rng);
+    biquad(slide, sr, 'bandpass', 2350, 1.35);
+    const rs = rmsOf(slide);
+    const s0 = kick + 0.008;
+    const s1 = s0 + 0.175;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      if (t < s0 || t > s1) continue;
+      const u = (t - s0) / (s1 - s0);
+      x[i] += ((0.24 * slide[i]) / rs) * Math.sin(Math.PI * u) * (1 - 0.35 * u);
+    }
+    // soft stop-tab tick at full extension
+    strike(x, sr, Math.floor((s1 - 0.006) * sr), [[rng.range(1750, 1980), 1, 0.012], [rng.range(3150, 3550), 0.45, 0.008]], 0.32, rng);
+    return normalize(edges(x, sr, 0.5, 20), 0.74);
+  };
+}
+
+/** the deck's rotary volume knob clicking off zero into power-on (~0.12 s) or snapping down to power-off (~0.11 s) */
+function tapePower(on: boolean): Recipe {
+  return (sr, rng) => {
+    const len = on ? 0.12 : 0.11;
+    const x = S(sr, len);
+    const a = Math.floor(0.003 * sr);
+    if (on) {
+      burst(x, sr, a, 0.004, 0.6, rng, { attack: 0.0001, decay: 0.0008, filter: [['highpass', 1900]] });
+      strike(x, sr, a, [[rng.range(2650, 3000), 1, 0.009], [rng.range(4350, 4850), 0.55, 0.006], [rng.range(6100, 6700), 0.25, 0.004]], 0.52, rng);
+      thudInto(x, sr, 0.015, rng, 0.62, 200, 0.016);
+      ring(x, sr, Math.floor(0.015 * sr), rng.range(300, 340), 0.26, 0.022);
+      return normalize(edges(x, sr, 0.5, 14), 0.62);
+    }
+    burst(x, sr, a, 0.005, 0.58, rng, { attack: 0.0001, decay: 0.001, filter: [['bandpass', 2100, 1.3]] });
+    strike(x, sr, a, [[rng.range(1950, 2250), 1, 0.009], [rng.range(3200, 3600), 0.5, 0.006]], 0.48, rng);
+    thudInto(x, sr, 0.014, rng, 0.7, 155, 0.015);
+    return normalize(edges(x, sr, 0.5, 14), 0.58);
+  };
+}
+
 // ------------------------------------------------------------------ catalogue
 
 const SHOT_LEVEL: Record<FoleyShot, number> = {
@@ -4673,6 +4808,8 @@ const SHOT_LEVEL: Record<FoleyShot, number> = {
   pan_place: 0.55, pan_lift: 0.4, stove_cover_open: 0.36, stove_cover_close: 0.4, canister_in: 0.46, canister_out: 0.4, plate_clink: 0.42,
   dish_fail: 0.36, book_open: 0.34, book_close: 0.36, book_page: 0.26, book_write: 0.3,
   camera_shutter: 0.58, camera_eject: 0.42,
+  // the cassette deck
+  tape_lid_open: 0.36, tape_lid_close: 0.4, tape_insert: 0.48, tape_eject: 0.45, tape_power_on: 0.36, tape_power_off: 0.34,
 };
 
 const LOOP_LEVEL: Record<FoleyLoop, number> = {
@@ -4821,6 +4958,12 @@ export function recipe(kind: FoleyShot | FoleyLoop, o: FoleyOpts = {}): Recipe {
     case 'book_write': return bookWrite();
     case 'camera_shutter': return cameraShutter();
     case 'camera_eject': return cameraEject();
+    case 'tape_lid_open': return tapeLid(true);
+    case 'tape_lid_close': return tapeLid(false);
+    case 'tape_insert': return tapeInsert();
+    case 'tape_eject': return tapeEject();
+    case 'tape_power_on': return tapePower(true);
+    case 'tape_power_off': return tapePower(false);
     case 'flame_gas': return flameGas();
     case 'sizzle': return sizzleLoop();
     case 'boil': return boilLoop();

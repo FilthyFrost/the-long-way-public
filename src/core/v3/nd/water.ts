@@ -60,6 +60,9 @@ export const VESSELS: Readonly<Record<string, VesselKind>> = {
   ing_milk: { flow: 1, takes: 'any', way: 'out', found: [0.25, 1] },
 };
 
+/** Guaranteed minimum water reserve in any roadside hand pump (L), eliminating late-game 0.04 L droughts. */
+export const PUMP_MIN_L = 2.5;
+
 /** Nomad Drive's hand pump (water pump reservoir, pump handle animator) */
 export const PUMP = {
   holds: 20,
@@ -96,6 +99,8 @@ export interface Vessel {
   litres: number;
   /** of what (null: empty) */
   liquid: DrinkLiquid | null;
+  /** volumetric coolant contamination share (0..1; > 1e-4 blocks drinking, watering, cooking, coffee) */
+  coolantRatio?: number;
 }
 
 declare module '../../modcar/items' {
@@ -108,6 +113,59 @@ declare module '../../modcar/items' {
 }
 
 const EMPTY = 1e-4;
+const COOLANT_EPS = 1e-4;
+
+type CoolantTool = Tool & { coolantRatio?: number };
+
+/** Volumetric coolant share (0..1) on an item vessel (0 when empty or clean). */
+export function itemCoolantRatio(inst: ItemInstance): number {
+  if ((inst.litres ?? 0) <= EMPTY) return 0;
+  const r = inst.state?.coolantRatio;
+  return typeof r === 'number' && Number.isFinite(r) ? Math.max(0, Math.min(1, r)) : 0;
+}
+
+/** True when an item vessel contains radiator coolant (blocks drinking, watering, cooking, coffee). */
+export function isCoolantContaminated(inst: ItemInstance): boolean {
+  return itemCoolantRatio(inst) > COOLANT_EPS;
+}
+
+/** Volumetric coolant share (0..1) on a liquid tool (`bottle` or `jerrycan`), handling both `coolantRatio` and legacy boolean `coolant`. */
+export function toolCoolantRatio(t: Tool): number {
+  if ((t.litres ?? 0) <= EMPTY) return 0;
+  const r = (t as CoolantTool).coolantRatio;
+  if (typeof r === 'number' && Number.isFinite(r)) return Math.max(0, Math.min(1, r));
+  return t.coolant ? 1 : 0;
+}
+
+/** True when `v` is a non-null vessel whose contents (if any) are uncontaminated water. */
+export function isCleanWaterVessel(v: Vessel | null | undefined): boolean {
+  if (!v) return false;
+  if ((v.coolantRatio ?? 0) > COOLANT_EPS) return false;
+  return v.liquid === null || v.liquid === 'water';
+}
+
+/** Classify a terrain water sample for direct scooping: freshwater river/lake (1/2), salt sea (3), frozen ice (>=0.5), or dry land (null). */
+export function waterSourceKind(wkind: number, frozen: number, depth: number): 'fresh' | 'salt' | 'frozen' | null {
+  if (wkind <= 0 || !Number.isFinite(depth) || depth <= 0.05) return null;
+  if (frozen >= 0.5) return 'frozen';
+  if (wkind === 3) return 'salt';
+  if (wkind === 1 || wkind === 2) return 'fresh';
+  return null;
+}
+
+/**
+ * Mark a freshly crafted reusable vessel (`nd_bucket`, `nd_water_can`, etc.) as explicitly settled and empty
+ * (`litres = 0`, `state.found = true`) so `foundFill()` never spawns magic water/beer on pickup or placement.
+ */
+export function initCraftedVessel(inst: ItemInstance): ItemInstance {
+  if (VESSELS[inst.item]?.found) {
+    inst.litres = 0;
+    inst.state = { ...inst.state, found: true };
+    if (inst.state.liquid) delete inst.state.liquid;
+    if (inst.state.coolantRatio !== undefined) delete inst.state.coolantRatio;
+  }
+  return inst;
+}
 
 /** the vessel an item is (a drink the rules know as one), as a view of it: setting its litres and liquid sets the item's; null: none */
 export function itemVessel(inst: ItemInstance): Vessel | null {
@@ -124,27 +182,50 @@ export function itemVessel(inst: ItemInstance): Vessel | null {
     },
     set litres(l: number) {
       inst.litres = l <= EMPTY ? 0 : Math.round(l * 10000) / 10000;
-      if (inst.litres === 0 && inst.state?.liquid) delete inst.state.liquid;
+      if (inst.litres === 0 && inst.state) {
+        if (inst.state.liquid) delete inst.state.liquid;
+        if (inst.state.coolantRatio !== undefined) delete inst.state.coolantRatio;
+        if (Object.keys(inst.state).length === 0) delete inst.state;
+      }
     },
     get liquid() {
       return (inst.litres ?? 0) > EMPTY ? (inst.state?.liquid ?? d.liquid) : null;
     },
     set liquid(q: DrinkLiquid | null) {
       if (q === null || q === d.liquid) {
-        if (inst.state?.liquid) delete inst.state.liquid;
+        if (inst.state?.liquid) {
+          delete inst.state.liquid;
+          if (Object.keys(inst.state).length === 0) delete inst.state;
+        }
         return;
       }
       inst.state ??= {};
       inst.state.liquid = q;
+    },
+    get coolantRatio() {
+      return itemCoolantRatio(inst);
+    },
+    set coolantRatio(r: number) {
+      const clamped = Number.isFinite(r) ? Math.max(0, Math.min(1, r)) : 0;
+      if (clamped <= COOLANT_EPS || (inst.litres ?? 0) <= EMPTY) {
+        if (inst.state?.coolantRatio !== undefined) {
+          delete inst.state.coolantRatio;
+          if (Object.keys(inst.state).length === 0) delete inst.state;
+        }
+        return;
+      }
+      inst.state ??= {};
+      inst.state.coolantRatio = Math.round(clamped * 10000) / 10000;
     },
   };
 }
 
 /** the vessel a tool is (the radiator's water bottle, or an empty/water-filled jerrycan), null when holding fuel or coolant */
 export function toolVessel(t: Tool): Vessel | null {
+  const ct = t as CoolantTool;
   if (t.kind === 'bottle') {
-    // Coolant (antifreeze) is NOT pure water — cannot water plants or pour into drinking vessels until emptied!
-    if (t.coolant && (t.litres ?? 0) > EMPTY) return null;
+    // Coolant (antifreeze) is NOT pure water — cannot water plants, cook, or pour into drinking vessels until emptied!
+    if (toolCoolantRatio(t) > COOLANT_EPS) return null;
     const info = TOOL_INFO.bottle;
     return {
       holds: info.capacity,
@@ -156,17 +237,38 @@ export function toolVessel(t: Tool): Vessel | null {
       },
       set litres(l: number) {
         t.litres = l <= EMPTY ? 0 : Math.round(l * 10000) / 10000;
-        if (t.litres === 0 && t.coolant) delete t.coolant;
+        if (t.litres === 0) {
+          if (t.coolant) delete t.coolant;
+          if (ct.coolantRatio !== undefined) delete ct.coolantRatio;
+        }
       },
       get liquid() {
-        return (t.litres ?? 0) > EMPTY && !t.coolant ? 'water' : null;
+        return (t.litres ?? 0) > EMPTY ? 'water' : null;
       },
       set liquid(q: DrinkLiquid | null) {
-        if (q === 'water') delete t.coolant;
+        if (q === null) {
+          delete t.coolant;
+          delete ct.coolantRatio;
+        }
+      },
+      get coolantRatio() {
+        return toolCoolantRatio(t);
+      },
+      set coolantRatio(r: number) {
+        const clamped = Number.isFinite(r) ? Math.max(0, Math.min(1, r)) : 0;
+        if (clamped <= COOLANT_EPS || (t.litres ?? 0) <= EMPTY) {
+          delete t.coolant;
+          delete ct.coolantRatio;
+          return;
+        }
+        ct.coolantRatio = Math.round(clamped * 10000) / 10000;
+        t.coolant = true;
       },
     };
   }
   if (t.kind === 'jerrycan') {
+    // Coolant-contaminated jerrycan is NOT pure water!
+    if (toolCoolantRatio(t) > COOLANT_EPS) return null;
     // Emergent jerrycan water support: once emptied of fuel, a jerrycan can hold up to 20 L of water to water plants or pour into buckets!
     if (!t.water && (t.litres ?? 0) > EMPTY) return null;
     const info = TOOL_INFO.jerrycan;
@@ -180,10 +282,14 @@ export function toolVessel(t: Tool): Vessel | null {
       },
       set litres(l: number) {
         t.litres = l <= EMPTY ? 0 : Math.round(l * 10000) / 10000;
-        if (t.litres === 0 && t.water) delete t.water;
+        if (t.litres === 0) {
+          if (t.water) delete t.water;
+          if (t.coolant) delete t.coolant;
+          if (ct.coolantRatio !== undefined) delete ct.coolantRatio;
+        }
       },
       get liquid() {
-        return (t.litres ?? 0) > EMPTY && t.water ? 'water' : null;
+        return (t.litres ?? 0) > EMPTY && (t.water || toolCoolantRatio(t) > COOLANT_EPS) ? 'water' : null;
       },
       set liquid(q: DrinkLiquid | null) {
         if (q === 'water') {
@@ -191,23 +297,49 @@ export function toolVessel(t: Tool): Vessel | null {
           delete t.fuel;
         } else if (q === null) {
           delete t.water;
+          delete t.coolant;
+          delete ct.coolantRatio;
         }
+      },
+      get coolantRatio() {
+        return toolCoolantRatio(t);
+      },
+      set coolantRatio(r: number) {
+        const clamped = Number.isFinite(r) ? Math.max(0, Math.min(1, r)) : 0;
+        if (clamped <= COOLANT_EPS || (t.litres ?? 0) <= EMPTY) {
+          delete t.coolant;
+          delete ct.coolantRatio;
+          return;
+        }
+        ct.coolantRatio = Math.round(clamped * 10000) / 10000;
+        t.coolant = true;
       },
     };
   }
   return null;
 }
 
-/** Helpful Chinese reason when a liquid tool cannot water plants because it holds fuel or coolant (null if usable or not a liquid tool) */
+/** Helpful Chinese reason when a liquid tool cannot water plants or cook because it holds fuel or coolant (null if usable or not a liquid tool) */
 export function nonWaterToolWhy(t: Tool): string | null {
   const l = t.litres ?? 0;
   if (l <= EMPTY) return null;
+  if ((t.kind === 'bottle' || t.kind === 'jerrycan') && toolCoolantRatio(t) > COOLANT_EPS) {
+    return '里面装的是冷却液，不能浇花（长按 F 倒空）';
+  }
   if (t.kind === 'jerrycan' && !t.water) {
     const f = t.fuel === 'diesel' ? '柴油' : t.fuel === 'mix2t' ? '混合油' : '汽油';
     return `油桶里装的是${f}，长按 F 倒空后再接水`;
   }
-  if (t.kind === 'bottle' && t.coolant) return '里面装的是冷却液，不能浇花（长按 F 倒空）';
   if (t.kind === 'oilcan') return '机油不能浇花';
+  return null;
+}
+
+/** Helpful Chinese reason when a held item vessel cannot be used as clean water (null if usable or empty). */
+export function nonWaterItemWhy(inst: ItemInstance): string | null {
+  if ((inst.litres ?? 0) <= EMPTY) return null;
+  if (isCoolantContaminated(inst)) return '里面装的是冷却液，不可饮用或浇花（长按 F 倒空）';
+  const v = itemVessel(inst);
+  if (v && v.liquid !== null && v.liquid !== 'water') return '里面装的不是清水';
   return null;
 }
 
@@ -264,15 +396,22 @@ export function intoHands(held: Vessel, other: Vessel): boolean {
   return false;
 }
 
-/** liquid run from src into dst for dt at src's speed; the litres that went */
+/** liquid run from src into dst for dt at src's speed; preserves volumetric coolantRatio mixing; returns litres moved */
 export function pour(src: Vessel, dst: Vessel, dt: number): number {
   if (dt <= 0 || flowWhy(src, dst) !== 'ok') return 0;
   const l = Math.min(src.flow * dt, src.litres, dst.holds - dst.litres);
   if (l <= 0) return 0;
   const q = src.liquid;
+  const srcR = Math.max(0, Math.min(1, src.coolantRatio ?? 0));
+  const dstL = dst.litres;
+  const dstR = dstL > EMPTY ? Math.max(0, Math.min(1, dst.coolantRatio ?? 0)) : 0;
   if (dst.liquid === null) dst.liquid = q;
   src.litres -= l;
   dst.litres += l;
+  const newDstL = dstL + l;
+  if (newDstL > EMPTY && (srcR > COOLANT_EPS || dstR > COOLANT_EPS)) {
+    dst.coolantRatio = (dstL * dstR + l * srcR) / newDstL;
+  }
   return l;
 }
 
@@ -321,11 +460,12 @@ export function foundFill(inst: ItemInstance, seed: number, fillChance = 1): boo
   return true;
 }
 
-/** a pump's water as found (its world's seed and the pump's own key): the same every time (v8: scaled by `fillScale`) */
+/** a pump's water as found (its world's seed and the pump's own key): the same every time (v8: scaled by `fillScale`, floored at PUMP_MIN_L) */
 export function pumpFound(seed: number, key: number, fillScale = 1): number {
   const r = new Rng(hash2(seed | 0, key | 0, 0x9a3b));
   const [lo, hi] = PUMP.found;
-  return Math.round(PUMP.holds * (lo + r.next() * (hi - lo)) * Math.max(0, Math.min(1, fillScale)) * 100) / 100;
+  const raw = Math.round(PUMP.holds * (lo + r.next() * (hi - lo)) * Math.max(0, Math.min(1, fillScale)) * 100) / 100;
+  return Math.min(PUMP.holds, Math.max(PUMP_MIN_L, raw));
 }
 
 // ------------------------------------------------------------------ rain
@@ -365,8 +505,11 @@ export function catchRain(c: Catcher, v: Vessel, rainMin: number, rain: number, 
   if (c.status !== 'filling') return 0;
   const l = Math.min((v.holds / (rainMin * 60)) * c.rain * step, v.holds - v.litres);
   if (l <= 0) return 0;
+  const wasL = v.litres;
+  const wasR = wasL > EMPTY ? Math.max(0, Math.min(1, v.coolantRatio ?? 0)) : 0;
   if (v.liquid === null) v.liquid = 'water';
   v.litres += l;
+  if (wasR > COOLANT_EPS) v.coolantRatio = (wasL * wasR) / (wasL + l);
   return l;
 }
 

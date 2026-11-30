@@ -130,6 +130,27 @@ export class Buffs {
     return out;
   }
 
+  /**
+   * Extend a buff by `addSec` up to `maxSec` (bounded additive duration for continuous sipping).
+   * Never shrinks an already-longer active buff (e.g. a meal buff), upgrades drink->meal slot,
+   * and allocates nothing while updating an existing active buff.
+   */
+  extend(id: BuffId, addSec: number, maxSec: number, slot: BuffSlot, strength = 1): BuffId | null {
+    if (!(addSec > 0) || !(maxSec > 0) || !BUFFS[id]) return null;
+    for (let i = 0; i < this.list.length; i++) {
+      const a = this.list[i];
+      if (a.id !== id) continue;
+      const cap = Math.max(a.left, maxSec);
+      a.left = Math.min(cap, a.left + addSec);
+      a.total = Math.max(a.total, a.left);
+      if (strength > a.strength) a.strength = strength;
+      if (a.slot === 'drink' && slot !== 'drink') a.slot = slot;
+      a.seq = ++this.seqCounter;
+      return null;
+    }
+    return this.add(id, Math.min(maxSec, addSec), slot, strength);
+  }
+
   /** Step remaining timers; allocates nothing while none expire. */
   step(dt: number): number {
     if (!(dt > 0)) return 0;

@@ -36,6 +36,8 @@ export const LIGHT_KINDS: ReadonlySet<string> = new Set(['crate', 'barrel', 'fen
 /** does a vehicle knock this solid aside rather than stop against it? */
 export function isLightSolid(tag: string): boolean {
   if (tag.startsWith(LIGHT_TAG)) return true;
+  // Roadside wooden fences ('road:fence') stay chassis-height barriers like 'road:rail' (only chevron 'road:board' knocks flat).
+  if (tag.startsWith('road:') && tag !== 'road:board') return false;
   const i = tag.lastIndexOf(':');
   return i >= 0 && LIGHT_KINDS.has(tag.slice(i + 1));
 }

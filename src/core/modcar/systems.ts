@@ -55,15 +55,32 @@ const OIL_SOUND = 0.08;
 const OIL_WORN = 1.0;
 const WATER_H = 0.38;
 const COOLANT_H = 0.08;
-/** pushed with the engine off: the battery takes this much a metre, up to PUSH_CHARGE_TO (enough to crank once) */
-const PUSH_CHARGE_M = 0.001;
-const PUSH_CHARGE_TO = 0.12;
-/** starter draw at game scale (kW) and unified alternator output while running (1,100 W at game scale) */
+/** starter draw at game scale (kW), interior dome light (W), and max alternator output while running (1,100 W at 1x scale) */
 const STARTER_KW = 1.6 * GAME;
+export const CEILING_W = 15;
 export const ALTERNATOR_W = 1100;
-const ALTERNATOR_KW = (ALTERNATOR_W / 1000) * GAME;
 /** the share of the unified battery that living appliances preserve so the engine can always crank */
 export const STARTER_KEEP = 0.2;
+
+/** realistic alternator output (W at 1x scale) scaled by engine rated power: 0 when no engine, up to ALTERNATOR_W */
+export function alternatorWattsOf(peakKw: number): number {
+  if (!Number.isFinite(peakKw) || peakKw <= 0) return 0;
+  return Math.min(ALTERNATOR_W, Math.round(Math.max(120, Math.min(ALTERNATOR_W, 120 + peakKw * 18))));
+}
+
+/** minimum passive engine heat floor (0..40) corresponding to ambient temperature (°C) on the calibrated gauge */
+export function ambientHeatFloor(ambientC: number): number {
+  const c = Number.isFinite(ambientC) ? ambientC : AMBIENT_DEFAULT;
+  return Math.max(0, Math.min(40, (c - 20) * (65 / 85)));
+}
+
+/** calibrated piecewise mapping from 0..100 engine heat to dashboard gauge °C (0→20, 65→105 warn, 85→119 red, 100→130) */
+export function heatToCoolantC(heat: number): number {
+  const h = Number.isFinite(heat) ? Math.max(0, Math.min(100, heat)) : 0;
+  if (h <= 65) return 20 + (h / 65) * 85;
+  if (h <= 85) return 105 + ((h - 65) / 20) * 14;
+  return 119 + ((h - 85) / 15) * 11;
+}
 
 /** displacement & heat coolant evaporation multiplier for water-cooled engines (0.75..2.0) */
 export function engineCoolantScale(oilL: number, cylinders: number, heat: number): number {
@@ -83,16 +100,24 @@ export function engineHeatOf(inst: PartInstance | null | undefined): number {
   return 0;
 }
 
-/** cool a detached (loose, held, or cargo-stowed) hot engine linearly down to 0 and unlock <= 55% */
-export function coolLooseEngine(inst: PartInstance, dt: number, wet = false, mode: 'ground' | 'hand' | 'cargo' = 'ground'): number {
+/** cool a detached (loose, held, or cargo-stowed) hot engine linearly down to ambient floor and unlock <= 55% */
+export function coolLooseEngine(inst: PartInstance, dt: number, wet = false, mode: 'ground' | 'hand' | 'cargo' = 'ground', ambientC = AMBIENT_DEFAULT): number {
   if (!partDef(inst.part).engine) return engineHeatOf(inst);
   const cur = engineHeatOf(inst);
   if (inst.tempC !== undefined) delete inst.tempC;
+  const floor = ambientHeatFloor(ambientC);
+  if (cur <= floor) {
+    inst.heat = cur;
+    if (inst.overheatLock && inst.heat <= HEAT_UNLOCK) delete inst.overheatLock;
+    if (inst.refillAbsorbed !== undefined && cur <= floor + 0.01) delete inst.refillAbsorbed;
+    return inst.heat;
+  }
   const rate = mode === 'ground' ? (wet ? GROUND_COOL_WET : GROUND_COOL_DRY) : mode === 'hand' ? HAND_COOL_RATE : CARGO_COOL_RATE;
   const step = Number.isFinite(dt) && dt > 0 ? dt * rate : 0;
-  const next = cur <= step ? 0 : Math.max(0, cur - step);
-  inst.heat = next < 0.01 ? 0 : next;
+  const next = Math.max(floor, cur - step);
+  inst.heat = next - floor < 0.01 ? floor : next;
   if (inst.overheatLock && inst.heat <= HEAT_UNLOCK) delete inst.overheatLock;
+  if (inst.refillAbsorbed !== undefined && inst.heat <= floor + 0.01) delete inst.refillAbsorbed;
   return inst.heat;
 }
 
@@ -120,6 +145,10 @@ export interface ModEnv {
   hour?: number;
   /** true when bonnet is absent or propped open (empty-radiator stopped cooling: 0.90/s vs 0.55/s closed) */
   hoodOpen?: boolean;
+  /** true when the vehicle's interior dome light is switched on (chassis load draining down to 0%) */
+  domeOn?: boolean;
+  /** true when an external power system (Power.step) settles the unified net power ledger once per frame */
+  deferPower?: boolean;
 }
 
 export interface Dash {
@@ -173,7 +202,7 @@ export class ModSystems {
   assistReverse = true;
   /** authoritative engine thermal level (0..100) */
   heat = 0;
-  /** one-way legacy dashboard projection (20 + heat * 1.1) for analog cab gauges */
+  /** one-way calibrated dashboard projection (heatToCoolantC) for analog cab gauges */
   coolantC = 20;
   /** turbo spool 0…1 */
   boost = 0;
@@ -185,6 +214,10 @@ export class ModSystems {
   private lockedUid = '';
   /** cumulative heat absorbed via radiator refills in current stopped/overheat cycle (capped at REFILL_ABSORB_CAP) */
   private refillAbsorbed = 0;
+  /** hysteresis latch: true after appliances were shed at the 20% starter-keep reserve */
+  private applianceCut = false;
+  /** true when the vehicle's interior dome light is actually powered and illuminated */
+  domeLit = false;
   /** live electrical telemetry (W at 1x player-facing wattage scale) for HUD power readouts */
   altW = 0;
   solarW = 0;
@@ -255,6 +288,10 @@ export class ModSystems {
     const ei = this.instOf('engine');
     this.engineUid = ei?.uid ?? '';
     this.heat = engineHeatOf(ei);
+    this.refillAbsorbed =
+      ei && typeof ei.refillAbsorbed === 'number' && Number.isFinite(ei.refillAbsorbed)
+        ? Math.max(0, Math.min(REFILL_ABSORB_CAP, ei.refillAbsorbed))
+        : 0;
     if (ei && ei.tempC !== undefined) {
       ei.heat = this.heat;
       delete ei.tempC;
@@ -271,10 +308,10 @@ export class ModSystems {
     this.dice = (h >>> 0) || 1;
   }
 
-  /** one-way NaN-safe projection of authoritative 0..100 heat onto legacy dashboard coolantC */
+  /** one-way NaN-safe calibrated projection of authoritative 0..100 heat onto dashboard coolantC */
   private syncDashHeat(): void {
     this.heat = Number.isFinite(this.heat) ? Math.max(0, Math.min(100, this.heat)) : 0;
-    this.coolantC = 20 + this.heat * 1.1;
+    this.coolantC = heatToCoolantC(this.heat);
     this.dash.coolantC = this.coolantC;
   }
 
@@ -315,7 +352,7 @@ export class ModSystems {
     this.noteGripTread();
     this.noteBrakes();
     this.wetWas = -1;
-    // Sync engine thermal state & overheat lockout on engine mount/swap
+    // Sync engine thermal state, refill absorption cap & overheat lockout on engine mount/swap
     const ei = this.instOf('engine');
     const uid = ei?.uid ?? '';
     if (uid !== this.engineUid) {
@@ -325,7 +362,10 @@ export class ModSystems {
         ei.heat = this.heat;
         delete ei.tempC;
       }
-      this.refillAbsorbed = 0;
+      this.refillAbsorbed =
+        ei && typeof ei.refillAbsorbed === 'number' && Number.isFinite(ei.refillAbsorbed)
+          ? Math.max(0, Math.min(REFILL_ABSORB_CAP, ei.refillAbsorbed))
+          : 0;
       const partLocked = !!ei && (!!ei.overheatLock || ei.uid === this.lockedUid) && this.heat > HEAT_UNLOCK;
       this.overheatLock = partLocked;
       if (partLocked && ei) {
@@ -346,15 +386,25 @@ export class ModSystems {
     }
     // an engine taken out, or its fuel or battery, stops it
     if (this.running && (crankProblems(this.build).some((p) => p.code === 'no_engine') || !this.derived.engine)) this.stop('');
+    const radio = this.instOf('radio');
+    if (this.radioOn && (!radio || !radio.tape || (radio.vol ?? 10) <= 0)) this.radioOn = false;
+    const bat = this.instOf('battery');
+    if (!bat) {
+      this.applianceCut = true;
+      this.domeLit = false;
+      this.applianceW = 0;
+    } else if ((bat.fluids.charge ?? 0) >= STARTER_KEEP + 0.005) {
+      this.applianceCut = false;
+    }
     return this.derived;
   }
 
   /**
    * Instant thermal absorption when pouring water or coolant into the radiator.
-   * Capped at REFILL_ABSORB_CAP per stopped/overheat cycle (reset once running) to prevent
-   * siphon-pour exploits while yielding ~10–16 s total unlock alongside radiator liquid cooling.
+   * Capped at REFILL_ABSORB_CAP per stopped/overheat cycle (persisted on PartInstance.refillAbsorbed across
+   * detach/reattach and saves; reset once running or cooled to ambient floor).
    */
-  absorbRadiatorFill(litres: number, isCoolant: boolean): number {
+  absorbRadiatorFill(litres: number, coolantRatio: boolean | number): number {
     if (!Number.isFinite(litres) || litres <= 0) return 0;
     if (!Number.isFinite(this.heat)) {
       this.heat = 0;
@@ -365,13 +415,22 @@ export class ModSystems {
     if (!ei || this.heat <= 0) return 0;
     const avail = Math.max(0, REFILL_ABSORB_CAP - this.refillAbsorbed);
     if (avail <= 0) return 0;
-    const perL = isCoolant ? REFILL_ABSORB_COOLANT : REFILL_ABSORB_WATER;
+    const mix =
+      typeof coolantRatio === 'number'
+        ? Number.isFinite(coolantRatio)
+          ? Math.max(0, Math.min(1, coolantRatio))
+          : 0
+        : coolantRatio
+          ? 1
+          : 0;
+    const perL = REFILL_ABSORB_WATER + (REFILL_ABSORB_COOLANT - REFILL_ABSORB_WATER) * mix;
     const drop = Math.min(avail, litres * perL, this.heat);
     if (!Number.isFinite(drop) || drop <= 0) return 0;
     this.heat = Math.max(0, this.heat - drop);
-    this.refillAbsorbed += drop;
+    this.refillAbsorbed = Math.min(REFILL_ABSORB_CAP, this.refillAbsorbed + drop);
     this.syncDashHeat();
     ei.heat = this.heat;
+    ei.refillAbsorbed = this.refillAbsorbed;
     if (ei.tempC !== undefined) delete ei.tempC;
     if (this.overheatLock && this.heat <= HEAT_UNLOCK) {
       this.overheatLock = false;
@@ -470,6 +529,8 @@ export class ModSystems {
     this.running = true;
     this.cranking = false;
     this.refillAbsorbed = 0;
+    const ei = this.instOf('engine');
+    if (ei?.refillAbsorbed !== undefined) delete ei.refillAbsorbed;
     if (this.sim) this.sim.engineOn = true;
     return true;
   }
@@ -610,7 +671,7 @@ export class ModSystems {
     const eiNow = this.instOf('engine');
     const vK = Math.min(1, sim.speed / 28);
     let radEff = 0;
-    let radHasLiquid = false;
+    let radFill = 0;
     let qCool = 0;
     if (eng?.engine) {
       const e = eng.engine;
@@ -620,8 +681,8 @@ export class ModSystems {
         if (ri) {
           const rs = partDef(ri.part).radiator!;
           const coolantL = ri.fluids.coolantL ?? 0;
-          radHasLiquid = coolantL > 0.01;
-          const level = Math.max(0, Math.min(1, coolantL / rs.coolantL));
+          const level = rs.coolantL > 0 ? Math.max(0, Math.min(1, coolantL / rs.coolantL)) : 0;
+          radFill = level;
           const mix = ri.fluids.coolantMix ?? 0;
           const cRad = Math.max(0, Math.min(1, ri.cond));
           const condK = 2 * cRad - cRad * cRad;
@@ -635,8 +696,8 @@ export class ModSystems {
             const radAge = ((0.05 * (1 - mix) + 0.02 * mix) / 3600) * stepDt * this.wearK;
             ri.cond = Math.max(0, ri.cond - radAge);
           }
-          // corroded radiator (< 0.35 cond) slowly leaks coolant
-          if (ri.cond < 0.35 && (ri.fluids.coolantL ?? 0) > 0) {
+          // corroded radiator (<= 0.35 cond) slowly leaks coolant
+          if (ri.cond <= 0.35 && (ri.fluids.coolantL ?? 0) > 0) {
             ri.fluids.coolantL = Math.max(0, (ri.fluids.coolantL ?? 0) - (0.15 / 3600) * stepDt * this.wearK);
           }
         }
@@ -645,7 +706,11 @@ export class ModSystems {
         qCool = 0.96 * airScale * (0.9 + 0.22 * vK) * (1 + scoop);
       }
     }
-    if (this.running) this.refillAbsorbed = 0;
+    const floor = ambientHeatFloor(amb);
+    if (this.running) {
+      this.refillAbsorbed = 0;
+      if (eiNow?.refillAbsorbed !== undefined) delete eiNow.refillAbsorbed;
+    }
     if (this.running && eng?.engine) {
       const e = eng.engine;
       const load = Math.max(0, Math.min(1, Math.max(sim.throttle * 0.45, sim.engineKw / Math.max(1, d.peakKw))));
@@ -656,10 +721,16 @@ export class ModSystems {
       const airCool = 0.12 + 0.14 * vK;
       const dH = heatGen - airCool - qCool - 1.05 * (this.heat / 100) * kAmb;
       this.heat = Math.max(0, Math.min(100, this.heat + dH * stepDt));
-    } else if (this.heat > 0) {
-      const coolRate = radHasLiquid ? 1.8 + 0.6 * Math.max(0, Math.min(1, radEff)) : env.hoodOpen ? 0.9 : 0.55;
-      this.heat = Math.max(0, this.heat - coolRate * stepDt);
-      if (this.heat < 0.01) this.heat = 0;
+    } else if (this.heat > floor) {
+      const dryRate = env.hoodOpen ? 0.9 : 0.55;
+      const wetRate = 1.8 + 0.6 * Math.max(0, Math.min(1, radEff));
+      const coolRate = dryRate + (wetRate - dryRate) * radFill;
+      this.heat = Math.max(floor, this.heat - coolRate * stepDt);
+      if (this.heat - floor < 0.01) this.heat = floor;
+    }
+    if (!this.running && this.heat <= floor + 0.01) {
+      this.refillAbsorbed = 0;
+      if (eiNow?.refillAbsorbed !== undefined) delete eiNow.refillAbsorbed;
     }
     this.syncDashHeat();
     if (eiNow) {
@@ -699,34 +770,11 @@ export class ModSystems {
       torqueMul *= (1 + (t.boost - 1) * this.boost * smooth(t.spoolRpm, t.spoolRpm + 1200, sim.rpm)) / full;
     } else this.boost = 0;
 
-    // electricity (v8 unified single battery): lamps/radio/horn draw (can reach 0%), cold self-discharge (< 0°C),
-    // unified 1,100 W alternator while running, and 250 W solar roof direct into the single battery
-    let loadKw = 0;
-    if (this.lightsOn) {
-      for (const m of d.frame.mounts) {
-        if (m.cat !== 'headlight' && m.cat !== 'taillight' && m.cat !== 'roof') continue;
-        const p = this.build.parts[m.id];
-        if (!p) continue;
-        const def = partDef(p.part);
-        // (a roof light bar comes on with the high beam)
-        loadKw += ((def.lamp?.watts ?? 0) * (this.lights === 'high' && m.cat === 'headlight' ? 1.3 : 1) + (this.lights === 'high' ? (def.roof?.lightW ?? 0) : 0)) / 1000;
-      }
+    // electricity (unified single-authority net power ledger):
+    // when env.deferPower is true, Power.step settles chassis + appliances together once per frame.
+    if (!env.deferPower) {
+      this.settlePower(stepDt, env, 0);
     }
-    if (this.horn) loadKw += 0.06;
-    const radio = this.instOf('radio');
-    if (radio && this.radioOn) loadKw += (partDef(radio.part).radio?.watts ?? 0) / 1000;
-    this.drain(loadKw * GAME * dt);
-    if (!this.running && amb < 0 && bat && (bat.fluids.charge ?? 0) > 0) {
-      bat.fluids.charge = Math.max(0, (bat.fluids.charge ?? 0) - (((0 - amb) * 0.0018 * this.wearK) / 3600) * dt);
-    }
-    if (this.running) this.drain(-ALTERNATOR_KW * dt);
-    const roof = this.instOf('roof');
-    const solar = roof ? (partDef(roof.part).roof?.solarW ?? 0) : 0;
-    const sunEff = Math.max(0, env.sun);
-    if (solar > 0 && sunEff > 0) this.drain((-solar / 1000) * sunEff * GAME * dt);
-    this.altW = this.running ? ALTERNATOR_W : 0;
-    this.solarW = solar > 0 ? solar * sunEff : 0;
-    this.carLoadW = loadKw * 1000;
 
     this.heatBrakes(sim, dt);
 
@@ -785,7 +833,7 @@ export class ModSystems {
       if (!inst || amount <= 0) return;
       const was = inst.cond;
       inst.cond = Math.max(0, inst.cond - amount);
-      if (was >= 0.35 && inst.cond < 0.35) broke.push(partDef(inst.part).name.zh);
+      if (was > 0.35 && inst.cond <= 0.35) broke.push(partDef(inst.part).name.zh);
     };
     hurt(bumperId, k * 1.2);
     // what is behind it at that end
@@ -804,7 +852,14 @@ export class ModSystems {
     const ri = this.instOf('radiator');
     if (front && ri && through > 0.12 && (ri.fluids.coolantL ?? 0) > 0) {
       ri.fluids.coolantL = (ri.fluids.coolantL ?? 0) * 0.3;
-      broke.push('水箱（在漏水）');
+      if (ri.cond <= 0.35) {
+        const radName = partDef(ri.part).name.zh;
+        const idx = broke.indexOf(radName);
+        if (idx >= 0) broke[idx] = '水箱（在漏水）';
+        else broke.push('水箱（在漏水）');
+      } else {
+        broke.push('水箱（洒出冷却液）');
+      }
     }
     if (v >= 6) {
       const hubs = this.derived.wheels;
@@ -846,6 +901,166 @@ export class ModSystems {
     return h ? (partDef(h.part).panel?.cooling ?? 0) : 0.05;
   }
 
+  private chassisLoadKwNoDome(): number {
+    const d = this.derived;
+    let loadKw = 0;
+    if (this.lightsOn) {
+      const mounts = d.frame.mounts;
+      for (let i = 0; i < mounts.length; i++) {
+        const m = mounts[i];
+        if (m.cat !== 'headlight' && m.cat !== 'taillight' && m.cat !== 'roof') continue;
+        const p = this.build.parts[m.id];
+        if (!p) continue;
+        const def = partDef(p.part);
+        // (a roof light bar comes on with the high beam)
+        loadKw +=
+          ((def.lamp?.watts ?? 0) * (this.lights === 'high' && m.cat === 'headlight' ? 1.3 : 1) +
+            (this.lights === 'high' ? (def.roof?.lightW ?? 0) : 0)) /
+          1000;
+      }
+    }
+    if (this.horn) loadKw += 0.06;
+    const radio = this.instOf('radio');
+    const radioActive = !!(radio && radio.tape && this.radioOn && (radio.vol ?? 10) > 0);
+    if (!radioActive && this.radioOn) this.radioOn = false;
+    if (radioActive) loadKw += (partDef(radio!.part).radio?.watts ?? 0) / 1000;
+    return loadKw;
+  }
+
+  private liveGenW(sun: number): number {
+    const d = this.derived;
+    const altW = this.running && d.engine && d.peakKw > 0 ? alternatorWattsOf(d.peakKw) : 0;
+    const roof = this.instOf('roof');
+    const sunEff = Number.isFinite(sun) ? Math.max(0, sun) : 0;
+    const solarW = (roof ? (partDef(roof.part).roof?.solarW ?? 0) : 0) * sunEff;
+    return altW + solarW;
+  }
+
+  /**
+   * Single-authority net electrical ledger (alternator + solar - chassis loads - camper appliances).
+   * Chassis loads (headlights, horn, radio, interior dome light) drain down to 0%.
+   * Living appliances respect STARTER_KEEP (20%) strictly: when net power is negative and the battery would drop
+   * below 20%, appliances shed (returns false) and only net chassis load/generation is committed.
+   */
+  settlePower(dt: number, env: Pick<ModEnv, 'ambientC' | 'sun' | 'domeOn'>, applianceW = 0): boolean {
+    const d = this.derived;
+    const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const amb = Number.isFinite(env.ambientC) ? env.ambientC : AMBIENT_DEFAULT;
+    const sunEff = Number.isFinite(env.sun) ? Math.max(0, env.sun) : 0;
+    const altW = this.running && d.engine && d.peakKw > 0 ? alternatorWattsOf(d.peakKw) : 0;
+    const roof = this.instOf('roof');
+    const solarW = (roof ? (partDef(roof.part).roof?.solarW ?? 0) : 0) * sunEff;
+    const genW = altW + solarW;
+    let loadKw = this.chassisLoadKwNoDome();
+    const bat = this.instOf('battery');
+
+    if (!bat) {
+      this.altW = altW;
+      this.solarW = solarW;
+      this.carLoadW = loadKw * 1000;
+      this.applianceW = 0;
+      this.domeLit = false;
+      this.applianceCut = true;
+      this.dash.battery = 0;
+      return false;
+    }
+
+    // Cold self-discharge (< 0°C while engine off) drains battery down to 0%
+    if (!this.running && amb < 0 && (bat.fluids.charge ?? 0) > 0 && stepDt > 0) {
+      bat.fluids.charge = Math.max(0, (bat.fluids.charge ?? 0) - (((0 - amb) * 0.0018 * this.wearK) / 3600) * stepDt);
+    }
+
+    const c = bat.fluids.charge ?? 0;
+    const domeWanted = !!env.domeOn;
+    const domeOnNow = domeWanted && (c > 0.001 || genW >= CEILING_W + loadKw * 1000);
+    if (domeOnNow) loadKw += CEILING_W / 1000;
+
+    this.altW = altW;
+    this.solarW = solarW;
+    this.carLoadW = loadKw * 1000;
+    this.domeLit = domeOnNow;
+
+    const appW = Number.isFinite(applianceW) && applianceW > 0 ? applianceW : 0;
+    const netChassisW = genW - this.carLoadW;
+    const netAllW = netChassisW - appW;
+    const cap = partDef(bat.part).battery!.kWh;
+    const dChassis = stepDt > 0 ? ((netChassisW / 1000) * GAME * stepDt) / 3600 / cap : 0;
+    const dApp = stepDt > 0 && appW > 0 ? ((appW / 1000) * GAME * stepDt) / 3600 / cap : 0;
+
+    if (appW <= 0) {
+      const cNext = Math.min(1, Math.max(0, c + dChassis));
+      bat.fluids.charge = cNext;
+      this.applianceW = 0;
+      if (cNext >= STARTER_KEEP + 0.005 || (cNext >= STARTER_KEEP - 1e-9 && netChassisW > 0)) {
+        this.applianceCut = false;
+      }
+      this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
+      this.dash.battery = cNext;
+      return cNext > STARTER_KEEP || (cNext >= STARTER_KEEP - 1e-6 && netChassisW > 0);
+    }
+
+    const cNextAll = c + dChassis - dApp;
+    const hasMargin = cNextAll >= STARTER_KEEP - 1e-9 && !(stepDt === 0 && c <= STARTER_KEEP + 1e-9 && netAllW < 0);
+    const ok = hasMargin && (!this.applianceCut || netAllW >= 0 || c >= STARTER_KEEP + 0.005);
+    if (ok) {
+      const cNext = Math.min(1, Math.max(STARTER_KEEP, cNextAll));
+      bat.fluids.charge = cNext;
+      this.applianceCut = false;
+      this.applianceW = appW;
+      this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netAllW >= 0));
+      this.dash.battery = cNext;
+      return true;
+    }
+
+    this.applianceCut = true;
+    this.applianceW = 0;
+    const cNext = Math.min(1, Math.max(0, c + dChassis));
+    bat.fluids.charge = cNext;
+    this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
+    this.dash.battery = cNext;
+    return false;
+  }
+
+  /** whether the vehicle can light its interior dome light right now under the unified ledger */
+  canLightDome(env?: Pick<ModEnv, 'sun'>): boolean {
+    const bat = this.instOf('battery');
+    if (!bat) return false;
+    const charge = bat.fluids.charge ?? 0;
+    if (charge > 0.001) return true;
+    const genW = env ? this.liveGenW(env.sun) : this.altW + this.solarW;
+    const otherLoadW = env ? this.chassisLoadKwNoDome() * 1000 : this.domeLit ? Math.max(0, this.carLoadW - CEILING_W) : this.carLoadW;
+    return genW >= CEILING_W + otherLoadW;
+  }
+
+  /** whether the vehicle can power an appliance load of `watts` (0 = any surplus appliance power) right now */
+  canPowerAppliance(watts = 0, env?: Pick<ModEnv, 'sun' | 'domeOn'>): boolean {
+    const bat = this.instOf('battery');
+    if (!bat) return false;
+    const charge = bat.fluids.charge ?? 0;
+    if (charge < STARTER_KEEP - 1e-6) return false;
+    const w = Number.isFinite(watts) && watts > 0 ? watts : 0;
+    let genW: number;
+    let carW: number;
+    if (env) {
+      genW = this.liveGenW(env.sun);
+      let loadKw = this.chassisLoadKwNoDome();
+      if (env.domeOn && (charge > 0.001 || genW >= CEILING_W + loadKw * 1000)) loadKw += CEILING_W / 1000;
+      carW = loadKw * 1000;
+    } else {
+      genW = this.altW + this.solarW;
+      carW = this.carLoadW;
+    }
+    const netW = genW - carW - w;
+    if (w > 0 ? netW >= 0 : netW > 0) return true;
+    if (charge >= STARTER_KEEP + 0.005) return true;
+    if (charge > STARTER_KEEP + 1e-6 && !this.applianceCut) {
+      const cap = partDef(bat.part).battery!.kWh;
+      const dOneFrame = (((-netW) / 1000) * GAME * (1 / 30)) / 3600 / cap;
+      return charge - dOneFrame >= STARTER_KEEP;
+    }
+    return false;
+  }
+
   /**
    * Unified single-battery share available to living appliances (0..1 above STARTER_KEEP = 0.20; null: no battery).
    * Appliances never drain past 20% so the vehicle can always crank.
@@ -868,9 +1083,18 @@ export class ModSystems {
     const netW = Math.round(genW - drawW);
     if (netW > 0) {
       const src = this.altW > 0 && this.solarW >= 10 ? '引擎+太阳能' : this.altW > 0 ? '引擎' : this.solarW > 0 ? '太阳能' : '供电';
+      if (charge < STARTER_KEEP - 0.002) {
+        return { text: `电量 ${pct}% · 充电回升中 (+${netW.toLocaleString()} W ${src}，达 20% 恢复电器)`, tone: 'info', charge, netW };
+      }
       return { text: `电量 ${pct}% · 充电中 (+${netW.toLocaleString()} W ${src})`, tone: 'ok', charge, netW };
     }
     if (charge <= STARTER_KEEP + 0.002) {
+      if (netW === 0 && this.applianceW > 0) {
+        return { text: `电量 ${pct}% · 供需平衡 (0 W)`, tone: 'info', charge, netW };
+      }
+      if (netW < 0) {
+        return { text: `电量 ${pct}% · 20% 打火保护（净耗 ${netW.toLocaleString()} W，请启引擎或晒太阳）`, tone: 'warn', charge, netW };
+      }
       return { text: `电量 ${pct}% · 20% 打火保护（请启引擎或晒太阳）`, tone: 'warn', charge, netW };
     }
     if (netW === 0) {
@@ -882,15 +1106,17 @@ export class ModSystems {
     return { text: `电量 ${pct}% · 耗电中 (${netW.toLocaleString()} W，可撑 ${timeStr})`, tone: realMin < 15 ? 'warn' : 'info', charge, netW };
   }
 
-  /** the appliances riding in it draw kw (at game scale) for dt seconds: true when there was the charge for it */
+  /** the appliances riding in it draw kw (at game scale) for dt seconds: true only when full headroom above 20% exists */
   drawAppliances(kw: number, dt: number): boolean {
-    if (kw <= 0 || dt <= 0) return true;
-    const level = this.applianceLevel();
-    if (level === null || level <= 0) return false;
-    const kWh = kw * GAME * dt;
-    const bi = this.instOf('battery')!;
+    if (!Number.isFinite(kw) || !Number.isFinite(dt) || kw <= 0 || dt <= 0) return true;
+    const bi = this.instOf('battery');
+    if (!bi) return false;
+    const charge = bi.fluids.charge ?? 0;
     const cap = partDef(bi.part).battery!.kWh;
-    bi.fluids.charge = Math.max(STARTER_KEEP, (bi.fluids.charge ?? 0) - kWh / 3600 / cap);
+    const need = (kw * GAME * dt) / 3600 / cap;
+    if (charge - STARTER_KEEP < need - 1e-9) return false;
+    bi.fluids.charge = Math.max(STARTER_KEEP, charge - need);
+    this.dash.battery = bi.fluids.charge;
     return true;
   }
 
@@ -1059,11 +1285,6 @@ export class ModSystems {
     const soft = env.surface === undefined ? 0 : env.surface >= 1 && env.surface <= 4 ? 1 : env.surface === 5 ? 0.6 : 0;
     const rate = (0.024 + (0.15 - 0.024) * soft) * (1 + 0.5 * env.rain * soft) / 1000;
     const add = rate * metres;
-    // pushed with the engine off: a little charge for the battery (enough to crank once)
-    if (!this.running) {
-      const bi = this.instOf('battery');
-      if (bi && (bi.fluids.charge ?? 0) < PUSH_CHARGE_TO) bi.fluids.charge = Math.min(PUSH_CHARGE_TO, (bi.fluids.charge ?? 0) + PUSH_CHARGE_M * metres);
-    }
     this.build.dirt = Math.min(1, this.build.dirt + add);
     for (const inst of Object.values(this.build.parts)) if (!staysClean(inst.part)) inst.dirt = Math.min(1, inst.dirt + add * 0.8);
   }

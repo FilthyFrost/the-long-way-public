@@ -448,7 +448,7 @@ export class HerInGame {
    * 0.276; below 0.041, 0.081, 0.131, 0.153, 0.182, 0.225). With the standing numbers the view stood 20 cm behind her
    * eyes, inside her: crouched and looking down, the screen was her own back.
    */
-  static readonly CROUCH_VIEW = { ahead: 0.255 + HerInGame.EYE_AHEAD, aheadDown: 0.018, below: 0.083, belowDown: 0.125, turn: HerInGame.EYE_TURN };
+  static readonly CROUCH_VIEW = { ahead: 0.255 + HerInGame.EYE_AHEAD, aheadDown: 0.036, below: 0.083, belowDown: 0.125, turn: HerInGame.EYE_TURN };
   /** the view at the walker's own eye (she is not there to see from: ?her=0, not loaded yet) */
   static readonly NO_VIEW = { ahead: 0, aheadDown: 0, below: 0, belowDown: 0, turn: 0 };
 

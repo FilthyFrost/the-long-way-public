@@ -202,7 +202,7 @@ describe('F6: each part of the car is of use', () => {
     expect(by.rows.find((r) => r.label === '车门')!.near).toBe(true);
     // (a radio is not the car's to lack: it could have one)
     const noRadio = sedan(['radio', 'hood']);
-    expect(carLines(noRadio)).toMatchObject({ missing: 1, extras: ['收音机'] });
+    expect(carLines(noRadio)).toMatchObject({ missing: 1, extras: ['卡带机'] });
     // the start of a world of version 7, its workshop's parts all on: the sixteen of the road, and the radio (found, never the workshop's)
     const start = bareShell();
     for (const p of startParts(true)) start.parts[p.mount] = p.inst;

@@ -2086,6 +2086,9 @@ export class SitePlan implements SolidSource {
           break;
         }
         case 'fence':
+          // (v7+: cap jumpable wooden fence solid height without altering frozen v1/v2 golden worlds)
+          this.solid(site, o, 0, 0, o.w / 2, 0.06, y - 0.3, y + (this.cold ? Math.min(o.h, 0.62) : o.h));
+          break;
         case 'rail':
           this.solid(site, o, 0, 0, o.w / 2, 0.06, y - 0.3, y + o.h);
           break;

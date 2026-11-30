@@ -55,6 +55,8 @@ export const BED_REST = {
   nightDeathCapBed: 12,
   /** Permanent death-scar (`deathCap`) recovery for a full night on a portable camp cot (`nd_cot`). */
   nightDeathCapCot: 6,
+  /** Minimum slept hours required for full night deathCap recovery & rested buff (shorter naps scale proportionally). */
+  minFullNightHours: 4,
   /** Duration of next-day 「安眠精力」 rested buff (s; 6 game hours at 100 s/h). */
   restedBuffS: 600,
 } as const;
@@ -160,14 +162,18 @@ export function settleNightRest(
   let capAfter = capBefore;
   let rested = false;
   if (healthy && h > 0) {
+    const fullNight = h >= BED_REST.minFullNightHours - 1e-6;
     const dGain = opts?.portable ? BED_REST.nightDeathCapCot : BED_REST.nightDeathCapBed;
-    deathCapAfter = Math.min(R.hpMax, deathCapBefore + dGain);
+    const deathCapGain = fullNight ? dGain : Math.round(dGain * (h / BED_REST.minFullNightHours) * 10) / 10;
+    deathCapAfter = Math.min(R.hpMax, deathCapBefore + deathCapGain);
     body.deathCap = deathCapAfter;
-    capAfter = Math.min(deathCapAfter, capBefore + Math.max(dGain, BED_REST.nightCapPerHour * h));
+    capAfter = Math.min(deathCapAfter, capBefore + Math.max(deathCapGain, BED_REST.nightCapPerHour * h));
     body.cap = capAfter;
     body.hp = Math.min(capAfter, body.hp + BED_REST.nightHpPerHour * h);
-    body.effects.rested = Math.max(body.effects.rested ?? 0, BED_REST.restedBuffS);
-    rested = true;
+    if (fullNight) {
+      body.effects.rested = Math.max(body.effects.rested ?? 0, BED_REST.restedBuffS);
+      rested = true;
+    }
   } else {
     body.cap = capBefore;
     if (body.hp > capBefore) body.hp = capBefore;

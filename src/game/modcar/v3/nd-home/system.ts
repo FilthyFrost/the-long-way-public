@@ -25,6 +25,7 @@ import { fitSub, newInstance } from '../../../../core/modcar/build';
 import { RECIPES, recipeOpen, shortOf, spend, type Makes, type Recipe, type Stock } from '../../../../core/modcar/crafting';
 import { MATERIAL_IDS, MATERIALS, newItem } from '../../../../core/modcar/items';
 import { newTool } from '../../../../core/modcar/tools';
+import { initCraftedVessel } from '../../../../core/v3/nd/water';
 import { intoHands, type ListSource } from '../../listSources';
 import type { GarageDevice } from '../../garageStub';
 import type { BedPose, GameContext } from '../../kernel/context';
@@ -49,7 +50,7 @@ import { SEATS, SIT_WORD, Sitting } from './sit';
  */
 function heldOfMakes(m: Makes): NonNullable<Held> {
   if (m.kind === 'tool') return { kind: 'tool', tool: newTool(m.tool, { ...(m.tier ? { tier: m.tier } : {}), ...(m.fuel ? { fuel: m.fuel, litres: 0 } : {}), ...(m.colour !== undefined ? { colour: m.colour } : {}) }) };
-  if (m.kind === 'item') return { kind: 'item', item: newItem(m.item) };
+  if (m.kind === 'item') return { kind: 'item', item: initCraftedVessel(newItem(m.item)) };
   const inst = newInstance(m.part, { charge: 1 });
   if (m.tire) fitSub(inst, 'tire', newInstance(m.tire));
   return { kind: 'part', inst };
@@ -284,7 +285,12 @@ export class NdHome implements System<GameContext>, InteractSource {
     );
     ctx.lieInBed = (pose) => void this.bedRest?.lieAt(pose);
     ctx.isResting = () => !!this.bedRest?.active;
-    // (old Q-to-stow into furniture removed 2026-11-27: all stowing uses R placement mode)
+    // (Q short-tap stow into open interior furniture shelves/cupboards; nd-store runs after and wraps this as fallback)
+    const prev = ctx.player.shelver;
+    ctx.player.shelver = {
+      word: (t) => this.shelfWord(t) ?? prev?.word(t) ?? null,
+      into: (t, held) => this.stowIntoOpen(t, held) || (prev?.into(t, held) ?? false),
+    };
     ctx.loose.keeper = (l) => this.keeperOf(l);
     ctx.loose.boards = (eye, dir, box, yaw, grid, reach) => this.boardAim(eye, dir, box, yaw, grid, reach);
     // (a thing put down over a piece of furniture lands on it, as on a floor)
@@ -673,13 +679,15 @@ export class NdHome implements System<GameContext>, InteractSource {
     t.touched = true;
   }
 
-  /** what Q would do with the thing in the hands, the mark on a piece that has rooms: its line (null: nothing) */
+  /** what Q short-tap would do with the thing in the hands, the mark on an open interior shelf/cupboard: its line (null: nothing) */
   private shelfWord(t: unknown): string | null {
     const p = this.pieceOfTarget(t);
     if (!p) return null;
     if (p.item.item === ND_PEGBOARD) return '挂到 <b>工具挂板</b> 上';
     if (p.item.item === ND_ROD_RACK) return '搁到 <b>鱼竿架</b> 上';
-    return roomsOf(p.item.item).length ? `放进 <b>${itemDef(p.item.item).name.zh}</b>` : null;
+    const held = this.ctx?.player.held;
+    if (held?.kind === 'item' && FURNITURE.has(held.item.item)) return null;
+    return this.hasOpenRoom(p, this.moverOfTarget(t)) ? `放进 <b>${itemDef(p.item.item).name.zh}</b>` : null;
   }
 
   /** a thing riding a carrier at a place and a turn of the world (render space): hung, not stood */
@@ -836,6 +844,103 @@ export class NdHome implements System<GameContext>, InteractSource {
     return (l && this.pieces.get(l)) ?? null;
   }
 
+  private moverOfTarget(t: unknown): string | null {
+    const tg = t as { kind?: string; device?: GarageDevice } | null;
+    if (tg?.kind !== 'device' || !tg.device) return null;
+    const id = tg.device.id;
+    if (!id.startsWith('nd-home:')) return null;
+    const sep = id.indexOf(':', 8);
+    return sep > 0 ? id.slice(sep + 1) : null;
+  }
+
+  /** Indices of open non-top interior rooms of `p` (optionally scoped to a specific aimed mover). */
+  private openRoomsOf(p: Piece, mover: string | null = null): number[] {
+    if (mover) {
+      if (mover.startsWith('P_drawer') || mover.startsWith('seat:') || mover === 'bench') return [];
+      if (mover.startsWith('P_door') && !(p.item.state?.open ?? []).includes(mover)) return [];
+    }
+    const rooms = roomsOf(p.item.item);
+    const open = p.item.state?.open;
+    const out: number[] = [];
+    for (let i = 0; i < rooms.length; i++) {
+      const r = rooms[i];
+      if (r.top) continue;
+      if (r.behind && roomShut(r, open)) continue;
+      if (mover && mover.startsWith('P_door') && (!r.behind || !r.behind.includes(mover))) continue;
+      out.push(i);
+    }
+    return out;
+  }
+
+  /** Zero-allocation check for whether `p` currently has any open non-top interior room. */
+  private hasOpenRoom(p: Piece, mover: string | null): boolean {
+    if (mover) {
+      if (mover.startsWith('P_drawer') || mover.startsWith('seat:') || mover === 'bench') return false;
+      if (mover.startsWith('P_door') && !(p.item.state?.open ?? []).includes(mover)) return false;
+    }
+    const rooms = roomsOf(p.item.item);
+    const open = p.item.state?.open;
+    for (let i = 0; i < rooms.length; i++) {
+      const r = rooms[i];
+      if (r.top) continue;
+      if (r.behind && roomShut(r, open)) continue;
+      if (mover && mover.startsWith('P_door') && (!r.behind || !r.behind.includes(mover))) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /** Place `held` gently onto `room` of `p` at local spot `at` with quarter-turn `turn` (rad). */
+  private placeInRoom(p: Piece, room: Room, held: NonNullable<Held>, b: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } | null, at: { x: number; z: number }, turn: number): void {
+    const ctx = this.ctx!;
+    const o = ctx.core.origin;
+    p.l.obj.updateMatrixWorld(true);
+    // (its box's middle over the spot, its lowest point on the room's floor)
+    const cx = b ? (b.minX + b.maxX) / 2 : 0;
+    const cz = b ? (b.minZ + b.maxZ) / 2 : 0;
+    const ox = turn !== 0 ? cz : cx;
+    const oz = turn !== 0 ? -cx : cz;
+    const w = p.l.obj.localToWorld(this.v3.set(at.x - ox, room.y - (b ? b.minY : 0), at.z - oz));
+    const yaw = p.l.yaw - turn;
+    const l = held.kind === 'part' ? ctx.loose.addPart(held.inst, w.x + o.x, w.y + o.y, w.z + o.z, yaw) : held.kind === 'tool' ? ctx.loose.addTool(held.tool, w.x + o.x, w.y + o.y, w.z + o.z, yaw) : ctx.loose.addItem(held.item, w.x + o.x, w.y + o.y, w.z + o.z, yaw);
+    this.settle(p, l);
+    ctx.player.held = null;
+    ctx.sound('putdown', Math.min(1, massOf(held) / 6));
+  }
+
+  /**
+   * Q short-tap stow into an ALREADY-OPEN non-top interior room of furniture (`nd_cabinet`, `nd_bookshelf`,
+   * `nd_top_cabinet`, `nd_kitchen_stand` cupboard bays, `nd_nightstand` open shelf, `nd_wall_shelf`, `nd_workbench`)
+   * or pegboard/rod-rack. NEVER auto-opens closed doors and NEVER hijacks `{ top: true }` surfaces.
+   */
+  stowIntoOpen(t: unknown, held: Held): boolean {
+    const ctx = this.ctx!;
+    const p = this.pieceOfTarget(t);
+    if (!p || !held) return false;
+    if (p.item.item === ND_PEGBOARD || p.item.item === ND_ROD_RACK) return this.hangOn(p, held);
+    if (held.kind === 'item' && FURNITURE.has(held.item.item)) return false;
+    const rooms = roomsOf(p.item.item);
+    const openRooms = this.openRoomsOf(p, this.moverOfTarget(t));
+    if (!openRooms.length) return false;
+    const b = ctx.cargo.boxOf(held);
+    const size = b ? { w: b.maxZ - b.minZ, d: b.maxX - b.minX, h: b.maxY - b.minY } : { w: 0.2, d: 0.2, h: 0.2 };
+    const there = this.contentsOf(p);
+    openRooms.sort((a, c) => rooms[c].y - rooms[a].y);
+    for (const i of openRooms) {
+      const room = rooms[i];
+      const ways = [size, { w: size.d, d: size.w, h: size.h }];
+      const standing: Standing[] = there.filter((x) => x.room === i).map((x) => ({ at: x.lz, w: this.widthOf(x.l) }));
+      for (let k = 0; k < ways.length; k++) {
+        const at = spotIn(room, ways[k], standing);
+        if (!at) continue;
+        this.placeInRoom(p, room, held, b, at, k === 1 ? Math.PI / 2 : 0);
+        return true;
+      }
+    }
+    ctx.player.flashWhy('放不下了');
+    return true;
+  }
+
   /**
    * Q with a thing in the hands, the mark on a piece of furniture (docs/V3/plan/finish.md §十一 2 看着柜子按 Q): into its
    * first room with a gap for it — inside before on top — beside what stands there, the room's door opened first. True:
@@ -863,20 +968,7 @@ export class NdHome implements System<GameContext>, InteractSource {
         const at = spotIn(room, ways[k], standing);
         if (!at) continue;
         this.openFor(p, room, at.z);
-        const o = ctx.core.origin;
-        p.l.obj.updateMatrixWorld(true);
-        // (its box's middle over the spot, its lowest point on the room's floor)
-        const cx = b ? (b.minX + b.maxX) / 2 : 0;
-        const cz = b ? (b.minZ + b.maxZ) / 2 : 0;
-        const turn = k === 1 ? Math.PI / 2 : 0;
-        const ox = k === 1 ? cz : cx;
-        const oz = k === 1 ? -cx : cz;
-        const w = p.l.obj.localToWorld(this.v3.set(at.x - ox, room.y - (b ? b.minY : 0), at.z - oz));
-        const yaw = p.l.yaw - turn;
-        const l = held.kind === 'part' ? ctx.loose.addPart(held.inst, w.x + o.x, w.y + o.y, w.z + o.z, yaw) : held.kind === 'tool' ? ctx.loose.addTool(held.tool, w.x + o.x, w.y + o.y, w.z + o.z, yaw) : ctx.loose.addItem(held.item, w.x + o.x, w.y + o.y, w.z + o.z, yaw);
-        this.settle(p, l);
-        ctx.player.held = null;
-        ctx.sound('putdown', Math.min(1, massOf(held) / 6));
+        this.placeInRoom(p, room, held, b, at, k === 1 ? Math.PI / 2 : 0);
         return true;
       }
     }

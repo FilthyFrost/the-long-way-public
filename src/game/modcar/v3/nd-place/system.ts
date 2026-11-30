@@ -22,18 +22,18 @@
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
-import { footprint as zoneFootprint, gridAt, latticeOrigin, LIDLESS_WHY, zoneLidless, zonesFor, zonesOf, type CargoZone, type Placed, type Spot } from '../../../../core/modcar/cargo';
+import { findSpot, footprint as zoneFootprint, gridAt, latticeOrigin, LIDLESS_WHY, lieBox, zoneLidless, zonesFor, zonesOf, zoneTakes, type CargoZone, type Placed, type Spot } from '../../../../core/modcar/cargo';
 import { itemDef } from '../../../../core/modcar/items';
 import { ND_FRIDGE } from '../../../../core/v3/nd/items';
 import { circleInRect, distToRect, firstBlocking, footprint, latticeShift, nearestQuarter, nextQuarter, outBack, outCubic, PLACE, pointInBlock, stepDistance, type Box3, type Rect } from '../../../../core/v3/nd/place';
 import type { Solid } from '../../../../core/world/solids';
 import type { MountDef } from '../../../../core/modcar/types';
 import { applyGhost, type GhostKind } from '../../../render/carMaterials';
-import { massOf, type StowAim } from '../../cargo';
+import { carryOf, massOf, type StowAim } from '../../cargo';
 import type { Action } from '../../hudItems';
 import type { GameContext } from '../../kernel/context';
 import type { BoardAim, Loose } from '../../loose';
-import { heldOf, type HandsUse, type Held } from '../../player';
+import { heldOf, zoneOpen, type HandsUse, type Held } from '../../player';
 import type { ModVehicle } from '../../vehicle';
 import { PlaceGrid } from './grid';
 import { placeSlots, turnOnSlot, type SlotAim } from './slots';
@@ -148,6 +148,8 @@ export class NdPlace implements System<GameContext> {
   private readonly m3 = new THREE.Matrix3();
   private readonly lat = new THREE.Matrix4();
   private readonly near: Solid[] = [];
+  private readonly solidsBuf: Solid[] = [];
+  private readonly zoneM = { x: 0, y: 0, z: 0 };
   /** each vehicle's grid origin (its first place for things' rear left corner — a room's walls' own: cargo.ts latticeOrigin; model x and z) */
   private readonly origins = new Map<string, { ox: number; oz: number }>();
   /** the room a piece of furniture was last turned back to the wall in (vehicle and place): once as it comes onto its squares */
@@ -530,7 +532,7 @@ export class NdPlace implements System<GameContext> {
     let at: (u: number, w: number, out: THREE.Vector3) => void;
     let kind: string;
     if (a.stow && spot && fr.v === a.stow.v) {
-      const floor = spot.y + box.minY;
+      const floor = spot.y + (spot.lie ? lieBox(box, spot.lie).minY : box.minY);
       const model = a.stow.v.view.model.matrixWorld;
       at = (uu, ww, out) => out.set(uu + fr.ox, floor + 0.004, ww + fr.oz).applyMatrix4(model);
       kind = `z:${a.stow.zone.id}:${floor.toFixed(3)}`;
@@ -668,12 +670,31 @@ export class NdPlace implements System<GameContext> {
         z += dw;
       }
       if (room) ({ x, z } = this.againstWalls(box, heldX, heldZ, x, z, sy, L.zone, ctx.cargo.placedIn(L.v, L.zone.id)));
-      const y = ctx.cargo.restIn(L.v, L.zone, h, x, z, sy);
+      const y = ctx.cargo.restIn(L.v, L.zone, h, x, z, sy, box);
+      let spot: Spot | null = y === null ? null : { x, y, z, yaw: sy };
+      if (!spot && !L.zone.walls) {
+        const realBox = ctx.cargo.boxOf(h) ?? box;
+        if (realBox && zoneTakes(L.zone, carryOf(h))) {
+          const g = ctx.cargo.grid(L.v, L.zone);
+          const placed = ctx.cargo.placedIn(L.v, L.zone.id);
+          const cand = findSpot(L.zone, g, realBox, sy, { x, z }, placed, 0.03);
+          if (cand) {
+            const cb = cand.lie ? lieBox(realBox, cand.lie) : realBox;
+            const ccx = (cb.minX + cb.maxX) * 0.5;
+            const ccz = (cb.minZ + cb.maxZ) * 0.5;
+            const cc = Math.cos(cand.yaw);
+            const cs = Math.sin(cand.yaw);
+            const midX = cand.x + ccx * cc + ccz * cs;
+            const midZ = cand.z - ccx * cs + ccz * cc;
+            if (Math.hypot(midX - L.x, midZ - L.z) <= 0.35) spot = cand;
+          }
+        }
+      }
       const floor = gridAt(ctx.cargo.grid(L.v, L.zone), L.x, L.z);
-      a.stow = { v: L.v, zone: L.zone, spot: y === null ? null : { x, y, z, yaw: sy }, why: y === null ? '放不下' : '', dist: L.dist };
-      a.tryStow = y === null ? { x, y: (Number.isNaN(floor) ? 0 : floor) - box.minY, z, yaw: sy } : null;
-      a.ok = y !== null;
-      a.why = y === null ? '放不下' : '';
+      a.stow = { v: L.v, zone: L.zone, spot, why: spot ? '' : '放不下', dist: L.dist };
+      a.tryStow = spot ? null : { x, y: (Number.isNaN(floor) ? 0 : floor) - box.minY, z, yaw: sy };
+      a.ok = !!spot;
+      a.why = spot ? '' : '放不下';
       a.surface = true;
       return;
     }
@@ -953,6 +974,40 @@ export class NdPlace implements System<GameContext> {
     return true;
   }
 
+  /** true if every corner of world-space footprint `foot` lies inside an open non-wall cargo zone of `v` (zero alloc) */
+  private insideOpenCargoZone(v: ModVehicle, foot: Rect, y: number): boolean {
+    const zones = zonesOf(v.view.frame.id);
+    if (!zones.length) return false;
+    const fc = Math.cos(foot.yaw);
+    const fs = Math.sin(foot.yaw);
+    const m = this.zoneM;
+    for (let ci = 0; ci < 4; ci++) {
+      const su = ci & 1 ? 1 : -1;
+      const sw = ci & 2 ? 1 : -1;
+      const wx = foot.x + su * foot.hx * fc - sw * foot.hz * fs;
+      const wz = foot.z + su * foot.hx * fs + sw * foot.hz * fc;
+      v.walkSolids.worldToModel(wx, y, wz, m);
+      let ok = false;
+      for (let zi = 0; zi < zones.length; zi++) {
+        const zn = zones[zi];
+        if (zn.wall || zn.walls || zn.id === 'roof' || !zoneOpen(v, zn)) continue;
+        if (
+          m.x >= zn.x[0] - 0.025 &&
+          m.x <= zn.x[1] + 0.025 &&
+          m.z >= zn.z[0] - 0.025 &&
+          m.z <= zn.z[1] + 0.025 &&
+          m.y >= zn.floor - 0.06 &&
+          m.y <= zn.top + 0.08
+        ) {
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) return false;
+    }
+    return true;
+  }
+
   /** what is in the way of it put down with its base at (x, y, z) (world): '挡住了', or '' nothing */
   private blocked(box: Box3, x: number, y: number, z: number, on: ModVehicle | null): string {
     const ctx = this.ctx!;
@@ -966,11 +1021,22 @@ export class NdPlace implements System<GameContext> {
     near.length = 0;
     ctx.player.walker.solids.solidsNear(foot.x, foot.z, r, near);
     // Keep WALL_T >= 0.09 m for walker anti-tunneling, while allowing items placed inside a camper's interior
-    // cargo zone (e.g. flush on a countertop pushed against the wall) to sit right up to the interior lining (#1).
+    // cargo zone (e.g. flush on a countertop pushed against the wall) to sit right up to the interior lining (#1),
+    // and exempting a car's solid :body shell when stacking/placing inside an open non-wall cargo zone.
     let solidsCheck = near;
-    if (hostV && this.insideVehicleRoom(hostV, foot, y + 0.05)) {
-      const wallTag = hostV.walkSolids.tagWall;
-      solidsCheck = near.filter((s) => s.tag !== wallTag);
+    const skipWall = !!(hostV && this.insideVehicleRoom(hostV, foot, y + 0.05));
+    const skipBody = !!(hostV && this.insideOpenCargoZone(hostV, foot, y + 0.05));
+    if (skipWall || skipBody) {
+      const wallTag = hostV!.walkSolids.tagWall;
+      const bodyTag = hostV!.walkSolids.tagBody;
+      const out = this.solidsBuf;
+      out.length = 0;
+      for (let i = 0; i < near.length; i++) {
+        const s = near[i];
+        if ((skipWall && s.tag === wallTag) || (skipBody && s.tag === bodyTag)) continue;
+        out.push(s);
+      }
+      solidsCheck = out;
     }
     if (firstBlocking(foot, y, top, solidsCheck)) return '挡住了';
     // oneself
@@ -1112,8 +1178,12 @@ export class NdPlace implements System<GameContext> {
     } else {
       pl.slots[i] = null;
       l = h.kind === 'part' ? ctx.loose.addPart(h.inst, a.x, a.y, a.z, yaw) : h.kind === 'item' ? ctx.loose.addItem(h.item, a.x, a.y, a.z, yaw) : ctx.loose.addTool(h.tool, a.x, a.y, a.z, yaw);
-      if (a.on) ctx.loose.ride(l, a.on);
-      else if (a.onSurface) ctx.loose.rest(l);
+      if (a.on) {
+        ctx.loose.ride(l, a.on);
+        const stowZone = a.under?.stow ?? a.on.openCargoZoneAt?.(a.x, a.y + 0.04, a.z, 0.06)?.id;
+        if (stowZone) l.stow = stowZone;
+        ctx.cargo.weigh?.(a.on);
+      } else if (a.onSurface) ctx.loose.rest(l);
       else ctx.loose.drop(l);
       // (put on a thing lying about: it lies on it — taken away, this comes down — and a place's table is one's own from then on)
       if (a.under && (a.on || a.onSurface)) {

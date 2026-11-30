@@ -23,12 +23,13 @@ import { DISHES, WAYS, type DishDef, type Way } from '../../../../core/v3/kitche
 const DISH_OF = new Map<string, DishDef>(DISHES.map((d) => [`dish_${d.id}`, d]));
 import { BOARD, dishItem, GAS, GAS_FULL, itemOfPortion, SPICE, STOVE2, WAY_OF, type Portion } from '../../../../core/v3/kitchen/items';
 import {
-  addLack, addPortion, addPotWater, asksStir, boardLack, boardPut, boardTake, burnersOf, gasFeed, chop, CHOPS, dishUp, electric, fireOf, gasOf, hasCanister, isStove, kitKind, kitOf, loadCanister, nextSeasoning, phaseOf,
+  addLack, addPortion, addPotWater, asksStir, boardLack, boardPut, boardTake, boilNotReadyWhy, burnersOf, gasFeed, chop, CHOPS, dishUp, electric, fireOf, gasOf, hasCanister, isStove, kitKind, kitOf, loadCanister, nextSeasoning, phaseOf,
   potOf, POT_WATER_MAX, potWaterOf, putVessel, ready, removePortion, saveSeeds, seasonPot, servingsLeft, setFire, SOUP_WATER_L, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, underOf, vesselOf, wayOf,
   type KitKind, type Missed, type Phase, type StoveTick,
 } from '../../../../core/v3/kitchen/kit';
 import { FISH } from '../../../../core/v3/fishing/lite/fish';
 import { fishKitchenFood, fishOfItem, typicalKg } from '../../../../core/v3/fishing/lite/items';
+import { isCleanWaterVessel, isCoolantContaminated, toolCoolantRatio } from '../../../../core/v3/nd/water';
 import { heldVessel } from '../../nd/vessel';
 import { CROP_INFO, type CropId } from '../../../../core/v3/nd/items';
 import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
@@ -1066,10 +1067,16 @@ export class Kitchen implements System<GameContext>, InteractSource {
   takeOf(d: KitDevice, held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
     const u = d.unit;
     const it = u.item;
-    // v8: any water-filled vessel (bottle, water can, bucket, tool:bottle, water jerrycan) can pour water into kit_pot
+    // v8: any clean water-filled vessel (bottle, water can, bucket, tool:bottle, water jerrycan) can pour water into kit_pot
     if (wayOf(it) === 'boil' && (d.part === 'all' || d.part === 'top')) {
+      if (held.kind === 'item' && isCoolantContaminated(held.item)) {
+        return { ok: false, word: T('含冷却液不可饮用', 'Contains coolant') };
+      }
+      if (held.kind === 'tool' && (held.tool.kind === 'bottle' || held.tool.kind === 'jerrycan') && toolCoolantRatio(held.tool) > 1e-4) {
+        return { ok: false, word: T('含冷却液不可饮用', 'Contains coolant') };
+      }
       const hv = heldVessel(held);
-      if (hv && hv.liquid === 'water' && hv.litres >= 0.05 && potWaterOf(it) < POT_WATER_MAX - 0.02) {
+      if (hv && isCleanWaterVessel(hv) && hv.liquid === 'water' && hv.litres >= 0.05 && potWaterOf(it) < POT_WATER_MAX - 0.02) {
         return { ok: true, word: T('给汤锅加水', 'Add water'), keep: true };
       }
     }
@@ -1083,7 +1090,12 @@ export class Kitchen implements System<GameContext>, InteractSource {
       if (kind !== 'vessel') return null;
       const pot = potOf(held.item);
       if (!pot || !pot.items.length) return no('空的', 'There is nothing in it');
-      if (!ready(held.item)) return no('还没拌好', 'Not tossed yet');
+      if (!ready(held.item)) {
+        const bw = boilNotReadyWhy(held.item);
+        if (bw === 'water') return no('先加水', 'Add water first');
+        if (bw === 'heat') return no('还没煮熟', 'Not cooked yet');
+        return no('还没拌好', 'Not tossed yet');
+      }
       return { ok: true, word: T('装盘', 'Dish it up'), keep: true };
     }
     if (u.kind === 'stove') {
@@ -1143,7 +1155,12 @@ export class Kitchen implements System<GameContext>, InteractSource {
       if (!v) return null;
       const pot = potOf(it);
       if (!pot) return no('空的', 'There is nothing in it');
-      if (!ready(it)) return no('还没拌好', 'Not tossed yet');
+      if (!ready(it)) {
+        const bw = boilNotReadyWhy(it);
+        if (bw === 'water') return no('先加水', 'Add water first');
+        if (bw === 'heat') return no('还没煮熟', 'Not cooked yet');
+        return no('还没拌好', 'Not tossed yet');
+      }
       const ph = WAYS[WAY_OF[v]].heats ? phaseOf(it) : 'right';
       void ph;
       return { ok: true, word: T('装盘', 'Dish it up'), keep: true };
@@ -1163,10 +1180,10 @@ export class Kitchen implements System<GameContext>, InteractSource {
     if (!ctx) return;
     const u = d.unit;
     const it = u.item;
-    // v8: pour water from any carried water vessel into kit_pot (0.25 L per press)
+    // v8: pour clean water from any carried water vessel into kit_pot (0.25 L per press)
     if (wayOf(it) === 'boil' && (d.part === 'all' || d.part === 'top')) {
       const hv = heldVessel(held);
-      if (hv && hv.liquid === 'water' && hv.litres >= 0.05 && potWaterOf(it) < POT_WATER_MAX - 0.02) {
+      if (hv && isCleanWaterVessel(hv) && hv.liquid === 'water' && hv.litres >= 0.05 && potWaterOf(it) < POT_WATER_MAX - 0.02) {
         const added = addPotWater(it, Math.min(SOUP_WATER_L, hv.litres));
         if (added > 0) {
           hv.litres = Math.max(0, hv.litres - added);
@@ -1257,19 +1274,19 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const was = fireOf(u.item);
     const hob = electric(u.item);
     const lack = setFire(u.item, level, hob ? powerOf(ctx, u.loose) : undefined);
-    // (lit: the igniter and the gas catching; out: the burner's pop; up or down a notch, or nothing to light: the knob; a
-    // hob's switch clicks)
-    ctx.sound(lack || hob ? 'knob_click' : level === 0 ? (was ? 'flame_out' : 'knob_click') : was ? 'knob_click' : 'ignite', 1);
-    if (lack === 'flat') ctx.player.flashWhy('电瓶留有 20% 打火保护，请启动引擎或晒太阳充电');
-    else if (lack === 'nopower') ctx.player.flashWhy('未通电 · 需车内或 12 m 内运行发电机');
-    if (lack) return;
-    // v8: boiling soup in kit_pot needs 0.25 L water — auto-draw from carried water vessel if pot is dry
-    if (level > 0 && wayOf(u.item) === 'boil' && potWaterOf(u.item) < SOUP_WATER_L - 1e-6) {
+    if (lack) {
+      ctx.sound('knob_click', 1);
+      if (lack === 'flat') ctx.player.flashWhy('电瓶留有 20% 打火保护，请启动引擎或晒太阳充电');
+      else if (lack === 'nopower') ctx.player.flashWhy('未通电 · 需车内或 12 m 内运行发电机');
+      return;
+    }
+    // v8: boiling soup in kit_pot needs 0.25 L water — auto-draw from carried clean water vessel, or refuse dry ignition
+    if (level > 0 && wayOf(u.item) === 'boil' && !potOf(u.item)?.waterSpent && potWaterOf(u.item) < SOUP_WATER_L - 1e-6) {
       let drawn = false;
       for (const slot of ctx.player.slots) {
         if (!slot) continue;
         const hv = heldVessel(slot);
-        if (hv && hv.liquid === 'water' && hv.litres >= SOUP_WATER_L - 1e-4) {
+        if (hv && isCleanWaterVessel(hv) && hv.liquid === 'water' && hv.litres >= SOUP_WATER_L - 1e-4) {
           const added = addPotWater(u.item, SOUP_WATER_L);
           hv.litres = Math.max(0, hv.litres - added);
           if (hv.litres <= 0.005) {
@@ -1281,8 +1298,16 @@ export class Kitchen implements System<GameContext>, InteractSource {
           break;
         }
       }
-      if (!drawn) ctx.player.flashWhy('汤锅缺水：请拿装水容器对汤锅按 E 加 0.25 L 水');
+      if (!drawn) {
+        setFire(u.item, 0, hob ? powerOf(ctx, u.loose) : undefined);
+        ctx.sound('knob_click', 1);
+        ctx.player.flashWhy('汤锅缺水：请拿装水容器左键加水');
+        ctx.loose.touch(u.loose);
+        return;
+      }
     }
+    // (lit: the igniter and the gas catching; out: the burner's pop; up or down a notch: the knob; a hob's switch clicks)
+    ctx.sound(hob ? 'knob_click' : level === 0 ? (was ? 'flame_out' : 'knob_click') : was ? 'knob_click' : 'ignite', 1);
     ctx.loose.touch(u.loose);
   }
 

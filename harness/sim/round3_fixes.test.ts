@@ -18,6 +18,7 @@ import { derive } from '../../src/core/modcar/derive';
 import { FRAMES, frameDef } from '../../src/core/modcar/frames';
 import { cleanItem, hasItem, ITEMS, newItem, retiredKind } from '../../src/core/modcar/items';
 import { partDef } from '../../src/core/modcar/parts';
+import { ModSystems } from '../../src/core/modcar/systems';
 import { VehicleWalkSolids, type WalkVehicle } from '../../src/core/modcar/vehicleSolids';
 import { FunctionLand } from '../../src/core/onfoot/land';
 import { FOOT, FootWalker, ND_FOOT } from '../../src/core/onfoot/walker';
@@ -80,18 +81,17 @@ describe('Round 3 #3: coffee maker docks cups via R-mode only (no LMB brew confl
 describe('Round 3 #6: unified driver-seat cabin dome light (no auto-on rear ceiling light)', () => {
   it('Power.ceilingOf stays 0 in an RV at night until v.domeOn is toggled true, then smoothly ramps up', () => {
     const power = new Power();
+    const build = stockBuild('rv');
+    build.parts.battery.fluids.charge = 0.9;
+    const sys = new ModSystems(build);
     const v = {
       domeOn: false,
-      sys: {
-        drawAppliances: () => true,
-        applianceLevel: () => 0.8,
-        dash: { battery: 0.9 },
-      },
+      sys,
     } as never;
     const ctx = {
       vehicles: [v],
       player: { aboard: { v } },
-      env: { sky: { night: 1 } },
+      env: { sky: { night: 1 }, state: { temp: 20 } },
       loose: { list: [] },
     } as never;
     for (let i = 0; i < 30; i++) power.step(0.05, ctx);

@@ -10,7 +10,8 @@
  *  - in a list (the vehicle's load, the backpack): the d-pad's up and down choose, X takes out, B closes;
  *  - at the crafting bench: the d-pad chooses and turns the tabs, A makes it (and strikes the blows), B leaves;
  *  - in the seat: X gets out, LB the horn (held), RB the view, B the hazard lights, View sets it upright, the
- *    right stick pressed in works what one looks at in the cab (the left button's job: a lever, the radio);
+ *    right stick pressed in works what one looks at in the cab (the left button's job: a lever, the radio),
+ *    d-pad up / down step through the hotbar;
  *  - Menu (start) shows and hides the key card, which has the pad's buttons on it too.
  * A pad with motors (the Gamepad API's dual rumble) is shaken by what the seat feels: the big, slow one by the
  * knocks (a kerb, the bump stops, a landing, a crash), the small, quick one by the road's buzz, the engine on its
@@ -126,6 +127,12 @@ export class ModPad {
       if (went(B.A) || went(B.RT)) host.bench('Space');
       if (went(B.B)) host.bench('Escape');
       if (went(B.X)) host.bench('KeyE');
+    } else if (host.listing()) {
+      if (went(B.Up)) host.listMove(-1);
+      if (went(B.Down)) host.listMove(1);
+      if (went(B.X) || went(B.RT)) host.use(true);
+      if (left(B.X)) host.use(false);
+      if (went(B.B) || went(B.View)) host.listClose();
     } else if (seated) {
       if (went(B.X)) host.use(true);
       if (left(B.X)) host.use(false);
@@ -136,12 +143,8 @@ export class ModPad {
       if (went(B.View)) host.upright();
       if (went(B.RS)) host.primary(true);
       if (left(B.RS)) host.primary(false);
-    } else if (host.listing()) {
-      if (went(B.Up)) host.listMove(-1);
-      if (went(B.Down)) host.listMove(1);
-      if (went(B.X) || went(B.RT)) host.use(true);
-      if (left(B.X)) host.use(false);
-      if (went(B.B) || went(B.View)) host.listClose();
+      if (went(B.Up)) host.hotbar(-1);
+      if (went(B.Down)) host.hotbar(1);
     } else {
       if (went(B.RT)) host.primary(true);
       if (left(B.RT)) host.primary(false);

@@ -25,6 +25,7 @@ import { itemDef, itemMass, itemModelOf, itemPaint, type ItemInstance } from '..
 import { partDef } from '../../core/modcar/parts';
 import { toolModelId } from '../../core/modcar/tools';
 import { coverageOf, easeWeight, samplePattern, segmentHitsBox, targetWeight, VIEW_FADE, viewFadeScale } from '../../core/v3/nd/viewFade';
+import type { CarLook } from '../render/carMaterials';
 import type { RenderCore } from '../render/core';
 import type { SeeLayer } from '../render/frame';
 import { surfaceMaterial } from '../render/materials';
@@ -90,8 +91,13 @@ function litByLights(m: THREE.Material): boolean {
   return !!(x.isMeshStandardMaterial || x.isMeshLambertMaterial || x.isMeshPhongMaterial || x.isMeshToonMaterial || (x.isShaderMaterial && x.lights));
 }
 
+const drawAloneOn = (look: CarLook): void => look.drawnAlone(true);
+const drawAloneOff = (look: CarLook): void => look.drawnAlone(false);
+
 export class HeldThing {
   readonly root = new THREE.Group();
+  /** seated 1P cockpit carry mode: low-right offset facing player with zero walk sway/bob */
+  seatedMode = false;
   private readonly mats = new CarMaterials();
   private key = '';
   /** the model in its own frame, centred, scaled to be held */
@@ -164,10 +170,13 @@ export class HeldThing {
   covered = 0;
   /** its own scale on what it blocks (a compass: 0, never seen through) */
   private seeScale = 1;
-  /** its pieces' boxes, measured as its model comes in (stale: measured again); a piece three's lights light (not seen through then) */
+  /** its pieces' boxes, measured as its model comes in (stale: measured again); a piece three's lights light (fades via cloned lit materials) */
   private pieces: Piece[] = [];
   private piecesStale = true;
   private litPieces = false;
+  /** per-item cloned lit materials for zero-alloc center-view semi-transparency without mutating shared cached GLB materials */
+  private litClones: { mat: THREE.Material; origOpacity: number; origTransparent: boolean; origDepthWrite: boolean }[] = [];
+  private lastLitK = -1;
   /** the layer it is drawn into while seen through (render/frame.ts), given to the frame then */
   private readonly layer: SeeLayer = {
     root: this.root,
@@ -267,11 +276,14 @@ export class HeldThing {
           ? viewFadeScale(held.item.item)
           : 1;
     this.seeK = 0;
+    this.seeWant = 0;
+    this.covered = 0;
     this.piecesStale = true;
     this.sprayB = 0;
     this.shakeT = 0;
     this.dockB = 0;
     this.pourB = 0;
+    this.clearLitClones();
     this.inner.clear();
     this.mats.drop(OWNER);
     this.mats.drop(`${OWNER}+tire`);
@@ -293,6 +305,7 @@ export class HeldThing {
           if (bpRecipe) this.fit(obj);
           return;
         }
+        this.clearLitClones();
         this.inner.clear();
         const real = cloneModel(m);
         applyMaterials(real, look);
@@ -313,6 +326,7 @@ export class HeldThing {
       const want = key;
       void toolGlb(toolModelId(t)).then((m) => {
         if (!m || this.key !== want) return;
+        this.clearLitClones();
         this.inner.clear();
         const real = cloneModel(m);
         applyMaterials(real, look);
@@ -531,7 +545,10 @@ export class HeldThing {
       this.dockB = 0;
       // (not drawn: whole again at once, as Nomad Drive's is when the view is not its own)
       this.seeK = 0;
+      this.seeWant = 0;
+      this.covered = 0;
       this.useLayer(false);
+      if (this.litPieces) this.applyLitFade();
       return;
     }
     if (!hasItem && this.learnAnim) {
@@ -571,7 +588,11 @@ export class HeldThing {
     const isMug = this.itemId === 'nd_mug';
     const isSeed = this.itemId.startsWith('nd_seeds_');
     let bpEase = 1;
-    if (isBlueprint) {
+    if (this.seatedMode) {
+      if (this.inner.scale.x !== 1 || this.inner.scale.y !== 1 || this.inner.scale.z !== 1) this.inner.scale.set(1, 1, 1);
+      // Seated 1P cockpit carry pose: low-right offset facing player, zero walk sway/bob, clear of windshield & gauges
+      this.off.set(0.19, -0.2, -0.34);
+    } else if (isBlueprint) {
       this.bpTime += Math.max(0, dt);
       this.unfoldT = Math.min(1, this.unfoldT + Math.max(0, dt) / BP_UNFOLD_S);
       const inv = 1 - this.unfoldT;
@@ -603,15 +624,20 @@ export class HeldThing {
         this.off.set(0.18 + sway, -0.14 + bob, -0.42 - bg * 0.32);
       }
     }
-    // a wall in front: drawn back so its front stays this side of it (at most 0.45 m; never pull blueprints behind the near plane)
-    const front = -this.off.z + bg * 0.5;
-    if (isBlueprint) {
-      this.off.z = Math.min(-0.28, this.off.z + Math.min(0.1, Math.max(0, front - (this.room - 0.05))));
-    } else {
-      this.off.z += Math.min(0.45, Math.max(0, front - (this.room - 0.05)));
+    // a wall in front: drawn back so its front stays this side of it (at most 0.45 m; skip in seated cockpit mode and never pull blueprints behind the near plane)
+    if (!this.seatedMode) {
+      const front = -this.off.z + bg * 0.5;
+      if (isBlueprint) {
+        this.off.z = Math.min(-0.28, this.off.z + Math.min(0.1, Math.max(0, front - (this.room - 0.05))));
+      } else {
+        this.off.z += Math.min(0.45, Math.max(0, front - (this.room - 0.05)));
+      }
     }
     // carry orientation: blade/working edge (+X) points forward (-Z) for scrapers/shovels; compass dial tilted face-on; fish upright side profile; mugs tilted to show liquid
-    if (isBlueprint) {
+    if (this.seatedMode) {
+      // Gentle pitch/yaw facing the player from low-right cockpit view without blocking windshield or gauges
+      this.e.set(0.28, this.handTurn ?? -0.52, 0.08);
+    } else if (isBlueprint) {
       // Unfolded 4:3 sheet front face (+Z) tilted gently upward toward the player's eyes
       this.e.set(-0.22, -0.07, (1 - bpEase) * -0.14);
     } else if (isShovel) {
@@ -791,6 +817,51 @@ export class HeldThing {
     this.frameH = Math.max(1, h);
   }
 
+  /** dispose cloned lit materials created for bulky held-item transparency and reset tracking */
+  private clearLitClones(): void {
+    for (let i = 0; i < this.litClones.length; i++) this.litClones[i].mat.dispose();
+    this.litClones.length = 0;
+    this.lastLitK = -1;
+  }
+
+  /** apply current fade weight to cloned lit materials in-place (zero per-frame alloc) */
+  private applyLitFade(): void {
+    if (Math.abs(this.seeK - this.lastLitK) <= 1e-4) return;
+    const fadeOn = this.seeK > 0.005;
+    for (let i = 0; i < this.litClones.length; i++) {
+      const e = this.litClones[i];
+      const nextTransparent = fadeOn ? true : e.origTransparent;
+      if (e.mat.transparent !== nextTransparent) {
+        e.mat.transparent = nextTransparent;
+        e.mat.needsUpdate = true;
+      }
+      e.mat.opacity = fadeOn ? e.origOpacity * (1 - 0.65 * this.seeK) : e.origOpacity;
+      e.mat.depthWrite = fadeOn ? false : e.origDepthWrite;
+    }
+    this.lastLitK = this.seeK;
+  }
+
+  /** release cloned materials, liquid meshes, and scene graph bindings */
+  dispose(): void {
+    this.clearLitClones();
+    this.clearLearnAnim();
+    if (this.liquidMesh) {
+      this.liquidMesh.removeFromParent();
+      this.liquidMesh.geometry.dispose();
+      this.liquidMesh = null;
+    }
+    for (const m of this.liquidMats.values()) m.dispose();
+    this.liquidMats.clear();
+    this.seeK = 0;
+    this.seeWant = 0;
+    this.covered = 0;
+    this.useLayer(false);
+    this.inner.clear();
+    this.mats.drop(OWNER);
+    this.mats.drop(`${OWNER}+tire`);
+    this.root.removeFromParent();
+  }
+
   /**
    * How much of the middle of the view it blocks (Nomad Drive's: a ray through each of 29 points of an oval round the
    * mark, 0.28 of the screen's height, half as wide again, asked whether it meets one of its pieces' boxes within
@@ -803,24 +874,32 @@ export class HeldThing {
     const placing = this.pinSee && !this.pinned;
     const busy = this.dockB > 0.05 || (this.pinB > 0.05 && !placing) || this.liftB > 0.05 || this.mouthB > 0.05 || this.sprayB > 0.05;
     if (this.piecesStale) this.measurePieces();
-    if (!busy && this.pieces.length && this.seeScale > 0 && !this.litPieces) cover = this.blocked(cam) * this.seeScale;
+    if (!busy && this.pieces.length && this.seeScale > 0) cover = this.blocked(cam) * this.seeScale;
     this.covered = cover;
-    this.seeWant = busy ? 0 : targetWeight(cover);
+    const baseWant = busy ? 0 : targetWeight(cover);
+    const bulky = (this.large || this.big > 0.55) && !this.seatedMode && !busy && this.pieces.length > 0 && this.seeScale > 0;
+    this.seeWant = bulky ? Math.max(baseWant, 0.65) : baseWant;
     this.seeK = easeWeight(this.seeK, this.seeWant, dt);
-    this.useLayer(this.seeK > 0);
+    if (!this.litPieces) {
+      this.useLayer(this.seeK > 0);
+    } else {
+      this.useLayer(false);
+      this.applyLitFade();
+    }
   }
 
   /** drawn alone into its layer, laid over the frame (on), or with the scene as always */
   private useLayer(on: boolean): void {
     const frame = this.core.frame;
-    this.layer.weight = this.seeK;
+    this.layer.weight = on ? this.seeK : 0;
     if (on) frame.overlay = this.layer;
     else if (frame.overlay === this.layer) frame.overlay = null;
-    for (const o of this.mats.owners(OWNER)) this.mats.lookOf(o)?.drawnAlone(on);
+    this.mats.forEachPrefix(OWNER, on ? drawAloneOn : drawAloneOff);
   }
 
   /** its pieces: each mesh's own box (made once a model), and whether any is lit by three's lights */
   private measurePieces(): void {
+    this.clearLitClones();
     this.piecesStale = false;
     this.pieces = [];
     this.litPieces = false;
@@ -832,8 +911,45 @@ export class HeldThing {
       const b = g.boundingBox!;
       if (b.isEmpty()) return;
       this.pieces.push({ mesh, min: [b.min.x, b.min.y, b.min.z], max: [b.max.x, b.max.y, b.max.z] });
-      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) if (litByLights(m)) this.litPieces = true;
+      if (Array.isArray(mesh.material)) {
+        for (let i = 0; i < mesh.material.length; i++) if (litByLights(mesh.material[i])) this.litPieces = true;
+      } else if (mesh.material && litByLights(mesh.material)) {
+        this.litPieces = true;
+      }
     });
+    if (this.litPieces) {
+      const clones = new Map<THREE.Material, THREE.Material>();
+      const cloneLit = (m: THREE.Material): THREE.Material => {
+        if (!litByLights(m)) return m;
+        let c = clones.get(m);
+        if (!c) {
+          c = m.clone();
+          clones.set(m, c);
+          this.litClones.push({
+            mat: c,
+            origOpacity: c.opacity,
+            origTransparent: c.transparent,
+            origDepthWrite: c.depthWrite,
+          });
+        }
+        return c;
+      };
+      for (let i = 0; i < this.pieces.length; i++) {
+        const mesh = this.pieces[i].mesh;
+        if (Array.isArray(mesh.material)) {
+          let changed = false;
+          const next = mesh.material.map((m) => {
+            const c = cloneLit(m);
+            if (c !== m) changed = true;
+            return c;
+          });
+          if (changed) mesh.material = next;
+        } else if (mesh.material) {
+          const c = cloneLit(mesh.material);
+          if (c !== mesh.material) mesh.material = c;
+        }
+      }
+    }
   }
 
   /** the weighted share of the points round the mark whose rays meet one of its pieces within 2.5 m of the eye */
@@ -871,8 +987,14 @@ export class HeldThing {
   }
 
   /** how far it is seen through now, should be, and how much of the middle of the view it blocks (the harness) */
-  get fade(): { weight: number; want: number; covered: number; layer: boolean } {
-    return { weight: +this.seeK.toFixed(3), want: +this.seeWant.toFixed(3), covered: +this.covered.toFixed(3), layer: this.core.frame.overlay === this.layer };
+  get fade(): { weight: number; want: number; covered: number; layer: boolean; lit: boolean } {
+    return {
+      weight: +this.seeK.toFixed(3),
+      want: +this.seeWant.toFixed(3),
+      covered: +this.covered.toFixed(3),
+      layer: this.core.frame.overlay === this.layer,
+      lit: this.litPieces,
+    };
   }
 
   /** a system's tool put to a surface (its model's point at on pos, its frame turned to q), null: back in the hands; see: a thing held out to be placed */

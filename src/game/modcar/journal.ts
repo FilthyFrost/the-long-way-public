@@ -159,7 +159,7 @@ export class JournalBook {
       keepRows.push({ group, name: known ? name : '？？？', value: '', known, lines: [], note: known ? note : '还没见过。' });
     };
     for (const id of BOBBLES) fixed('摇头娃娃', id, nameOf(id), '只在埋着的箱子里。放在仪表台上，一路跟着车点头。');
-    for (const t of TAPES) fixed('磁带', t.id, t.title, '放进车上的收音机里听。');
+    for (const t of TAPES) fixed('磁带', t.id, t.title, '放进车上的卡带机里听。');
     PICTURES.forEach((name, i) => fixed('画', `pic:${i}`, name, '装在画框里，能挂到车厢的墙上。'));
     const met = keepRows.filter((r) => r.known).length;
     const total = keepRows.length;

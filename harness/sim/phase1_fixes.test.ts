@@ -9,7 +9,7 @@ import { CAMERA, ejected } from '../../src/core/v3/nd/camera';
 import { itemDef, newItem } from '../../src/core/modcar/items';
 import { registerNdItems } from '../../src/core/v3/nd/items';
 import { COOKWARE_ITEMS } from '../../src/core/v3/kitchen/items';
-import { coffeeStep, pourBag, putCup, startBrew } from '../../src/core/v3/nd/coffee';
+import { addCoffeeWater, coffeeStep, pourBag, putCup, startBrew } from '../../src/core/v3/nd/coffee';
 import { flowWhy, itemVessel, pour } from '../../src/core/v3/nd/water';
 
 registerNdItems();
@@ -144,6 +144,7 @@ describe('Playtest Round 2 · Phase 1 core invariants', () => {
     mug.litres = 0;
 
     expect(pourBag(machine)).toBe(true);
+    expect(addCoffeeWater(machine, 1)).toBeCloseTo(1, 6);
     expect(putCup(machine, pot)).toBe(true);
     expect(startBrew(machine)).toBe(true);
     // Advance past brew (7.5 s) + pour (2 s)

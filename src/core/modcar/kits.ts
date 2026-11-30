@@ -61,9 +61,9 @@ export const KITS: readonly KitDef[] = [
     name: { zh: '做饭', en: 'Cooking' },
     main: I('kit_stove'),
     // (the garden's chapter: the pot, the board and its knife, the bowl things are tossed in)
-    steps: [{ things: [I('kit_gas')] }, { things: [I('kit_pan'), I('kit_spice')] }, { things: [I('kit_pot'), I('kit_board'), I('kit_bowl')], fromKm: 50 }],
+    steps: [{ things: [I('kit_gas')] }, { things: [I('kit_pan'), I('kit_spice'), I('kit_plate')] }, { things: [I('kit_pot'), I('kit_board'), I('kit_bowl')], fromKm: 50 }],
     themes: [...HOME, 'camp', 'shop'],
-    held: ['kit_plate', 'kit_dish'],
+    held: ['kit_dish'],
   },
   {
     id: 'garden',
@@ -88,7 +88,6 @@ export const KITS: readonly KitDef[] = [
     main: I('nd_metal_detector'),
     steps: [{ things: [I('nd_key_1')] }],
     themes: [...WORKSHOP, ...HOME, ...MOTEL],
-    held: ['nd_key_2'],
   },
   {
     id: 'refit',
@@ -107,7 +106,7 @@ export const KITS: readonly KitDef[] = [
   {
     id: 'music',
     name: { zh: '音乐', en: 'Music' },
-    main: { part: 'radio_old' },
+    main: { part: 'radio_tape' },
     steps: [{ things: [I('nd_tape_01')] }],
     themes: [...HOME, ...WORKSHOP, 'station', ...MOTEL],
   },

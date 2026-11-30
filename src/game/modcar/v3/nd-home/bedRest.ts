@@ -30,6 +30,7 @@ import { Push, pushOut, type Solid } from '../../../../core/world/solids';
 import type { BedPose, GameContext, RestFx } from '../../kernel/context';
 import type { Action } from '../../hudItems';
 import type { Loose } from '../../loose';
+import { hasSystemModifier, isTextInputTarget } from '../../../input';
 
 const ENTER_S = 0.45;
 const ARM_S = 0.25;
@@ -98,6 +99,7 @@ export class BedRest {
   ) {
     if (typeof window === 'undefined') return;
     const down = (e: KeyboardEvent): void => {
+      if (isTextInputTarget(e.target) || hasSystemModifier(e) || this.ctx.isModalBlocked?.() || this.ctx.menuOpen) return;
       if (this.phase !== 'resting' || e.repeat) return;
       if (e.code === 'KeyE') {
         if (this.t >= ARM_S && this.entryEReleased) this.eWakeAsked = true;
@@ -111,13 +113,20 @@ export class BedRest {
       }
     };
     const up = (e: KeyboardEvent): void => {
+      if (isTextInputTarget(e.target) || this.ctx.isModalBlocked?.() || this.ctx.menuOpen) return;
       if (e.code === 'KeyE') this.entryEReleased = true;
+    };
+    const blur = (): void => {
+      this.wakeAsked = false;
+      this.eWakeAsked = false;
     };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
     this.off = () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
     };
   }
 
@@ -279,7 +288,7 @@ export class BedRest {
       ctx.ui.showBanner?.('准备入睡', '保持不动 5 秒睡到天亮', 'sleep', 1.3);
     } else {
       this.emitFx(0, 0, false);
-      ctx.ui.showBanner?.('白天小憩', '避暑避雨回复体力 · 夜间睡到天亮', 'info', 1.3);
+      ctx.ui.showBanner?.('白天小憩', '躺下恢复冲刺体力（不回血）· 夜间可睡到天亮', 'info', 1.3);
     }
 
     // Apply initial pin immediately so frame 0 holds position
@@ -371,7 +380,10 @@ export class BedRest {
     this.t += dt;
 
     // Post-arm player wake inputs (W/A/S/D, Space, Q, or E after release)
-    if (this.t >= ARM_S) {
+    if (ctx.isModalBlocked?.() || ctx.menuOpen) {
+      this.wakeAsked = false;
+      this.eWakeAsked = false;
+    } else if (this.t >= ARM_S) {
       const walkMoved = Math.abs(ctx.input.walk.forward) > 0.1 || Math.abs(ctx.input.walk.right) > 0.1;
       const keyCancel =
         this.wakeAsked ||
@@ -447,7 +459,11 @@ export class BedRest {
       ? capDelta > 0
         ? `清晨 06:00 · 生命上限 +${capDelta} · 安眠精力`
         : '清晨 06:00 · 安眠精力生效'
-      : '清晨 06:00 · 带伤病或饥渴未能充分恢复';
+      : hrs < BED_REST.minFullNightHours
+        ? capDelta > 0
+          ? `清晨 06:00 · 睡眠不足 ${BED_REST.minFullNightHours} 小时 · 生命上限 +${capDelta}`
+          : `清晨 06:00 · 睡眠不足 ${BED_REST.minFullNightHours} 小时`
+        : '清晨 06:00 · 带伤病或饥渴未能充分恢复';
     ctx.ui.showBanner?.('天亮了', sub, 'dawn', 1.8);
   }
 

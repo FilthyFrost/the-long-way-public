@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { cleanItem, freshNow, itemDef, newItem, putInside, settleItem, stampFresh } from '../../src/core/modcar/items';
 import { cleanBook, firstTip, newBook } from '../../src/core/v3/kitchen/book';
 import { COOLER, COOLER_DECAY, cutItem, dishItem, ingItem, keepHours, PLATE, BOWL, SPOILED, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
-import { addPortion, asksStir, dishUp, phaseOf, potOf, putVessel, setFire, stir, stoveStep, takeVessel, vesselOf, wayOf, type StoveTick } from '../../src/core/v3/kitchen/kit';
+import { addPortion, addPotWater, asksStir, dishUp, phaseOf, potOf, putVessel, setFire, SOUP_WATER_L, stir, stoveStep, takeVessel, vesselOf, wayOf, type StoveTick } from '../../src/core/v3/kitchen/kit';
 import { portionOfItem } from '../../src/core/v3/kitchen/standins';
 import { kitchen } from '../../src/game/modcar/v3/kitchen/index';
 import { TIPS } from '../../src/game/modcar/v3/kitchen/system';
@@ -92,6 +92,7 @@ describe('the three core vessels on the stove', () => {
     expect(putVessel(stove, newItem(VESSEL.fry))).toBe(false);
     addPortion(stove, { id: 'salmon', cut: 1 });
     addPortion(stove, { id: 'garlic', cut: 1 });
+    addPotWater(stove, SOUP_WATER_L);
     cookRight(stove);
     expect(phaseOf(stove)).toBe('right');
     const pot = takeVessel(stove)!;

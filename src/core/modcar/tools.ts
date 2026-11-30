@@ -44,6 +44,48 @@ export interface Tool {
   life?: number;
   /** a bottle of coolant rather than water (docs/V3/plan/growth.md §五: it goes slower and cools better) */
   coolant?: boolean;
+  /** volumetric coolant share (0 pure water … 1 pure coolant); conserved across pour/siphon/transfers */
+  coolantRatio?: number;
+}
+
+function clamp01(x: number): number {
+  return Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0;
+}
+
+function clearToolProp<K extends 'coolant' | 'coolantRatio'>(t: Tool, key: K): void {
+  const desc = Object.getOwnPropertyDescriptor(t, key);
+  if (desc && (desc.get || desc.set)) {
+    t[key] = undefined;
+  } else {
+    delete t[key];
+  }
+}
+
+/** volumetric coolant share (0..1) of a liquid-carrying tool (backward-compatible with legacy boolean `coolant`) */
+export function toolCoolantRatio(t: Pick<Tool, 'coolant' | 'coolantRatio'>): number {
+  if (t.coolantRatio !== undefined) return clamp01(t.coolantRatio);
+  return t.coolant ? 1 : 0;
+}
+
+/** exact volumetric coolant ratio (0..1) when mixing `(v1, r1)` with `(v2, r2)` */
+export function mixCoolantRatio(v1: number, r1: number, v2: number, r2: number): number {
+  const a = Number.isFinite(v1) && v1 > 0 ? v1 : 0;
+  const b = Number.isFinite(v2) && v2 > 0 ? v2 : 0;
+  const total = a + b;
+  if (total <= 0) return 0;
+  return clamp01((a * clamp01(r1) + b * clamp01(r2)) / total);
+}
+
+/** set volumetric coolant ratio on a tool, keeping legacy boolean `coolant` synced and clearing both when pure water or empty */
+export function setToolCoolant(t: Tool, ratio: number): void {
+  const r = clamp01(ratio);
+  if (r <= 1e-4 || (t.litres ?? 0) <= 0.001) {
+    clearToolProp(t, 'coolantRatio');
+    clearToolProp(t, 'coolant');
+    return;
+  }
+  t.coolantRatio = r;
+  t.coolant = true;
 }
 
 /**
@@ -98,24 +140,26 @@ export interface Cleaner {
 
 export const CLEANERS: Record<'sponge' | 'brush' | 'scraper_1' | 'scraper_2' | 'scraper_3', Cleaner> = {
   sponge: { width: 0.14, take: [0.85, 0.05, 0], depth: 0.03, wet: 1, lasts: 24, word: { zh: '擦洗', en: 'Scrub' } },
-  // (the one scraper there is now: the grinder's work, slowly — a quarter of the dirt, the crust, the rust and the paint
-  // a pass, three or four passes to clean; it wears out: docs/V3/plan/hands.md 定案 3)
+  // (tier 1 plastic does the grinder's work slowly; tier 2 metal & tier 3 gold blades are wider, tougher and clear rust faster)
   scraper_1: { width: SCRAPERS[1].width, take: [0.28, 0.25, 0.25], depth: 0.025, wet: 0, lasts: 40, word: { zh: '刮', en: 'Scrape' }, coat: 0.25 },
-  scraper_2: { width: SCRAPERS[2].width, take: [0.6, 0.34, 0.04], depth: 0.025, wet: 0, lasts: 140, word: { zh: '刮', en: 'Scrape' }, coat: 0.2 },
-  scraper_3: { width: SCRAPERS[3].width, take: [0.65, 0.4, 0.05], depth: 0.025, wet: 0, lasts: 320, word: { zh: '刮', en: 'Scrape' }, coat: 0.28 },
+  scraper_2: { width: SCRAPERS[2].width, take: [0.6, 0.34, 0.3], depth: 0.025, wet: 0, lasts: 140, word: { zh: '刮', en: 'Scrape' }, coat: 0.2 },
+  scraper_3: { width: SCRAPERS[3].width, take: [0.65, 0.4, 0.38], depth: 0.025, wet: 0, lasts: 320, word: { zh: '刮', en: 'Scrape' }, coat: 0.28 },
   brush: { width: 0.11, take: [0.3, 0.2, 0.34], depth: 0.03, wet: 0, lasts: 40, word: { zh: '刷锈', en: 'Brush off rust' }, coat: 0.34 },
 };
 
 /** a cleaning tool's way of working, or null (not one) */
 export function cleanerOf(t: Pick<Tool, 'kind' | 'tier'>): Cleaner | null {
-  // (the sponge, the brush and the better scrapers are retired: a save's are plastic scrapers now — retireTool)
-  if (t.kind === 'scraper') return CLEANERS.scraper_1;
+  // (the sponge and wire brush are retired to plastic scrapers; all three scraper tiers clean at their own blade widths)
+  if (t.kind === 'scraper') {
+    const tier = t.tier === 3 ? 3 : t.tier === 2 ? 2 : 1;
+    return CLEANERS[`scraper_${tier}`];
+  }
   return null;
 }
 
-/** a tool of a kind no longer in the game made what took its place: the sponge, the wire brush, the metal and golden scrapers a plastic scraper (in place; true: it was) */
+/** a tool of a kind no longer in the game made what took its place: the sponge and wire brush become a plastic scraper (in place; true: it was) */
 export function retireTool(t: Tool): boolean {
-  if (t.kind === 'sponge' || t.kind === 'brush' || (t.kind === 'scraper' && (t.tier ?? 1) !== 1)) {
+  if (t.kind === 'sponge' || t.kind === 'brush') {
     t.kind = 'scraper';
     t.tier = 1;
     t.life = 1;
@@ -160,7 +204,10 @@ export function newTool(kind: ToolKind, o: Partial<Tool> = {}): Tool {
   const cleans = kind === 'sponge' || kind === 'scraper' || kind === 'brush';
   // (a spray can: a medium one, cherry red, full, unless said otherwise — a can found lying about is not full: paint.ts sprayFound)
   const spray = kind === 'spray' ? { tier: o.tier ?? 2, colour: o.colour ?? 13, paint: o.paint ?? SPRAY_TIERS[o.tier ?? 2].capacity } : {};
-  return { uid: `t${n.toString(36)}`, kind, litres: o.litres ?? TOOL_INFO[kind].capacity, ...(kind === 'scraper' ? { tier: o.tier ?? 1 } : {}), ...spray, ...(cleans ? { life: 1 } : {}), ...o };
+  const tool: Tool = { uid: `t${n.toString(36)}`, kind, litres: o.litres ?? TOOL_INFO[kind].capacity, ...(kind === 'scraper' ? { tier: o.tier ?? 1 } : {}), ...spray, ...(cleans ? { life: 1 } : {}), ...o };
+  if (o.coolantRatio !== undefined) setToolCoolant(tool, o.coolantRatio);
+  else if (o.coolant && (tool.litres ?? 0) > 0.001) tool.coolantRatio = 1;
+  return tool;
 }
 
 export function toolName(t: Tool, lang: 'zh' | 'en' = 'zh'): string {
@@ -168,13 +215,27 @@ export function toolName(t: Tool, lang: 'zh' | 'en' = 'zh'): string {
   if (t.kind === 'jerrycan') {
     const l = t.litres ?? 0;
     if (l <= 0.01) return `${base}（${lang === 'zh' ? '空' : 'empty'}）`;
-    if (t.water) return `${base}（${lang === 'zh' ? '水' : 'water'} ${l.toFixed(1)} L）`;
+    if (t.water) {
+      const cr = toolCoolantRatio(t);
+      if (cr > 1e-4) {
+        const pct = Math.round(cr * 100);
+        return cr >= 0.995
+          ? `${base}（${lang === 'zh' ? '冷却液' : 'coolant'} ${l.toFixed(1)} L）`
+          : `${base}（${lang === 'zh' ? `冷却液 ${pct}%` : `coolant ${pct}%`} ${l.toFixed(1)} L）`;
+      }
+      return `${base}（${lang === 'zh' ? '水' : 'water'} ${l.toFixed(1)} L）`;
+    }
     return `${base}（${FUEL_NAME[t.fuel ?? 'petrol'][lang]} ${l.toFixed(0)} L）`;
   }
   if (t.kind === 'bottle') {
     const l = t.litres ?? 0;
     if (l <= 0.01) return `${base}（${lang === 'zh' ? '空' : 'empty'}）`;
-    if (t.coolant) return `${lang === 'zh' ? '冷却液' : 'Coolant'}（${l.toFixed(1)} L）`;
+    const cr = toolCoolantRatio(t);
+    if (cr > 1e-4) {
+      if (cr >= 0.995) return `${lang === 'zh' ? '冷却液' : 'Coolant'}（${l.toFixed(1)} L）`;
+      const pct = Math.round(cr * 100);
+      return `${lang === 'zh' ? `冷却混合液 ${pct}%` : `Coolant mix ${pct}%`}（${l.toFixed(1)} L）`;
+    }
     return `${base}（${l.toFixed(1)} L）`;
   }
   if (t.kind === 'oilcan') return `${base}（${(t.litres ?? 0).toFixed(1)} L）`;
@@ -214,6 +275,7 @@ export function siphonTank(can: Tool, tank: FuelTank, dt: number): number {
   const f = tank.fuel;
   if ((can.litres ?? 0) <= 0.01) {
     delete can.water;
+    setToolCoolant(can, 0);
     const most = (['petrol', 'diesel', 'mix2t'] as FuelType[]).reduce((a, k) => ((f[k] ?? 0) > (f[a] ?? 0) ? k : a), 'petrol' as FuelType);
     if ((f[most] ?? 0) > 0) can.fuel = most;
   }
@@ -308,11 +370,12 @@ export function pour(t: Tool, build: Build, dt: number): number {
       const was = rad.fluids.coolantL ?? 0;
       const mix = rad.fluids.coolantMix ?? 0;
       rad.fluids.coolantL = was + l;
-      rad.fluids.coolantMix = (mix * was) / (was + l);
+      rad.fluids.coolantMix = mixCoolantRatio(was, mix, l, toolCoolantRatio(t));
       t.litres = (t.litres ?? 0) - l;
       if (t.litres <= 0.001) {
         t.litres = 0;
         delete t.water;
+        setToolCoolant(t, 0);
       }
       return l;
     }
@@ -334,15 +397,15 @@ export function pour(t: Tool, build: Build, dt: number): number {
     const room = partDef(rad.part).radiator!.coolantL - (rad.fluids.coolantL ?? 0);
     const l = Math.min(want, room);
     if (l <= 0) return 0;
-    // (what is in it a mix of water and coolant: what goes in its share of it)
+    // (what is in it a mix of water and coolant: exact volumetric conservation)
     const was = rad.fluids.coolantL ?? 0;
     const mix = rad.fluids.coolantMix ?? 0;
     rad.fluids.coolantL = was + l;
-    rad.fluids.coolantMix = (mix * was + (t.coolant ? l : 0)) / (was + l);
+    rad.fluids.coolantMix = mixCoolantRatio(was, mix, l, toolCoolantRatio(t));
     t.litres = (t.litres ?? 0) - l;
     if (t.litres <= 0.001) {
       t.litres = 0;
-      delete t.coolant;
+      setToolCoolant(t, 0);
     }
     return l;
   }
@@ -415,14 +478,23 @@ export function siphon(t: Tool, build: Build, dt: number): number {
       if (!rad) return 0;
       const l = Math.min(want, rad.fluids.coolantL ?? 0);
       if (l <= 0) return 0;
-      rad.fluids.coolantL = (rad.fluids.coolantL ?? 0) - l;
-      t.litres = (t.litres ?? 0) + l;
+      const radMix = rad.fluids.coolantMix ?? 0;
+      const oldL = t.litres ?? 0;
+      const oldR = oldL > 0.001 ? toolCoolantRatio(t) : 0;
+      rad.fluids.coolantL = Math.max(0, (rad.fluids.coolantL ?? 0) - l);
+      if (rad.fluids.coolantL <= 1e-6) {
+        rad.fluids.coolantL = 0;
+        rad.fluids.coolantMix = 0;
+      }
+      t.litres = oldL + l;
+      setToolCoolant(t, mixCoolantRatio(oldL, oldR, l, radMix));
       return l;
     }
     const f = instOf(build, 'fuelTank')?.fluids.fuel;
     if (!f) return 0;
     if ((t.litres ?? 0) <= 0.01) {
       delete t.water;
+      setToolCoolant(t, 0);
       const most = (['petrol', 'diesel', 'mix2t'] as FuelType[]).reduce((a, k) => ((f[k] ?? 0) > (f[a] ?? 0) ? k : a), 'petrol' as FuelType);
       if ((f[most] ?? 0) > 0) t.fuel = most;
     }
@@ -433,13 +505,32 @@ export function siphon(t: Tool, build: Build, dt: number): number {
     t.litres = (t.litres ?? 0) + l;
     return l;
   }
-  const inst = instOf(build, t.kind === 'bottle' ? 'radiator' : t.kind === 'oilcan' ? 'engine' : '');
-  if (!inst) return 0;
-  const key = t.kind === 'bottle' ? 'coolantL' : 'oilL';
-  const l = Math.min(want, inst.fluids[key] ?? 0);
-  if (l <= 0) return 0;
-  inst.fluids[key] = (inst.fluids[key] ?? 0) - l;
-  t.litres = (t.litres ?? 0) + l;
-  return l;
+  if (t.kind === 'bottle') {
+    const rad = instOf(build, 'radiator');
+    if (!rad) return 0;
+    const l = Math.min(want, rad.fluids.coolantL ?? 0);
+    if (l <= 0) return 0;
+    const radMix = rad.fluids.coolantMix ?? 0;
+    const oldL = t.litres ?? 0;
+    const oldR = oldL > 0.001 ? toolCoolantRatio(t) : 0;
+    rad.fluids.coolantL = Math.max(0, (rad.fluids.coolantL ?? 0) - l);
+    if (rad.fluids.coolantL <= 1e-6) {
+      rad.fluids.coolantL = 0;
+      rad.fluids.coolantMix = 0;
+    }
+    t.litres = oldL + l;
+    setToolCoolant(t, mixCoolantRatio(oldL, oldR, l, radMix));
+    return l;
+  }
+  if (t.kind === 'oilcan') {
+    const eng = instOf(build, 'engine');
+    if (!eng) return 0;
+    const l = Math.min(want, eng.fluids.oilL ?? 0);
+    if (l <= 0) return 0;
+    eng.fluids.oilL = Math.max(0, (eng.fluids.oilL ?? 0) - l);
+    t.litres = (t.litres ?? 0) + l;
+    return l;
+  }
+  return 0;
 }
 

@@ -12,7 +12,7 @@ import { allInstances, decodeBuild, encodeBuild, missingMounts, newInstance, fit
 import { frameDef } from '../../core/modcar/frames';
 import { partDef, PARTS, staysClean } from '../../core/modcar/parts';
 import { ND_GRINDER } from '../../core/v3/nd/items';
-import { cleanerOf, newTool, toolModelId } from '../../core/modcar/tools';
+import { cleanerOf, newTool, toolCoolantRatio, toolModelId } from '../../core/modcar/tools';
 import { paintHex } from '../../core/modcar/palette';
 import { nozzleOf, SPRAY_TIERS, sprayFound, sprayLeft, sprayTier, sprayUse, takesPaint, type SprayResult } from '../../core/modcar/paint';
 import { COAT_WET_S, Coats, takesCoat, type Coat } from './coat';
@@ -30,7 +30,7 @@ import { AudioEngine } from '../audio';
 import { Environment } from '../env/environment';
 import { Splashes, type SplashVehicle } from '../env/splash';
 import { Hud } from '../hud';
-import { InputManager } from '../input';
+import { hasSystemModifier, InputManager, isTextInputTarget } from '../input';
 import type { Params } from '../params';
 import { applyGhost, carEnvUniforms } from '../render/carMaterials';
 import { RenderCore } from '../render/core';
@@ -83,7 +83,7 @@ import type { PaintAim, ScrubHit, Scrub, TankPort } from './player';
 import { SprayMist } from './sprayMist';
 import { modcarWorld, SeamlessGround, SeamlessLand } from './seamless';
 import { prefabsAsked } from '../../core/world/prefabs';
-import { rehome, savedWorldOf, stampWorld, WORLD_CHANGED, worldMoved } from './worldSave';
+import { PRUNE_BEHIND_M, pruneSaveBehind, rehome, savedWorldOf, stampWorld, stretchOf, WORLD_CHANGED, worldMoved } from './worldSave';
 import { NEWEST_WORLD, type WorldVersion } from '../../core/world/rules';
 import { ProvingGround } from '../../core/modcar/proving/layout';
 import { ConeField, type ConeBody } from '../../core/modcar/proving/cones';
@@ -125,14 +125,14 @@ import { SeatShake, seatCushion, type ShakeEngine } from './seatShake';
 import { ModPad, type PadHost } from './pad';
 import { WheelDust } from './wheelDust';
 import { tyreLoops } from './tyreSound';
-import { itemStandIn, LooseThings, toolLook, toolModel, type Loose } from './loose';
+import { itemStandIn, LooseThings, REST_GAP, toolLook, toolModel, type Loose } from './loose';
 import { CargoBay, carryOf, massOf } from './cargo';
 import { CargoList, type CargoRow } from './cargoList';
 import { boxInHand, boxOnMark, boxSource, guardedSource, HandsList, Listing, placeSource, selfSource, setListDesk, vehicleSource, type ListSource } from './listSources';
-import { canSprint, crashDamage, cure as cureVital, deathCapOf, drink as drinkVital, eat as eatVital, fallDamage, has as hasEffect, injure, medicate, mend as mendVital, newVitals, revive as reviveVital, sleep as sleepVitals, sleepHours, softRevive, speedFactor, stepVitals, treat as treatVital, VITALS, type Vitals, type VitalsEvents, type VitalsRules } from '../../core/modcar/vitals';
-import { DayClock } from '../../core/env/time';
+import { canSprint, crashDamage, cure as cureVital, deathCapOf, drink as drinkVital, drinkBuffDuration, eat as eatVital, fallDamage, has as hasEffect, injure, medicate, mend as mendVital, newVitals, revive as reviveVital, shouldPlaySapAudio, sleep as sleepVitals, sleepHours, softRevive, speedFactor, stepVitals, treat as treatVital, VITALS, type Vitals, type VitalsEvents, type VitalsRules } from '../../core/modcar/vitals';
+import { DayClock, SkyState } from '../../core/env/time';
 import { buffBodyMods, Buffs, speedBuffFactor } from '../../core/v3/cooking/buffs';
-import { airLines, newBodyMods, resetBodyMods, sleepy as sleepyNow } from '../../core/modcar/vitals';
+import { airLines, newBodyMods, resetBodyMods } from '../../core/modcar/vitals';
 import { bareShell, KEPT_LAMP, KIT_GROUPS, kitStepsOf, mountsFilled, ROAD_MOUNTS, START_FRAME, START_JUNK, startParts, WATER_FULL, type KitGroup, type KitPart } from '../../core/modcar/startKit';
 import { CarPage } from './carPage';
 import { EquipStudio } from './equipStudio';
@@ -154,12 +154,18 @@ import { isContainer, Places, planPlaces, worldPlan, type PlaceContainer, type P
 import { SiteArt } from './siteArt';
 import { Doors } from './doors';
 import { solidWithin, type SolidSource } from '../../core/world/solids';
-import type { Site, SiteObject } from '../../core/world/sites';
-import { Cockpit, passengerSeat, seatMount, type CockpitHost, type FrontSeat } from './cockpit';
+import { SITE_SLOT, type Site, type SiteObject } from '../../core/world/sites';
+import { Cockpit, ownDoor, passengerSeat, seatMount, type CockpitHost, type FrontSeat } from './cockpit';
+import { DECK, tapeOf } from '../../core/v3/nd/tapes';
+import { isCoolantContaminated } from '../../core/v3/nd/water';
+import { applianceOf, appOf, toggle } from '../../core/v3/appliances/appliances';
+import { electric, fireOf, setFire } from '../../core/v3/kitchen/kit';
+import { abortBrew, working as coffeeWorking } from '../../core/v3/nd/coffee';
+import { ND_COFFEE_MACHINE } from '../../core/v3/nd/items';
 import { aboardOf, roomRev, type BoardDoor } from '../../core/modcar/aboard';
 import { ModUI } from './ui';
 import { ModVehicle, visibleUp } from './vehicle';
-import { coolLooseEngine, engineHeatOf, type ModEnv } from '../../core/modcar/systems';
+import { ambientHeatFloor, coolLooseEngine, engineHeatOf, HEAT_HOT, HEAT_UNLOCK, heatToCoolantC, type ModEnv } from '../../core/modcar/systems';
 import { EngineVfx } from './engineVfx';
 import { applyWheelMods } from '../../core/modcar/simlink';
 import type { WorldTime } from '../../core/kernel/clock';
@@ -679,8 +685,6 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** what a good meal or drink leaves behind for a while (core/v3/cooking/buffs.ts), and what it does to the body this step */
   readonly buffs = new Buffs();
   private readonly bodyMods = newBodyMods();
-  /** accumulated sip volume per liquid; every 0.06 L triggers/refreshes that drink's burst buff */
-  private readonly sipAcc = new Map<DrinkLiquid, number>();
   /** the main menu (menu.ts): the title as the page opens, the pause in play */
   readonly menu: MainMenu;
   /** the player's settings (settings.ts) */
@@ -720,6 +724,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   seatAt: FrontSeat = 'driver';
   /** the eye on its way between the seats: 0 the driver's, 1 the passenger's */
   private seatSlide = 0;
+  private seatedFrames = 0;
+  private sapSoundAt = -Infinity;
+  private readonly solidClamp = { x: 0, y: 0, z: 0 };
   private readonly seatEye = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   /** the vehicle the camera and the sound follow (the one last sat in) */
   focus: ModVehicle | null = null;
@@ -740,6 +747,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private readonly placeNames = new PlaceNames();
   private readonly pr = { s: 0, d: 0 };
   private readonly chasePos = new THREE.Vector3();
+  private readonly chaseTarget = new THREE.Vector3();
   private chaseInit = false;
   /** a part just went on or came off: the view nods down a touch with its weight, then back (0-1) */
   private thunk = 0;
@@ -1184,6 +1192,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           if (n <= START_JUNK.length) game.done.add(`junk:${n}`);
         },
         keep: (h) => game.neededPart(h),
+        giveItem: (item) => game.player.receive({ kind: 'item', item }) <= 0,
         insideBuilding: (x, z) => x < WORKSHOP_PLAN.generator.x - 0.45 && Math.abs(z) < 5.1,
       },
       WORKSHOP_PLAN,
@@ -1352,6 +1361,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         sparks: (x, y, z, n) => game.sparks.emit(x, y, z, { x: 0, z: 0 }, 2.2, n),
         iconOf: (h) => game.iconOf(h),
         cardOf: (h) => game.player.cardOf(h),
+        giveItem: (item) => game.player.receive({ kind: 'item', item }) <= 0,
         crafted: () => undefined,
       },
       plan,
@@ -1713,7 +1723,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       const b = this.restore?.vehicles[0]?.build ?? decodeBuild(p.build, { fuel: 0.7 });
       const v = this.placeOnRoad(b, p.s);
       if (this.restore) {
-        v.radioOn = !!this.restore.vehicles[0].radioOn;
+        v.radioOn = !!this.restore.vehicles[0].radioOn && this.radioCanPlay(v);
         v.radioSong = this.restore.vehicles[0].radioSong ?? 0;
         if ((this.restore.vehicles[0].room ?? 0) < roomRev(v.build.frame)) this.roomOld.add(v);
         for (const d of this.restore.done) this.done.add(d);
@@ -1793,6 +1803,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       ];
       START_JUNK.forEach((id, i) => this.loose.addItem(newItem(id), pile[i][0], 0.3, pile[i][1], pile[i][2]));
       for (const id of ['junk_record', 'nd_vinyl_04', 'nd_vinyl_09', 'nd_tape_01', 'nd_tape_08']) putItem('shelf', id);
+      const deckSp = take('shelf') ?? take('bench') ?? take('floor');
+      if (deckSp) this.loose.addPart(newInstance('radio_tape'), deckSp.x, deckSp.y + 0.15, deckSp.z, deckSp.yaw);
     }
   }
 
@@ -1959,6 +1971,16 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return !!this.garage?.indoors?.(sv ? sv.sim.px : w.x, sv ? sv.sim.pz : w.z);
   }
 
+  /** true when seated inside a roofed vehicle frame (excludes roofless buggies & motorcycles) */
+  private hasSeatRoof(sv: ModVehicle | null): boolean {
+    return !!sv && sv.view.frame.enclosed > 0 && !sv.view.frame.balance;
+  }
+
+  /** true when seated inside a sealed roofed cabin (solid doors fitted and closed) */
+  private hasSealedCab(sv: ModVehicle | null): boolean {
+    return this.hasSeatRoof(sv) && sv!.sys.derived.enclosed > 0.5 && this.cabinOpen(sv!) < 0.25;
+  }
+
   /**
    * The air round one (°C): the weather's, and what one has put between oneself and it (docs/V3/plan/finish.md §三.2).
    * A closed cab with its engine running is heated and cooled: 20 to 25. A room — a building by the road, a living
@@ -1968,11 +1990,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   bodyAirC(): number {
     const out = this.env.state.temp;
     const sv = this.seated;
-    const closed = sv ? sv.sys.derived.enclosed : 0;
-    if (sv && sv.sys.running && closed > 0.5) return Math.min(25, Math.max(out, 20));
+    const hasRoof = this.hasSeatRoof(sv);
+    const sealedCab = this.hasSealedCab(sv);
+    if (sv && sv.sys.running && sealedCab) return Math.min(25, Math.max(out, 20));
     const garage = this.place === 'garage' && (!this.seamless || this.indoors());
     // (how shut in: a seat's by its cab — a roof over one at least, where the frame has one —, on foot by what is round one)
-    const shut = sv ? (closed > 0.5 ? 0.9 : sv.view.frame.enclosed > 0 ? 0.4 : 0) : this.shelterNow;
+    const shut = sv ? (sealedCab ? 0.9 : hasRoof ? 0.4 : 0) : this.shelterNow;
     let c = out;
     if (garage || shut >= 0.75) c += Math.max(-8, Math.min(8, 20 - c));
     else if (shut >= 0.25 && c > 26) c = Math.max(26, c - 6);
@@ -1994,21 +2017,31 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   }
 
   private lastTempRate = 0;
+  private readonly thermalScratch = {
+    airC: 20,
+    sunLoadC: 0,
+    windChillC: 0,
+    effC: 20,
+    inAcCab: false,
+    hasFire: false,
+    shelter: 0,
+    sheltered: false,
+  };
 
-  /** Live outdoor solar load (+0..8 °C), wind chill (-0..6 °C), A/C cab, fire proximity, and shelter fraction */
+  /** Live outdoor solar load (+0..4.5 °C), wind chill (-0..6 °C), A/C cab, fire proximity, and shelter fraction (zero-alloc) */
   private bodyThermal(): { airC: number; sunLoadC: number; windChillC: number; effC: number; inAcCab: boolean; hasFire: boolean; shelter: number; sheltered: boolean } {
     const airC = this.bodyAirC();
     const sv = this.seated;
-    const inRoofedVehicle = !!sv && sv.view.frame.enclosed > 0;
-    const closedCab = !!sv && sv.sys.derived.enclosed > 0.5;
-    const inAcCab = !!sv && sv.sys.running && closedCab;
+    const hasRoof = this.hasSeatRoof(sv);
+    const sealedCab = this.hasSealedCab(sv);
+    const inAcCab = !!sv && sv.sys.running && sealedCab;
     const garage = this.place === 'garage' && (!this.seamless || this.indoors());
-    const shelter = garage ? 0.95 : sv ? (closedCab ? 0.95 : inRoofedVehicle ? 0.4 : 0) : this.shelterNow;
+    const shelter = garage ? 0.95 : sv ? (sealedCab ? 0.95 : hasRoof ? 0.4 : 0) : this.shelterNow;
     const rain = this.env.state.rain;
     const cloud = this.env.state.cloud;
     const daylight = this.env.sky.daylight;
-    const sunLoadC = !inRoofedVehicle && shelter < 0.25 && rain < 0.1 ? 8.0 * daylight * (1 - 0.7 * cloud) : 0;
-    const windChillC = shelter < 0.5 && !closedCab && airC < 12 ? Math.min(6.0, 0.4 * this.env.state.wind) : 0;
+    const sunLoadC = !hasRoof && shelter < 0.25 && rain < 0.1 ? 4.5 * daylight * (1 - 0.7 * cloud) : 0;
+    const windChillC = shelter < 0.5 && !sealedCab && airC < 12 ? Math.min(6.0, 0.4 * this.env.state.wind) : 0;
     let hasFire = false;
     if (this.warmers.length) {
       const px = sv ? sv.sim.px : this.player.walker.x;
@@ -2020,30 +2053,39 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         }
       }
     }
-    return {
-      airC,
-      sunLoadC,
-      windChillC,
-      effC: airC + sunLoadC - windChillC,
-      inAcCab,
-      hasFire,
-      shelter,
-      sheltered: inRoofedVehicle || shelter >= 0.25,
-    };
+    const out = this.thermalScratch;
+    out.airC = airC;
+    out.sunLoadC = sunLoadC;
+    out.windChillC = windChillC;
+    out.effC = airC + sunLoadC - windChillC;
+    out.inAcCab = inAcCab;
+    out.hasFire = hasFire;
+    out.shelter = shelter;
+    out.sheltered = hasRoof || shelter >= 0.25;
+    return out;
   }
 
   /** GameContext hook for BedRest extreme-cold entry guard */
   envBodyAir(): { effC: number; coldLine: number; shelter: number } {
     const th = this.bodyThermal();
-    const l = airLines(this.warmth(), hasEffect(this.body, 'wet'), this.vitalsR, th.effC);
+    const l = airLines(this.warmth(), hasEffect(this.body, 'wet'), this.vitalsR, th.effC, this.waterproof());
     const m = buffBodyMods(this.buffs, resetBodyMods(this.bodyMods));
     return { effC: th.effC, coldLine: l.cold - m.warmth - (hasEffect(this.body, 'rested') ? 3 : 0), shelter: th.shelter };
   }
 
-  /** what the air round one will do to one as one is dressed (the cab's thermometer and the Tab's line say it before one gets out): 会冷, 会热, or nothing */
-  airFeel(c = this.env.state.temp): '' | 'cold' | 'hot' {
-    const l = airLines(this.warmth(), false, this.vitalsR, c);
+  /** what the air round one will do to one as one is dressed (default: live effective thermal incl. sunLoadC/wetness/waterproof; explicit `c`: outside preview) */
+  airFeel(c?: number): '' | 'cold' | 'hot' {
     const m = buffBodyMods(this.buffs, resetBodyMods(this.bodyMods));
+    const wp = this.waterproof();
+    if (c === undefined) {
+      const th = this.bodyThermal();
+      const wet = hasEffect(this.body, 'wet');
+      const l = airLines(this.warmth(), wet, this.vitalsR, th.effC, wp);
+      const coldLine = l.cold - m.warmth - (hasEffect(this.body, 'rested') ? 3 : 0);
+      const hotLine = l.hot + m.heatLineBonus;
+      return th.effC < coldLine ? 'cold' : th.effC > hotLine ? 'hot' : '';
+    }
+    const l = airLines(this.warmth(), false, this.vitalsR, c, wp);
     return c < l.cold - m.warmth ? 'cold' : c > l.hot + m.heatLineBonus ? 'hot' : '';
   }
 
@@ -2064,6 +2106,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         // (sitting still in a seat or resting on a bed/cot: energy comes back slowly — docs/V3/plan/growth.md §四)
         const resting = (!!this.seated && Math.abs(this.seated.sim.kmh) < 1) || !!this.isResting?.();
         const mods = buffBodyMods(this.buffs, resetBodyMods(this.bodyMods));
+        const wp = this.waterproof();
+        const outdoorRain = !this.seated && (this.seamless ? !this.indoors() : this.place === 'road') && this.shelterNow < 0.25 && this.env.state.rain > 0.15;
+        const seatedRain = !!this.seated && !this.hasSealedCab(this.seated) && !this.indoors() && this.env.state.rain > 0.15;
+        const rainRaw = outdoorRain || seatedRain;
         const ev = stepVitals(
           b,
           {
@@ -2076,7 +2122,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
             inAcCab: th.inAcCab,
             hasFire: th.hasFire,
             warmth: this.warmth(),
-            rain: !this.seated && (this.seamless ? !this.indoors() : this.place === 'road') && this.shelterNow < 0.5 && this.env.state.rain > 0.15,
+            waterproof: wp,
+            rain: rainRaw && wp < 0.85,
             resting,
             mods,
           },
@@ -2092,13 +2139,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           this.sound('hurt', 0.8);
           this.ui.say('吐了……', 2);
         }
-        // (health going: the bar's grey end grows, with a dull thud — not the red of a blow)
+        // (health going: the bar's grey end grows; thermal heat/cold drains stay visual-only — zero 240fps pain-audio spam)
         if (ev.sapped > 0) {
           this.vitHud.sap();
-          this.sound('hurt', 0.3);
+          if (shouldPlaySapAudio(b.capWhy, this.time, this.sapSoundAt)) {
+            this.sapSoundAt = this.time;
+            this.sound('hurt', 0.3);
+          }
         }
-        // (sleep removed: energy stays full, no drowsy steering or sleep prompts)
-        this.wasSleepy = false;
         // a fall (from how fast one came down), a crash (the vehicle one sits in, how fast it hit)
         this.knocksOnBody();
         if (b.dead && !ev.died) this.onDeath(this.lastBlow);
@@ -2182,14 +2230,36 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (ev.died) this.onDeath(ev.why);
   }
 
+  /** PlayerHost: mild burn when detaching a hot engine (> 70%) bare-handed */
+  burnHand(hp: number): void {
+    this.blow(injure(this.body, hp, 'thorn'), '');
+  }
+
   /**
    * What keeps the cold out (docs/V3/plan/growth.md §四: clothes one wears): the nightdress one has on whatever happens
    * (4), and each piece of clothing worn its warmth.
    */
   warmth(): number {
+    const worn = this.player.worn;
     let w = BASE_WARMTH;
-    for (const it of Object.values(this.player.worn)) if (it) w += itemDef((it as ItemInstance).item).wear?.warmth ?? 0;
+    if (worn.hat) w += itemDef(worn.hat.item).wear?.warmth ?? 0;
+    if (worn.jacket) w += itemDef(worn.jacket.item).wear?.warmth ?? 0;
+    if (worn.gloves) w += itemDef(worn.gloves.item).wear?.warmth ?? 0;
+    if (worn.pants) w += itemDef(worn.pants.item).wear?.warmth ?? 0;
+    if (worn.shoes) w += itemDef(worn.shoes.item).wear?.warmth ?? 0;
     return w;
+  }
+
+  /** total waterproof rain resistance from worn gear (0..1; zero per-frame allocation) */
+  waterproof(): number {
+    const worn = this.player.worn;
+    let wp = 0;
+    if (worn.hat) wp += itemDef(worn.hat.item).wear?.waterproof ?? 0;
+    if (worn.jacket) wp += itemDef(worn.jacket.item).wear?.waterproof ?? 0;
+    if (worn.gloves) wp += itemDef(worn.gloves.item).wear?.waterproof ?? 0;
+    if (worn.pants) wp += itemDef(worn.pants.item).wear?.waterproof ?? 0;
+    if (worn.shoes) wp += itemDef(worn.shoes.item).wear?.waterproof ?? 0;
+    return Math.max(0, Math.min(1, wp));
   }
 
   /** the body's sounds as they were last heard: out of breath (and the next breath due in), the next heartbeat due in */
@@ -2274,46 +2344,41 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.events.emit('body:ate', { item });
   }
 
-  private grantDrinkBuff(liquid: DrinkLiquid): void {
+  private grantDrinkBuff(liquid: DrinkLiquid, litres: number): void {
+    if (!(litres > 0)) return;
     switch (liquid) {
       case 'soda':
-        this.buffs.add('cool', 25, 'drink', 1.0);
+        this.buffs.extend('cool', drinkBuffDuration('soda', 25, litres), 25, 'drink', 1.0);
         break;
       case 'cola':
-        this.buffs.add('speed', 20, 'drink', 1.0);
-        this.buffs.add('cool', 15, 'drink', 0.6);
+        this.buffs.extend('speed', drinkBuffDuration('cola', 20, litres), 20, 'drink', 1.0);
+        this.buffs.extend('cool', drinkBuffDuration('cola', 15, litres), 15, 'drink', 0.6);
         break;
       case 'energy':
-        this.buffs.add('speed', 30, 'drink', 2.0);
+        this.buffs.extend('speed', drinkBuffDuration('energy', 30, litres), 30, 'drink', 2.0);
         break;
       case 'coffee':
-        this.buffs.add('warm', 35, 'drink', 1.2);
-        this.buffs.add('speed', 30, 'drink', 1.2);
+        this.buffs.extend('warm', drinkBuffDuration('coffee', 35, litres), 35, 'drink', 1.2);
+        this.buffs.extend('speed', drinkBuffDuration('coffee', 30, litres), 30, 'drink', 1.2);
         break;
       case 'milk':
-        this.buffs.add('sturdy', 25, 'drink', 1.0);
+        this.buffs.extend('sturdy', drinkBuffDuration('milk', 25, litres), 25, 'drink', 1.0);
         break;
       case 'beer':
-        this.buffs.add('sturdy', 25, 'drink', 1.0);
+        this.buffs.extend('sturdy', drinkBuffDuration('beer', 25, litres), 25, 'drink', 1.0);
         break;
       case 'spirit':
       case 'alcohol':
-        this.buffs.add('warm', 35, 'drink', 1.5);
+        // Alcohol causes peripheral vasodilation (drunk cold loss), never real thermal warming
         break;
       default:
         break;
     }
   }
 
-  drank(liquid: DrinkLiquid, litres: number, finished = false): void {
+  drank(liquid: DrinkLiquid, litres: number, _finished = false): void {
     drinkVital(this.body, liquid, litres, this.vitalsR);
-    const acc = (this.sipAcc.get(liquid) ?? 0) + litres;
-    if (acc >= 0.04 || (finished && acc > 0.002)) {
-      this.sipAcc.set(liquid, finished ? 0 : acc % 0.04);
-      this.grantDrinkBuff(liquid);
-    } else {
-      this.sipAcc.set(liquid, acc);
-    }
+    if (litres > 0) this.grantDrinkBuff(liquid, litres);
     // (said every frame the drink flows: only when someone listens, and with the one payload)
     if (this.events.has('body:drank')) {
       const e = this.drankEvent;
@@ -2328,11 +2393,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (this.deadT >= 0) return;
     this.deadT = 0;
     this.buffs.clear();
-    this.sipAcc.clear();
     const WHY: Partial<Record<VitalsEvents['why'], string>> = { starve: '饿得撑不住了。', thirst: '渴得撑不住了。', cold: '冻得撑不住了。', heat: '热得撑不住了。', sick: '病得撑不住了。', fall: '摔得太重了。', crash: '撞得太重了。' };
     this.deathWhy = WHY[why] ?? '伤得太重了。';
     this.player.use = null;
     this.closeTab();
+    this.clearHeldInputs();
   }
 
   private deathWhy = '';
@@ -2345,12 +2410,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       car.sim.vz = 0;
       car.sim.vy = 0;
       car.sim.yawRate = 0;
-      car.sim.handbrake = 1;
+      car.sim.setParkBrake(true);
       car.sim.throttle = 0;
       car.sim.brake = 1;
     }
     if (this.seated) {
-      this.getOut();
+      this.getOut(true);
     }
     if (car && this.world) {
       const side = (car.view.frame.body.halfWidth ?? 1.0) + 1.45;
@@ -2461,8 +2526,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return this.listV === 'self' && this.tabAt < 0;
   }
 
-  /** nearest vehicle within 3.8 m (preferring the one aimed at), for switching to the 车里物资 tab */
+  /** nearest vehicle within 3.8 m (preferring the seated vehicle or the one aimed at), for switching to the 车里物资 tab */
   private nearCargoVehicle(): ModVehicle | null {
+    if (this.seated) return this.seated;
     if (this.player.lookVehicle) return this.player.lookVehicle;
     const w = this.player.walker;
     let best: ModVehicle | null = null;
@@ -2478,7 +2544,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   }
 
   private buildEquipTabs(active: 'equip' | 'cargo' | 'car'): EquipTabInfo[] {
-    const tabs: EquipTabInfo[] = [{ id: 'equip', label: '装备', active: active === 'equip' }];
+    const tabs: EquipTabInfo[] = [];
+    if (!this.seated) tabs.push({ id: 'equip', label: '装备', active: active === 'equip' });
     if (this.nearCargoVehicle()) tabs.push({ id: 'cargo', label: '车载', active: active === 'cargo' });
     if (this.tabPages.length) tabs.push({ id: 'car', label: '车辆', active: active === 'car' });
     return tabs;
@@ -2552,7 +2619,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const th = this.bodyThermal();
     const w = this.warmth();
     const wet = hasEffect(this.body, 'wet');
-    const lines = airLines(w, wet, this.vitalsR, th.effC);
+    const lines = airLines(w, wet, this.vitalsR, th.effC, this.waterproof());
     const m = buffBodyMods(this.buffs, resetBodyMods(this.bodyMods));
     const coldLine = lines.cold - m.warmth - (hasEffect(this.body, 'rested') ? 3 : 0);
     const hotLine = lines.hot + m.heatLineBonus;
@@ -2584,9 +2651,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     };
   }
 
-  /** Switch directly between the 3 unified Tab pages (人物装备 / 车里物资 / 这辆车). */
+  /** Switch directly between the unified Tab pages (人物装备 / 车里物资 / 这辆车). */
   selectTabPage(id: 'equip' | 'cargo' | 'car'): void {
-    if (this.seated) return;
+    if (this.seated) {
+      if (id === 'equip') return;
+      if (this.seatAt === 'driver' && Math.abs(this.seated.sim.kmh) >= 1.5) return;
+    }
     if (id === 'car') {
       if (!this.tabPages.length) return;
       this.closeCargoList(false);
@@ -2653,7 +2723,19 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.closeCargoList();
       return;
     }
-    if (this.seated) return;
+    if (this.seated) {
+      if (this.seatAt === 'driver' && Math.abs(this.seated.sim.kmh) >= 1.5) {
+        this.player.flashWhy('停车后按 Tab 翻找车内物品');
+        return;
+      }
+      this.listV = this.seated;
+      this.listSel = 0;
+      this.listSide = 1;
+      this.releasePointerForTab();
+      this.syncTabChrome();
+      this.sound('door_open', 0.5, 'trunk');
+      return;
+    }
     const v = this.player.lookVehicle;
     if (v) {
       this.listV = v;
@@ -2690,8 +2772,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** "这辆车" (carPage.ts) */
   private readonly carPage: CarPage;
 
-  /** the vehicle one stands by — looked at, else the nearest within thirty metres — else the one one had last, else one's first */
+  /** the vehicle one sits in or stands by — seated, looked at, else the nearest within thirty metres — else the one one had last, else one's first */
   private carBy(): ModVehicle | null {
+    if (this.seated) return this.seated;
     const w = this.player.walker;
     let v: ModVehicle | null = this.player.lookVehicle;
     if (!v) {
@@ -2732,7 +2815,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   turnTab(dir: -1 | 1): void {
     const n = this.tabPages.length;
     if (this.tabAt < 0) {
-      if (dir < 0 || !n || this.seated) return;
+      if (dir < 0 || !n || (this.seated && this.seatAt === 'driver' && Math.abs(this.seated.sim.kmh) >= 1.5)) return;
       this.closeCargoList(false);
       this.tabAt = 0;
       this.tabPages[0].show(true);
@@ -2745,7 +2828,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.tabAt = to;
     if (to < 0) {
       const nearV = this.nearCargoVehicle();
-      this.selectTabPage(nearV ? 'cargo' : 'equip');
+      if (nearV) this.selectTabPage('cargo');
+      else if (!this.seated) this.selectTabPage('equip');
+      else this.closeTab();
     } else {
       this.tabPages[to].show(true);
       this.syncTabChrome();
@@ -2754,7 +2839,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   openTab(id: string): void {
     const i = this.tabPages.findIndex((p) => p.id === id);
-    if (i < 0 || i === this.tabAt || this.seated) return;
+    if (i < 0 || i === this.tabAt || (this.seated && this.seatAt === 'driver' && Math.abs(this.seated.sim.kmh) >= 1.5)) return;
     if (this.tabAt >= 0) this.tabPages[this.tabAt].show(false);
     this.closeCargoList(false);
     this.tabAt = i;
@@ -2928,7 +3013,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private restoreGarage(s: SaveV1): void {
     for (const sv of s.vehicles) {
       const v = this.addVehicle(sv.build, sv.x, sv.z, sv.yaw);
-      v.radioOn = !!sv.radioOn;
+      v.radioOn = !!sv.radioOn && this.radioCanPlay(v);
       v.radioSong = sv.radioSong ?? 0;
       if ((sv.room ?? 0) < roomRev(sv.build.frame)) this.roomOld.add(v);
     }
@@ -3072,11 +3157,31 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       s.loose = s.loose.filter((l) => l.on === vi).map((l) => ({ ...l, on: 0 }));
       s.road = { s: this.world.spine.sAtX(v.sim.px), ...savedWorldOf(this.world, this.params.seed) };
     }
-    if (this.wrecks) s.wrecks = this.wrecks.snapshot();
-    if (this.places) s.places = { ...this.places.snapshot(), ...(this.doors ? { doors: this.doors.snapshot() } : {}) };
+    let playerS = 0;
+    if (this.world) {
+      const at = this.seated?.sim ?? null;
+      this.world.spine.project(at ? at.px : w.x, at ? at.pz : w.z, NaN, this.pr);
+      playerS = this.pr.s;
+    }
+    if (this.wrecks) s.wrecks = this.wrecks.snapshot(playerS);
+    if (this.places) s.places = { ...this.places.snapshot(playerS), ...(this.doors ? { doors: this.doors.snapshot() } : {}) };
     // (a world of version 2: how far along the road everything is, and what kind each place remembered is, for
     // a later revision of the generator to put it back by — worldSave.ts)
-    if (this.world) stampWorld(s, this.world, this.restore?.world?.sites);
+    if (this.world) {
+      stampWorld(s, this.world, this.restore?.world?.sites);
+      const siteSOf = (siteId: string): number | null => {
+        const fromPlaces = this.places?.sitePosition(siteId);
+        if (fromPlaces !== undefined && fromPlaces !== null) return fromPlaces;
+        const k = stretchOf(siteId);
+        if (k < 0) return null;
+        if (this.world!.sites.ready(k)) {
+          const found = this.world!.sites.sitesOf(k).find((x) => x.id === siteId);
+          return found ? found.s : null;
+        }
+        return (k + 1) * SITE_SLOT;
+      };
+      pruneSaveBehind(s, playerS, siteSOf, PRUNE_BEHIND_M, this.places?.touchedSiteSet());
+    }
     // (the V3 systems' parts, where any has something to keep, and the world's clock)
     this.kernel.write(s);
     return s;
@@ -3159,6 +3264,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const here = i === activeSlot();
     if (here) this.saveOff = true;
     clearSlot(i);
+    void forgetMasks(i);
     if (here) this.reopen();
   }
 
@@ -3189,7 +3295,21 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       if (here) this.saveOff = false;
       return why;
     }
-    if (here) this.reopen();
+    const clearing = forgetMasks(i).catch(() => {});
+    if (here) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      void Promise.race([
+        clearing,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 300);
+        }),
+      ]).then(() => {
+        if (timer !== undefined) clearTimeout(timer);
+        this.reopen();
+      });
+    } else {
+      void clearing;
+    }
     return null;
   }
 
@@ -3303,9 +3423,36 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return this.menu.isOpen;
   }
 
+  /** true while pause/title menu, death overlay, workbench, or developer panel blocks gameplay hotkeys (GameContext.isModalBlocked) */
+  isModalBlocked(): boolean {
+    return this.menu.isOpen || !!this.death?.open || this.deadT >= 0 || !!this.benchWs?.open || !!this.dev?.open;
+  }
+
+  /** release all held keyboard/mouse/drop/Q/vehicle inputs so keys never stick across menu open, blur, or tab switch */
+  private clearHeldInputs(): void {
+    this.input.clearHeld();
+    this.leftButton = false;
+    this.rightButton = false;
+    this.dropButton = false;
+    this.leftDown = false;
+    this.standT = 0;
+    this.qHoldT = -1;
+    this.qT = -1;
+    this.sprintToggle = false;
+    this.shiftWasDown = false;
+    this.autoCrank = false;
+    this.player.qCharge = 0;
+    this.seated?.sys.setHorn(false);
+    this.seated?.sys.crank(false);
+    this.player.release('mouse');
+    this.player.release();
+    if (this.seated) this.cockpit.release(this.seated);
+  }
+
   /** the menu over the game: the title (a game not yet begun or gone on with), or the pause */
   openMenu(mode: MenuMode): void {
     this.closeTab();
+    this.clearHeldInputs();
     if (mode === 'title') this.played = false;
     this.menu.open(mode);
     this.audio.hold(true);
@@ -3470,10 +3617,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     clearSave();
     clearRestores();
     clearSlot(slot);
-    // (the grime masks are the cars' of every place: forgotten only when no other place has a game)
-    let others = false;
-    for (let i = 0; i < SLOTS; i++) if (i !== slot && slotHasSave(i)) others = true;
-    if (!others) void forgetMasks();
+    // (grime masks are slot-namespaced in grimeStore.ts: forget only this slot's masks, leaving other slots intact)
+    void forgetMasks(slot);
     // (the V3 systems' parts of the save and the world's clock: as a new game starts, and said)
     this.kernel.newGame(this.env.clock.hourAt(this.time));
     // (a new world each new game, Arctic Drive's: a seed of its own for it, kept with its save from then on)
@@ -3722,7 +3867,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private driveKeys(v: ModVehicle): Action[] {
     if (!this.driveHintsOn) return [{ keys: ['F1'], text: '显示按键' }];
     const out: Action = { keys: ['Q'], hold: true, text: '下车' };
-    if (this.seatAt === 'pass') return [{ keys: ['V'], text: '换视角' }, out];
+    const slotHint: Action = { keys: ['1-8'], text: '切换物品栏' };
+    if (this.seatAt === 'pass') return [slotHint, { keys: ['V'], text: '换视角' }, out];
     return [
       { keys: ['W'], text: '油门' },
       { keys: ['S'], text: '刹车 / 倒车' },
@@ -3732,6 +3878,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       { keys: ['K'], text: '雨刷' },
       { keys: ['U'], text: '车内灯' },
       { keys: ['H'], hold: true, text: '喇叭' },
+      slotHint,
       { keys: ['V'], text: '换视角' },
       out,
     ];
@@ -3746,6 +3893,153 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.vitHud?.setRestFx(fx);
   }
 
+  private readonly sleepSky = new SkyState();
+
+  /** shed switchable appliances riding in a vehicle when its battery hits the 20% reserve during a sleep skip */
+  private shedVehicleAppliances(v: ModVehicle): void {
+    for (const l of this.loose.list) {
+      if ((l.riding?.on as unknown) !== v || !l.item) continue;
+      const it = l.item;
+      if (applianceOf(it.item) && applianceOf(it.item) !== 'solar' && appOf(it).on) {
+        toggle(it, false);
+        this.loose.touch(l);
+      } else if (electric(it) && fireOf(it) > 0) {
+        setFire(it, 0);
+        this.loose.touch(l);
+      } else if (it.item === ND_COFFEE_MACHINE && coffeeWorking(it)) {
+        if (abortBrew(it)) this.loose.touch(l);
+      }
+    }
+  }
+
+  /**
+   * Unified world-clock time-skip helper called on sleep completion (BedRest dawn & seat/bed sleepNow).
+   * Sub-steps in 15-minute slices to advance mounted+loose engine cooling, running idle fuel, vehicle battery/solar/loads,
+   * home & roadside workshop generators, and subscribed systems (e.g. potted plant hydration & growth).
+   */
+  advanceWorldClock(hours: number, simSeconds?: number): void {
+    if (!(hours > 0) || !Number.isFinite(hours)) return;
+    const totalS =
+      simSeconds !== undefined && Number.isFinite(simSeconds) && simSeconds > 0
+        ? simSeconds
+        : hours * (this.env.clock.dayLength / 24);
+    if (!(totalS > 0)) return;
+    const slices = Math.max(1, Math.ceil(hours * 4));
+    const sliceDt = totalS / slices;
+    const sliceH = hours / slices;
+    const startHour = this.env.clock.hourAt(this.time);
+    const maxElev = this.env.clock.maxElevation;
+    const cloud = this.env.state.cloud ?? 0;
+    const amb = this.env.state.temp;
+    const wet = this.env.state.rain > 0.1 || this.env.state.snow > 0.1;
+    const floor = ambientHeatFloor(amb);
+
+    for (let k = 0; k < slices; k++) {
+      const sliceHour = (((startHour + (k + 0.5) * sliceH) % 24) + 24) % 24;
+      DayClock.skyAtHour(sliceHour, maxElev, this.sleepSky);
+      const daylight = this.sleepSky.daylight;
+      const sun = Math.max(0, daylight * (1 - 0.65 * cloud));
+
+      for (const v of this.vehicles) {
+        if (v.sys.running) {
+          const tankM = v.view.frame.mounts.find((m) => m.cat === 'fuelTank');
+          const ti = tankM ? v.build.parts[tankM.id] : undefined;
+          const f = ti?.fluids.fuel;
+          if (f) {
+            const total = (f.petrol ?? 0) + (f.diesel ?? 0) + (f.mix2t ?? 0);
+            const idleLph = v.sim.spec.fuel?.idleLph ?? 1.2;
+            const fuelMod = v.sim.mods.fuel || 1;
+            const burned = (idleLph / 3600) * sliceDt * fuelMod;
+            if (total <= burned + 1e-4) {
+              if (f.petrol) f.petrol = 0;
+              if (f.diesel) f.diesel = 0;
+              if (f.mix2t) f.mix2t = 0;
+              v.sim.fuelL = 0;
+              v.sys.dash.fuelL = 0;
+              v.sys.dash.fuel = 0;
+              v.sys.stop('no_fuel');
+            } else if (burned > 0) {
+              const frac = Math.max(0, 1 - burned / total);
+              if (f.petrol) f.petrol *= frac;
+              if (f.diesel) f.diesel *= frac;
+              if (f.mix2t) f.mix2t *= frac;
+              const rem = (f.petrol ?? 0) + (f.diesel ?? 0) + (f.mix2t ?? 0);
+              v.sim.fuelL = rem;
+              v.sys.dash.fuelL = rem;
+            }
+          } else {
+            v.sys.stop('no_fuel');
+          }
+        }
+        if (!v.sys.running) {
+          const engM = v.view.frame.mounts.find((m) => m.cat === 'engine');
+          const ei = engM ? v.build.parts[engM.id] : undefined;
+          const radM = v.view.frame.mounts.find((m) => m.cat === 'radiator');
+          const ri = radM ? v.build.parts[radM.id] : undefined;
+          if (v.sys.heat > floor) {
+            const hoodOpen = !v.build.parts.hood || v.view.panelOpen('hood') > 0.35;
+            const dryRate = hoodOpen ? 0.9 : 0.55;
+            let radFill = 0;
+            let radEff = 0;
+            if (ri) {
+              const rs = partDef(ri.part).radiator;
+              if (rs && rs.coolantL > 0) {
+                radFill = Math.max(0, Math.min(1, (ri.fluids.coolantL ?? 0) / rs.coolantL));
+                const mix = ri.fluids.coolantMix ?? 0;
+                const cRad = Math.max(0, Math.min(1, ri.cond));
+                radEff = radFill * (2 * cRad - cRad * cRad) * (1 + 0.3 * mix) * Math.pow(rs.coolKw / 75, 0.3);
+              }
+            }
+            const wetRate = 1.8 + 0.6 * Math.max(0, Math.min(1, radEff));
+            const coolRate = dryRate + (wetRate - dryRate) * radFill;
+            v.sys.heat = Math.max(floor, v.sys.heat - coolRate * sliceDt);
+            if (v.sys.heat - floor < 0.01) v.sys.heat = floor;
+          }
+          v.sys.coolantC = heatToCoolantC(v.sys.heat);
+          v.sys.dash.coolantC = v.sys.coolantC;
+          v.sys.dash.lamps.temp = v.sys.heat >= HEAT_HOT;
+          if (ei) {
+            ei.heat = v.sys.heat;
+            if (ei.tempC !== undefined) delete ei.tempC;
+            if (v.sys.heat <= floor + 0.01 && ei.refillAbsorbed !== undefined) delete ei.refillAbsorbed;
+          }
+          if (v.sys.overheatLock && v.sys.heat <= HEAT_UNLOCK) {
+            v.sys.overheatLock = false;
+            if (ei?.overheatLock) delete ei.overheatLock;
+          }
+        }
+        const appW = v.sys.applianceW;
+        const pEnv = this.powerEnvScratch;
+        pEnv.ambientC = amb;
+        pEnv.sun = sun;
+        pEnv.domeOn = v.domeOn;
+        const ok = v.sys.settlePower(sliceDt, pEnv, appW);
+        if (!ok && appW > 0) this.shedVehicleAppliances(v);
+      }
+
+      for (const l of this.loose.list) {
+        const p = l.part;
+        if (!p || !partDef(p.part).engine) continue;
+        if (engineHeatOf(p) > 0 || p.tempC !== undefined) {
+          coolLooseEngine(p, sliceDt, !l.riding && wet, l.riding ? 'cargo' : 'ground', amb);
+        }
+      }
+      for (const sl of this.player.slots) {
+        if (sl?.kind !== 'part' || !partDef(sl.inst.part).engine) continue;
+        if (engineHeatOf(sl.inst) > 0 || sl.inst.tempC !== undefined) {
+          coolLooseEngine(sl.inst, sliceDt, false, 'hand', amb);
+        }
+      }
+
+      this.workshop?.stepTimeSkip(sliceDt);
+      this.places?.advanceGenerators(sliceDt);
+
+      for (let i = 0; i < this.onTimeSkip.length; i++) {
+        this.onTimeSkip[i](sliceDt, daylight, amb);
+      }
+    }
+  }
+
   /** Advance world clock to 06:00 dawn after a completed 5-second night sleep, refresh clouds, and autosave */
   sleepToDawn(hours: number): void {
     const h = Math.max(0, Math.min(14, hours));
@@ -3754,6 +4048,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       const now = clock.hourAt(this.time);
       const dp = (((DayClock.phaseOfHour(now + h) - DayClock.phaseOfHour(now)) % 1) + 1) % 1;
       const seconds = dp * clock.dayLength;
+      this.advanceWorldClock(h, seconds);
       clock.advance(seconds);
       this.env.cloudsNow = true;
     }
@@ -3776,21 +4071,17 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return !this.seated && !this.body.dead && !this.isResting?.();
   }
 
-  /** the wheel as the hands hold it (sleepy: it follows what one asks a moment late) */
+  /** the wheel as the hands hold it */
   private steerHeld = 0;
 
-  /** sleepy at the last step of the body (said once as it begins) */
-  private wasSleepy = false;
   /** the place by the road one is at (how far along the road it stands; null: none) — left behind, the game is kept */
   private atSite: number | null = null;
   private siteT = 0;
   private readonly siteList: Site[] = [];
   /** a night was slept through: once one is up again the game is kept and its older copies moved on */
   private sleptSave = false;
-  /** the right button held in a seat (s), and the sleep under way (s into its fade; −1: none) */
-  private sleepHold = 0;
+  /** the sleep under way (s into its fade; −1: none) */
   private sleepT = -1;
-  private sleptHours = 0;
   /** the sleep under way is in a bed (rested sooner: vitals.ts sleepHours) */
   private sleepBed = false;
 
@@ -3810,10 +4101,6 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return null;
   }
 
-  private stepSleep(_dt: number): void {
-    this.sleepHold = 0;
-  }
-
   /** the night gone by: the clock on, the body rested; how many hours */
   private sleepNow(): number {
     const hours = sleepHours(this.body, this.sleepBed);
@@ -3829,6 +4116,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.world.spine.project(at ? at.px : w.x, at ? at.pz : w.z, NaN, this.pr);
       this.sleptAt = this.pr.s;
     }
+    this.advanceWorldClock(hours, seconds);
     clock.advance(seconds);
     this.env.cloudsNow = true;
     // (a night gone by: the game kept, and its older copies moved on — the newer is of last night, the older of the
@@ -3869,16 +4157,24 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** how long Q has been held in a seat (s) */
   private standT = 0;
 
-  /** Q held in a seat a third of a second: one gets up and out (Nomad Drive's) */
+  /** Q held in a seat a third of a second: one gets up and out (requires an open exit door) */
   private standUp(dt: number): void {
-    if (!this.input.isDown('KeyQ') || this.deadT >= 0 || this.listV) {
+    if (!this.input.isDown('KeyQ') || this.isModalBlocked() || this.listV || this.tabAt >= 0) {
       this.standT = 0;
       return;
     }
     this.standT += dt;
     if (this.standT >= STAND_S) {
       this.standT = -Infinity;
-      this.getOut();
+      const v = this.seated;
+      if (!v) return;
+      const chk = this.canExitSeat(v, this.seatAt);
+      if (!chk.ok) {
+        this.sound('latch', 0.8);
+        this.player.flashWhy(chk.why);
+        return;
+      }
+      this.getOut(false);
     }
   }
 
@@ -4395,15 +4691,19 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const portion = (item: string): number => FOOD[item.slice(4)]?.food ?? 0;
     const item = (it: ItemInstance): void => {
       const got = stockOfFound({ item: it.item, n: it.n ?? 1, litres: it.litres, state: it.state }, portion, 1.6, fuelType);
-      for (const k of ['food', 'water', 'tyres', 'meds'] as const) v[k] += got[k] ?? 0;
+      const coolantBad = isCoolantContaminated(it);
+      for (const k of ['food', 'water', 'tyres', 'meds'] as const) {
+        if (k === 'water' && coolantBad) continue;
+        v[k] += got[k] ?? 0;
+      }
       for (const x of it.inside ?? []) item(x);
     };
     const thing = (h: { item?: ItemInstance | null; tool?: Tool | null }): void => {
       if (h.item) item(h.item);
       else if (h.tool) {
         if (h.tool.kind === 'jerrycan' && !h.tool.water && (h.tool.fuel ?? 'petrol') === matchFuel) v.cansL += h.tool.litres ?? 0;
-        else if (h.tool.kind === 'jerrycan' && h.tool.water) v.water += (h.tool.litres ?? 0) * 100;
-        else if (h.tool.kind === 'bottle' && !h.tool.coolant) v.water += (h.tool.litres ?? 0) * 100;
+        else if (h.tool.kind === 'jerrycan' && h.tool.water && toolCoolantRatio(h.tool) <= 1e-4) v.water += (h.tool.litres ?? 0) * 100;
+        else if (h.tool.kind === 'bottle' && toolCoolantRatio(h.tool) <= 1e-4) v.water += (h.tool.litres ?? 0) * 100;
       }
     };
     for (const h of this.player.slots) if (h) thing(h.kind === 'item' ? { item: h.item } : h.kind === 'tool' ? { tool: h.tool } : {});
@@ -4680,22 +4980,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    */
   mouseDown(button: number): void {
     // (the bench's blows: a click anywhere on the view strikes the next one)
-    if (this.benchWs?.crafting && button === 0) {
+    if (this.benchWs?.crafting && button === 0 && !this.menu.isOpen) {
       this.benchWs.strike();
       return;
     }
-    if (this.deadT >= 0) return;
+    if (this.menu.isOpen || !!this.death?.open || this.deadT >= 0) return;
     this.audio.start();
     if (button === 0) this.leftButton = true;
-    if (this.seated) {
-      // (the right button held in a seat is sleep's — stepSleep, as on 11-24; it was never told the button, so only the
-      // scripts, which set it, could sleep there)
-      if (button === 2) this.rightButton = true;
-      if (button === 0 && this.cockpit.aimedSeat && this.viewMode === 'cockpit') this.moveOver();
-      else if (button === 0 && this.cockpit.aimedAft) this.goAft();
-      else this.cockpit.press(this.seated, button === 2);
-      return;
-    }
     // (a page of the Tab screen: the left button is its own, the right one shuts it — every page the same way: docs/V3/plan/finish.md §十三)
     if (this.tabAt >= 0) {
       if (button === 0) this.tabPages[this.tabAt]?.press?.();
@@ -4707,13 +4998,22 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       else if (button === 2) this.closeCargoList();
       return;
     }
+    if (this.seated) {
+      // (the right button held in a seat is sleep's — stepSleep, as on 11-24; it was never told the button, so only the
+      // scripts, which set it, could sleep there)
+      if (button === 2) this.rightButton = true;
+      if (button === 0 && this.cockpit.aimedSeat && this.viewMode === 'cockpit') this.moveOver();
+      else if (button === 0 && this.cockpit.aimedAft) this.goAft();
+      else this.cockpit.press(this.seated, button === 2);
+      return;
+    }
     if (button === 0) this.player.press('mouse');
     if (button === 2) this.rightButton = true;
   }
 
   /** …and up again (wherever the pointer is) */
   mouseUp(button: number): void {
-    if (this.seated) this.cockpit.release(this.seated);
+    if (this.seated && button === 0) this.cockpit.release(this.seated);
     if (button === 0) this.player.release('mouse');
     if (button === 0) this.leftButton = false;
     if (button === 2) this.rightButton = false;
@@ -4749,10 +5049,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     canvas.addEventListener('pointerup', stopTurning);
     canvas.addEventListener('pointercancel', stopTurning);
     canvas.addEventListener('wheel', (e) => {
+      if (this.isModalBlocked()) return;
       if (this.tabAt >= 0) this.tabPages[this.tabAt]?.wheel?.(e.deltaY > 0 ? 1 : -1);
       else if (this.listV) this.moveListSel(e.deltaY > 0 ? 1 : -1);
-      else if (this.seated && this.cockpit.wheel(this.seated, e.deltaY)) return;
-      else if (!this.seated) this.player.wheel(e.deltaY);
+      else if (this.seated) {
+        if (this.cockpit.wheel(this.seated, e.deltaY)) return;
+        this.player.selectWheel(e.deltaY);
+      } else this.player.wheel(e.deltaY);
     });
     window.addEventListener('keydown', () => this.audio.start(), { once: true });
     // the key card: at the very first start until the first click (docs/V3/plan/prompts.md 定案 4), and on F1 any time
@@ -4765,24 +5068,25 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
     this.helpDue = !this.params.shot && !seen;
     window.addEventListener('keydown', (e) => {
+      if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
       // at the bench: its list and its blows have the keys
-      if (this.benchWs?.open && !e.repeat && this.benchWs.key(e.code)) {
+      if (this.benchWs?.open && !this.menu.isOpen && !e.repeat && this.benchWs.key(e.code)) {
         e.preventDefault();
         return;
       }
       // the key left of 1 (` on a US keyboard; § on a Mac's international one): the developer's parts bin — where
       // the developer's keys are (DEV_KEYS: not in a build made to be played, unless its address asks)
-      if (DEV_KEYS && (e.code === 'Backquote' || e.code === 'IntlBackslash' || e.key === '`' || e.key === '§')) {
+      if (DEV_KEYS && !this.menu.isOpen && (e.code === 'Backquote' || e.code === 'IntlBackslash' || e.key === '`' || e.key === '§')) {
         e.preventDefault();
         if (!e.repeat) this.toggleDev();
         return;
       }
-      if (this.listV && (e.code === 'KeyW' || e.code === 'ArrowUp' || e.code === 'KeyS' || e.code === 'ArrowDown')) {
+      if (this.listV && !this.isModalBlocked() && (e.code === 'KeyW' || e.code === 'ArrowUp' || e.code === 'KeyS' || e.code === 'ArrowDown')) {
         this.moveListSel(e.code === 'KeyW' || e.code === 'ArrowUp' ? -1 : 1);
         return;
       }
       // (the two lists beside a vehicle: A the hands', D the vehicle's; seamless bridging with 人物装备 & 这辆车)
-      if (this.listV && (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight')) {
+      if (this.listV && !this.isModalBlocked() && (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight')) {
         const right = e.code === 'KeyD' || e.code === 'ArrowRight';
         if (this.listV === 'self') {
           if (right && !e.repeat) {
@@ -4792,7 +5096,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           return;
         }
         if (!right && !e.repeat && this.pairedList && this.listSide === 0) {
-          this.selectTabPage('equip');
+          if (!this.seated) this.selectTabPage('equip');
           return;
         }
         // (D past the last list: on to the Tab screen's next page — 这辆车)
@@ -4801,43 +5105,51 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         return;
       }
       // (a list that takes things in: Q puts the thing in the hands into it)
-      if (this.listV && e.code === 'KeyQ' && !e.repeat) {
+      if (this.listV && !this.isModalBlocked() && e.code === 'KeyQ' && !e.repeat) {
         this.putIntoList();
         return;
       }
-      if (e.key === 'Escape' && (this.listV || this.tabAt >= 0)) {
+      if (e.key === 'Escape' && !this.menu.isOpen && (this.listV || this.tabAt >= 0)) {
         this.closeTab();
         return;
       }
-      if (e.key === 'Escape' && this.dev?.open) {
+      if (e.key === 'Escape' && !this.menu.isOpen && this.dev?.open) {
         this.toggleDev(false);
         return;
       }
       if (e.code === 'F1') {
+        if (this.isModalBlocked()) return;
         e.preventDefault();
         if (this.seated) this.driveHintsOn = !this.driveHintsOn;
         else this.ui.showHelp(!this.ui.helpShown);
         return;
       }
       if (e.code === 'F2') {
+        if (this.isModalBlocked()) return;
         e.preventDefault();
         this.ui.showAssists(this.ui.assistsShown ? null : this.assistItems());
         return;
       }
-      if (DEV_KEYS && e.code === 'F9') {
+      if (DEV_KEYS && !this.menu.isOpen && e.code === 'F9') {
         e.preventDefault();
         this.askNewGame();
         return;
       }
-      // on foot: the number keys put the hotbar's slots in the hands (1 and 2, a backpack's 3 to 8 after them)
+      // the number keys put the hotbar's slots in the hands (both on foot and seated, with full modal/menu/list/dead guards)
       const slotKey = /^Digit([1-8])$/.exec(e.code);
-      if (!this.ui.assistsShown && !this.seated && slotKey) {
+      if (
+        slotKey &&
+        !this.ui.assistsShown &&
+        !this.listV &&
+        this.tabAt < 0 &&
+        !this.isModalBlocked()
+      ) {
         this.player.select(Number(slotKey[1]) - 1);
         return;
       }
       // the assists card open: the number keys switch them
       const n = ASSIST_KEYS.indexOf(e.code);
-      if (n >= 0 && this.ui.assistsShown) {
+      if (n >= 0 && this.ui.assistsShown && !this.isModalBlocked()) {
         const entry = ASSIST_LABELS[n];
         if (!entry) return;
         this.assists[entry[0]] = !this.assists[entry[0]];
@@ -4850,25 +5162,31 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       // (let go in play — Esc, or the window left: the pause; the bench, the panel, the Tab screens and the death card let it go themselves)
       else if (!this.params.shot && this.played && this.input.lockable && !this.menu.isOpen && !this.dev?.open && !this.benchWs?.open && !this.listV && this.tabAt < 0 && this.deadT < 0) this.openMenu('pause');
     });
-    // the game is kept when the page goes out of sight or away
+    window.addEventListener('blur', () => this.clearHeldInputs());
+    // unconditionally clear held keys/timers when hidden; also keep the save when persistence is enabled
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.clearHeldInputs();
+        if (this.params.keep) this.save();
+      }
+    });
     if (this.params.keep) {
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) this.save();
-      });
       window.addEventListener('pagehide', () => this.save());
     }
     this.input.onAction((a) => {
+      if (this.isModalBlocked()) return;
       this.hud.dismissHint();
-      if (this.deadT >= 0) return;
       if (a === 'pack') {
         // (Tab: the Tab screen — a page of it open: shut)
         if (this.tabAt >= 0) this.closeTab();
         else this.toggleCargoList();
         return;
       }
+      // Block gameplay & seated vehicle action shortcuts while Tab cargo/car/equip list is open
+      if (this.listV || this.tabAt >= 0) return;
       // Q on foot: tap = soft toss (4 m/s), hold = charge throw (4 -> 14 m/s); in placement mode = 90 deg left
       if (a === 'drop') {
-        if (this.seated || this.listV) return;
+        if (this.seated) return;
         const p = this.player.placer;
         if (p?.placing) p.turnStep(-1);
         else if (!this.player.heldDrop() && this.player.held) this.qHoldT = 0;
@@ -4876,7 +5194,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       }
       // R: placing — what is in the hands held out to be put down just so, or taken back
       if (a === 'place') {
-        if (this.seated || this.listV) return;
+        if (this.seated) return;
         const p = this.player.placer;
         if (p && (p.placing || this.player.held)) p.toggle();
         return;
@@ -4904,7 +5222,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         const cv = this.seated;
         cv.domeOn = !cv.domeOn;
         this.sound('switch');
-        const hasPower = (cv.sys.applianceLevel() ?? 0) > 0 || (cv.sys.dash.battery ?? 0) > 0.02;
+        const hasPower = cv.sys.canLightDome(this.powerEnvOf(cv));
         if (cv.domeOn && !hasPower) this.player.flashWhy('没电了');
         return;
       }
@@ -4978,8 +5296,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           return;
         }
         if (!wake()) return;
-        if (g.seated) g.cockpit.press(g.seated, false);
+        if (g.tabAt >= 0) g.tabPages[g.tabAt]?.press?.();
         else if (g.listV) g.takeFromList();
+        else if (g.seated) g.cockpit.press(g.seated, false);
         else g.player.press('mouse');
       },
       use: (down) => {
@@ -4989,20 +5308,23 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         }
         if (!wake()) return;
         if (g.listV) g.takeFromList();
+        else if (g.tabAt >= 0) g.tabPages[g.tabAt]?.press?.();
         // (the mark on the other front seat: over to it; else out)
         else if (g.seated) {
           if (g.cockpit.aimedSeat && g.viewMode === 'cockpit') g.moveOver();
           else if (g.cockpit.aimedAft) g.goAft();
-          else g.getOut();
+          else g.getOut(false);
         }
         else g.player.press();
       },
       pack: () => {
-        if (wake()) g.toggleCargoList();
+        if (!wake()) return;
+        if (g.tabAt >= 0) g.closeTab();
+        else g.toggleCargoList();
       },
-      hotbar: (step) => g.player.wheel(step * 100),
+      hotbar: (step) => (g.seated ? g.player.selectWheel(step) : g.player.wheel(step * 100)),
       listMove: (step) => g.moveListSel(step),
-      listClose: () => g.closeCargoList(),
+      listClose: () => g.closeTab(),
       cards: () => g.toggleCards(),
       help: () => g.ui.showHelp(!g.ui.helpShown),
       highlight: () => {
@@ -5059,6 +5381,179 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return !!this.wrecks?.isWreck(v) && !this.wrecks.takeable(v);
   }
 
+  /** CockpitHost: pick up a reachable small loose item inside the cab into the player's hands */
+  takeLoose(l: Loose): boolean {
+    return this.player.takeLoose(l);
+  }
+
+  /** true when a vehicle has a mounted radio with a physical tape loaded and non-zero volume */
+  private radioCanPlay(v: ModVehicle): boolean {
+    for (const m of v.view.frame.mounts) {
+      if (m.cat !== 'radio') continue;
+      const inst = v.build.parts[m.id];
+      if (inst?.tape && (Number.isFinite(inst.vol) ? inst.vol! : DECK.start) > 0) return true;
+    }
+    return false;
+  }
+
+  /** Immediately settle & lock any in-flight/unsettled loose items inside cargo zones of `v` (zero alloc in steady state). */
+  solidifyVehicleCargo(v: ModVehicle, allowClosed = true): void {
+    if (v.carriedBy) return;
+    const list = this.loose.list;
+    const reach = v.sim.spec.body.halfLength + Math.abs(v.sim.spec.body.centerX) + 1.5;
+    let captured = false;
+    for (let i = 0; i < list.length; i++) {
+      const l = list[i];
+      // Skip shut items, items riding another vehicle, and already-settled items (riding v OR resting on world ground/shelves)
+      if (l.shut || (l.riding && l.riding.on !== v) || (!l.fly && l.resting)) continue;
+      if (Math.abs(l.x - v.sim.px) > reach || Math.abs(l.z - v.sim.pz) > reach) continue;
+      const box = this.loose.snugBoxOf(l);
+      const minY = box ? box.minY : 0;
+      const bottomY = l.y + minY;
+      const zone = v.anyCargoZoneAt(l.x, bottomY + 0.05, l.z, 0.08, allowClosed);
+      if (!zone) continue;
+      const floorY = v.cargoZoneFloorAt(l.x, l.z, zone);
+      // Never vacuum rolling/bouncing items sitting under the vehicle's floorpan/axle
+      if (bottomY < floorY - 0.06) continue;
+      const hx = box ? (box.maxX - box.minX) * 0.5 : l.radius * 0.5;
+      const hz = box ? (box.maxZ - box.minZ) * 0.5 : l.radius * 0.5;
+      v.clampToCargoZone(l.x, Math.max(bottomY, floorY) + 0.02, l.z, zone, hx, hz, this.solidClamp);
+      l.x = this.solidClamp.x;
+      l.z = this.solidClamp.z;
+      const clampedFloorY = v.cargoZoneFloorAt(l.x, l.z, zone);
+      const surfY = v.surfaceAt(l.x, l.z, Math.max(bottomY + 0.08, clampedFloorY + 0.25));
+      let landY = surfY !== null && surfY >= clampedFloorY - 0.05 ? surfY : clampedFloorY;
+      for (let j = 0; j < list.length; j++) {
+        const o = list[j];
+        if (o === l || o.shut || !o.resting || o.fly || o.riding?.on !== v) continue;
+        const dx = l.x - o.x;
+        const dz = l.z - o.z;
+        const r = Math.max(0.06, o.radius * 0.75);
+        if (dx * dx + dz * dz <= r * r) {
+          const ob = this.loose.snugBoxOf(o);
+          const topY = o.y + (ob ? ob.maxY : o.mid * 2);
+          if (topY > landY && topY <= bottomY + 0.12) landY = topY;
+        }
+      }
+      l.y = landY + REST_GAP - minY;
+      l.fly = null;
+      l.vy = 0;
+      l.resting = true;
+      l.stow = zone.id;
+      this.loose.ride(l, v);
+      captured = true;
+    }
+    if (captured) this.cargo.weigh(v);
+  }
+
+  /** Whether the player may voluntarily exit `seatAt` of `v` (mandatory open exit door unless motorcycle, overturned, or doorless). */
+  canExitSeat(v: ModVehicle, seatAt: FrontSeat): { ok: boolean; why: string; doorId?: string } {
+    if (v.view.frame.balance) return { ok: true, why: '' };
+    v.sim.basis(this.basis);
+    if (this.basis[4] < 0.35) return { ok: true, why: '' };
+    const sideSuffix = seatAt === 'pass' ? 'FR' : 'FL';
+    let hasOwnSideMount = false;
+    let ownSideInstalled = false;
+    let hasDoor = false;
+    let firstClosed: string | undefined;
+    const mounts = v.view.frame.mounts;
+    for (let i = 0; i < mounts.length; i++) {
+      const m = mounts[i];
+      if (m.cat !== 'door' || !ownDoor(m.id, seatAt)) continue;
+      const isSideDoor = m.id.endsWith(sideSuffix);
+      if (isSideDoor) hasOwnSideMount = true;
+      if (!v.build.parts[m.id] || !v.view.hasPanel(m.id)) continue;
+      if (isSideDoor) ownSideInstalled = true;
+      hasDoor = true;
+      if (v.view.panelOpen(m.id) >= 0.45) return { ok: true, why: '', doorId: m.id };
+      if (!firstClosed) firstClosed = m.id;
+    }
+    // Missing side door (e.g. door_FL removed on an RV/sedan) leaves an open doorway directly beside the seat
+    if (hasOwnSideMount && !ownSideInstalled) return { ok: true, why: '' };
+    if (!hasDoor) return { ok: true, why: '' };
+    return {
+      ok: false,
+      why: this.viewMode === 'chase' ? '先按 V 切回驾驶室并打开车门' : '先打开车门再下车',
+      doorId: firstClosed,
+    };
+  }
+
+  /** Place walker cleanly beside an open exit door using maxY ceiling (never teleports onto the roof). */
+  private placeExitWalker(v: ModVehicle, seatAt: FrontSeat, openDoorId?: string): number {
+    const b = this.basis;
+    v.sim.basis(b);
+    const e = this.eyeOf(v, seatAt);
+    let side = e.z < 0 ? -1 : 1;
+    let baseLx = e.x - 0.2;
+    if (openDoorId) {
+      const dm = v.view.frame.mounts.find((m) => m.id === openDoorId);
+      if (dm && Math.abs(dm.pos.z) > 0.1) {
+        side = dm.pos.z < 0 ? -1 : 1;
+        baseLx = dm.pos.x;
+      }
+    }
+    const out = v.sim.spec.body.halfWidth + 0.58;
+    const maxY = v.sim.py + 0.65;
+    const heading = Math.atan2(b[2], b[0]);
+    const tries: readonly [number, number][] = [
+      [baseLx, side * out],
+      [baseLx + 0.55, side * (out + 0.12)],
+      [baseLx - 0.65, side * (out + 0.12)],
+      [baseLx, side * (out + 0.45)],
+      [baseLx - 0.5, side * (out + 0.55)],
+      [baseLx, -side * out],
+      [baseLx, -side * (out + 0.45)],
+      [v.view.frame.body.rear - 0.85, 0],
+    ];
+    let placed = false;
+    for (let i = 0; i < tries.length; i++) {
+      const lx = tries[i][0];
+      const lz = tries[i][1];
+      const wx = v.sim.px + b[0] * lx + b[6] * lz;
+      const wz = v.sim.pz + b[2] * lx + b[8] * lz;
+      if (this.player.walker.place(wx, wz, heading, 0.8, maxY)) {
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      const wx = v.sim.px + b[0] * baseLx + b[6] * (side * out);
+      const wz = v.sim.pz + b[2] * baseLx + b[8] * (side * out);
+      this.player.walker.place(wx, wz, heading, 2.2, maxY);
+    }
+    return heading;
+  }
+
+  /** Per-frame fail-safe auto-healing stale seated/aside/onRoof/freeLook desync states (zero alloc). */
+  private reconcileSeatState(): void {
+    const v = this.seated;
+    if (v) {
+      this.seatedFrames++;
+      const seat = seatMount(v, this.seatAt);
+      if (!this.vehicles.includes(v) || !seat || !v.build.parts[seat.id]) {
+        this.getOut(true);
+      }
+      return;
+    }
+    this.seatedFrames = 0;
+    if (this.input && !this.input.freeLook && !this.menu?.isOpen) this.input.freeLook = true;
+    if (
+      this.player?.aside &&
+      !this.player.placer?.placing &&
+      !this.player.scrub &&
+      !this.benchWs?.open &&
+      !this.listV &&
+      this.tabAt < 0 &&
+      !this.menu?.isOpen
+    ) {
+      this.player.aside = false;
+    }
+    const roofV = this.player?.onRoof;
+    if (roofV && (!this.vehicles.includes(roofV) || this.player.walker.y < roofV.sim.py + 0.85)) {
+      this.player.onRoof = null;
+    }
+  }
+
   enter(v: ModVehicle, at: FrontSeat = 'driver'): void {
     const seat = seatMount(v, at);
     if (!seat || !v.build.parts[seat.id]) {
@@ -5074,8 +5569,16 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.player.flashWhy('先从车架上卸下来');
       return;
     }
+    if (this.player.placer?.placing) this.player.placer.toggle();
+    if (this.player.scrub) this.player.release('mouse');
+    this.player.use = null;
+    this.player.aside = false;
+    this.player.pin = null;
+    this.player.onRoof = null;
+    this.closeTab();
     this.seatAt = at;
     this.seatSlide = at === 'pass' ? 1 : 0;
+    this.seatedFrames = 0;
     this.manualWiper = 'auto';
     this.autoCrank = false;
     this.qHoldT = -1;
@@ -5086,9 +5589,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.player.detachVehicle();
     // a wreck by the road one gets into is one's own from then on (it stays when one drives off, it is saved)
     if (this.wrecks?.claim(v)) this.ui.say(`这辆${v.view.frame.name.zh}归你了`, 2.6);
-    // (what is in the two slots goes along)
+    // (what is in the slots goes along; any unsettled cargo inside this vehicle is locked down immediately)
+    this.solidifyVehicleCargo(v);
     this.player.ghosts.clear();
     this.player.clearHighlight();
+    this.loose.highlight(null);
+    this.cockpit.clearLoose();
     this.seated = v;
     this.focus = v;
     v.awake = 3;
@@ -5104,37 +5610,59 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.checkTutorial();
   }
 
-  getOut(): void {
+  getOut(force = false): void {
     const v = this.seated;
     if (!v) return;
-    this.autoCrank = false;
-    const b = this.basis;
-    v.sim.basis(b);
-    const e = this.eyeOf(v, this.seatAt);
-    const side = e.z < 0 ? -1 : 1;
-    const out = v.sim.spec.body.halfWidth + 0.55;
-    // beside the door of one's seat, facing the way the car faces
-    const lx = e.x - 0.2;
-    const lz = side * out;
-    const x = v.sim.px + b[0] * lx + b[6] * lz;
-    const z = v.sim.pz + b[2] * lx + b[8] * lz;
-    const heading = Math.atan2(b[2], b[0]);
-    this.seated = null;
-    this.seatAt = 'driver';
-    this.seatSlide = 0;
-    this.seatSeen = null;
-    v.view.highlight(null);
-    // nothing holds it now but the handbrake (or P): say so when it is off
-    if (v.sim.parkBrake <= 0 && v.sim.selector !== 'P') this.player.flashWhy(v.sys.hasPart('handbrake') ? '没拉手刹' : '没有手刹');
-    this.player.walker.place(x, z, heading);
-    // Exiting a moving vehicle imparts the vehicle's horizontal velocity (as Nomad Drive does).
-    if (v.sim.speed > 0.2) {
-      this.player.walker.vx = v.sim.vx;
-      this.player.walker.vz = v.sim.vz;
+    let openDoorId: string | undefined;
+    if (!force) {
+      const chk = this.canExitSeat(v, this.seatAt);
+      if (!chk.ok) {
+        this.sound('latch', 0.8);
+        this.player.flashWhy(chk.why);
+        return;
+      }
+      openDoorId = chk.doorId;
     }
-    this.input.freeLook = true;
-    this.input.lookYaw = heading;
-    this.input.lookPitch = 0;
+    const exitSeat = this.seatAt;
+    let heading = this.input.lookYaw;
+    try {
+      this.cockpit.release(v);
+      this.player.detachVehicle();
+      heading = this.placeExitWalker(v, exitSeat, openDoorId);
+      // Exiting a moving vehicle imparts the vehicle's horizontal velocity (as Nomad Drive does).
+      if (v.sim.speed > 0.2) {
+        this.player.walker.vx = v.sim.vx;
+        this.player.walker.vz = v.sim.vz;
+      }
+      // nothing holds it now but the handbrake (or P): say so when it is off
+      if (!force && v.sim.parkBrake <= 0 && v.sim.selector !== 'P') {
+        this.player.flashWhy(v.sys.hasPart('handbrake') ? '没拉手刹' : '没有手刹');
+      }
+    } finally {
+      this.autoCrank = false;
+      this.seated = null;
+      this.seatedFrames = 0;
+      this.seatAt = 'driver';
+      this.seatSlide = 0;
+      this.seatSeen = null;
+      this.standT = 0;
+      this.qHoldT = -1;
+      this.player.qCharge = 0;
+      if (this.player.placer?.placing) this.player.placer.toggle();
+      this.player.aside = false;
+      this.player.pin = null;
+      this.player.onRoof = null;
+      this.player.detachVehicle();
+      this.player.refreshInside();
+      this.closeTab();
+      this.input.freeLook = true;
+      this.input.lookYaw = heading;
+      this.input.lookPitch = 0;
+      v.view.setParked(false);
+      v.view.highlight(null);
+      this.loose.highlight(null);
+      this.cockpit.clearLoose();
+    }
     this.sound(v.view.frame.balance ? 'lever' : 'door_close', v.view.frame.balance ? 0.7 : 1);
     if (!v.view.frame.balance) this.foley?.cue('car_getout', 0.9);
   }
@@ -5182,11 +5710,16 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const v = this.seated;
     const def = v ? aboardOf(v.view.frame.id) : null;
     if (!v || !def || !def.aft) return;
+    this.closeTab();
     this.seated = null;
+    this.seatedFrames = 0;
+    this.standT = 0;
     this.seatAt = 'driver';
     this.seatSlide = 0;
     this.seatSeen = null;
     v.view.highlight(null);
+    this.loose.highlight(null);
+    this.cockpit.clearLoose();
     const area = def.areas.find((a) => def.aft![0] >= a.x0 && def.aft![0] <= a.x1 && def.aft![1] >= a.z0 && def.aft![1] <= a.z1) ?? def.areas[0];
     const fy = area?.floor ?? 0.6;
     v.view.model.updateMatrixWorld(true);
@@ -5226,6 +5759,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.player.flashWhy('先停车');
       return;
     }
+    this.closeTab();
+    this.loose.highlight(null);
+    this.cockpit.clearLoose();
     this.seatAt = to;
     this.sound('cloth', 0.5);
   }
@@ -5279,6 +5815,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    * better it is the brighter), what was left in the boot listed
    */
   panelOpened(v: ModVehicle, mount: string, open: boolean): void {
+    // Closing any trunk/door/panel immediately locks unsettled cargo inside this vehicle's cargo zones
+    if (!open) this.solidifyVehicleCargo(v);
     const w = this.wrecks?.wreckOf(v);
     if (!w || !open || w.opened.has(mount)) return;
     w.opened.add(mount);
@@ -6502,9 +7040,6 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** the systems' fires (GameContext.warmers): what each adds to the air one feels where one is */
   readonly warmers: ((x: number, z: number) => number)[] = [];
 
-  /** the systems' shares of a vehicle radio's loudness (GameContext.radioLevel): its knob's volume; 0, its station quiet */
-  readonly radioLevel: ((v: ModVehicle) => number)[] = [];
-
   /** the systems' sets that play the radio's songs (GameContext.addRadios) */
   private readonly radioSets: (readonly RadioSet[])[] = [];
 
@@ -6526,34 +7061,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     };
   }
 
-  /** the car radio: the one in the vehicle one sits in, or the nearest one playing within earshot */
+  /** the garage's radio and appliance sets (vehicles strictly use physical cassette decks via v3/nd-tape) */
   private updateRadio(): void {
     const ctx = this.audio.context;
     const out = this.audio.output;
     if (!ctx || !out) return;
     this.radio ??= new Radio(ctx, out);
-    let best: ModVehicle | null = null;
     let level = 0;
-    for (const v of this.vehicles) {
-      if (!v.radioOn || !v.sys.hasPart('radio') || v.sys.dash.battery <= 0.02) continue;
-      const watts = v.view.frame.mounts.find((m) => m.cat === 'radio' && v.build.parts[m.id]);
-      const loud = watts && partDef(v.build.parts[watts.id].part).radio?.tape ? 1.15 : 1;
-      let l: number;
-      // (about as loud as the engine and the road at a cruise: measured on the master output)
-      if (this.seated === v) l = 0.14 * loud;
-      else {
-        const d = Math.hypot(this.player.walker.x - v.sim.px, this.player.walker.z - v.sim.pz);
-        // a closed car keeps most of it in
-        l = (0.09 * loud * (0.35 + 0.65 * (1 - v.sys.derived.enclosed))) / (1 + (d * d) / 6);
-      }
-      // (a system's say: the knob turned down, a tape playing instead)
-      for (const f of this.radioLevel) l *= f(v);
-      if (l > level) {
-        level = l;
-        best = v;
-      }
-    }
-    let song = best?.radioSong ?? 0;
+    let song = 0;
     // the garage's own set on the tool chest, heard round the workshop (and a little from a seat)
     const set = this.garage?.radio?.();
     if (set?.on) {
@@ -6775,13 +7290,52 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   // ------------------------------------------------------------------ the frame
 
+  private readonly modEnvScratch: ModEnv = {
+    ambientC: 15,
+    dark: false,
+    rain: 0,
+    wet: 0,
+    sun: 1,
+    surface: undefined,
+    hour: 12,
+    hoodOpen: false,
+    domeOn: false,
+    deferPower: true,
+  };
+  private readonly powerEnvScratch = { ambientC: 15, sun: 1, domeOn: false };
+
+  private solarFactor(): number {
+    const sky = this.env.sky as unknown as { daylight?: number };
+    const daylight = sky.daylight ?? 1;
+    const cloud = this.env.state.cloud ?? 0;
+    return Math.max(0, daylight * (1 - 0.65 * cloud));
+  }
+
   modEnv(v: ModVehicle): ModEnv {
     const e = this.env;
-    const sky = e.sky as unknown as { daylight?: number };
     let surface: number | undefined;
     for (const w of v.sim.wheels) if (w.contact) surface = w.surface;
-    const hoodOpen = !v.build.parts.hood || v.view.panelOpen('hood') > 0.35;
-    return { ambientC: e.state.temp, dark: e.dark, rain: e.state.rain, wet: e.state.wetness, sun: sky.daylight ?? 1, surface, hour: e.clock.hourAt(this.time), hoodOpen };
+    const out = this.modEnvScratch;
+    out.ambientC = e.state.temp;
+    out.dark = e.dark;
+    out.rain = e.state.rain;
+    out.wet = e.state.wetness;
+    out.sun = this.solarFactor();
+    out.surface = surface;
+    out.hour = e.clock.hourAt(this.time);
+    out.hoodOpen = !v.build.parts.hood || v.view.panelOpen('hood') > 0.35;
+    out.domeOn = v.domeOn;
+    out.deferPower = true;
+    return out;
+  }
+
+  /** live ambient/solar/dome-light environment for Power.step single-settlement ledger (zero-alloc) */
+  powerEnvOf(v: ModVehicle): { ambientC: number; sun: number; domeOn: boolean } {
+    const out = this.powerEnvScratch;
+    out.ambientC = this.env.state.temp;
+    out.sun = this.solarFactor();
+    out.domeOn = v.domeOn;
+    return out;
   }
 
   /** v8: 3-zone ambient perish band sampled every 10 s with 1.5°C hysteresis; zero per-frame alloc */
@@ -6816,20 +7370,21 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** Cool detached hot engines across ground (fast + smoke > 55%), vehicle cargo (slow, no smoke), and player hands (slow, no smoke) */
   private stepLooseEngines(dt: number): void {
     const wet = this.env.state.rain > 0.1 || this.env.state.snow > 0.1;
+    const amb = this.env.state.temp;
     for (const l of this.loose.list) {
       const p = l.part;
       if (!p || !partDef(p.part).engine) continue;
       const h = engineHeatOf(p);
       if (!l.riding) {
-        if (h > 0 || p.tempC !== undefined) coolLooseEngine(p, dt, wet, 'ground');
+        if (h > 0 || p.tempC !== undefined) coolLooseEngine(p, dt, wet, 'ground', amb);
         this.engineVfx.stepLooseEngine(dt, l.obj, l.x, l.y, l.z, engineHeatOf(p), wet);
       } else if (h > 0 || p.tempC !== undefined) {
-        coolLooseEngine(p, dt, false, 'cargo');
+        coolLooseEngine(p, dt, false, 'cargo', amb);
       }
     }
     for (const s of this.player.slots) {
       if (s?.kind !== 'part' || !partDef(s.inst.part).engine) continue;
-      if (engineHeatOf(s.inst) > 0 || s.inst.tempC !== undefined) coolLooseEngine(s.inst, dt, false, 'hand');
+      if (engineHeatOf(s.inst) > 0 || s.inst.tempC !== undefined) coolLooseEngine(s.inst, dt, false, 'hand', amb);
     }
   }
 
@@ -6855,6 +7410,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   readonly startBlockers: ((v: ModVehicle) => { zh: string; en: string } | null)[] = [];
   /** what feeds the electric things riding in the vehicles (GameContext.powerAt: the power module's) */
   readonly powerAt: ((l: Loose) => 'on' | 'flat' | null | undefined)[] = [];
+  /** systems hooked into sleep / world-clock skips (GameContext.onTimeSkip) */
+  readonly onTimeSkip: ((seconds: number, daylightFrac: number, ambientC: number) => void)[] = [];
 
   /** why this vehicle's engine may not start now (a system's rule), or null */
   startWhy(v: ModVehicle): { zh: string; en: string } | null {
@@ -6879,6 +7436,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   step(dt: number, alpha?: number): void {
     this.renderAlpha = alpha ?? 1;
+    this.reconcileSeatState?.();
     // (one world with the workshop in it: in its yard or out on the road is only where one is)
     if (this.seamless) {
       const sv = this.seated;
@@ -7089,16 +7647,22 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.ui.items.showCards(null, null, false);
       }
     } else {
-      // seated: the workbench words go away (the cab's controls have the mark now); the hotbar stays
-      this.input.lookHold = false;
+      // seated: allow parked driver or passenger Tab cargo browsing; auto-close if driver starts rolling
+      const listing = !!this.listV || this.tabAt >= 0;
+      if (listing && this.seatAt === 'driver' && Math.abs(this.seated.sim.kmh) > 1.5) {
+        this.closeTab();
+      }
+      const stillListing = !!this.listV || this.tabAt >= 0;
+      this.input.lookHold = stillListing;
       this.heldLookNow = null;
       this.qHoldT = -1;
       this.player.qCharge = 0;
       if (this.autoCrank && (this.seated.sys.running || !this.seated.sys.cranking)) this.autoCrank = false;
+      this.showCargoList();
       const items = this.ui.items;
-      items.showCards(null, null, false);
+      if (stillListing) items.showCards(null, null, false);
       items.showTransfer(null);
-      items.showKeys(this.driveKeys(this.seated));
+      items.showKeys(stillListing ? [] : this.driveKeys(this.seated));
       items.showHotbar(this.player.slotViews(), this.player.sel);
       this.standUp(dt);
     }
@@ -7107,21 +7671,28 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // Capture attached vehicle pose before vehicles step so surface carry matches this frame's exact displacement.
     if (!this.seated) this.player.prepareCarry();
     // vehicles
+    const tabPaused = !!this.listV || this.tabAt >= 0;
     for (const v of this.vehicles) {
       let input = null;
       if (v === this.seated && (this.seatAt === 'driver' || this.scripted)) {
         const d = this.input.drive;
         // (the proving ground's robot at the wheel, until the player takes it back with the pedals or the wheel)
         const pr = this.provingRun;
-        if (pr?.pilot && !this.scripted && (Math.abs(d.steer) > 0.35 || d.throttle > 0.35 || d.brake > 0.35)) {
+        if (pr?.pilot && !this.scripted && !tabPaused && (Math.abs(d.steer) > 0.35 || d.throttle > 0.35 || d.brake > 0.35)) {
           pr.stopAll();
           this.ui.say('你接过了方向盘', 1.6);
         }
-        const robot = this.deadT >= 0 || this.scripted ? null : (pr?.input(dt, v) ?? null);
-        this.steerHeld = d.steer;
-        input = this.deadT >= 0 ? { steer: 0, throttle: 0, brake: 1, handbrake: 1 } : this.scripted ?? robot ?? { steer: this.steerHeld, throttle: d.throttle, brake: d.brake, handbrake: this.handbrakeKey(dt, d.handbrake > 0.5, v) };
+        const robot = this.deadT >= 0 || this.scripted || tabPaused ? null : (pr?.input(dt, v) ?? null);
+        this.steerHeld = tabPaused ? 0 : d.steer;
+        input =
+          this.deadT >= 0
+            ? { steer: 0, throttle: 0, brake: 1, handbrake: 1 }
+            : tabPaused
+              ? { steer: 0, throttle: 0, brake: 1, handbrake: v.sim.parkBrake > 0 ? 1 : 0 }
+              : (this.scripted ?? robot ?? { steer: this.steerHeld, throttle: d.throttle, brake: d.brake, handbrake: this.handbrakeKey(dt, d.handbrake > 0.5, v) });
       }
       v.step(dt, this.ground, this.modEnv(v), input);
+      if (v.sim.speed > 0.25) this.solidifyVehicleCargo(v, this.player.aboard?.v === v);
       // a knock against something hard, heard from the seat
       if (v.sim.hits !== v.knocksHeard) {
         v.knocksHeard = v.sim.hits;
@@ -7157,6 +7728,20 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (this.garage) this.garage.update(dt, this.garageContext());
     this.leaveGarage(dt);
     this.updateViews(dt, alpha);
+    // Post-updateViews cockpit camera desync guard (zero-alloc; heals only extreme > 2.5 m displacement from seat eye)
+    if (this.seated && this.seatedFrames > 2 && this.viewMode === 'cockpit') {
+      const o = this.core.origin;
+      const camPos = this.core.camera.position;
+      const dx = camPos.x + o.x - this.rig.x;
+      const dy = camPos.y + o.y - this.rig.y;
+      const dz = camPos.z + o.z - this.rig.z;
+      if (dx * dx + dy * dy + dz * dz > 6.25) {
+        this.viewMode = 'cockpit';
+        this.rig.reset();
+        this.rig.update(0, this.seated.sim, this.seated.view.pose);
+        camPos.set(this.rig.x - o.x, this.rig.y - o.y, this.rig.z - o.z);
+      }
+    }
     this.loose.follow();
     this.stepGlints(dt);
   }
@@ -7499,7 +8084,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const fx = this.seated ? this.seated.sim.px : this.player.walker.x;
     const fy = this.seated ? this.seated.sim.py : this.player.walker.y;
     const fz = this.seated ? this.seated.sim.pz : this.player.walker.z;
+    const oldOx = o.x;
+    const oldOy = o.y;
+    const oldOz = o.z;
     if (core.maybeRebase(fx, fy, fz)) {
+      if (this.chaseInit) {
+        this.chasePos.x += oldOx - o.x;
+        this.chasePos.y += oldOy - o.y;
+        this.chasePos.z += oldOz - o.z;
+      }
       for (const v of this.vehicles) v.view.update(0, v.sim, v.sys.dash, core, 1);
       if (this.garage) core.place(this.garage.root, 0, 0, 0);
     }
@@ -7539,7 +8132,11 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       const pose = this.seated.view.pose;
       // (further back and a little higher over what it tows)
       const back = this.seated.chaseBack;
-      const tmp = new THREE.Vector3(pose.x - fx2 * (ch.dist + back) - o.x, pose.y + ch.height + back * 0.3 - o.y, pose.z - fz2 * (ch.dist + back) - o.z);
+      const tmp = this.chaseTarget.set(
+        pose.x - fx2 * (ch.dist + back) - o.x,
+        pose.y + ch.height + back * 0.3 - o.y,
+        pose.z - fz2 * (ch.dist + back) - o.z,
+      );
       if (!this.chaseInit || dt === 0) {
         this.chasePos.copy(tmp);
         this.chaseInit = true;
@@ -7612,7 +8209,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       }
       // (looking at the instruments: the view drawn in — stepGauges; Hold RMB also zooms in cleanly inside the cab)
       // (the seat's view is the rig's, Nomad Drive's 75°, moved by as much as the dial and the player's setting move the view on foot)
-      const wantCabZoom = !this.listV && this.tabAt < 0 && this.deadT < 0 && this.rightButton && this.cockpit.aimed?.cat !== 'radio';
+      const wantCabZoom = !this.listV && this.tabAt < 0 && this.deadT < 0 && this.rightButton;
       this.eyeZoomT = Math.max(0, Math.min(1, this.eyeZoomT + (wantCabZoom ? 1 : -1) * (dt / 0.49)));
       const cabZoomK = this.eyeZoomT * this.eyeZoomT * (3 - 2 * this.eyeZoomT);
       const wide = this.rig.fov + this.tune.get('look.fov') - (this.tune.dial('look.fov')?.def ?? 75) + this.settings.fov;
@@ -7715,7 +8312,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.heldThing.eyeShift.z -= Math.sin(fw.heading) * this.aheadCut;
     } else this.heldThing.eyeShift.set(0, 0, 0);
     // (a thing a system draws in the hands itself — a rod on its line, kernel/heldUse.ts — is not drawn here as well)
-    this.heldThing.update(dt, cam, !this.seated && !this.equipOpen && this.viewMode !== 'orbit' && this.benchB < 0.05 && !this.her.thirdPerson && !this.player.heldDrawnElsewhere, this.player.walker.sway, 0, dock);
+    if (!this.seated) {
+      this.heldThing.seatedMode = false;
+      this.heldThing.update(dt, cam, !this.equipOpen && this.viewMode !== 'orbit' && this.benchB < 0.05 && !this.her.thirdPerson && !this.player.heldDrawnElsewhere, this.player.walker.sway, 0, dock);
+    }
     this.showScrub(cam);
     this.stepSpray(dt);
     for (const w of this.allWorkshops()) w.frame();
@@ -7727,6 +8327,20 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.icons?.pump();
     this.updateBeam();
     this.updateHer(dt, cam);
+    // Seated 1P held cassette runs strictly AFTER updateHer() so it aligns with the post-eyeToHers cockpit camera
+    if (this.seated) {
+      const h = this.player.held;
+      const showSeatedHeld =
+        this.viewMode === 'cockpit' &&
+        !this.listV &&
+        this.tabAt < 0 &&
+        !this.menu.isOpen &&
+        this.deadT < 0 &&
+        h?.kind === 'item' &&
+        !!tapeOf(h.item.item);
+      this.heldThing.seatedMode = true;
+      this.heldThing.update(dt, cam, showSeatedHeld, 0, 0, null);
+    }
     if (this.equipOpen) {
       this.equipStudio.setClimateMood(this.airFeel());
       this.equipStudio.update(dt, this.player.walker.x, this.player.walker.y, this.player.walker.z);
@@ -7736,11 +8350,22 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // handbrake 15 cm ahead, 16 lower and 12 across, and the mark from the old point fell beside what the middle of the
     // view was on; her hand reaches for what was marked the frame before)
     if (this.seated) {
-      this.cockpit.update(dt, this.seated, cam, this.viewMode === 'cockpit');
+      const listing = !!this.listV || this.tabAt >= 0 || this.deadT >= 0 || this.menu.isOpen;
+      const cockpitActive = this.viewMode === 'cockpit' && !listing;
+      this.cockpit.update(dt, this.seated, cam, cockpitActive);
       // (a small control lights up under the mark; the wheel one looks through does not)
       const a = this.cockpit.aimed;
-      this.seated.view.highlight(a && a.cat !== 'steering' && a.cat !== 'door' ? a.id : null);
-      this.core.frame.outline = this.viewMode === 'cockpit' && a && a.cat !== 'steering' ? this.seated.view.outlineTarget(a.id, this.cockpit.aimedSeat ? 'cushion' : 'full') : null;
+      const al = cockpitActive ? this.cockpit.aimedLoose : null;
+      this.seated.view.highlight(cockpitActive && a && a.cat !== 'steering' && a.cat !== 'door' ? a.id : null);
+      this.loose.highlight(al);
+      this.core.frame.outline = cockpitActive
+        ? a && a.cat !== 'steering'
+          ? this.seated.view.outlineTarget(a.id, this.cockpit.aimedSeat ? 'cushion' : 'full')
+          : al
+            ? this.loose.outlineTarget(al)
+            : null
+        : null;
+      this.ui.items.showCards(null, cockpitActive ? this.cockpit.aimCard : null, this.player.cardsOn);
     } else {
       this.core.frame.outline = !this.listV && this.tabAt < 0 && !this.benchWs?.open && this.deadT < 0 ? this.player.outlineTarget : null;
     }

@@ -21,7 +21,7 @@ import type { SaveSlice } from '../../../../core/kernel/slices';
 import { hash2 } from '../../../../core/math/rng';
 import { itemDef, newItem, putInside, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
-import { beepFor, chestLoot, chestUnder, DETECT, DIG, keyFor, LOCK, ND_CHEST, ND_CHEST_RARE, ND_DETECTOR, ND_KEY, ND_KEY_RARE, ND_SHOVEL, treasuresOf, type Treasure } from '../../../../core/v3/nd/dig';
+import { beepFor, chestLoot, chestUnder, DETECT, DIG, keyFor, LOCK, ND_CHEST, ND_DETECTOR, ND_KEY, ND_SHOVEL, treasuresOf, type Treasure } from '../../../../core/v3/nd/dig';
 import type { Site } from '../../../../core/world/sites';
 import { ROAD_HALF } from '../../../../core/world/terrain';
 import { surfaceMaterial } from '../../../render/materials';
@@ -134,7 +134,7 @@ class ChestThing implements GarageDevice {
   }
   take(held: NonNullable<Held>): { ok: boolean; word: Text } | null {
     if (!this.sys.locked(this.b)) return null;
-    if (held.kind === 'item' && (held.item.item === ND_KEY || held.item.item === ND_KEY_RARE) && !this.sys.keyHeld(this.b)) return { ok: false, word: T('钥匙不对', 'Wrong key') };
+    if (held.kind === 'item' && held.item.item === ND_KEY && !this.sys.keyHeld(this.b)) return { ok: false, word: T('钥匙不对', 'Wrong key') };
     return null;
   }
   use(): void {
@@ -679,7 +679,7 @@ export class NdDig implements System<GameContext>, InteractSource {
     this.rev = loose.rev;
     const seen = new Set<Loose>();
     for (const l of loose.list) {
-      if (l.item?.item !== ND_CHEST && l.item?.item !== ND_CHEST_RARE) continue;
+      if (l.item?.item !== ND_CHEST) continue;
       seen.add(l);
       l.device = true;
       if (!this.boxes.has(l)) {
@@ -757,11 +757,11 @@ export class NdDig implements System<GameContext>, InteractSource {
       const chestS = ctx.world ? ctx.world.spine.sAtX(b.l.x) : 0;
       const own = chestLoot(
         seed,
-        it.item === ND_CHEST_RARE,
+        false,
         isV8 ? { s: chestS, supply: ctx.supplyScale?.() ?? 1, factors: ctx.supplyFactorsNow?.() } : undefined,
       );
       const dealt: string[] = [];
-      for (const deal of chestDealers) dealt.push(...deal(it.item === ND_CHEST_RARE));
+      for (const deal of chestDealers) dealt.push(...deal(false));
       for (const id of [...dealt, ...own.slice(dealt.length)]) putInside(it, newItem(id), itemNow());
       ctx.loose.touch(b.l);
     }

@@ -27,15 +27,23 @@ describe('ModCar cleaning', () => {
     expect(passes(1, CLEANERS.scraper_1.coat!)).toBe(4);
   });
 
-  it('one scraper, 10 cm wide; the retired tools — the sponge, the brush, the metal and golden scrapers — are plastic scrapers now', () => {
+  it('three active scraper tiers (10 / 22 / 25 cm); retired sponge and wire brush convert cleanly to plastic scrapers', () => {
     expect(cleanerOf(newTool('scraper', { tier: 1 }))!.width).toBeCloseTo(0.1);
+    expect(cleanerOf(newTool('scraper', { tier: 2 }))!.width).toBeCloseTo(0.22);
+    expect(cleanerOf(newTool('scraper', { tier: 3 }))!.width).toBeCloseTo(0.25);
     expect(cleanerOf(newTool('jerrycan'))).toBe(null);
-    for (const t of [newTool('sponge'), newTool('brush'), newTool('scraper', { tier: 2 }), newTool('scraper', { tier: 3 })]) {
+    for (const tier of [1, 2, 3] as const) {
+      const s = newTool('scraper', { tier });
+      expect(retireTool(s)).toBe(false);
+      expect(s.kind).toBe('scraper');
+      expect(s.tier).toBe(tier);
+      expect(cleanerOf(s)).toBe(CLEANERS[`scraper_${tier}`]);
+    }
+    for (const t of [newTool('sponge'), newTool('brush')]) {
       expect(retireTool(t)).toBe(true);
       expect([t.kind, t.tier, t.life]).toEqual(['scraper', 1, 1]);
       expect(cleanerOf(t)).toBe(CLEANERS.scraper_1);
     }
-    expect(retireTool(newTool('scraper', { tier: 1 }))).toBe(false);
   });
 
   it('a tool wears by the area it went over, and worn out it does not work (two cars with the plastic scraper)', () => {

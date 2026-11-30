@@ -15,8 +15,8 @@ export type Way = 'fry' | 'boil' | 'mix';
 
 export const WAYS: Readonly<Record<Way, { zh: string; en: string; cookware: string; heats: boolean; gain: number; water: number }>> = {
   fry: { zh: '煎炒', en: 'Fry', cookware: 'pan', heats: true, gain: 1.8, water: 0 },
-  boil: { zh: '煮炖', en: 'Boil', cookware: 'pot', heats: true, gain: 1.9, water: 26 },
-  mix: { zh: '凉拌', en: 'Toss', cookware: 'bowl', heats: false, gain: 1.7, water: 30 },
+  boil: { zh: '煮炖', en: 'Boil', cookware: 'pot', heats: true, gain: 1.9, water: 0 },
+  mix: { zh: '凉拌', en: 'Toss', cookware: 'bowl', heats: false, gain: 1.7, water: 0 },
 };
 
 export type Layer = 'home' | 'named' | 'feast';

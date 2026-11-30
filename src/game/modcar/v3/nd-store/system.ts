@@ -16,11 +16,11 @@
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
-import { accepts, boxDecay, countOf, itemDef, itemMass, itemModelOf, putInside, roomInside, setFreshRate, settleItem, splitStack, takeInside, type ItemInstance } from '../../../../core/modcar/items';
+import { accepts, boxDecay, canStack, countOf, itemDef, itemMass, itemModelOf, mergeStacks, putInside, roomInside, setFreshRate, settleItem, splitStack, stackMax, takeInside, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
 import { COOLER } from '../../../../core/v3/kitchen/items';
 import { rectsOverlap, type Box3, type Rect } from '../../../../core/v3/nd/place';
-import { aimOn, boardOpen, boardsOf, clearOf, firstFit, fitWhy, layOut, placedOf, settle, spotOf, spotSaved, standing, UPRIGHT, type Board, type Placed, type Spot } from '../../../../core/v3/nd/store';
+import { aimOn, ANY_WAY, boardOpen, boardsOf, clearOf, firstFit, fitWhy, layOut, placedOf, settle, spotOf, spotSaved, standing, UPRIGHT, type Board, type Placed, type Spot } from '../../../../core/v3/nd/store';
 import { itemGlb } from '../../assets';
 import type { GarageDevice } from '../../garageStub';
 import type { GameContext } from '../../kernel/context';
@@ -98,6 +98,7 @@ export class NdStore implements System<GameContext>, InteractSource {
   private readonly v3 = new THREE.Vector3();
   private readonly o3 = new THREE.Vector3();
   private readonly d3 = new THREE.Vector3();
+  private readonly aimedHit: { v: View; b: number; px: number; pz: number } = { v: null as unknown as View, b: -1, px: 0, pz: 0 };
   /** what has been done (the harness's) */
   private taken = 0;
   private put = 0;
@@ -487,6 +488,21 @@ export class NdStore implements System<GameContext>, InteractSource {
       const top = (sh.spot.up ?? 0) + st.h;
       if (top > up) up = top;
     }
+    const it = v.l.item;
+    const spots = it?.state?.spots;
+    if (it?.inside && spots && this.ctx) {
+      for (const x of it.inside) {
+        if (v.shown.has(x.uid)) continue;
+        const sp = spotOf(spots[x.uid], v.boards.length);
+        if (!sp || sp.b !== b) continue;
+        const xb = this.boxOf(this.ctx, x);
+        if (!xb) continue;
+        const st = standing(xb, sp);
+        if (!rectsOverlap(rect, st.rect)) continue;
+        const top = (sp.up ?? 0) + st.h;
+        if (top > up) up = top;
+      }
+    }
     return up;
   }
 
@@ -516,6 +532,17 @@ export class NdStore implements System<GameContext>, InteractSource {
   private placedOn(v: View, b = -1): import('../../../../core/v3/nd/place').Rect[] {
     const out = [];
     for (const sh of v.shown.values()) if (b < 0 || sh.spot.b === b) out.push(standing(sh.box, sh.spot).rect);
+    const it = v.l.item;
+    const spots = it?.state?.spots;
+    if (it?.inside && spots && this.ctx) {
+      for (const x of it.inside) {
+        if (v.shown.has(x.uid)) continue;
+        const sp = spotOf(spots[x.uid], v.boards.length);
+        if (!sp || (b >= 0 && sp.b !== b)) continue;
+        const xb = this.boxOf(this.ctx, x);
+        if (xb) out.push(standing(xb, sp).rect);
+      }
+    }
     return out;
   }
 
@@ -550,6 +577,69 @@ export class NdStore implements System<GameContext>, InteractSource {
     return left;
   }
 
+  /**
+   * Stack-merge fast path: merge `held.item` strictly into already-present compatible partial stacks on reached
+   * boards inside `v` (respecting `holds.maxKg`, freshness compatibility, and `stackMax`) without allocating a new
+   * unspotted slot. Returns remaining count (`left`) when >= 1 item merged, or `null` when nothing could merge.
+   */
+  private mergeIntoExisting(v: View, held: NonNullable<Held>): number | null {
+    const ctx = this.ctx!;
+    const box = v.l.item!;
+    if (held.kind !== 'item') return null;
+    const inst = held.item;
+    const max = stackMax(inst.item);
+    const list = box.inside;
+    if (max <= 1 || !list?.length) return null;
+    const now = itemNow();
+    const all = countOf(inst);
+    const can = roomInside(box, inst, now);
+    if (can <= 0) return null;
+    const kg = itemMass(inst);
+    const prevFresh = inst.fresh;
+    const prevT0 = inst.t0;
+    const prevFk = inst.fk;
+    let capLeft = can;
+    let merged = 0;
+    const spots = box.state?.spots;
+    for (let i = 0; i < list.length && capLeft > 0 && countOf(inst) > 0; i++) {
+      const s = list[i];
+      if (s === inst || s.item !== inst.item) continue;
+      const space = max - countOf(s);
+      if (space <= 0) continue;
+      const sp = spots ? spotOf(spots[s.uid], v.boards.length) : null;
+      if (sp && !this.reached(box, v.boards[sp.b])) continue;
+      const sk = s.fk ?? 1;
+      if (inst.fresh !== undefined && (inst.fk ?? 1) !== sk) setFreshRate(inst, now, sk);
+      if (!canStack(s, inst, now)) continue;
+      const take = Math.min(space, capLeft, countOf(inst));
+      if (take <= 0) continue;
+      if (take < countOf(inst)) {
+        const chunk = splitStack(inst, take);
+        if (!chunk) continue;
+        mergeStacks(s, chunk, now);
+      } else {
+        mergeStacks(s, inst, now);
+      }
+      capLeft -= take;
+      merged += take;
+    }
+    if (merged <= 0) {
+      if (prevFresh === undefined) delete inst.fresh;
+      else inst.fresh = prevFresh;
+      if (prevT0 === undefined) delete inst.t0;
+      else inst.t0 = prevT0;
+      if (prevFk === undefined) delete inst.fk;
+      else inst.fk = prevFk;
+      return null;
+    }
+    const left = all - merged;
+    if (left > 0) setFreshRate(inst, now, prevFk ?? 1);
+    this.changed(v);
+    ctx.sound('putdown', Math.min(1, (kg * merged) / all / 6));
+    this.put++;
+    return left;
+  }
+
   /** what is in it changed: the things lying about are told (lists made again; a place it belonged to lets it go), what it rides in is weighed again */
   private changed(v: View): void {
     const ctx = this.ctx!;
@@ -573,46 +663,98 @@ export class NdStore implements System<GameContext>, InteractSource {
     return m ? (this.byUid.get(m[2]) ?? null) : null;
   }
 
-  private qWord(t: unknown): string | null {
+  /**
+   * Container view for an aimed target, guarding dual-system furniture (e.g. `nd_kitchen_stand` has `nd-store`
+   * drawers AND `nd-home` cupboards): an `nd-home:<uid>:<mover>` device whose `<mover>` does not back any reached
+   * board of `v` returns `null` so it falls through cleanly to `nd-home`.
+   */
+  private viewFromTarget(t: unknown): View | null {
     const v = this.viewOf(t);
-    if (!v || !v.drawn || v.l.item?.item !== COOLER || !this.anyReached(v)) return null;
-    return `放进 <b>${itemDef(v.l.item!.item).name.zh}</b>`;
+    if (!v || !v.l.item) return null;
+    const tg = t as { kind?: string; device?: GarageDevice } | null;
+    if (tg?.kind === 'device' && tg.device) {
+      const id = tg.device.id;
+      if (id.startsWith('nd-home:')) {
+        const sep = id.indexOf(':', 8);
+        if (sep > 0) {
+          const mover = id.slice(sep + 1);
+          let matches = false;
+          for (let i = 0; i < v.boards.length; i++) {
+            const b = v.boards[i];
+            if (this.reached(v.l.item, b) && b.behind.includes(mover)) {
+              matches = true;
+              break;
+            }
+          }
+          if (!matches) return null;
+        }
+      }
+    }
+    return v;
   }
 
-  /** Find an open cooler the player's crosshair is aimed into (even over empty cavity interior). */
-  private aimedOpenCooler(): { v: View; px: number; pz: number } | null {
+  private qWord(t: unknown): string | null {
+    const aimed = this.aimedOpenBoard();
+    const v = aimed?.v ?? this.viewFromTarget(t);
+    if (!v || !v.drawn || !v.l.item || !this.anyReached(v)) return null;
+    const held = this.ctx?.player.held;
+    if (held && (held.kind !== 'item' || held.item === v.l.item || !accepts(v.l.item, held.item))) return null;
+    return `放进 <b>${itemDef(v.l.item.item).name.zh}</b>`;
+  }
+
+  /** Find any open container board the player's crosshair is aimed into (even over empty cavity interior). Zero-alloc. */
+  private aimedOpenBoard(): { v: View; b: number; px: number; pz: number } | null {
     const ctx = this.ctx;
     if (!ctx) return null;
     const o = ctx.core.origin;
     const eye = this.v3.set(ctx.player.eye.x - o.x, ctx.player.eye.y - o.y, ctx.player.eye.z - o.z);
     const dir = ctx.player.dir;
-    let best: { v: View; px: number; pz: number; t: number } | null = null;
+    let bestV: View | null = null;
+    let bestB = -1;
+    let bestT = Infinity;
+    let bestPx = 0;
+    let bestPz = 0;
     for (const v of this.views.values()) {
-      if (!v.drawn || !v.model || v.l.item?.item !== COOLER) continue;
-      const board = v.boards[0];
-      if (!board || !this.reached(v.l.item, board)) continue;
+      if (!v.drawn || !v.model) continue;
+      const it = v.l.item;
+      if (!it) continue;
       const dx = v.l.x - ctx.player.eye.x;
       const dz = v.l.z - ctx.player.eye.z;
-      if (dx * dx + dz * dz > 9) continue;
-      const h = v.holders.get(board.on ?? '');
-      if (!h) continue;
-      this.m4.copy(h.matrixWorld).invert();
-      const ro = this.o3.copy(eye).applyMatrix4(this.m4);
-      const rd = this.d3.copy(new THREE.Vector3(dir.x, dir.y, dir.z)).transformDirection(this.m4);
-      const hit = enterRoom(board, ro, rd);
-      if (hit && hit.t <= 2.8 && (!best || hit.t < best.t)) best = { v, px: hit.x, pz: hit.z, t: hit.t };
+      if (dx * dx + dz * dz > 16) continue;
+      for (let bi = 0; bi < v.boards.length; bi++) {
+        const board = v.boards[bi];
+        if (!this.reached(it, board)) continue;
+        const h = v.holders.get(board.on ?? '');
+        if (!h) continue;
+        this.m4.copy(h.matrixWorld).invert();
+        const ro = this.o3.copy(eye).applyMatrix4(this.m4);
+        const rd = this.d3.set(dir.x, dir.y, dir.z).transformDirection(this.m4);
+        if (!enterRoom(board, ro, rd, enterHit)) continue;
+        if (enterHit.t <= 2.8 && enterHit.t < bestT) {
+          bestT = enterHit.t;
+          bestV = v;
+          bestB = bi;
+          bestPx = enterHit.x;
+          bestPz = enterHit.z;
+        }
+      }
     }
-    return best ? { v: best.v, px: best.px, pz: best.pz } : null;
+    if (!bestV) return null;
+    this.aimedHit.v = bestV;
+    this.aimedHit.b = bestB;
+    this.aimedHit.px = bestPx;
+    this.aimedHit.pz = bestPz;
+    return this.aimedHit;
   }
 
-  /** Q tap while aiming into an open cooler: gently drop and freely stack items right inside the cooler cavity. */
+  /** Q short-tap while aiming into any open container: gently stow into the aimed or first fitting open board. */
   private qInto(t: unknown, held: Held): boolean {
     const ctx = this.ctx;
     if (!ctx || !held) return false;
-    const aimed = this.aimedOpenCooler();
-    const tv = this.viewOf(t);
-    const v = aimed?.v ?? (tv && tv.l.item?.item === COOLER ? tv : null);
-    if (!v || !v.drawn || v.l.item?.item !== COOLER || !this.anyReached(v)) return false;
+    const aimed = this.aimedOpenBoard();
+    const tv = this.viewFromTarget(t);
+    const v = aimed?.v ?? tv;
+    if (!v || !v.drawn || !this.anyReached(v)) return false;
     const it = v.l.item!;
     const name = itemDef(it.item).name.zh;
     if (held.kind !== 'item' || held.item === it || !accepts(it, held.item)) return false;
@@ -620,26 +762,66 @@ export class NdStore implements System<GameContext>, InteractSource {
       ctx.player.flashWhy(`${name}装满了`);
       return true;
     }
+    // When all container slots are already occupied, only stack-merging into an existing reached stack can succeed.
+    if ((it.inside?.length ?? 0) >= itemDef(it.item).holds!.slots) {
+      const merged = this.mergeIntoExisting(v, held);
+      if (merged !== null) {
+        if (merged <= 0) ctx.player.held = null;
+        return true;
+      }
+      ctx.player.flashWhy(`${name}装满了`);
+      return true;
+    }
     const box = ctx.cargo.boxOf(held);
-    if (!box) return false;
-    const board = v.boards[0];
-    // Prefer dropping right at the aimed spot inside the cooler (stacking smoothly onto existing items below).
+    if (!box) {
+      const merged = this.mergeIntoExisting(v, held);
+      if (merged !== null) {
+        if (merged <= 0) ctx.player.held = null;
+        return true;
+      }
+      return false;
+    }
+    const openBoards: number[] = [];
+    if (aimed && aimed.v === v) openBoards.push(aimed.b);
+    for (let bi = 0; bi < v.boards.length; bi++) {
+      if (aimed && aimed.v === v && bi === aimed.b) continue;
+      if (this.reached(it, v.boards[bi])) openBoards.push(bi);
+    }
+    if (!openBoards.length) return false;
     let spot: Spot | null = null;
-    if (aimed) {
-      const r = ctx.player.walker.heading - v.l.yaw;
+    // 1. Prefer the exact aimed board spot (matching boardAim's holder matrixWorld rotation for swung door shelves).
+    if (aimed && aimed.v === v) {
+      const board = v.boards[aimed.b];
+      const h = v.holders.get(board.on ?? '');
+      const e = h?.matrixWorld.elements;
+      const r = e ? ctx.player.walker.heading - Math.atan2(e[2], e[0]) : ctx.player.walker.heading - v.l.yaw;
       const at = aimOn(board, box, r, undefined, aimed.px, aimed.pz, false);
-      const cand: Spot = { b: 0, x: at.x, z: at.z, r };
+      const cand: Spot = { b: aimed.b, x: at.x, z: at.z, r };
       if (!this.putWhy(v, held, cand, box)) spot = cand;
     }
+    // 2 & 3. First fitting spot across all open boards: upright first, then laid on side (for shallow 8-9 cm drawers).
     if (!spot) {
-      const placed: Placed[] = [...v.shown.values()].map((sh) => placedOf(sh.box, sh.spot));
-      spot = firstFit(v.boards, [0], box, placed, UPRIGHT);
+      const placed: Placed[] = [];
+      for (const sh of v.shown.values()) placed.push(placedOf(sh.box, sh.spot));
+      const spots = it.state?.spots;
+      if (spots && it.inside) {
+        for (const x of it.inside) {
+          if (v.shown.has(x.uid)) continue;
+          const sp = spotOf(spots[x.uid], v.boards.length);
+          const xb = sp ? this.boxOf(ctx, x) : null;
+          if (sp && xb) placed.push(placedOf(xb, sp));
+        }
+      }
+      spot = firstFit(v.boards, openBoards, box, placed, UPRIGHT) ?? firstFit(v.boards, openBoards, box, placed, ANY_WAY);
     }
-    // If the cooler floor is full, freely stack onto the lowest stackable spot inside the cooler.
-    if (!spot) {
+    // 4. Preserve cooler vertical cavity stacking scan when the floor is full.
+    if (!spot && it.item === COOLER) {
+      const board = v.boards[0];
       let bestStack: Spot | null = null;
       let bestUp = Infinity;
-      const r = ctx.player.walker.heading - v.l.yaw;
+      const h = v.holders.get(board.on ?? '');
+      const e = h?.matrixWorld.elements;
+      const r = e ? ctx.player.walker.heading - Math.atan2(e[2], e[0]) : ctx.player.walker.heading - v.l.yaw;
       for (let gx = board.x[0] + 0.04; gx <= board.x[1] - 0.04; gx += 0.06) {
         for (let gz = board.z[0] + 0.04; gz <= board.z[1] - 0.04; gz += 0.06) {
           const at = aimOn(board, box, r, undefined, gx, gz, false);
@@ -653,7 +835,12 @@ export class NdStore implements System<GameContext>, InteractSource {
       spot = bestStack;
     }
     if (!spot) {
-      ctx.player.flashWhy('保温箱放不下了');
+      const merged = this.mergeIntoExisting(v, held);
+      if (merged !== null) {
+        if (merged <= 0) ctx.player.held = null;
+        return true;
+      }
+      ctx.player.flashWhy(`${name}放不下了`);
       return true;
     }
     const left = this.putInto(v, held, spot);
@@ -688,9 +875,9 @@ export class NdStore implements System<GameContext>, InteractSource {
         this.m4.copy(h.matrixWorld).invert();
         const ro = this.o3.copy(eye).applyMatrix4(this.m4);
         const rd = this.d3.copy(dir).transformDirection(this.m4);
-        const hit = enterRoom(board, ro, rd);
-        if (!hit || hit.t > reach || (best && hit.t >= best.t)) continue;
-        best = { v, b: bi, h, t: hit.t, px: hit.x, pz: hit.z };
+        if (!enterRoom(board, ro, rd, enterHit)) continue;
+        if (enterHit.t > reach || (best && enterHit.t >= best.t)) continue;
+        best = { v, b: bi, h, t: enterHit.t, px: enterHit.x, pz: enterHit.z };
       }
     }
     if (!best) return null;
@@ -811,44 +998,86 @@ function sameSpot(a: Spot, b: Spot): boolean {
   return a.b === b.b && a.x === b.x && a.z === b.z && a.r === b.r && a.lie === b.lie && (a.up ?? 0) === (b.up ?? 0);
 }
 
+const enterHit = { t: 0, x: 0, z: 0 };
+
 /**
  * Where a line (the board's frame) comes into a board's room by its open side, and where it comes down to the board
- * or leaves the room over it: null when it misses the room or comes in by another side (through a wall).
+ * or leaves the room over it: false when it misses the room or comes in by another side (through a wall). Zero-alloc.
  */
-function enterRoom(board: Board, o: THREE.Vector3, d: THREE.Vector3): { t: number; x: number; z: number } | null {
-  const lo = [board.x[0], board.y, board.z[0]];
-  const hi = [board.x[1], board.y + board.clear, board.z[1]];
-  const oo = [o.x, o.y, o.z];
-  const dd = [d.x, d.y, d.z];
+function enterRoom(board: Board, o: THREE.Vector3, d: THREE.Vector3, out: { t: number; x: number; z: number }): boolean {
   let t0 = -Infinity;
   let t1 = Infinity;
   let axis = -1;
   let side = 0;
-  for (let k = 0; k < 3; k++) {
-    if (Math.abs(dd[k]) < 1e-9) {
-      if (oo[k] < lo[k] || oo[k] > hi[k]) return null;
-      continue;
-    }
-    let a = (lo[k] - oo[k]) / dd[k];
-    let b = (hi[k] - oo[k]) / dd[k];
-    // (which face it comes in by: the low one when it goes up the axis)
+  // axis 0 (x)
+  if (Math.abs(d.x) < 1e-9) {
+    if (o.x < board.x[0] || o.x > board.x[1]) return false;
+  } else {
+    let a = (board.x[0] - o.x) / d.x;
+    let b = (board.x[1] - o.x) / d.x;
     let s = -1;
     if (a > b) {
-      [a, b] = [b, a];
+      const tmp = a;
+      a = b;
+      b = tmp;
       s = 1;
     }
     if (a > t0) {
       t0 = a;
-      axis = k;
+      axis = 0;
       side = s;
     }
     if (b < t1) t1 = b;
   }
-  if (!(t1 > t0) || t0 < 0) return null;
+  // axis 1 (y)
+  const yHi = board.y + board.clear;
+  if (Math.abs(d.y) < 1e-9) {
+    if (o.y < board.y || o.y > yHi) return false;
+  } else {
+    let a = (board.y - o.y) / d.y;
+    let b = (yHi - o.y) / d.y;
+    let s = -1;
+    if (a > b) {
+      const tmp = a;
+      a = b;
+      b = tmp;
+      s = 1;
+    }
+    if (a > t0) {
+      t0 = a;
+      axis = 1;
+      side = s;
+    }
+    if (b < t1) t1 = b;
+  }
+  // axis 2 (z)
+  if (Math.abs(d.z) < 1e-9) {
+    if (o.z < board.z[0] || o.z > board.z[1]) return false;
+  } else {
+    let a = (board.z[0] - o.z) / d.z;
+    let b = (board.z[1] - o.z) / d.z;
+    let s = -1;
+    if (a > b) {
+      const tmp = a;
+      a = b;
+      b = tmp;
+      s = 1;
+    }
+    if (a > t0) {
+      t0 = a;
+      axis = 2;
+      side = s;
+    }
+    if (b < t1) t1 = b;
+  }
+  if (!(t1 > t0) || t0 < 0) return false;
   const by = board.from === 'top' ? axis === 1 && side > 0 : board.from === 'front' ? axis === 0 && side > 0 : axis === 0 && side < 0;
-  if (!by) return null;
+  if (!by) return false;
   // (down to the board, or where it leaves the room)
   const tf = d.y < -1e-6 ? (board.y - o.y) / d.y : Infinity;
   const t = Math.max(t0, Math.min(tf, t1));
-  return { t: t0, x: o.x + t * d.x, z: o.z + t * d.z };
+  out.t = t0;
+  out.x = o.x + t * d.x;
+  out.z = o.z + t * d.z;
+  return true;
 }

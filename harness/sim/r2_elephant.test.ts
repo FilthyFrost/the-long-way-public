@@ -179,9 +179,15 @@ describe('R2: unified single battery (v8)', () => {
     w.parts.battery.fluids.charge = STARTER_KEEP + 0.1;
     const rw = rig(w);
     expect(rw.sys.applianceLevel()).toBeCloseTo(0.1 / (1 - STARTER_KEEP), 6);
+    // atomic headroom check (P2-2): large 2 kW × 10 s draws stop cleanly once remaining headroom < 1 chunk (no free partial draw)
     for (let i = 0; i < 400; i++) rw.sys.drawAppliances(2, 10);
-    expect(charge(w, 'battery')).toBeCloseTo(STARTER_KEEP, 6);
-    expect(rw.sys.applianceLevel()).toBe(0);
+    expect(charge(w, 'battery')).toBeGreaterThanOrEqual(STARTER_KEEP);
+    expect(rw.sys.drawAppliances(2, 10)).toBe(false);
+    // smaller steps drain cleanly down to STARTER_KEEP and refuse any draw past 20%
+    for (let i = 0; i < 200; i++) rw.sys.drawAppliances(0.1, 1);
+    for (let i = 0; i < 200; i++) rw.sys.drawAppliances(0.01, 0.1);
+    expect(charge(w, 'battery')).toBeCloseTo(STARTER_KEEP, 4);
+    expect(rw.sys.applianceLevel()).toBeLessThan(1e-3);
     expect(rw.sys.drawAppliances(0.1, 1)).toBe(false);
     // none at all
     removePart(w, 'battery');

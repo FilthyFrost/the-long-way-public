@@ -5,8 +5,10 @@
  */
 import * as THREE from 'three';
 import type { RenderCore } from '../render/core';
-import { ModSystems, type ModEnv } from '../../core/modcar/systems';
+import { roofZoneOf, zonesOf, type CargoZone } from '../../core/modcar/cargo';
+import { ambientHeatFloor, ModSystems, type ModEnv } from '../../core/modcar/systems';
 import type { Build } from '../../core/modcar/types';
+import { DECK } from '../../core/v3/nd/tapes';
 import { VehicleSim, type VehicleInput } from '../../core/vehicle/sim';
 import type { VehicleSpec } from '../../core/vehicle/spec';
 import type { Ground } from '../../core/world/ground';
@@ -88,6 +90,8 @@ export class ModVehicle implements Carrier {
     this.solid = new VehicleSolid(this.sim);
     this.walkSolids = new VehicleWalkSolids(this);
     this.origin = core.origin;
+    this.frameZones = zonesOf(this.view.frame.id);
+    this.radioMountId = this.view.frame.mounts.find((m) => m.cat === 'radio')?.id ?? null;
   }
 
   get solidTag(): string {
@@ -98,9 +102,196 @@ export class ModVehicle implements Carrier {
 
   private readonly origin: { x: number; y: number; z: number };
   private readonly rayFrom = new THREE.Vector3();
+  private readonly scratchModel = { x: 0, y: 0, z: 0 };
+  private readonly scratchBasis = new Float64Array(9);
+  private readonly envBuf: ModEnv = { ambientC: 15, dark: false, rain: 0, sun: 1 };
+  private readonly frameZones: readonly CargoZone[];
+  private readonly radioMountId: string | null;
 
   get frame(): THREE.Object3D {
     return this.view.root;
+  }
+
+  private isPanelOpen(mount: string): boolean {
+    return !this.build.parts[mount] || !this.view.hasPanel(mount) || this.view.panelOpen(mount) > 0.5;
+  }
+
+  private isZoneOpen(zone: CargoZone): boolean {
+    const via = zone.via;
+    if (!via || !via.length) return true;
+    for (let i = 0; i < via.length; i++) {
+      if (this.isPanelOpen(via[i])) return true;
+    }
+    return false;
+  }
+
+  private nearCargo(wx: number, wz: number, extra: number): boolean {
+    const s = this.sim;
+    const reach = s.spec.body.halfLength + Math.abs(s.spec.body.centerX) + 1.0 + extra;
+    return Math.abs(wx - s.px) <= reach && Math.abs(wz - s.pz) <= reach;
+  }
+
+  private zoneContains(zone: CargoZone, m: { x: number; y: number; z: number }, margin: number, portal: boolean): boolean {
+    const hm = margin > 0 ? Math.min(margin * 0.5, 0.04) : 0;
+    let x0 = zone.x[0] - hm;
+    let x1 = zone.x[1] + hm;
+    let z0 = zone.z[0] - hm;
+    let z1 = zone.z[1] + hm;
+    const y0 = zone.floor - 0.1;
+    let y1 = zone.id === 'roof' ? Math.min(zone.top, zone.floor + 0.9) + margin : zone.top + margin;
+    if (portal && zone.via && zone.via.length > 0) {
+      const body = this.view.frame.body;
+      for (let i = 0; i < zone.via.length; i++) {
+        const p = zone.via[i];
+        if (!this.isPanelOpen(p)) continue;
+        if (p === 'trunk') {
+          x0 = Math.min(x0, body.rear - 0.16);
+          if (zone.id === 'trunk') y1 = Math.max(y1, body.top + 0.12);
+        } else if (p === 'door_RL' || p === 'door_FL') {
+          z0 = Math.min(z0, -body.halfWidth - 0.16);
+        } else if (p === 'door_RR' || p === 'door_FR' || p === 'door_side') {
+          z1 = Math.max(z1, body.halfWidth + 0.16);
+        }
+      }
+    }
+    return m.x >= x0 && m.x <= x1 && m.z >= z0 && m.z <= z1 && m.y >= y0 && m.y <= y1;
+  }
+
+  /** open non-wall cargo zone containing world point (wx, wy, wz) (zero alloc) */
+  openCargoZoneAt(wx: number, wy: number, wz: number, margin = 0, portal = false): CargoZone | null {
+    if (this.carriedBy || !this.nearCargo(wx, wz, margin + (portal ? 0.5 : 0))) return null;
+    const zones = this.frameZones;
+    if (!zones.length) return null;
+    const m = this.walkSolids.worldToModel(wx, wy, wz, this.scratchModel);
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (z.wall || z.walls || z.id === 'roof') continue;
+      if (!this.isZoneOpen(z)) continue;
+      if (this.zoneContains(z, m, margin, portal)) return z;
+    }
+    return null;
+  }
+
+  /** any non-wall cargo zone (compact or room, plus roof rack if mounted) containing world point (wx, wy, wz) (zero alloc) */
+  anyCargoZoneAt(wx: number, wy: number, wz: number, margin = 0, allowClosed = true): CargoZone | null {
+    if (this.carriedBy || !this.nearCargo(wx, wz, margin)) return null;
+    const m = this.walkSolids.worldToModel(wx, wy, wz, this.scratchModel);
+    const zones = this.frameZones;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (z.wall) continue;
+      if (!allowClosed && !this.isZoneOpen(z)) continue;
+      if (this.zoneContains(z, m, margin, false)) return z;
+    }
+    const roof = roofZoneOf(this.view.frame.id);
+    if (roof && roof.needs) {
+      const on = this.build.parts[roof.needs.mount];
+      if (on && roof.needs.parts.includes(on.part) && this.zoneContains(roof, m, margin, false)) return roof;
+    }
+    return null;
+  }
+
+  /** world-space floor height of `zone` at world (wx, wz) (zero alloc) */
+  cargoZoneFloorAt(wx: number, wz: number, zone: CargoZone): number {
+    const s = this.sim;
+    const cg = this.sys.derived.cg;
+    const approxY = s.py + (zone.floor - cg.y);
+    const m = this.walkSolids.worldToModel(wx, approxY, wz, this.scratchModel);
+    const b = this.scratchBasis;
+    s.basis(b);
+    const dx = m.x - cg.x;
+    const dy = zone.floor - cg.y;
+    const dz = m.z - cg.z;
+    return s.py + b[1] * dx + b[4] * dy + b[7] * dz;
+  }
+
+  /** clamp world point (wx, wy, wz) slightly inward from `zone` edges into `out` (zero alloc) */
+  clampToCargoZone(
+    wx: number,
+    wy: number,
+    wz: number,
+    zone: CargoZone,
+    halfX: number,
+    halfZ: number,
+    out: { x: number; y: number; z: number },
+  ): void {
+    const m = this.walkSolids.worldToModel(wx, wy, wz, this.scratchModel);
+    const gap = zone.walls ? 0.01 : 0.02;
+    const spanX = zone.x[1] - zone.x[0];
+    const spanZ = zone.z[1] - zone.z[0];
+    const ix = Math.min(Math.max(0, halfX) + gap, Math.max(0, spanX * 0.5 - 0.01));
+    const iz = Math.min(Math.max(0, halfZ) + gap, Math.max(0, spanZ * 0.5 - 0.01));
+    const mx = Math.max(zone.x[0] + ix, Math.min(zone.x[1] - ix, m.x));
+    const mz = Math.max(zone.z[0] + iz, Math.min(zone.z[1] - iz, m.z));
+    const topLim = zone.id === 'roof' ? Math.min(zone.top, zone.floor + 0.9) : zone.top;
+    const my = Math.max(zone.floor, Math.min(topLim - 0.02, m.y));
+    const s = this.sim;
+    const cg = this.sys.derived.cg;
+    const b = this.scratchBasis;
+    s.basis(b);
+    const dx = mx - cg.x;
+    const dy = my - cg.y;
+    const dz = mz - cg.z;
+    out.x = s.px + b[0] * dx + b[3] * dy + b[6] * dz;
+    out.y = s.py + b[1] * dx + b[4] * dy + b[7] * dz;
+    out.z = s.pz + b[2] * dx + b[5] * dy + b[8] * dz;
+  }
+
+  /** gently bounce/contain horizontal flight against `zone` interior walls/backrest (zero alloc) */
+  containInCargoZone(
+    wx: number,
+    wy: number,
+    wz: number,
+    vx: number,
+    vz: number,
+    zone: CargoZone,
+    out: { x: number; z: number; vx: number; vz: number },
+  ): boolean {
+    const m = this.walkSolids.worldToModel(wx, wy, wz, this.scratchModel);
+    let mx = m.x;
+    const my = m.y;
+    let mz = m.z;
+    const s = this.sim;
+    const cg = this.sys.derived.cg;
+    const b = this.scratchBasis;
+    s.basis(b);
+    let mvx = b[0] * vx + b[2] * vz;
+    const mvy = b[3] * vx + b[5] * vz;
+    let mvz = b[6] * vx + b[8] * vz;
+    const padX = Math.min(0.04, (zone.x[1] - zone.x[0]) * 0.25);
+    const padZ = Math.min(0.04, (zone.z[1] - zone.z[0]) * 0.25);
+    let hit = false;
+    if (mx <= zone.x[0] + padX && mvx < 0) {
+      mx = zone.x[0] + padX;
+      mvx = -mvx * 0.2;
+      mvz *= 0.65;
+      hit = true;
+    } else if (mx >= zone.x[1] - padX && mvx > 0) {
+      mx = zone.x[1] - padX;
+      mvx = -mvx * 0.2;
+      mvz *= 0.65;
+      hit = true;
+    }
+    if (mz <= zone.z[0] + padZ && mvz < 0) {
+      mz = zone.z[0] + padZ;
+      mvz = -mvz * 0.2;
+      mvx *= 0.65;
+      hit = true;
+    } else if (mz >= zone.z[1] - padZ && mvz > 0) {
+      mz = zone.z[1] - padZ;
+      mvz = -mvz * 0.2;
+      mvx *= 0.65;
+      hit = true;
+    }
+    if (!hit) return false;
+    const dx = mx - cg.x;
+    const dy = my - cg.y;
+    const dz = mz - cg.z;
+    out.x = s.px + b[0] * dx + b[3] * dy + b[6] * dz;
+    out.z = s.pz + b[2] * dx + b[5] * dy + b[8] * dz;
+    out.vx = b[0] * mvx + b[3] * mvy + b[6] * mvz;
+    out.vz = b[2] * mvx + b[5] * mvy + b[8] * mvz;
+    return true;
   }
 
   /**
@@ -128,27 +319,48 @@ export class ModVehicle implements Carrier {
     this.awake = 3;
   }
 
+  /** preserve env fields (including deferPower & domeOn) while defaulting domeOn from vehicle state with zero allocations */
+  private sysEnv(env: ModEnv): ModEnv {
+    if (env.domeOn !== undefined) return env;
+    const e = this.envBuf;
+    e.ambientC = env.ambientC;
+    e.dark = env.dark;
+    e.rain = env.rain;
+    e.wet = env.wet;
+    e.sun = env.sun;
+    e.surface = env.surface;
+    e.hour = env.hour;
+    e.hoodOpen = env.hoodOpen;
+    e.domeOn = this.domeOn;
+    e.deferPower = env.deferPower;
+    return e;
+  }
+
   /** step the simulation and the systems (input = the driver's, or none) */
   step(dt: number, ground: Ground, env: ModEnv, input: VehicleInput | null): void {
     const driven = input !== null;
     // a driver keeps a car still with the pedal (the assist does it for them); nobody at the wheel, only the handbrake (or P) does
     // (a motorcycle left standing is on its side stand and in gear: it does not roll off)
     this.sim.autoHold = (driven && this.assistHold) || (!driven && !!this.view.frame.balance);
+    const rInst = this.radioMountId ? this.build.parts[this.radioMountId] : undefined;
+    const rVol = rInst && Number.isFinite(rInst.vol) ? rInst.vol! : DECK.start;
+    if (this.radioOn && (!rInst?.tape || rVol <= 0)) this.radioOn = false;
     this.sys.radioOn = this.radioOn;
+    const sEnv = this.sysEnv(env);
     // (a trailer: posed behind what tows it, or standing on its jockey wheel — the tow system's, never its own physics;
     // a motorcycle on a rack: posed on it — the rack's)
     if (this.view.frame.towed || this.carriedBy) {
-      this.sys.update(dt, env);
+      this.sys.update(dt, sEnv);
       return;
     }
     // (left with its lights, dome light or radio on, it stays awake: they run the battery down)
-    const passiveSys = this.sys.heat > 0.5 || this.sys.overheatLock || env.ambientC < 0 || (env.sun > 0.05 && this.sys.hasPart('roof'));
+    const passiveSys = this.sys.heat > ambientHeatFloor(env.ambientC) + 0.5 || this.sys.overheatLock || env.ambientC < 0 || (env.sun > 0.05 && this.sys.hasPart('roof'));
     if (!driven && this.awake <= 0 && !this.sys.running && !this.radioOn && !this.sys.lightsOn && !this.domeOn) {
-      if (passiveSys) this.sys.update(dt, env);
+      if (passiveSys) this.sys.update(dt, sEnv);
       return;
     }
     const n = this.sim.update(dt, input ?? IDLE, ground);
-    this.sys.update(n * this.sim.h, env);
+    this.sys.update(n * this.sim.h, sEnv);
     if (driven || this.sys.running || this.sim.speed > 0.05) this.awake = Math.max(this.awake, 1.5);
     else this.awake -= dt;
   }

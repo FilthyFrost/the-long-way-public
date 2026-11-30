@@ -251,12 +251,12 @@ export class FootWalker {
   /** water level found by the last landAt */
   private wl = -Infinity;
 
-  /** what the feet rest on at (x, z): the land or the top of a floor within a step (solids must be gathered) */
-  private supportAt(x: number, z: number, feet: number): number {
+  /** what the feet rest on at (x, z): the land or the top of a floor within a step (or strict ceiling `cap` when placing) */
+  private supportAt(x: number, z: number, feet: number, cap?: number): number {
     let s = this.landAt(x, z, feet);
     this.onFloor = false;
     this.floorTag = '';
-    const maxTop = feet + this.stepMaxAt(x, feet, z) + 1e-6;
+    const maxTop = cap !== undefined ? cap + 1e-6 : feet + this.stepMaxAt(x, feet, z) + 1e-6;
     for (const so of this.near) {
       if (!so.floor || so.y1 > maxTop || so.y1 <= s) continue;
       if (pushOut(so, x, z, FOOT_HOLD, this.push)) {
@@ -311,9 +311,18 @@ export class FootWalker {
   }
 
   /** is a solid in the way of a body standing with its feet at `feet`? */
-  blocks(s: Solid, feet: number, height = this.height, stepMax = this.stepMaxAt(this.x, feet, this.z)): boolean {
+  blocks(
+    s: Solid,
+    feet: number,
+    height = this.height,
+    stepMax = this.stepMaxAt(this.x, feet, this.z),
+    airborne = !this.grounded,
+  ): boolean {
     if (s.y1 <= feet + 0.02) return false; // under the feet
     if (s.floor && s.y1 <= feet + stepMax + 1e-6) return false; // a step: walked up
+    // Low wooden fences (roadside and site fences) block grounded walking from either side, but grant airborne vault
+    // clearance so players can jump over them from both road and lower grassy ditch/verge sides.
+    if (airborne && (s.tag === 'road:fence' || s.tag.endsWith(':fence')) && s.y1 - s.y0 <= 0.95 && feet >= s.y1 - 0.28) return false;
     // Overhead ceiling/roof slabs must NEVER trigger horizontal pushOut (which blasts players sideways out through
     // camper walls when stepping onto rear decks, furniture, or low-roof vans). Enforced vertically via ceilingAt() (#7).
     if (s.floor && s.y0 >= feet + 0.35) return false;
@@ -337,9 +346,9 @@ export class FootWalker {
   freeAt(x: number, z: number, margin = 0, maxY = Infinity): boolean {
     const r = this.profile.radius;
     this.gather(x, z, r + margin + 0.5);
-    const feet = this.supportAt(x, z, maxY);
+    const feet = Number.isFinite(maxY) ? this.supportAt(x, z, maxY, maxY) : this.supportAt(x, z, Infinity);
     const stepMax = this.stepMaxAt(x, feet, z);
-    for (const s of this.near) if (this.blocks(s, feet, this.profile.height, stepMax) && pushOut(s, x, z, r + margin, this.push)) return false;
+    for (const s of this.near) if (this.blocks(s, feet, this.profile.height, stepMax, false) && pushOut(s, x, z, r + margin, this.push)) return false;
     return true;
   }
 
@@ -376,7 +385,7 @@ export class FootWalker {
     this.heading = heading;
     this.vx = this.vy = this.vz = 0;
     this.gather(px, pz, 1);
-    this.y = this.supportAt(px, pz, maxY);
+    this.y = Number.isFinite(maxY) ? this.supportAt(px, pz, maxY, maxY) : this.supportAt(px, pz, Infinity);
     this.grounded = true;
     this.coyoteT = this.profile.coyote;
     this.jumpBufT = 0;

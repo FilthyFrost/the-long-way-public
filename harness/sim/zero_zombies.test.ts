@@ -82,7 +82,7 @@ describe('Zero-Zombie-Items invariant across the entire game', () => {
 
     // 4. ND buildings, buried chests, tools, furniture, keepsakes, photo prints, fuel nozzle
     for (const id of [
-      'nd_chest_1', 'nd_chest_2', 'nd_key_1', 'nd_key_2',
+      'nd_chest_1', 'nd_key_1',
       'nd_bobble_1', 'nd_bobble_2', 'nd_bobble_3', 'nd_bobble_4',
       'nd_plate', 'nd_frame', 'nd_wooden_hand',
       ND_PHOTO, ND_NOZZLE, 'nd_hand_pump', 'nd_water_can', 'nd_bucket',

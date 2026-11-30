@@ -8,7 +8,7 @@
  * whole view: the edges darken as stamina runs out, flash red when hurt, frost over when one is cold, glow when one is
  * hot, and dim for a moment now and then when one is sleepy.
  */
-import { deathCapOf, EFFECT_ZH, feels, has, healthOf, sleepy, type HealthLoss, type Vitals } from '../../core/modcar/vitals';
+import { deathCapOf, EFFECT_ZH, feels, has, healthOf, type HealthLoss, type Vitals } from '../../core/modcar/vitals';
 import { MATERIAL_IDS, MATERIALS, type Material } from '../../core/modcar/items';
 import { BUFFS, type ActiveBuff } from '../../core/v3/cooking/buffs';
 import type { BuffId } from '../../core/v3/cooking/types';
@@ -71,14 +71,12 @@ const CSS = `
 .mc-vit .tile .b i { display: block; height: 100%; border-radius: 3px; transition: width 0.3s; }
 .mc-vit .tile[data-k="food"] .b i { background: #f0b43a; }
 .mc-vit .tile[data-k="water"] .b i { background: #4f9cf2; }
-.mc-vit .tile[data-k="energy"] .b i { background: #b48cf2; }
 .mc-vit .tile.low .b i { background: #ff6b5a !important; }
 .mc-vit .tile.low svg { stroke: #ff8f80; }
 .mc-vit .fx { display: flex; flex-wrap: wrap; gap: 5px; max-width: 290px; }
 .mc-vit .fx span { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 6px; border-radius: 9px; font-size: 12px; font-weight: 700; background: rgba(23,18,15,0.82); box-shadow: 0 0 0 1.5px rgba(239,230,211,0.55); white-space: nowrap; }
 .mc-vit .fx span svg { width: 14px; height: 14px; flex: none; }
 .mc-vit .fx span b { font-family: var(--key-font); font-size: 11px; opacity: 0.92; margin-left: 1px; }
-.mc-vit .fx span.sleep { color: #d4bfff; }
 .mc-vit .fx span.bad { color: #ffb0a6; }
 .mc-vit .fx span.good { color: #a9ef9a; }
 .mc-vit .fx span.cold { color: #a8dcff; }
@@ -97,7 +95,6 @@ const CSS = `
 .mc-fx .hurt { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(160,10,0,0) 45%, rgba(170,20,10,0.65) 100%); opacity: 0; }
 .mc-fx .frost { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(220,240,255,0) 48%, rgba(168,224,255,0.52) 84%, rgba(214,242,255,0.86) 100%); opacity: 0; transition: opacity 0.45s; will-change: opacity; }
 .mc-fx .glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(255,190,90,0) 46%, rgba(255,134,48,0.42) 82%, rgba(255,88,32,0.76) 100%); opacity: 0; transition: opacity 0.45s; will-change: opacity; }
-.mc-fx .doze { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(10,8,14,0.35) 20%, rgba(6,4,10,0.96) 100%); opacity: 0; }
 /* GPU-composited Minecraft-style sleep eyelids & golden dawn glow: zero layout reflow, driven by --lid & --dawn */
 .mc-lids { position: absolute; inset: 0; pointer-events: none; overflow: hidden; --lid: 0; --dawn: 0; }
 .mc-lids .lid-dim { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(4,4,9,0.88) 0%, rgba(2,2,6,0.99) 70%, #010104 100%); opacity: var(--lid); will-change: opacity; }
@@ -137,8 +134,7 @@ const CSS = `
 @keyframes bv-lucky-twinkle { from { transform: scale(0.995); opacity: 0.65; } to { transform: scale(1.018); opacity: 1; } }
 `;
 
-const ICON = {
-  energy: '<path d="M15.5 3.5a8.5 8.5 0 1 0 5 14.6A7.5 7.5 0 0 1 15.5 3.5z" /><path d="M17.5 8.5h3l-3 3.5h3" />',
+const ICON: Record<Need, string> = {
   food: '<path d="M3 11h18a9 9 0 0 1-18 0z" /><path d="M8 7c0-2 1.6-2 1.6-4M12.5 7c0-2 1.6-2 1.6-4" />',
   water: '<path d="M12 3c3.5 4.6 6 7.8 6 11a6 6 0 0 1-12 0c0-3.2 2.5-6.4 6-11z" />',
 };
@@ -158,7 +154,6 @@ const FX_ICON: Record<string, string> = {
   wet: '<path d="M12 4c3 4 5 6.6 5 9.4a5 5 0 0 1-10 0C7 10.6 9 8 12 4z" />',
   meal: '<path d="M3 11h18a9 9 0 0 1-18 0z" /><path d="M8 7c0-2 1.6-2 1.6-4M12.5 7c0-2 1.6-2 1.6-4" />',
   drunk: '<path d="M7 3h10l-1 7a4 4 0 0 1-8 0zM12 14v6M8.5 20.5h7" />',
-  sleepy: '<path d="M4 7h6l-6 7h6M13 12h6l-6 7h6" />',
 };
 const BUFF_ICON: Record<BuffId, string> = {
   speed: '<path d="M13.5 2L5 13h6.2L9.8 22 19 10.5h-6.2z" fill="currentColor" fill-opacity="0.24" /><path d="M2.5 8.5h4M1.8 12h3.2" />',
@@ -309,10 +304,6 @@ export class VitalsHud {
   private readonly hurtEl: HTMLDivElement;
   private readonly frost: HTMLDivElement;
   private readonly glow: HTMLDivElement;
-  private readonly doze: HTMLDivElement;
-  /** sleepy: till the next moment the view dims, and how far into one it is */
-  private dozeIn = 12;
-  private dozeT = -1;
   private hurtT = 0;
   /** health was taken: the grey end blinks this long (s) */
   private sapT = 0;
@@ -328,7 +319,7 @@ export class VitalsHud {
     }
     this.fx = document.createElement('div');
     this.fx.className = 'mc-fx';
-    this.fx.innerHTML = `${buildBuffVfxHtml()}<div class="vig"></div><div class="hurt"></div><div class="frost"></div><div class="glow"></div><div class="doze"></div><div class="mc-lids"><div class="lid-dim"></div><div class="lid-t"></div><div class="lid-b"></div><div class="lid-dawn"></div></div>`;
+    this.fx.innerHTML = `${buildBuffVfxHtml()}<div class="vig"></div><div class="hurt"></div><div class="frost"></div><div class="glow"></div><div class="mc-lids"><div class="lid-dim"></div><div class="lid-t"></div><div class="lid-b"></div><div class="lid-dawn"></div></div>`;
     root.appendChild(this.fx);
     this.buffVfx = this.fx.querySelector('.mc-buff-vfx')!;
     this.lids = this.fx.querySelector('.mc-lids')!;
@@ -336,7 +327,6 @@ export class VitalsHud {
     this.hurtEl = this.fx.querySelector('.hurt')!;
     this.frost = this.fx.querySelector('.frost')!;
     this.glow = this.fx.querySelector('.glow')!;
-    this.doze = this.fx.querySelector('.doze')!;
     this.el = document.createElement('div');
     this.el.className = 'mc-vit';
     const tile = (k: Need, title: string): string =>
@@ -599,11 +589,6 @@ export class VitalsHud {
       this.lastFx = key;
       this.fxList.innerHTML = fx.map(([icon, tone, html]) => `<span class="${tone}">${svg(icon)}${html}</span>`).join('');
     }
-    // (sleep mechanic removed: doze overlay stays hidden)
-    if (this.doze.style.opacity !== '0') this.doze.style.opacity = '0';
-    void sleepy;
-    void this.dozeIn;
-    void this.dozeT;
     // over the view: tired, hurt, cold (34.5 -> 28 °C), hot (38.5 -> 42 °C pulsing heatwave)
     this.vig.style.opacity = v.stamina < 35 ? ((35 - v.stamina) / 35 * 0.9).toFixed(2) : '0';
     this.hurtT = Math.max(0, this.hurtT - dt);

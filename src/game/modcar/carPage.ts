@@ -9,6 +9,7 @@
 import { missingMounts } from '../../core/modcar/build';
 import { CAT_LABEL, frameDef } from '../../core/modcar/frames';
 import type { Build, Category } from '../../core/modcar/types';
+import { hasSystemModifier, isTextInputTarget } from '../input';
 import type { TabPage } from './kernel/context';
 
 const CSS = `
@@ -92,8 +93,7 @@ export class CarPage {
 
   private readonly key = (e: KeyboardEvent): void => {
     if (!this.open) return;
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT') return;
+    if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
     // the page has the keys while it is open
     e.stopImmediatePropagation();
     e.preventDefault();
@@ -114,8 +114,7 @@ export class CarPage {
   update(): void {
     if (!this.open) return;
     const car = this.host.car();
-    const next = this.host.nextTitle();
-    const foot = `<div class="foot"><b>A</b>回清单${next ? `<b>D</b>${next}` : ''}<b>Tab</b>关上</div>`;
+    const foot = '<div class="foot">点击顶部栏切页 · <b>Tab</b> 关上</div>';
     let html: string;
     if (!car) html = `<h3>这辆车</h3><div class="sum">身边没有车</div>${foot}`;
     else {

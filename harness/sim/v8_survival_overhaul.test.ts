@@ -41,6 +41,7 @@ import {
   HEAT_SHUTDOWN,
   HEAT_UNLOCK,
   HEAT_WARN,
+  heatToCoolantC,
   ModSystems,
   REFILL_ABSORB_CAP,
   REFILL_ABSORB_COOLANT,
@@ -90,8 +91,8 @@ describe('v8 Overhaul · Boundary 1: Desert sun exposure, wind chill & zero AC f
       stepVitals(bare, { dt: 1, sprinting: false, jumped: false, ambientC: 32, sunLoadC: 8, warmth: 0, rain: false });
       if (hasEffect(bare, 'heat') && bareHeatAt < 0) bareHeatAt = s;
     }
-    expect(bareHeatAt).toBeGreaterThanOrEqual(33);
-    expect(bareHeatAt).toBeLessThanOrEqual(40);
+    expect(bareHeatAt).toBeGreaterThanOrEqual(50);
+    expect(bareHeatAt).toBeLessThanOrEqual(62);
 
     const coated = newVitals();
     let coatHeatAt = -1;
@@ -99,8 +100,8 @@ describe('v8 Overhaul · Boundary 1: Desert sun exposure, wind chill & zero AC f
       stepVitals(coated, { dt: 1, sprinting: false, jumped: false, ambientC: 32, sunLoadC: 8, warmth: 35, rain: false });
       if (hasEffect(coated, 'heat') && coatHeatAt < 0) coatHeatAt = s;
     }
-    expect(coatHeatAt).toBeGreaterThanOrEqual(14);
-    expect(coatHeatAt).toBeLessThanOrEqual(19);
+    expect(coatHeatAt).toBeGreaterThanOrEqual(17);
+    expect(coatHeatAt).toBeLessThanOrEqual(23);
     expect(coatHeatAt).toBeLessThan(bareHeatAt);
 
     // Boundary #1: Wearing full winter coat (warmth = 35) inside 22°C and 25°C AC cab (sunLoadC = 0) -> ZERO heatstroke!
@@ -329,7 +330,7 @@ describe('v8 Overhaul · Boundary 4: Decoupled engine heat (0..100), 95% auto-sh
     expect(sys.heat).toBeGreaterThanOrEqual(HEAT_SHUTDOWN);
     expect(b.parts.engine.heat).toBeGreaterThanOrEqual(HEAT_SHUTDOWN);
     expect(b.parts.engine.tempC).toBeUndefined();
-    expect(sys.coolantC).toBeCloseTo(20 + sys.heat * 1.1, 4);
+    expect(sys.coolantC).toBeCloseTo(heatToCoolantC(sys.heat), 4);
 
     // Refuses startNow() and cranking while locked above 55%
     expect(sys.startNow()).toBe(false);

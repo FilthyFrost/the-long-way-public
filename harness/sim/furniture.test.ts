@@ -79,7 +79,7 @@ describe('road furniture', () => {
         world.furniture.solidsNear(st.x, st.z, 24, solids);
         for (const sd of solids) {
           world.shape(sd.x, sd.z, tp);
-          if (sd.tag === 'road:rail') {
+          if (sd.tag === 'road:rail' || sd.tag === 'road:fence') {
             expect(Math.abs(Math.abs(tp.d) - RAIL_AT)).toBeLessThan(0.35);
             world.water.bridgeAt(tp.s, probe as never);
             expect(probe.mask).toBeLessThan(0.97);

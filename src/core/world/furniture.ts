@@ -192,7 +192,21 @@ export class Furniture implements SolidSource {
         const x = st.x - Math.sin(st.phi) * r.side * RAIL_AT;
         const z = st.z + Math.cos(st.phi) * r.side * RAIL_AT;
         world.shape(x, z, this.tp);
-        blk.solids.push(new Solid().set(x, z, RAIL_STEP / 2 + 0.05, 0.09, st.phi, this.tp.h - 0.3, this.tp.h + 0.78, false, 'road:rail'));
+        const kind = roadStyleAt(world, s + RAIL_STEP / 2).rail;
+        const wood = kind === 'fence' || kind === 'wood';
+        blk.solids.push(
+          new Solid().set(
+            x,
+            z,
+            RAIL_STEP / 2 + 0.05,
+            0.09,
+            st.phi,
+            this.tp.h - 0.3,
+            this.tp.h + (wood ? 0.56 : 0.78),
+            false,
+            wood ? 'road:fence' : 'road:rail',
+          ),
+        );
       }
     }
     // (world version 5: a bridge's own parapets and railings keep cars on its deck — a viaduct stands tens of metres over

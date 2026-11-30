@@ -58,6 +58,8 @@ export interface Derived {
   /** in the simulation's wheel order: front left, front right, rear left, rear right (a motorcycle repeats each) */
   wheels: DerivedWheel[];
   mass: number;
+  /** mass of loose/cargo loads riding in build.cargo (kg, included in mass) */
+  readonly cargoMass: number;
   /** factory build mass for this frame (kg): overload tyre wear baseline */
   stockMass: number;
   /** centre of gravity in frame model space (at the modelled hub height) */
@@ -376,6 +378,8 @@ export function derive(build: Build): Derived {
   const frame = frameDef(build.frame);
   const mp = massProps(build, true);
   const M = mp.mass;
+  let cargoMass = 0;
+  for (const c of build.cargo ?? []) if (c.m > 0) cargoMass += c.m;
   let cg = mp.cg;
   // what rides in it makes it heavier and slower, but lifts its centre of gravity by a tenth at most (docs/V3/plan/finish.md
   // §四.1): a roof rack piled high is a load to pull, not a car that falls over
@@ -523,7 +527,10 @@ export function derive(build: Build): Derived {
   }
   if (frame.enclosed > 0) drag += openPanels * OPEN_PANEL_DRAG;
   const doors = frame.mounts.filter((m) => m.cat === 'door');
-  const doorsOn = doors.filter((m) => build.parts[m.id]).length;
+  const doorsOn = doors.filter((m) => {
+    const inst = build.parts[m.id];
+    return !!inst && partDef(inst.part).panel?.style !== 'cage';
+  }).length;
   const enclosed = frame.enclosed * (doors.length ? doorsOn / doors.length : 1);
 
   // body box (in the CG frame) grows with a ram or a plough
@@ -642,6 +649,7 @@ export function derive(build: Build): Derived {
     frame,
     wheels,
     mass: M,
+    cargoMass,
     stockMass: stockRef.mass,
     cg,
     lift,

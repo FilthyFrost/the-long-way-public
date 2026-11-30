@@ -95,12 +95,26 @@ export function writeSlotMeta(i: number, m: SlotMeta): void {
   }
 }
 
+const clearListeners: ((i: number) => void)[] = [];
+
+/** register a callback invoked whenever a save slot is cleared (including before importSlot overwrites it) */
+export function onSlotClear(fn: (i: number) => void): void {
+  if (!clearListeners.includes(fn)) clearListeners.push(fn);
+}
+
 /** a place emptied: its save, its older copies, its restore points, its card */
 export function clearSlot(i: number): void {
   try {
     for (const k of [saveKeyOf(i), backupKeyOf(1, i), backupKeyOf(2, i), restoreKeyOf(i), metaKeyOf(i), `${saveKeyOf(i)}.unread`]) localStorage.removeItem(k);
   } catch {
     /* storage unavailable */
+  }
+  for (const fn of clearListeners) {
+    try {
+      fn(i);
+    } catch {
+      /* listener failure must not abort slot clearing */
+    }
   }
 }
 
@@ -142,18 +156,29 @@ export function putKept(key: string, value: string, slot = activeSlot()): boolea
   return false;
 }
 
+function validSaveJson(raw: string | null): raw is string {
+  if (!raw) return false;
+  try {
+    const s = JSON.parse(raw) as { v?: unknown; vehicles?: unknown; loose?: unknown } | null;
+    return !!s && typeof s === 'object' && s.v === 1 && Array.isArray(s.vehicles) && s.vehicles.length > 0 && Array.isArray(s.loose);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The save's older copies moved on (docs/V3/plan/finish.md §十四: 每个存档位留两份轮换的备份): the newer becomes the
- * older, the save as it lies becomes the newer. Called when a night is slept through: a copy is a night old, and the
- * one before it two. No room for them: none are kept (the save itself comes first).
+ * older, the save as it lies becomes the newer. Validates the existing primary save JSON (`v === 1`) before rotating
+ * so a corrupt primary never overwrites valid backups. No room for them: none are kept (the save itself comes first).
  */
 export function rotateBackups(i = activeSlot()): void {
   try {
     const now = localStorage.getItem(saveKeyOf(i));
-    if (!now) return;
+    if (!validSaveJson(now)) return;
     const b1 = localStorage.getItem(backupKeyOf(1, i));
+    if (b1 === now) return;
     try {
-      if (b1) localStorage.setItem(backupKeyOf(2, i), b1);
+      if (validSaveJson(b1)) localStorage.setItem(backupKeyOf(2, i), b1);
       localStorage.setItem(backupKeyOf(1, i), now);
     } catch {
       // (full: the older copy goes, the newer is tried once more)

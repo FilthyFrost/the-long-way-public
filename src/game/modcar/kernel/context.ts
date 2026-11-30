@@ -140,6 +140,12 @@ export interface GameContext {
   setRestFx?(fx: RestFx): void;
   /** advance world clock to dawn after a full night's sleep, refresh sky/clouds, and autosave */
   sleepToDawn?(hours: number): void;
+  /** systems hooked into sleep / world-clock skips (seconds skipped, daylight fraction 0..1, ambient °C); push to subscribe */
+  readonly onTimeSkip?: ((seconds: number, daylightFrac: number, ambientC: number) => void)[];
+  /** true while the title or pause menu is open */
+  readonly menuOpen?: boolean;
+  /** true while a pause, death, workbench, or developer modal blocks gameplay hotkeys */
+  isModalBlocked?(): boolean;
   /** lie down on a camp cot or building bed (v3/nd-home/bedRest.ts) */
   lieInBed?(pose: BedPose): void;
   /** true while the player is lying on a bed or camp cot */
@@ -164,6 +170,8 @@ export interface GameContext {
    * pushes its answer; the first that is not undefined holds (powerOf).
    */
   readonly powerAt?: ((l: Loose) => 'on' | 'flat' | null | undefined)[];
+  /** live ambient/solar/dome-light environment for a vehicle's single-settlement power ledger */
+  powerEnvOf?(v: ModVehicle): { ambientC: number; sun: number; domeOn: boolean };
   /** the body: health, food, water, warmth (core/modcar/vitals.ts): a meal feeds it through `eat` */
   readonly body: Vitals;
   /** what a good meal leaves behind for a while (core/v3/cooking/buffs.ts): granted with add, read by the body each step */
@@ -223,17 +231,11 @@ export interface GameContext {
   /**
    * A system's sets that play the radio's songs where they stand (docs/V3/nodes/M2-rv.md: a clock radio on a
    * table, a record player): the list is the system's own, kept up to date by it every frame (those in it play);
-   * the game hears the loudest of everything playing, the car radios among it. Returns the function that takes
-   * the list out again.
+   * the game hears the loudest of everything playing. Returns the function that takes the list out again.
    */
   addRadios(sets: readonly RadioSet[]): () => void;
-  /**
-   * A system's share of each vehicle radio's loudness, asked every frame for each one playing (docs/ND/PLAN.md: the
-   * tape deck's volume knob; 0 while a tape plays in it, the station quiet). The list is the game's: push to it.
-   */
-  readonly radioLevel: ((v: ModVehicle) => number)[];
-  /** the cab's controls from a seat (cockpit.ts): the one the mark is on; the systems' own ways with them (push to `uses`) */
-  readonly cockpit: { readonly uses: CockpitUse[]; readonly aimed: MountDef | null };
+  /** the cab's controls from a seat (cockpit.ts): the one the mark is on (and any aimed small loose item); the systems' own ways with them (push to `uses`) */
+  readonly cockpit: { readonly uses: CockpitUse[]; readonly aimed: MountDef | null; readonly aimedLoose?: Loose | null };
   /**
    * A system's own solids (docs/ND/PLAN.md: a prefab building's doors while they are shut): the walker and the
    * vehicles keep out of what it offers from then on. Returns the function that takes it out again.

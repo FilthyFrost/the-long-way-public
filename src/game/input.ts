@@ -9,6 +9,50 @@
  */
 import type { VehicleInput } from '../core/vehicle/sim';
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'submit',
+  'reset',
+  'checkbox',
+  'radio',
+  'range',
+  'color',
+  'file',
+  'image',
+]);
+
+/**
+ * Duck-typed check for editable text controls (HTMLInputElement text types, HTMLTextAreaElement,
+ * HTMLSelectElement, or contentEditable). Safe under minimal Node/test stubs without global HTMLElement.
+ */
+export function isTextInputElement(el: unknown): boolean {
+  if (!el || typeof el !== 'object') return false;
+  const node = el as { tagName?: unknown; type?: unknown; isContentEditable?: unknown };
+  if (node.isContentEditable === true) return true;
+  if (typeof node.tagName !== 'string') return false;
+  const tag = node.tagName.toUpperCase();
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const t = typeof node.type === 'string' && node.type.length > 0 ? node.type.toLowerCase() : 'text';
+    return !NON_TEXT_INPUT_TYPES.has(t);
+  }
+  return false;
+}
+
+/** true when the event target or current document.activeElement is an editable text input */
+export function isTextInputTarget(target: unknown): boolean {
+  if (isTextInputElement(target)) return true;
+  if (typeof document !== 'undefined' && document && isTextInputElement((document as { activeElement?: unknown }).activeElement)) {
+    return true;
+  }
+  return false;
+}
+
+/** true when a browser/OS modifier chord (Ctrl, Meta, Alt) is held so gameplay listeners never swallow system shortcuts */
+export function hasSystemModifier(e: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } | null | undefined): boolean {
+  return !!(e && (e.ctrlKey || e.metaKey || e.altKey));
+}
+
 export type Action =
   | 'reset'
   | 'camera'
@@ -120,6 +164,7 @@ export class InputManager {
     private readonly keyActions: Record<string, Action> = MODCAR_KEYS,
   ) {
     window.addEventListener('keydown', (e) => {
+      if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
       if (e.repeat) return;
       this.keys.add(e.code);
       const a = this.keyActions[e.code];
@@ -131,10 +176,14 @@ export class InputManager {
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+      if (isTextInputTarget(e.target)) return;
       const a = this.keyActions[e.code];
       if (a) for (const fn of this.releaseListeners) fn(a);
     });
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', () => this.clearHeld());
+    document.addEventListener?.('visibilitychange', () => {
+      if ((document as { hidden?: boolean }).hidden) this.clearHeld();
+    });
     canvas.addEventListener('click', () => {
       if (!this.locked && this.lockable) canvas.requestPointerLock?.();
     });
@@ -146,13 +195,24 @@ export class InputManager {
     });
   }
 
+  /** clear all held keyboard keys and zero walk/drive axes (window blur, tab hide, or modal open) */
+  clearHeld(): void {
+    this.keys.clear();
+    this.walk.forward = 0;
+    this.walk.right = 0;
+    this.drive.steer = 0;
+    this.drive.throttle = 0;
+    this.drive.brake = 0;
+    this.drive.handbrake = 0;
+  }
+
   /** turn the view by a movement of the mouse (px), as the captured mouse does (also: dragged with the right button) */
   turn(dx: number, dy: number, k0 = 0.0022): void {
     if (this.lookHold) return;
     const k = k0 * this.lookScale;
     this.lookYaw = this.freeLook ? this.lookYaw + dx * k : Math.max(-2.4, Math.min(2.4, this.lookYaw + dx * k));
-    // (in a seat one may look further down: to the handbrake and the gear lever on the tunnel between the seats)
-    this.lookPitch = Math.max(this.freeLook ? -1.0 : -1.3, Math.min(1.0, this.lookPitch - dy * k * (this.invertY ? -1 : 1)));
+    // (in a seat one may look down to the handbrake/shifter without clipping into the seat; on foot one may look nearly straight down into buckets/pots/trunks)
+    this.lookPitch = Math.max(this.freeLook ? -1.45 : -1.3, Math.min(1.35, this.lookPitch - dy * k * (this.invertY ? -1 : 1)));
     this.lastLook = performance.now();
   }
 
@@ -215,7 +275,7 @@ export class InputManager {
       this.walk.right = dz(pad.axes[0] ?? 0);
       if ((lx !== 0 || ly !== 0) && !this.lookHold) {
         this.lookYaw = this.freeLook ? this.lookYaw + lx * dt * 2.2 : Math.max(-2.4, Math.min(2.4, this.lookYaw + lx * dt * 2.2));
-        this.lookPitch = Math.max(this.freeLook ? -1.0 : -1.3, Math.min(1.0, this.lookPitch - ly * dt * 1.6));
+        this.lookPitch = Math.max(this.freeLook ? -1.45 : -1.3, Math.min(1.35, this.lookPitch - ly * dt * 1.6));
         this.lastLook = performance.now();
       }
       break;

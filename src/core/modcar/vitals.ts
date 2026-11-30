@@ -118,7 +118,7 @@ export const VITALS: VitalsRules = {
   tempComfort: 18,
   tempLoss: 0.011,
   tempGain: 0.2,
-  heatLine: 30,
+  heatLine: 33.5,
   heatPerWarmth: 0.35,
   heatGain: 0.0055,
   tempCool: 0.08,
@@ -233,6 +233,8 @@ export interface VitalsInput {
   hasFire?: boolean;
   /** what one wears keeps this much of the cold out */
   warmth: number;
+  /** waterproof rain resistance from worn gear (0..1; cuts wet chill penalty up to 70%) */
+  waterproof?: number;
   /** out in the rain */
   rain: boolean;
   /** what lasting things do to the body now (a meal's buff; later clothes): absent, the body is as it always was */
@@ -318,12 +320,17 @@ function smoothstep01(a: number, b: number, x: number): number {
 /**
  * The air that is too cold and the air that is too hot for what one wears (°C), wet through or not.
  * When `effC` is given, clothing heat penalty smoothly ramps over 23..28 °C (`smoothstep(23, 28, effC)`)
- * so wearing a thick winter coat inside a 22-25 °C AC cab or garage NEVER causes false heatstroke!
+ * so wearing a thick winter coat inside a 22-25 °C AC cab or garage NEVER causes false heatstroke,
+ * and wet chill scales smoothly with ambient cold (`max(0, 22 - effC)`) reduced by waterproof gear so
+ * 19 °C light rain or entering a 20 °C heated cab NEVER causes hypothermia.
  */
-export function airLines(worn: number, wet: boolean, R: VitalsRules = VITALS, effC?: number): { cold: number; hot: number } {
+export function airLines(worn: number, wet: boolean, R: VitalsRules = VITALS, effC?: number, waterproof = 0): { cold: number; hot: number } {
   const hotWearScale = effC === undefined ? 1 : smoothstep01(23, 28, effC);
+  const wp = Math.max(0, Math.min(1, waterproof));
+  const wetCold = effC === undefined ? 12 : Math.max(0, 22 - effC);
+  const wetShift = wet ? Math.min(22, wetCold * Math.min(1, wetCold / 10)) * (1 - 0.7 * wp) : 0;
   return {
-    cold: R.tempComfort - (worn - (wet ? 25 : 0)),
+    cold: R.tempComfort - (worn - wetShift),
     hot: R.heatLine - R.heatPerWarmth * Math.max(0, worn) * hotWearScale,
   };
 }
@@ -364,10 +371,10 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   const windC = inp.windChillC ?? 0;
   const effC = inp.ambientC + sunC - windC;
   const rested = has(v, 'rested');
-  const lines = airLines(inp.warmth, has(v, 'wet'), R, effC);
+  const lines = airLines(inp.warmth, has(v, 'wet'), R, effC, inp.waterproof ?? 0);
   const coldLine = lines.cold - (m ? m.warmth : 0) - (rested ? 3 : 0);
   const hotLine = lines.hot + (m ? m.heatLineBonus : 0);
-  const cold = effC < coldLine && !has(v, 'drunk');
+  const cold = effC < coldLine;
   const hot = !cold && effC > hotLine;
   const dHot = hot ? effC - hotLine : 0;
   const dCold = cold ? coldLine - effC : 0;
@@ -382,6 +389,11 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   let gw = 0;
   for (let i = 0; i < v.gains.length; i++) {
     const g = v.gains[i];
+    const posFood = g.food > 1e-9;
+    const posWater = g.water > 1e-9;
+    const posHp = g.hp > 1e-9;
+    const posCap = (g.cap ?? 0) > 1e-9;
+    const posDCap = (g.deathCap ?? 0) > 1e-9;
     const k = Math.min(1, dt / Math.max(1e-6, g.left));
     v.food = Math.max(0, Math.min(100, v.food + g.food * k));
     if (g.deathCap) {
@@ -401,7 +413,17 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
     g.water -= g.water * k;
     g.temp -= g.temp * k;
     g.left -= dt;
-    if (g.left > 1e-6) v.gains[gw++] = g;
+    if (g.left > 1e-6) {
+      v.gains[gw++] = g;
+    } else {
+      // Snap nearly-full (>= 96%) bars cleanly to 100% / cap ONLY on positive gain completion
+      if (posFood && v.food >= 96) v.food = 100;
+      if (posWater && v.water >= 96) v.water = 100;
+      if (posDCap && deathCapOf(v, R) >= R.hpMax * 0.96) v.deathCap = R.hpMax;
+      if (posCap && healthOf(v, R) >= deathCapOf(v, R) * 0.96) v.cap = deathCapOf(v, R);
+      const snapCap = healthOf(v, R);
+      if (posHp && snapCap > 0 && v.hp >= snapCap * 0.96) v.hp = snapCap;
+    }
   }
   v.gains.length = gw;
   // body temperature: dynamic capped heating/cooling + comfort recovery (faster in AC cab / near fire)
@@ -412,7 +434,8 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   const warmBack = inp.inAcCab || inp.hasFire ? 0.28 : R.tempGain;
   let activeDrive = 0;
   if (cold) {
-    const coolRate = Math.min(0.22 * coldMul, R.tempLoss * dCold);
+    const drunkMul = has(v, 'drunk') ? 1.25 : 1;
+    const coolRate = Math.min(0.22 * coldMul * drunkMul, R.tempLoss * dCold * drunkMul);
     activeDrive = -coolRate;
     v.temp = v.temp > R.tempNormal ? Math.max(R.tempNormal, v.temp - coolBack * dt) : Math.max(R.tempFloor, v.temp - coolRate * dt);
   } else if (hot) {
@@ -575,8 +598,54 @@ export function poison(v: Vitals, cap: number, R: VitalsRules = VITALS): VitalsE
 
 /** medicine: life at once (never over one's health), a warming over five seconds */
 export function medicate(v: Vitals, hp: number, warm: number, R: VitalsRules = VITALS): void {
-  v.hp = Math.min(healthOf(v, R), v.hp + hp);
+  const cap = healthOf(v, R);
+  v.hp = Math.min(cap, v.hp + hp);
+  if (hp > 0 && cap > 0 && v.hp >= cap * 0.96) v.hp = cap;
   if (warm > 0) v.gains.push({ food: 0, hp: 0, water: 0, temp: warm, left: R.gainOver });
+}
+
+/**
+ * Pure check before consuming a medicine item: returns a concise Chinese rejection message when
+ * the player is already completely healthy for that medicine's effect (preventing wasted meds and
+ * uncancelable consumption locks), or `null` when consuming the medicine is meaningful.
+ */
+export function medicineRejectWhy(
+  v: Vitals,
+  d: { readonly cat?: string; readonly heal?: { readonly hp: number; readonly cap?: number; readonly warm?: number; readonly treat?: boolean; readonly cure?: boolean } },
+  R: VitalsRules = VITALS,
+): string | null {
+  if (d.cat !== 'med' || !d.heal) return null;
+  const cap = healthOf(v, R);
+  const dCap = deathCapOf(v, R);
+  if (d.heal.cure) return has(v, 'sick1') || has(v, 'sick2') ? null : '现在很健康，不用吃药';
+  if (d.heal.cap && d.heal.cap > 0) {
+    return v.hp < cap - 1e-4 || has(v, 'hurt') || cap < dCap - 1e-4 || dCap < R.hpMax - 1e-4
+      ? null
+      : '现在很健康，不用吃药';
+  }
+  if (d.heal.treat) return v.hp < cap - 1e-4 || has(v, 'hurt') ? null : '没有外伤，不用包扎';
+  if (d.heal.hp > 0) return v.hp < cap - 1e-4 || has(v, 'hurt') ? null : '现在很健康，不用吃药';
+  if ((d.heal.warm ?? 0) > 0) {
+    return v.temp >= R.heatAbove - 0.5 || has(v, 'heat') ? '现在很暖和，不用贴暖身贴' : null;
+  }
+  return null;
+}
+
+/** standard single-container volumes (L) used to scale drink burst buffs proportionally to actual litres drunk */
+export const DRINK_REF_L: Readonly<Partial<Record<DrinkLiquid, number>>> = {
+  soda: 0.33,
+  cola: 0.33,
+  energy: 0.55,
+  coffee: 0.35,
+  milk: 0.35,
+  beer: 0.55,
+};
+
+/** proportional drink buff duration (s) for `litres` drunk: linearly scaled against DRINK_REF_L and clamped to [0, baseSec] */
+export function drinkBuffDuration(liquid: DrinkLiquid, baseSec: number, litres: number): number {
+  if (!(litres > 0) || !(baseSec > 0)) return 0;
+  const ref = DRINK_REF_L[liquid] ?? 0.35;
+  return Math.min(baseSec, baseSec * (litres / ref));
 }
 
 /** merge continuous drinking/eating gains into a matching recent bucket to prevent 240fps array/GC explosion */
@@ -607,7 +676,7 @@ export function drink(v: Vitals, liquid: DrinkLiquid, litres: number, R: VitalsR
       pushGain(v, 0, 0, (litres / 0.1) * 10, -litres * R.drinkCool, R.gainOver);
       break;
     case 'soda':
-      pushGain(v, litres * 18, 0, litres * 110, -litres * 6, R.gainOver);
+      pushGain(v, litres * 18, 0, litres * 95, -litres * 6, R.gainOver);
       break;
     case 'cola':
       pushGain(v, litres * 30, 0, litres * 91, -litres * 3, R.gainOver);
@@ -622,12 +691,12 @@ export function drink(v: Vitals, liquid: DrinkLiquid, litres: number, R: VitalsR
       pushGain(v, litres * MILK_FOOD, 0, litres * MILK_WATER, 0, R.gainOver);
       break;
     case 'beer':
-      pushGain(v, litres * 22, 0, litres * 36, litres * 1.8, R.gainOver);
+      pushGain(v, litres * 22, 0, litres * 36, 0, R.gainOver);
       add(v, 'drunk', 15);
       break;
     case 'spirit':
     case 'alcohol':
-      pushGain(v, litres * 5, 0, -litres * 5, litres * 4, R.gainOver);
+      pushGain(v, litres * 5, 0, -litres * 5, 0, R.gainOver);
       add(v, 'drunk', 25);
       break;
   }
@@ -678,7 +747,9 @@ export const THORN_HP = 3;
 
 /** life given back by a medicine that also ends being hurt (a bandage, painkillers) */
 export function treat(v: Vitals, hp: number, R: VitalsRules = VITALS): void {
-  v.hp = Math.min(healthOf(v, R), v.hp + hp);
+  const cap = healthOf(v, R);
+  v.hp = Math.min(cap, v.hp + hp);
+  if (hp > 0 && cap > 0 && v.hp >= cap * 0.96) v.hp = cap;
   delete v.effects.hurt;
 }
 
@@ -692,7 +763,8 @@ export function sleep(v: Vitals, hours: number, R: VitalsRules = VITALS, seconds
   const s = hours * secondsPerHour;
   v.energy = 100;
   const healthy = !has(v, 'hurt') && !has(v, 'sick1') && !has(v, 'sick2') && v.food >= 30 && v.water >= 30;
-  if (healthy && bed) v.deathCap = Math.min(R.hpMax, deathCapOf(v, R) + 12);
+  const share = Math.min(1, Math.max(0, hours) / 4);
+  if (healthy && bed && share > 0) v.deathCap = Math.min(R.hpMax, deathCapOf(v, R) + Math.round(12 * share * 10) / 10);
   const dCap = deathCapOf(v, R);
   if (healthy) {
     v.cap = Math.min(dCap, healthOf(v, R) + (bed ? R.sleepCapBed : R.sleepCap) * hours);
@@ -801,4 +873,14 @@ export function feels(v: Vitals): '' | 'chilly' | 'frozen' | 'warm' | 'heat' {
   if (v.temp < 35.5) return 'chilly';
   if (v.temp > 38.5) return 'warm';
   return '';
+}
+
+/**
+ * Whether health-cap drain (`ev.sapped > 0`) should play a hurt audio cue.
+ * Continuous thermal drains (`'heat'` / `'cold'`) stay strictly silent (visual HUD only) to eliminate
+ * 60–240 fps stacked pain-voice spam; discrete non-thermal drains (`'sick'`, `'poison'`) throttle by `cooldownS`.
+ */
+export function shouldPlaySapAudio(capWhy: string | undefined, now: number, lastAt: number, cooldownS = 1.5): boolean {
+  if (capWhy === 'heat' || capWhy === 'cold') return false;
+  return now - lastAt >= cooldownS;
 }

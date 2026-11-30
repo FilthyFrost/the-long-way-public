@@ -41,7 +41,6 @@ const BOBBLE = new Set<string>(BOBBLES);
 /** Explicit wall-hanging whitelist: only genuine wall decor/cabinets/racks hang on RV walls (never tabletop appliances). */
 const WALL_ALWAYS = new Set([
   'nd_key_1',
-  'nd_key_2',
   'nd_photo',
   'nd_first_aid',
   ND_PLATE,

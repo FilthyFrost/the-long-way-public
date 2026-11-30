@@ -1301,6 +1301,16 @@ export class CarView {
     return best;
   }
 
+  /** whole-vehicle MergedCar group when active (excluded from unmerged floor-grid height renders) */
+  get mergedGroup(): THREE.Object3D | null {
+    return this.merged?.group ?? null;
+  }
+
+  /** true when `o` is a real source mesh hidden solely because the current MergedCar draws it */
+  isMergeHidden(o: THREE.Object3D): boolean {
+    return !!this.merged?.hides(o);
+  }
+
   /** shown as it stands: itself and all above it to the root visible, or hidden only because the merge draws it */
   private shownHere(mesh: THREE.Object3D): boolean {
     for (let p: THREE.Object3D | null = mesh; p && p !== this.root.parent; p = p.parent) {

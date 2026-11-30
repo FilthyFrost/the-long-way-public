@@ -22,11 +22,13 @@ import { GUN_NOZZLE, nozzleOf, SPRAY_TIERS, sprayLeft, sprayTier } from '../../c
 import { kmLeft, TYRE_STAGES, tyreStage } from '../../core/modcar/tyres';
 import { COFFEE_QUENCH, MILK_FOOD, MILK_WATER } from '../../core/modcar/vitals';
 import { BUFFS } from '../../core/v3/cooking/buffs';
+import { DECK, tapeOf } from '../../core/v3/nd/tapes';
 import { partDef, PARTS } from '../../core/modcar/parts';
 import { crankProblems, driveProblems, runProblems, warnings } from '../../core/modcar/rules';
 import { quickPerf, type StatLine } from '../../core/modcar/stats';
 import { engineHeatOf, HEAT_SHUTDOWN, HEAT_UNLOCK } from '../../core/modcar/systems';
-import { SCRAPERS, TOOL_INFO, toolName, type Tool } from '../../core/modcar/tools';
+import { SCRAPERS, TOOL_INFO, toolCoolantRatio, toolName, type Tool } from '../../core/modcar/tools';
+import { itemCoolantRatio } from '../../core/v3/nd/water';
 import type { Category, FuelType, PartDef, PartInstance, Text } from '../../core/modcar/types';
 import type { GarageDevice } from './garageStub';
 import { itemNow } from './itemTime';
@@ -340,7 +342,11 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
   if (def.radiator) {
     const r = def.radiator;
     row(`${r.coolKw} kW`, '散热能力（车速快时）');
-    card.bars.push({ label: '冷却液', value: inst.fluids.coolantL ?? 0, max: r.coolantL, text: `${L(inst.fluids.coolantL ?? 0)} / ${L(r.coolantL)} L`, tone: 'water' });
+    const cL = inst.fluids.coolantL ?? 0;
+    const cMix = cL > 0.01 ? Math.max(0, Math.min(1, inst.fluids.coolantMix ?? 0)) : 0;
+    const cPct = Math.max(1, Math.min(100, Math.round(cMix * 100)));
+    const cText = cMix > 1e-4 ? `${L(cL)} / ${L(r.coolantL)} L · 冷却液 ${cPct}%` : `${L(cL)} / ${L(r.coolantL)} L`;
+    card.bars.push({ label: '冷却液', value: cL, max: r.coolantL, text: cText, tone: 'water' });
   }
   if (def.battery) {
     const c = inst.fluids.charge ?? 0;
@@ -390,7 +396,10 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
     if (def.seat.swivel) row('能', '转圈');
   }
   if (def.radio) {
-    row(def.radio.tape ? '能' : '不能', '放磁带');
+    const t = inst.tape ? tapeOf(inst.tape.item) : null;
+    const vol = inst.vol !== undefined && Number.isFinite(inst.vol) ? Math.round(inst.vol) : DECK.start;
+    row(t ? `《${t.title}》` : '空仓 · 需插入物理磁带', '磁带', t ? 'good' : undefined);
+    row(`${vol} / ${DECK.steps}`, '音量');
     row(`${def.radio.watts} W`, '功率');
   }
   if (def.handbrake) row(`×${def.handbrake.strength}`, '刹住后轮的力气');
@@ -473,8 +482,12 @@ export function toolCard(t: Tool): ItemCard {
   const info = TOOL_INFO[t.kind];
   const blurb = t.kind === 'scraper' ? SCRAPER_BLURB[t.tier ?? 1] : t.kind === 'spray' ? SPRAY_BLURB[sprayTier(t)] : TOOL_BLURB[t.kind];
   const l = t.litres ?? 0;
+  const cr = l > 0.01 ? toolCoolantRatio(t) : 0;
+  const hasCoolant = cr > 1e-4;
+  const crPct = hasCoolant ? Math.max(1, Math.min(100, Math.round(cr * 100))) : 0;
+  const fullCoolant = cr >= 0.995;
   const card: ItemCard = {
-    key: `tool:${t.uid}:${t.kind}:${t.fuel ?? ''}:${t.water ? 'w' : ''}:${t.coolant ? 'c' : ''}:${t.colour ?? ''}:${t.tier ?? ''}`,
+    key: `tool:${t.uid}:${t.kind}:${t.fuel ?? ''}:${t.water ? 'w' : ''}:${hasCoolant ? `c${crPct}` : ''}:${t.colour ?? ''}:${t.tier ?? ''}`,
     icon: 'tool',
     cat: '工具',
     name:
@@ -482,10 +495,16 @@ export function toolCard(t: Tool): ItemCard {
         ? l <= 0.01
           ? '油桶（空）'
           : t.water
-            ? '油桶（清水）'
+            ? hasCoolant
+              ? fullCoolant
+                ? '油桶（冷却液）'
+                : `油桶（冷却液 ${crPct}%）`
+              : '油桶（清水）'
             : `油桶（${FUEL_ZH[t.fuel ?? 'petrol']}）`
-        : t.kind === 'bottle' && t.coolant && l > 0.01
-          ? '冷却液壶'
+        : t.kind === 'bottle' && hasCoolant && l > 0.01
+          ? fullCoolant
+            ? '冷却液壶'
+            : `冷却液壶（${crPct}%）`
           : t.kind === 'scraper'
             ? SCRAPERS[t.tier ?? 1].name.zh
             : t.kind === 'spray'
@@ -504,8 +523,22 @@ export function toolCard(t: Tool): ItemCard {
       card.bars.push({ label: '液体含量', value: 0, max: info.capacity, text: `空的（0 / ${L(info.capacity)} L）`, tone: 'mid' });
       card.notes.push({ text: '空桶可加油，也能去水泵/水桶接水浇花', tone: 'info' });
     } else if (t.water) {
-      card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · 水`, tone: 'water', parts: [{ tone: 'water', value: l, text: `${L(l)} L 水` }] });
-      card.notes.push({ text: '装的是清水：可浇花、倒水或给散热器加水', tone: 'ok' });
+      if (hasCoolant) {
+        const coolLabel = fullCoolant ? '冷却液' : `冷却液 ${crPct}%`;
+        const coolL = l * cr;
+        const waterL = l * (1 - cr);
+        const parts: CardBar['parts'] = fullCoolant
+          ? [{ tone: 'charge', value: l, text: `${L(l)} L 冷却液` }]
+          : [
+              { tone: 'charge', value: coolL, text: `${L(coolL)} L 冷却液 (${crPct}%)` },
+              { tone: 'water', value: waterL, text: `${L(waterL)} L 水` },
+            ];
+        card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · ${coolLabel}`, tone: 'charge', parts });
+        card.notes.push({ text: fullCoolant ? '含冷却液 · 不可饮用，只加散热器' : `含冷却液 · 不可饮用（${crPct}%），仅加散热器`, tone: 'warn' });
+      } else {
+        card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · 水`, tone: 'water', parts: [{ tone: 'water', value: l, text: `${L(l)} L 水` }] });
+        card.notes.push({ text: '装的是清水：可浇花、倒水或给散热器加水', tone: 'ok' });
+      }
     } else {
       card.bars.push(fuelBar('液体含量', { [t.fuel ?? 'petrol']: l }, info.capacity));
     }
@@ -513,9 +546,18 @@ export function toolCard(t: Tool): ItemCard {
   } else if (t.kind === 'bottle') {
     if (l <= 0.01) {
       card.bars.push({ label: '液体含量', value: 0, max: info.capacity, text: `空的（0 / ${L(info.capacity)} L）`, tone: 'mid' });
-    } else if (t.coolant) {
-      card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · 冷却液`, tone: 'charge', parts: [{ tone: 'charge', value: l, text: `${L(l)} L 冷却液` }] });
-      card.notes.push({ text: '防冻冷却液：只加散热器，不能浇花', tone: 'warn' });
+    } else if (hasCoolant) {
+      const coolLabel = fullCoolant ? '冷却液' : `冷却液 ${crPct}%`;
+      const coolL = l * cr;
+      const waterL = l * (1 - cr);
+      const parts: CardBar['parts'] = fullCoolant
+        ? [{ tone: 'charge', value: l, text: `${L(l)} L 冷却液` }]
+        : [
+            { tone: 'charge', value: coolL, text: `${L(coolL)} L 冷却液 (${crPct}%)` },
+            { tone: 'water', value: waterL, text: `${L(waterL)} L 水` },
+          ];
+      card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · ${coolLabel}`, tone: 'charge', parts });
+      card.notes.push({ text: fullCoolant ? '含冷却液 · 不可饮用，只加散热器' : `含冷却液 · 不可饮用（${crPct}%），仅加散热器`, tone: 'warn' });
     } else {
       card.bars.push({ label: '液体含量', value: l, max: info.capacity, text: `${L(l)} / ${L(info.capacity)} L · 水`, tone: 'water', parts: [{ tone: 'water', value: l, text: `${L(l)} L 水` }] });
     }
@@ -591,6 +633,7 @@ interface KeptLabel {
   item: string;
   n: number;
   litres: number;
+  coolant: number;
   v: number;
   /** as itemName gives it; and without the count of a stack */
   text: string;
@@ -599,18 +642,28 @@ interface KeptLabel {
 
 const LABELS = new WeakMap<ItemInstance, KeptLabel>();
 
-/** the name kept for a stack or a drink, made again when its kind, its count or its level changed */
+/** the name kept for a stack or a drink, made again when its kind, its count, its level or its coolant share changed */
 function keptLabel(inst: ItemInstance, n: number): KeptLabel {
   const litres = inst.litres ?? 0;
+  const cr = litres > 0.005 ? itemCoolantRatio(inst) : 0;
+  const coolant = cr > 1e-4 ? Math.max(1, Math.min(100, Math.round(cr * 100))) : 0;
   let m = LABELS.get(inst);
   if (!m) {
-    m = { item: '', n: 0, litres: 0, v: -1, text: '', plain: '' };
+    m = { item: '', n: 0, litres: 0, coolant: 0, v: -1, text: '', plain: '' };
     LABELS.set(inst, m);
-  } else if (m.item === inst.item && m.n === n && m.litres === litres && m.v === wordsVersion) return m;
+  } else if (m.item === inst.item && m.n === n && m.litres === litres && m.coolant === coolant && m.v === wordsVersion) return m;
   m.item = inst.item;
   m.n = n;
   m.litres = litres;
+  m.coolant = coolant;
   m.v = wordsVersion;
+  if (coolant > 0 && itemDef(inst.item).drink) {
+    const base = itemDef(inst.item).name.zh;
+    const tag = cr >= 0.995 ? '冷却液' : `冷却液 ${coolant}%`;
+    m.text = `${base}（${tag} ${litres.toFixed(2)} L）`;
+    m.plain = m.text;
+    return m;
+  }
   m.text = itemName(inst);
   // (a stack's name ends in its count, " ×3": the name without it is what its slot is called)
   const cut = n > 1 ? m.text.lastIndexOf(' ×') : -1;
@@ -734,8 +787,10 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
     d.cat === 'fish' ||
     (d.cat.startsWith('forage_') && !!d.eat) ||
     !!d.drink;
+  const drinkCr = d.drink && (inst.litres ?? 0) > 0.005 ? itemCoolantRatio(inst) : 0;
+  const drinkCoolPct = drinkCr > 1e-4 ? Math.max(1, Math.min(100, Math.round(drinkCr * 100))) : 0;
   const card: ItemCard = {
-    key: `item:${inst.uid}:${inst.item}`,
+    key: drinkCoolPct > 0 ? `item:${inst.uid}:${inst.item}:c${drinkCoolPct}` : `item:${inst.uid}:${inst.item}`,
     icon: (ITEM_ICON as Partial<Record<string, CardIcon>>)[d.cat] ?? 'box',
     cat: itemCat(d.cat).name.zh,
     // (a stack's name says how many, as everywhere; a drink's is its kind's: what is in it is the card's first bar)
@@ -778,22 +833,34 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
     // (what is in it: its own where it can hold any — a bucket of rain, a mug of milk: core/v3/nd/water.ts)
     const q = inst.state?.liquid ?? d.drink.liquid;
     const hasLiquid = l > 0.005;
-    const tone: Tone = hasLiquid ? drinkTone(q) : 'mid';
-    const liquidLabel = hasLiquid ? DRINK_ZH[q] : '空的';
+    const hasCoolant = drinkCoolPct > 0;
+    const fullCoolant = drinkCr >= 0.995;
+    const tone: Tone = !hasLiquid ? 'mid' : hasCoolant ? 'charge' : drinkTone(q);
+    const liquidLabel = !hasLiquid ? '空的' : hasCoolant ? (fullCoolant ? '冷却液' : `冷却液 ${drinkCoolPct}%`) : DRINK_ZH[q];
+    const barParts: CardBar['parts'] | undefined = !hasLiquid
+      ? undefined
+      : hasCoolant && !fullCoolant
+        ? [
+            { tone: 'charge', value: l * drinkCr, text: `${(l * drinkCr).toFixed(2)} L 冷却液 (${drinkCoolPct}%)` },
+            { tone: 'water', value: l * (1 - drinkCr), text: `${(l * (1 - drinkCr)).toFixed(2)} L 水` },
+          ]
+        : [{ tone, value: l, text: `${l.toFixed(2)} L ${liquidLabel}` }];
     card.bars.push({
       label: '液体',
       value: l,
       max: d.drink.litres,
       text: hasLiquid ? `${l.toFixed(2)} / ${d.drink.litres} L · ${liquidLabel}` : `空的（0 / ${d.drink.litres} L）`,
       tone,
-      ...(hasLiquid ? { parts: [{ tone, value: l, text: `${l.toFixed(2)} L ${liquidLabel}` }] } : {}),
+      ...(barParts ? { parts: barParts } : {}),
     });
-    if (hasLiquid) {
+    if (hasLiquid && hasCoolant) {
+      card.notes.push({ text: fullCoolant ? '含冷却液 · 不可饮用，仅加散热器' : `含冷却液 · 不可饮用（${drinkCoolPct}%），仅加散热器`, tone: 'warn' });
+    } else if (hasLiquid) {
       const perUnit = d.cat === 'drink' ? '（整瓶/罐）' : '（每 0.35 L）';
       if (q === 'water') {
         card.rows.push({ value: '+10', label: '解渴（每 0.1 L）', tone: 'good' });
       } else if (q === 'soda') {
-        card.rows.push({ value: '+36', label: `解渴${perUnit}`, tone: 'good' });
+        card.rows.push({ value: '+31', label: `解渴${perUnit}`, tone: 'good' });
         card.rows.push({ value: '25秒', label: '超能力 · 冰爽降温', tone: 'good' });
       } else if (q === 'cola') {
         card.rows.push({ value: '+30', label: `解渴${perUnit}`, tone: 'good' });
@@ -811,9 +878,7 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
         card.notes.push({ text: '轻微醉酒 15 秒', tone: 'warn' });
       } else if (q === 'spirit' || q === 'alcohol') {
         card.rows.push({ value: '-5', label: '口渴（每升）', tone: 'bad' });
-        card.rows.push({ value: '+4 °C', label: '升温（每升）', tone: 'good' });
-        card.rows.push({ value: '35秒', label: '超能力 · 暖身抗寒', tone: 'good' });
-        card.notes.push({ text: '重度醉酒 25 秒', tone: 'warn' });
+        card.notes.push({ text: '重度醉酒 25 秒 · 寒冷中加快体温散失', tone: 'warn' });
       } else if (q === 'coffee') {
         card.rows.push({ value: `+${Math.round(COFFEE_QUENCH)}`, label: '解渴（每 0.1 L）', tone: 'good' });
         card.rows.push({ value: '35秒', label: '超能力 · 暖身抗寒', tone: 'good' });
@@ -832,7 +897,10 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
     if (d.heal.treat) card.notes.push({ text: '治受伤', tone: 'ok' });
   }
   if (d.revive) card.notes.push({ text: `倒下时自动用上 · 生命 ${d.revive.hp}`, tone: 'ok' });
-  if (d.wear) card.rows.push({ value: `+${d.wear.warmth}`, label: `保暖 · ${SLOT_ZH[d.wear.slot]}`, tone: 'good' });
+  if (d.wear) {
+    card.rows.push({ value: `+${d.wear.warmth}`, label: `保暖 · ${SLOT_ZH[d.wear.slot]}`, tone: 'good' });
+    if (d.wear.waterproof && d.wear.waterproof > 0) card.rows.push({ value: pct(d.wear.waterproof), label: '防水抗湿', tone: 'good' });
+  }
   if (d.pack) card.rows.push({ value: `+${d.pack.slots} 格`, label: '快捷栏', tone: 'good' });
   if (d.lamp) card.rows.push({ value: `${d.lamp.range} m`, label: '照多远' });
   if (d.gear?.kind === 'hammer') card.bars.push({ label: '还能砸', value: inst.uses ?? 0, max: d.gear.uses ?? 1, text: `${inst.uses ?? 0} / ${d.gear.uses} 下`, tone: 'mid' });
@@ -886,6 +954,7 @@ interface KeptCard {
   item: string;
   n: number;
   litres: number;
+  coolant: number;
   uses: number;
   q: number;
   /** freshness in fiftieths (−1: it does not go off) */
@@ -913,6 +982,8 @@ export function itemCardKept(inst: ItemInstance, nowS: number, t: number): ItemC
   const d = itemDef(inst.item);
   const n = inst.n ?? 1;
   const litres = inst.litres ?? -1;
+  const cr = d.drink && litres > 0.005 ? itemCoolantRatio(inst) : 0;
+  const coolant = cr > 1e-4 ? Math.max(1, Math.min(100, Math.round(cr * 100))) : 0;
   const uses = inst.uses ?? -1;
   const q = inst.q ?? 0;
   const fresh = d.perish ? Math.round(freshNow(inst, nowS) * 50) : -1;
@@ -921,11 +992,11 @@ export function itemCardKept(inst: ItemInstance, nowS: number, t: number): ItemC
   let many = 0;
   if (ins) for (let i = 0; i < ins.length; i++) many += ins[i].n ?? 1;
   let m = KEPT.get(inst);
-  if (m && m.item === inst.item && m.n === n && m.litres === litres && m.uses === uses && m.q === q && m.fresh === fresh && m.inside === inside && m.many === many && m.v === wordsVersion && t >= m.t && t - m.t < CARD_KEEP_S) return m.card;
+  if (m && m.item === inst.item && m.n === n && m.litres === litres && m.coolant === coolant && m.uses === uses && m.q === q && m.fresh === fresh && m.inside === inside && m.many === many && m.v === wordsVersion && t >= m.t && t - m.t < CARD_KEEP_S) return m.card;
   const card = itemCard(inst, nowS);
   card.kept = true;
   if (!m) {
-    m = { card, item: inst.item, n, litres, uses, q, fresh, inside, many, v: wordsVersion, t };
+    m = { card, item: inst.item, n, litres, coolant, uses, q, fresh, inside, many, v: wordsVersion, t };
     KEPT.set(inst, m);
     return card;
   }
@@ -933,6 +1004,7 @@ export function itemCardKept(inst: ItemInstance, nowS: number, t: number): ItemC
   m.item = inst.item;
   m.n = n;
   m.litres = litres;
+  m.coolant = coolant;
   m.uses = uses;
   m.q = q;
   m.fresh = fresh;

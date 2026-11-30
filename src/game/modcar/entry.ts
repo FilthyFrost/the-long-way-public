@@ -40,6 +40,7 @@ import { clearSave, loadSave, worldOfSave } from './save';
 import { loadLoss, loadRefusal, lossWords } from './save';
 import { clearRestores } from './restore';
 import { forgetMasks } from './grimeStore';
+import { activeSlot } from './slots';
 import { wreckSpots } from './wrecks';
 import { isRare, rollFound, rollWreck } from '../../core/modcar/wrecks';
 import { lootRules } from '../../core/modcar/loot';
@@ -59,7 +60,7 @@ function looseIs(l: Loose, id: string): boolean {
 function beginAgain(q: URLSearchParams): void {
   clearSave();
   clearRestores();
-  void forgetMasks();
+  void forgetMasks(activeSlot());
   const rest = new URLSearchParams(q);
   rest.delete('new');
   const s = rest.toString();
@@ -164,7 +165,7 @@ const dbg = gl.getExtension('WEBGL_debug_renderer_info');
 
 /** stand off a point (world) on the side `from` (0 = +x), looking at it; what the mark is on */
 function aimPoint(x: number, y: number, z: number, from: number, dist: number): string {
-  if (game.seated) game.getOut();
+  if (game.seated) game.getOut(true);
   const w = game.player.walker;
   game.viewMode = 'cockpit';
   w.place(x + Math.cos(from) * dist, z + Math.sin(from) * dist, from + Math.PI);
@@ -248,7 +249,7 @@ const rt = {
   },
   /** stand somewhere (world x, z, heading rad) and look (pitch rad) */
   stand: (x: number, z: number, heading: number, pitch = 0) => {
-    if (game.seated) game.getOut();
+    if (game.seated) game.getOut(true);
     game.player.walker.place(x, z, heading);
     game.input.lookYaw = heading;
     game.input.lookPitch = pitch;
@@ -286,7 +287,7 @@ const rt = {
     }
     const x = p.x + ox;
     const z = p.z + oz;
-    if (game.seated) game.getOut();
+    if (game.seated) game.getOut(true);
     game.player.walker.place(x, z, 0, 0);
     const w = game.player.walker;
     // look from where the walker actually stands (placing keeps it out of the vehicle's body)
@@ -347,7 +348,7 @@ const rt = {
     // out from the side it is on (a tank on top: from the side of it)
     const local = v.view.model.worldToLocal(new THREE.Vector3(p.x - o.x, p.y - o.y, p.z - o.z));
     const s = local.z >= 0 ? 1 : -1;
-    if (game.seated) game.getOut();
+    if (game.seated) game.getOut(true);
     game.player.walker.place(p.x + b[6] * s * dist, p.z + b[8] * s * dist, 0, 0);
     const w = game.player.walker;
     ({ yaw: game.input.lookYaw, pitch: game.input.lookPitch } = w.lookAt(p.x, p.y, p.z));
@@ -367,7 +368,7 @@ const rt = {
     // out from the body: the way the mouth faces (a cap on top: away from the vehicle's middle)
     let a0 = Math.atan2(n.z, n.x);
     if (Math.hypot(n.x, n.z) < 0.3) a0 = Math.atan2(p.z - v.sim.pz, p.x - v.sim.px);
-    if (game.seated) game.getOut();
+    if (game.seated) game.getOut(true);
     const w = game.player.walker;
     game.viewMode = 'cockpit';
     for (const d of [dist, dist * 1.35, dist * 1.8]) {
@@ -400,7 +401,7 @@ const rt = {
     if (!d) return `no device ${id}`;
     // stand on the room side of it (towards the middle of the floor)
     const toMid = Math.atan2(-d.z, -d.x);
-    if (game.seated) game.getOut();
+    if (game.seated) game.getOut(true);
     game.player.walker.place(d.x + Math.cos(toMid) * dist, d.z + Math.sin(toMid) * dist, toMid + Math.PI);
     const w = game.player.walker;
     ({ yaw: game.input.lookYaw, pitch: game.input.lookPitch } = w.lookAt(d.x, d.y, d.z));
@@ -499,7 +500,7 @@ const rt = {
     // (the garage's own junk lies about too: 'stowed' finds the one riding in a vehicle)
     const l = game.loose.list.find((x) => looseIs(x, id) && (which === 'any' || (which === 'stowed') === !!x.riding));
     if (!l) return false;
-    if (game.seated) game.getOut();
+    if (game.seated) game.getOut(true);
     const w = game.player.walker;
     game.viewMode = 'cockpit';
     const a0 = Math.atan2(w.z - l.z, w.x - l.x);
@@ -601,7 +602,7 @@ const rt = {
     const lx = back ? zone.x[0] - dist : cx;
     const lz = back ? cz : (cz >= 0 ? zone.z[1] : zone.z[0]) + Math.sign(cz || 1) * dist;
     const s = model.localToWorld(new THREE.Vector3(lx, 0, lz)).add(new THREE.Vector3(o.x, o.y, o.z));
-    if (game.seated) game.getOut();
+    if (game.seated) game.getOut(true);
     game.player.walker.place(s.x, s.z, 0, 0);
     const w = game.player.walker;
     ({ yaw: game.input.lookYaw, pitch: game.input.lookPitch } = w.lookAt(p.x, p.y, p.z));
@@ -727,8 +728,8 @@ const rt = {
     game.simulate(0);
     return !!game.seated;
   },
-  exit: () => {
-    game.getOut();
+  exit: (force = true) => {
+    game.getOut(force);
     game.simulate(0);
   },
   crank: (seconds: number) => {

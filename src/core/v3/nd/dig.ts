@@ -28,9 +28,7 @@ import { V8_CHEST_KEEP, V8_CHEST_KIT_MULT, V8_ENG_KIT_KEEP, V8_MED_KEEP, V8_TIRE
 export const ND_SHOVEL = 'nd_shovel';
 export const ND_DETECTOR = 'nd_metal_detector';
 export const ND_CHEST = 'nd_chest_1';
-export const ND_CHEST_RARE = 'nd_chest_2';
 export const ND_KEY = 'nd_key_1';
-export const ND_KEY_RARE = 'nd_key_2';
 
 export const DIG = {
   /** a stroke at most this often (s) */
@@ -258,8 +256,8 @@ declare module '../../modcar/items' {
 }
 
 /** the key a chest's lock takes */
-export function keyFor(chest: string): string {
-  return chest === ND_CHEST_RARE ? ND_KEY_RARE : ND_KEY;
+export function keyFor(_chest: string): string {
+  return ND_KEY;
 }
 
 export interface ChestLootV8 {

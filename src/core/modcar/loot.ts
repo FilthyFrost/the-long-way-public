@@ -226,6 +226,7 @@ const LOOT_TABLES_V8: Partial<Record<ContainerKind, Table>> = {
     ...LOOT_TABLES_V7.cupboard!,
     entries: [
       ...LOOT_TABLES_V7.cupboard!.entries,
+      E({ one: ['kit_plate'] }, 0.65, undefined, ['house', 'cabin', 'motel']),
       E({ one: ['bait_bread'] }, 0.45, 65_000, ['house', 'cabin', 'motel']),
       E({ one: ['bait_worm'] }, 0.3, 65_000, ['house', 'cabin']),
     ],
@@ -728,7 +729,7 @@ const INSIDE_CABINET: Table = {
   entries: [
     E({ one: ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'nd_cereal', 'food_chips', 'food_biscuits', 'food_fish_can'] }, 3.2),
     E({ one: ['drink_water', 'drink_soda', 'drink_cola', 'drink_beer'] }, 2.2),
-    E({ one: ['nd_mug', 'junk_mug', 'junk_plate', 'nd_peanut_butter', 'nd_coffee_pack'] }, 1.8),
+    E({ one: ['nd_mug', 'kit_plate', 'junk_mug', 'junk_plate', 'nd_peanut_butter', 'nd_coffee_pack'] }, 1.8),
     E({ one: ['med_bandage', 'med_pain_2', 'med_warm_2', 'nd_pills'] }, 1.0),
     E({ one: ['nd_battery', 'nd_flashlight', 'junk_bag_s'] }, 0.9),
   ],
@@ -740,7 +741,7 @@ const INSIDE_KITCHEN_STAND: Table = {
   entries: [
     E({ one: ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'nd_peanut_butter', 'nd_cereal', 'food_biscuits', 'food_chips'] }, 3.4),
     E({ one: ['drink_water', 'drink_soda', 'drink_cola'] }, 2.0),
-    E({ one: ['nd_mug', 'junk_mug', 'junk_plate', 'nd_coffee_pack'] }, 2.2),
+    E({ one: ['nd_mug', 'kit_plate', 'junk_mug', 'junk_plate', 'nd_coffee_pack'] }, 2.2),
     E({ one: ['med_warm_2', 'nd_pills', 'nd_battery'] }, 0.9),
   ],
 };
@@ -749,7 +750,7 @@ const INSIDE_TOP_CABINET: Table = {
   picks: [1, 2],
   empty: 0.4,
   entries: [
-    E({ one: ['nd_mug', 'junk_mug', 'junk_plate', 'nd_coffee_pack'] }, 2.6),
+    E({ one: ['nd_mug', 'kit_plate', 'junk_mug', 'junk_plate', 'nd_coffee_pack'] }, 2.6),
     E({ one: ['nd_baked_beans', 'nd_tomato_soup', 'nd_cereal', 'food_biscuits', 'nd_chocolate_1'] }, 2.4),
     E({ one: ['drink_water', 'drink_soda', 'drink_spirit'] }, 1.6),
     E({ one: ['med_bandage', 'med_pain_2', 'nd_pills'] }, 0.9),

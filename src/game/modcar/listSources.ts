@@ -32,6 +32,7 @@ import { zoneOf } from '../../core/modcar/cargo';
 import { accepts, boxDecay, countOf, hasItem, itemDef, itemMass, itemName, putInside, roomInside, setFreshRate, settleItem, takeInside, type ItemInstance, type WearSlot } from '../../core/modcar/items';
 import { massOf, type CargoBay } from './cargo';
 import type { CargoRow, CargoView } from './cargoList';
+import type { FrontSeat } from './cockpit';
 import { itemNow } from './itemTime';
 import type { Loose, LooseThings } from './loose';
 import type { PlaceContainer, Places } from './places';
@@ -87,6 +88,8 @@ export interface ListHost {
   readonly cargo: CargoBay;
   readonly vehicles: readonly ModVehicle[];
   readonly seated: ModVehicle | null;
+  /** which front seat one sits in while seated (absent: driver) */
+  readonly seatAt?: FrontSeat;
   readonly places: Places | null;
   readonly ui: { say(text: string, seconds?: number): void };
   /** the picture of a thing (null while it is drawn) */
@@ -442,10 +445,13 @@ class VehicleList implements ListSource {
   near(): boolean {
     const host = this.host;
     const v = this.v;
+    if (!host.vehicles.includes(v)) return false;
+    if (host.seated === v) return host.seatAt === 'pass' || Math.abs(v.sim.kmh) <= 1.5;
+    if (host.seated) return false;
     const w = host.player.walker;
     const dx = v.sim.px - w.x;
     const dz = v.sim.pz - w.z;
-    return !host.seated && host.vehicles.includes(v) && Math.sqrt(dx * dx + dz * dz) - v.sim.spec.body.halfLength <= 4 && Math.abs(v.sim.kmh) <= 3;
+    return Math.sqrt(dx * dx + dz * dz) - v.sim.spec.body.halfLength <= 4 && Math.abs(v.sim.kmh) <= 3;
   }
 
   /** the things lying about as last counted, and whether a row has turned since the rows were built (the clock is not even read while no row goes off) */
@@ -685,7 +691,8 @@ export class HandsList implements ListSource {
   constructor(private readonly host: ListHost) {}
 
   near(): boolean {
-    return !this.host.seated;
+    const s = this.host.seated;
+    return !s || this.host.seatAt === 'pass' || Math.abs(s.sim.kmh) <= 1.5;
   }
 
   /** a number that is another whenever what is in the slots is (which things, how many of each); nothing allocated */

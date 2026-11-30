@@ -21,7 +21,8 @@ import { itemDef, newItem, putInside, stackMax, stampFresh, type ItemInstance, t
 import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, plannedKeptV8, PLACES_KEEP, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
 import { pumpInto, tankRoomOf, type FuelTank, type Tool } from '../../core/modcar/tools';
 import type { FuelType, PartInstance, Text } from '../../core/modcar/types';
-import type { Site, SiteContainer, SiteLoose, SiteObject } from '../../core/world/sites';
+import { SITE_SLOT, type Site, type SiteContainer, type SiteLoose, type SiteObject } from '../../core/world/sites';
+import { ROADSIDE_GENERATOR, stepGenerator } from '../../core/modcar/workshop';
 import { solidWithin } from '../../core/world/solids';
 import { fitToPlaces, heldBackUntil, placesPlan, scheduleOf, SitePlanner, THEME_WAIT_M, type PlannedFind, type PlanPlace, type ScheduledThing } from '../../core/modcar/schedule';
 import { CHAPTER_KM } from '../../core/modcar/crafting';
@@ -42,6 +43,7 @@ import { roomsOf } from './v3/nd-home/rooms';
 import type { Carried } from './v3/nd-home/system';
 import type { ModVehicle } from './vehicle';
 import type { Workshop, WorkshopSave } from './workshop';
+import { PRUNE_BEHIND_M, siteIdOf, stretchOf } from './worldSave';
 
 /** a place's things are there within this of its middle (and its reach) */
 const NEAR = 80;
@@ -88,7 +90,7 @@ export interface PlacesSave {
   /** what is left in those something was taken out of */
   left: Record<string, SavedThing[]>;
   /** the pumps' litres left, by the station's tank */
-  pumps: Record<string, { petrol: number; diesel: number }>;
+  pumps: Record<string, { petrol: number; diesel: number; touched?: boolean }>;
   /** the things in plain sight taken or moved (by their id) */
   taken: string[];
   /** the roadside garages' machines (their generators' fuel, whether they run, a thing on the bench), by the site */
@@ -378,7 +380,11 @@ export class Places {
   private readonly live = new Map<string, LivePlace>();
   private readonly searched = new Set<string>();
   private readonly left = new Map<string, SavedThing[]>();
-  private readonly pumps = new Map<string, { petrol: number; diesel: number }>();
+  private readonly pumps = new Map<string, { petrol: number; diesel: number; touched?: boolean }>();
+  private readonly livePumps = new Map<string, { petrol: number; diesel: number; touched?: boolean }>();
+  private readonly touchedPumps = new Set<string>();
+  private readonly touchedSites = new Set<string>();
+  private readonly siteS = new Map<string, number>();
   private readonly taken = new Set<string>();
   private readonly shops = new Map<string, WorkshopSave>();
   private checkT = 0;
@@ -419,10 +425,27 @@ export class Places {
       for (const id of save.searched ?? []) this.searched.add(id);
       // (an older save: what was searched was left open)
       for (const id of save.open ?? save.searched ?? []) this.openNow.add(id);
-      for (const [id, l] of Object.entries(save.left ?? {})) this.left.set(id, l);
-      for (const [id, p] of Object.entries(save.pumps ?? {})) this.pumps.set(id, p);
-      for (const id of save.taken ?? []) this.taken.add(id);
-      for (const [id, w] of Object.entries(save.shops ?? {})) this.shops.set(id, w);
+      for (const [id, l] of Object.entries(save.left ?? {})) {
+        this.left.set(id, l);
+        this.touchedSites.add(siteIdOf(id));
+      }
+      for (const [id, p] of Object.entries(save.pumps ?? {})) {
+        this.pumps.set(id, p);
+        if (p?.touched) {
+          this.touchedPumps.add(id);
+          this.touchedSites.add(siteIdOf(id));
+        }
+      }
+      for (const id of save.taken ?? []) {
+        this.taken.add(id);
+        this.touchedSites.add(siteIdOf(id));
+      }
+      for (const [id, w] of Object.entries(save.shops ?? {})) {
+        this.shops.set(id, w);
+        if (w?.touched || w?.gen?.on || (w?.gen?.pulls ?? 0) > 0 || w?.cap || w?.job) {
+          this.touchedSites.add(siteIdOf(id));
+        }
+      }
     }
   }
 
@@ -493,6 +516,7 @@ export class Places {
     const moved = !!at && (l.x - at.x) * (l.x - at.x) + (l.z - at.z) * (l.z - at.z) > 0.25 * 0.25;
     if (this.host.loose.list.includes(l) && !l.touched && !moved) return false;
     this.taken.add(o.id);
+    this.touchedSites.add(o.site);
     this.owned.delete(l);
     lp?.loose.delete(o.id);
     return true;
@@ -551,6 +575,7 @@ export class Places {
   private come(site: Site): void {
     const lp: LivePlace = { site, containers: [], devices: [], ports: [], loose: new Map(), workshop: null };
     this.live.set(site.id, lp);
+    this.siteS.set(site.id, site.s);
     // a roadside garage: a bench, a recycler and a generator of its own (Arctic Drive's outposts): made and recycled on the road
     if (site.kind === 'garage') lp.workshop = this.host.makeWorkshop?.(site, this.shops.get(site.id)) ?? null;
     for (const c of site.containers) {
@@ -570,17 +595,20 @@ export class Places {
       lp.devices.push(this.containerDevice(pc));
       this.layOutIn(lp, pc);
     }
-    // a filling station's pumps: one petrol, the next diesel …
+    // a filling station's pumps: one petrol, the next diesel … (kept in livePumps only until actually pumped)
     const tank = site.fuel.find((f) => f.from === 'tank');
     if (site.kind === 'station' && tank) {
-      const st = this.pumps.get(tank.id) ?? stationFuel(tank.litres, site.seed, this.rules().version >= 8 ? site.s : undefined);
-      this.pumps.set(tank.id, st);
+      let st = this.pumps.get(tank.id) ?? this.livePumps.get(tank.id);
+      if (!st) {
+        st = stationFuel(tank.litres, site.seed, this.rules().version >= 8 ? site.s : undefined);
+        this.livePumps.set(tank.id, st);
+      }
       let i = 0;
       for (const o of site.objects) {
         if (o.kind !== 'pump') continue;
         const fuel: FuelType = i % 2 === 0 ? 'petrol' : 'diesel';
-        lp.ports.push(this.pumpPort(site, o, i, fuel, st));
-        lp.devices.push(this.pumpDevice(site, o, i, fuel, st));
+        lp.ports.push(this.pumpPort(site, o, i, fuel, tank.id, st));
+        lp.devices.push(this.pumpDevice(site, o, i, fuel, tank.id, st));
         i++;
       }
     }
@@ -788,7 +816,7 @@ export class Places {
         name: '床铺',
         stars: 0,
         badges: [],
-        blurb: '一张旧木床。夜间躺 5 秒睡到天亮恢复精力与生命上限，白天可小憩避暑避雨。',
+        blurb: '一张旧木床。夜间躺 5 秒睡到天亮并恢复生命上限，白天可小憩恢复冲刺体力（不回血）。',
         rows: [],
         bars: [],
         notes: [],
@@ -828,9 +856,15 @@ export class Places {
 
   private go(id: string, lp: LivePlace): void {
     if (lp.workshop) {
-      this.shops.set(id, lp.workshop.snapshot());
+      if (lp.workshop.touched || this.shops.has(id)) {
+        this.shops.set(id, lp.workshop.snapshot());
+        if (lp.workshop.touched) this.touchedSites.add(id);
+      }
       this.host.dropWorkshop?.(lp.workshop);
       lp.workshop = null;
+    }
+    for (const f of lp.site.fuel) {
+      if (!this.pumps.has(f.id)) this.livePumps.delete(f.id);
     }
     // (what is the place's still goes with it; what was taken, moved or changed was let go as this frame began: update)
     for (const [, t] of lp.loose) {
@@ -1284,14 +1318,27 @@ export class Places {
    */
   kept(pc: PlaceContainer): void {
     pc.rev++;
-    if (pc.contents) this.left.set(pc.id, pc.contents.map(savedOf));
+    if (pc.contents) {
+      this.left.set(pc.id, pc.contents.map(savedOf));
+      this.touchedSites.add(pc.site.id);
+    }
+  }
+
+  /** Record a filling-station pump as touched & persisted once fuel is actually drawn/poured. */
+  private markPumpTouched(siteId: string, tankId: string, st: { petrol: number; diesel: number; touched?: boolean }): void {
+    st.touched = true;
+    this.touchedPumps.add(tankId);
+    this.touchedSites.add(siteId);
+    this.pumps.set(tankId, st);
+    this.livePumps.delete(tankId);
   }
 
   // ------------------------------------------------------------------ pumps
 
   /** a pump as a tank a jerrycan is filled from */
-  private pumpPort(site: Site, o: SiteObject, i: number, fuel: FuelType, st: { petrol: number; diesel: number }): TankPort {
+  private pumpPort(site: Site, o: SiteObject, i: number, fuel: FuelType, tankId: string, st: { petrol: number; diesel: number; touched?: boolean }): TankPort {
     const host = this.host;
+    const places = this;
     const tank: FuelTank = { capacity: 1e6, fuel: { [fuel]: fuel === 'petrol' ? st.petrol : st.diesel } };
     const name = `加油机（${FUEL_ZH[fuel]}）`;
     const port: TankPort = {
@@ -1315,22 +1362,27 @@ export class Places {
         return pumpCard(site, i, fuel, tank.fuel[fuel] ?? 0);
       },
       changed: () => {
-        if (fuel === 'petrol') st.petrol = tank.fuel.petrol ?? 0;
-        else st.diesel = tank.fuel.diesel ?? 0;
+        const prev = fuel === 'petrol' ? st.petrol : st.diesel;
+        const next = tank.fuel[fuel] ?? 0;
+        if (fuel === 'petrol') st.petrol = next;
+        else st.diesel = next;
+        if (Math.abs(next - prev) > 1e-6) places.markPumpTouched(site.id, tankId, st);
       },
     };
     return port;
   }
 
   /** a pump as a device: with empty hands by a vehicle parked at it, E held fills the vehicle's tank */
-  private pumpDevice(site: Site, o: SiteObject, i: number, fuel: FuelType, st: { petrol: number; diesel: number }): GarageDevice {
+  private pumpDevice(site: Site, o: SiteObject, i: number, fuel: FuelType, tankId: string, st: { petrol: number; diesel: number; touched?: boolean }): GarageDevice {
     const host = this.host;
     const places = this;
     const id = `pumpdev:${site.id}/${i}`;
     const left = (): number => (fuel === 'petrol' ? st.petrol : st.diesel);
     const take = (l: number): void => {
+      if (l <= 0) return;
       if (fuel === 'petrol') st.petrol = Math.max(0, st.petrol - l);
       else st.diesel = Math.max(0, st.diesel - l);
+      places.markPumpTouched(site.id, tankId, st);
     };
     /** the vehicle parked at it (its body within reach), with a tank */
     const parked = (): ModVehicle | null => {
@@ -1419,14 +1471,86 @@ export class Places {
     };
   }
 
+  /** Advance running/warm roadside workshop generators across a sleep time-skip (seconds). */
+  advanceGenerators(seconds: number): void {
+    if (!(seconds > 0) || !Number.isFinite(seconds)) return;
+    for (const lp of this.live.values()) {
+      if (!lp.workshop) continue;
+      lp.workshop.stepTimeSkip(seconds);
+      if (lp.workshop.touched || this.shops.has(lp.site.id)) {
+        this.shops.set(lp.site.id, lp.workshop.snapshot());
+      }
+    }
+    for (const [siteId, ws] of this.shops) {
+      if (this.live.get(siteId)?.workshop) continue;
+      if (!ws?.gen || (!ws.gen.on && ws.gen.cold >= 1 - 1e-6)) continue;
+      let rem = seconds;
+      while (rem > 1e-6) {
+        const slice = Math.min(900, rem);
+        stepGenerator(ws.gen, ROADSIDE_GENERATOR, slice);
+        rem -= slice;
+      }
+    }
+  }
+
+  /** Read-only view of site ids the player genuinely interacted with (for save pruning). */
+  touchedSiteSet(): ReadonlySet<string> {
+    return this.touchedSites;
+  }
+
+  /** Road arc length `s` of a site (m) from live/cached sites or laid-out world stretches (conservative upper bound if unloaded). */
+  sitePosition(siteId: string): number | null {
+    const live = this.live.get(siteId);
+    if (live) return live.site.s;
+    const cached = this.siteS.get(siteId);
+    if (cached !== undefined) return cached;
+    const k = stretchOf(siteId);
+    if (k < 0) return null;
+    const w = this.host.world;
+    if (w?.sites?.ready?.(k)) {
+      const found = w.sites.sitesOf(k).find((x) => x.id === siteId);
+      if (found) {
+        this.siteS.set(siteId, found.s);
+        return found.s;
+      }
+      return null;
+    }
+    // Stretch not generated this session: site lies within [k * SITE_SLOT, (k + 1) * SITE_SLOT]
+    return (k + 1) * SITE_SLOT;
+  }
+
   // ------------------------------------------------------------------ the save
 
-  snapshot(): PlacesSave {
+  snapshot(playerS?: number, maxBehind = PRUNE_BEHIND_M): PlacesSave {
     // (what was taken, moved or changed since the last frame is let go first: `taken` and the things the game
     // saves as lying about then say the same, whichever is asked first)
     for (const [l, o] of this.owned) this.letGo(l, o);
-    for (const lp of this.live.values()) if (lp.workshop) this.shops.set(lp.site.id, lp.workshop.snapshot());
+    for (const lp of this.live.values()) {
+      if (lp.workshop && (lp.workshop.touched || this.shops.has(lp.site.id))) {
+        this.shops.set(lp.site.id, lp.workshop.snapshot());
+        if (lp.workshop.touched) this.touchedSites.add(lp.site.id);
+      }
+    }
     this.lookInside();
+    for (const id of this.taken) this.touchedSites.add(siteIdOf(id));
+    for (const id of this.left.keys()) this.touchedSites.add(siteIdOf(id));
+    for (const id of this.touchedPumps) this.touchedSites.add(siteIdOf(id));
+    for (const [id, w] of this.shops) {
+      if (w?.touched || w?.gen?.on || (w?.gen?.pulls ?? 0) > 0 || w?.cap || w?.job) this.touchedSites.add(siteIdOf(id));
+    }
+    if (playerS !== undefined && Number.isFinite(playerS) && playerS > maxBehind) {
+      const cutoff = playerS - maxBehind;
+      const canPrune = (id: string): boolean => {
+        const sid = siteIdOf(id);
+        if (this.touchedSites.has(sid)) return false;
+        const at = this.sitePosition(sid);
+        return at !== null && Number.isFinite(at) && at < cutoff;
+      };
+      for (const id of [...this.searched]) if (canPrune(id)) this.searched.delete(id);
+      for (const id of [...this.openNow]) if (canPrune(id)) this.openNow.delete(id);
+      for (const id of [...this.pumps.keys()]) if (!this.touchedPumps.has(id) && canPrune(id)) this.pumps.delete(id);
+      for (const id of [...this.shops.keys()]) if (canPrune(id)) this.shops.delete(id);
+    }
     return { searched: [...this.searched], open: [...this.openNow], left: Object.fromEntries(this.left), pumps: Object.fromEntries(this.pumps), taken: [...this.taken], shops: Object.fromEntries(this.shops) };
   }
 

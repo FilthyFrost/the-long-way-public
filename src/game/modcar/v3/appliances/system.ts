@@ -13,7 +13,6 @@
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import { itemDef, type ItemInstance } from '../../../../core/modcar/items';
-import { batteryCharge } from '../../../../core/modcar/rules';
 import type { Text } from '../../../../core/modcar/types';
 import { appOf, appState, applianceOf, channelOf, COFFEE_POT, nextChannel, toggle, type ApplianceKind } from '../../../../core/v3/appliances/appliances';
 import { deckFalloff, nextOf } from '../../../../core/v3/nd/tapes';
@@ -539,7 +538,7 @@ export class Appliances implements System<GameContext>, InteractSource {
         c.g += DAY_FILL.g * dayAmt;
         c.b += DAY_FILL.b * dayAmt;
       }
-      const dome = power?.ceilingOf ? power.ceilingOf(v) : v.domeOn && batteryCharge(v.build) > 0.02 ? 1 : 0;
+      const dome = power?.ceilingOf ? power.ceilingOf(v) : v.domeOn && v.sys.canLightDome() ? 1 : 0;
       if (dome > 0.004) {
         let c = this.lamps.get(v);
         if (!c) this.lamps.set(v, (c = new THREE.Color(0, 0, 0)));
@@ -651,10 +650,13 @@ export class Appliances implements System<GameContext>, InteractSource {
         ctx.player.flashWhy('先拿一张黑胶唱片放上去');
         return;
       }
-      if (!appOf(it).on && powerOf(ctx, u.loose) === 'flat') {
-        ctx.sound('switch', 0.6);
-        ctx.player.flashWhy('没电了');
-        return;
+      if (!appOf(it).on) {
+        const pwr = powerOf(ctx, u.loose);
+        if (pwr !== 'on') {
+          ctx.sound('switch', 0.6);
+          ctx.player.flashWhy(pwr === 'flat' ? '没电了' : '未通电');
+          return;
+        }
       }
       const on = toggle(it);
       ctx.sound('switch', 0.55);
@@ -663,11 +665,14 @@ export class Appliances implements System<GameContext>, InteractSource {
       ctx.loose.touch(u.loose);
       return;
     }
-    // (in a vehicle with nothing to draw on it does not come on: docs/V3/plan/rv.md R2, the power module)
-    if (!appOf(it).on && u.kind !== 'solar' && powerOf(ctx, u.loose) === 'flat') {
-      ctx.sound('switch', 0.6);
-      ctx.player.flashWhy('没电了');
-      return;
+    // Non-solar appliances strictly require vehicle power or a running generator within 12 m
+    if (!appOf(it).on && u.kind !== 'solar') {
+      const pwr = powerOf(ctx, u.loose);
+      if (pwr !== 'on') {
+        ctx.sound('switch', 0.6);
+        ctx.player.flashWhy(pwr === 'flat' ? '没电了' : '未通电');
+        return;
+      }
     }
     const on = toggle(it);
     if (u.kind === 'tv') ctx.sound(on ? 'power_on' : 'power_off', 0.5);
@@ -690,10 +695,12 @@ export class Appliances implements System<GameContext>, InteractSource {
     pl.slots[slot] = old ? { kind: 'item', item: old } : null;
     s.vinyl = item;
     s.vinylAt = 0;
-    s.on = powerOf(ctx, u.loose) !== 'flat';
+    const pwr = powerOf(ctx, u.loose);
+    if (pwr === 'on') s.on = true;
+    else delete s.on;
     ctx.sound('container_open', 0.35);
     const v = vinylOf(item.item);
-    if (v) ctx.ui.say(s.on ? `放上黑胶：《${v.title}》` : `已放上《${v.title}》（没电）`, 2.4);
+    if (v) ctx.ui.say(s.on ? `放上黑胶：《${v.title}》` : `已放上《${v.title}》（${pwr === 'flat' ? '没电' : '未通电'}）`, 2.4);
     ctx.loose.touch(u.loose);
   }
 

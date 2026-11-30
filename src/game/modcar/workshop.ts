@@ -14,10 +14,12 @@
 import * as THREE from 'three';
 import { fitSub, newInstance } from '../../core/modcar/build';
 import { addTo, canAfford, costTotal, hits, itemSalvage, partSalvage, recipeDef, RECIPES, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../core/modcar/crafting';
-import { isFoodOrConsumableDef, itemDef, itemPaint, MATERIAL_IDS, MATERIALS, newItem } from '../../core/modcar/items';
+import { isFoodOrConsumableDef, itemDef, itemPaint, MATERIAL_IDS, MATERIALS, newItem, type ItemInstance } from '../../core/modcar/items';
 import { partDef } from '../../core/modcar/parts';
 import { newTool, SCRAPERS, tankLitres, toolName } from '../../core/modcar/tools';
 import type { Text } from '../../core/modcar/types';
+import { tapeOf } from '../../core/v3/nd/tapes';
+import { initCraftedVessel } from '../../core/v3/nd/water';
 import { BLOW_S, burnGeneratorProcess, CRAFT, flushIngests, GARAGE_GENERATOR, GEN_CRAFT_FUEL_L, GEN_RECYCLE_FUEL_L, generatorFuel, generatorLeft, ingestPose, newGenerator, newIngest, pullCord, RECYCLE, stepGenerator, stepIngests, stopGenerator, type GeneratorSpec, type GeneratorState, type Ingest } from '../../core/modcar/workshop';
 import { applyGhost, type CarLook } from '../render/carMaterials';
 import { LAYER_SHADOW_FAR, LAYER_SHADOW_NEAR } from '../render/shadow';
@@ -125,6 +127,8 @@ export interface WorkshopHost {
   keep?(h: NonNullable<Held>): Text | null;
   /** why, or what happened, in a few words over the hotbar for a moment (the player's flashWhy: docs/V3/plan/prompts.md §五) */
   flash(words: string): void;
+  /** hand a recovered item back into a free hotbar slot (e.g. cassette ejected before recycling a loaded tape deck); true if taken */
+  giveItem?(item: ItemInstance): boolean;
   /** true when (x, z) (world) is inside this workshop's building shell (culls outdoor generator exhaust through walls) */
   insideBuilding?(x: number, z: number): boolean;
 }
@@ -136,6 +140,8 @@ export interface WorkshopSave {
   cap?: boolean;
   /** a thing being made when the game was saved: it is there when it is read back */
   job?: string;
+  /** true once the player interacted with this workshop (generator, fuel, bench, or recycler) */
+  touched?: boolean;
 }
 
 const MOVERS = new Set(['CORD', 'SWITCH', 'LAMP', 'CAP', 'NEEDLE', 'ROTOR_A', 'ROTOR_B']);
@@ -313,7 +319,7 @@ const HAMMER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="#17120f" strok
 /** what a thing would be, as held (for its picture, its card and its model) */
 export function heldOfMakes(m: Makes): NonNullable<Held> {
   if (m.kind === 'tool') return { kind: 'tool', tool: newTool(m.tool, { ...(m.tier ? { tier: m.tier } : {}), ...(m.fuel ? { fuel: m.fuel, litres: 0 } : {}), ...(m.colour !== undefined ? { colour: m.colour } : {}) }) };
-  if (m.kind === 'item') return { kind: 'item', item: newItem(m.item) };
+  if (m.kind === 'item') return { kind: 'item', item: initCraftedVessel(newItem(m.item)) };
   const inst = newInstance(m.part, { charge: 1 });
   if (m.tire) fitSub(inst, 'tire', newInstance(m.tire));
   return { kind: 'part', inst };
@@ -340,6 +346,8 @@ export class Workshop {
   readonly devices: GarageDevice[] = [];
   readonly tanks: TankPort[] = [];
   readonly gen: GeneratorState;
+  /** true once the player interacted with this workshop (generator fuel/switch, bench crafting, recycling, or restored non-default save) */
+  touched = false;
   get generatorPos(): { x: number; z: number } {
     return this.plan.generator;
   }
@@ -402,6 +410,17 @@ export class Workshop {
       gState.tank.fuel.diesel = 0;
     }
     this.gen = gState;
+    if (save) {
+      const defL = plan.initLitres ?? 3;
+      this.touched = !!(
+        save.touched ||
+        save.gen?.on ||
+        (save.gen?.pulls ?? 0) > 0 ||
+        save.cap ||
+        save.job ||
+        Math.abs(tankLitres(gState.tank) - defL) > 0.01
+      );
+    }
     const ground = (s: MachineSpot): number => host.groundAt(s.x, s.z);
     const g = plan.generator;
     const r = plan.recycler;
@@ -680,6 +699,7 @@ export class Workshop {
       },
       set open(v: boolean) {
         self.capOpen = v;
+        self.touched = true;
       },
       hit: (ray, reach) => {
         const c = fillAt();
@@ -699,6 +719,7 @@ export class Workshop {
       },
       changed: () => {
         this.needleB = -1;
+        this.touched = true;
       },
     };
     this.tanks.push(port);
@@ -707,6 +728,7 @@ export class Workshop {
   // ------------------------------------------------------------------ the generator
 
   private pull(): void {
+    this.touched = true;
     const r = pullCord(this.gen, Math.random());
     this.host.sound('cord_pull');
     this.cordBack = 0.25;
@@ -725,6 +747,7 @@ export class Workshop {
   }
 
   private stop(): void {
+    this.touched = true;
     stopGenerator(this.gen);
     if (this.open) this.closeBench(true);
     this.host.sound('gen_switch');
@@ -805,6 +828,23 @@ export class Workshop {
    * (items.ts salvageOf), counted up over the one grinding however many there are.
    */
   recycle(h: NonNullable<Held>, from?: THREE.Vector3): void {
+    this.touched = true;
+    // Never silently destroy a physical cassette inside a detached tape deck: eject it safely first
+    if (h.kind === 'part' && h.inst.tape) {
+      const tape = h.inst.tape;
+      delete h.inst.tape;
+      delete h.inst.tapeAt;
+      const handed = this.host.giveItem?.(tape) ?? false;
+      if (!handed) {
+        const r = this.plan.recycler;
+        const dropX = r.x + Math.cos(r.heading) * 0.75;
+        const dropZ = r.z + Math.sin(r.heading) * 0.75;
+        const floorY = this.host.groundAt(dropX, dropZ);
+        const dropped = this.host.loose.addItem(tape, dropX, floorY + 0.08, dropZ, r.heading);
+        this.host.loose.seat?.(dropped, floorY);
+      }
+      this.host.ui?.say?.(`已先取出机内磁带《${tapeOf(tape.item)?.title ?? '磁带'}》`, 2.6);
+    }
     const y = salvageOfHeld(h);
     this.host.recycled?.(h);
     const n = ++this.nIn;
@@ -1041,6 +1081,7 @@ export class Workshop {
       return;
     }
     spend(s, r.cost);
+    this.touched = true;
     burnGeneratorProcess(this.gen, GEN_CRAFT_FUEL_L);
     const delta: Cost = {};
     for (const m of MATERIAL_IDS) if (r.cost[m]) delta[m] = -(r.cost[m] ?? 0);
@@ -1342,6 +1383,19 @@ export class Workshop {
     else this.host.genSound(null);
   }
 
+  /** Advance generator fuel burn and engine cool-down across a sleep / world-clock time skip (seconds). */
+  stepTimeSkip(seconds: number): void {
+    if (!(seconds > 0) || !Number.isFinite(seconds)) return;
+    let rem = seconds;
+    while (rem > 1e-6) {
+      const slice = Math.min(900, rem);
+      stepGenerator(this.gen, this.spec, slice);
+      rem -= slice;
+    }
+    if (this.open && !this.power) this.closeBench(true);
+    this.needleB = -1;
+  }
+
   // ------------------------------------------------------------------ the save
 
   snapshot(): WorkshopSave {
@@ -1358,7 +1412,12 @@ export class Workshop {
       }
       this.going.length = 0;
     }
-    return { gen: JSON.parse(JSON.stringify(this.gen)) as GeneratorState, ...(this.capOpen ? { cap: true } : {}), ...(this.job && !this.job.given ? { job: this.job.recipe.id } : {}) };
+    return {
+      gen: JSON.parse(JSON.stringify(this.gen)) as GeneratorState,
+      ...(this.capOpen ? { cap: true } : {}),
+      ...(this.job && !this.job.given ? { job: this.job.recipe.id } : {}),
+      ...(this.touched ? { touched: true } : {}),
+    };
   }
 
   /** the things lying in the recycler's hopper (waiting for the power) */

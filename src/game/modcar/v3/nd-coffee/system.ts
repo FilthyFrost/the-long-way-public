@@ -13,19 +13,21 @@ import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import { itemDef, itemPaint, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
-import { coffeeLack, coffeeOf, coffeeStep, cupRoom, isCup, ND_COFFEE, pourBag, putCup, startBrew, takeCup, takesBag, working } from '../../../../core/v3/nd/coffee';
+import { addCoffeeWater, coffeeLack, coffeeOf, coffeeStep, coffeeWaterOf, coffeeWaterRoom, cupRoom, isCup, ND_COFFEE, pourBag, putCup, startBrew, takeCup, takesBag, working } from '../../../../core/v3/nd/coffee';
 import { ND_COFFEE_MACHINE, ND_COFFEE_PACK } from '../../../../core/v3/nd/items';
+import { itemCoolantRatio, nonWaterToolWhy } from '../../../../core/v3/nd/water';
 import { cloneModel, itemGlb, type Model } from '../../assets';
 import type { GarageDevice } from '../../garageStub';
-import type { GameContext } from '../../kernel/context';
+import { powerOf, type GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import type { Loose } from '../../loose';
 import { applyMaterials, CarMaterials } from '../../materials';
 import { surfaceMaterial } from '../../../render/materials';
 import type { Held } from '../../player';
-import { itemCardKept, type ItemCard } from '../../itemInfo';
+import { itemCardKept, registerItemCardLines, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import { blenderBox, blip, boxHit, extraOf, FaceTheHand, markerOf, modelOf, type PartBox } from '../../nd/kit';
+import { heldVessel } from '../../nd/vessel';
 import { placeSlots, type SlotAim, type SlotSource } from '../nd-place/slots';
 
 const T = (zh: string, en: string): Text => ({ zh, en });
@@ -53,6 +55,52 @@ type PartKind = 'hopper' | 'switch' | 'cup' | 'body';
 function bagIn(h: Held): ItemInstance | null {
   return h?.kind === 'item' && h.item.item === ND_COFFEE_PACK ? h.item : null;
 }
+
+/** true when the coffee maker has electrical power (vehicle/generator) or external heat (lit stove/fire) */
+export function hasPowerOrHeat(ctx: GameContext | null, l: Loose): boolean {
+  if (!ctx) return false;
+  if (powerOf(ctx, l) === 'on') return true;
+  const warmers = ctx.warmers;
+  for (let i = 0; i < warmers.length; i++) {
+    if (warmers[i](l.x, l.z) > 0) return true;
+  }
+  return false;
+}
+
+/** active NdCoffee instance for live card power/heat status lookup */
+let activeCoffeeSys: NdCoffee | null = null;
+
+registerItemCardLines({ item: ND_COFFEE_MACHINE }, (inst, card) => {
+  const s = coffeeOf(inst);
+  const fill = Math.max(0, s.fill ?? 0);
+  const water = coffeeWaterOf(inst);
+  card.bars.push({
+    label: '咖啡豆',
+    value: fill,
+    max: ND_COFFEE.bag,
+    text: fill > 0.005 ? `${fill.toFixed(2)} / ${ND_COFFEE.bag.toFixed(1)} L` : '空的',
+    tone: fill > 0.005 ? 'oil' : 'bad',
+  });
+  card.bars.push({
+    label: '清水箱',
+    value: water,
+    max: ND_COFFEE.waterMax,
+    text: water > 0.005 ? `${water.toFixed(2)} / ${ND_COFFEE.waterMax.toFixed(1)} L` : '缺水',
+    tone: water > 0.005 ? 'water' : 'bad',
+  });
+  if (s.cup) card.rows.push({ value: itemDef(s.cup.item).name.zh, label: '杯座' });
+  if (s.brew !== undefined) {
+    card.notes.push({ text: `正在煮咖啡 (${ND_COFFEE.watts} W)`, tone: 'ok' });
+    return;
+  }
+  if (s.pour !== undefined) {
+    card.notes.push({ text: '正在出咖啡', tone: 'ok' });
+    return;
+  }
+  const sys = activeCoffeeSys;
+  const status = sys?.cardPowerStatus(inst.uid);
+  if (status) card.notes.push(status);
+});
 
 class Part implements GarageDevice {
   readonly id: string;
@@ -175,8 +223,29 @@ export class NdCoffee implements System<GameContext>, InteractSource {
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
+    activeCoffeeSys = this;
     const slots = placeSlots(ctx);
     if (!slots.includes(this.cupSlot)) slots.push(this.cupSlot);
+  }
+
+  /** live power/heat status note for a loose coffee maker's item card */
+  cardPowerStatus(uid: string): { text: string; tone: 'ok' | 'info' | 'warn' } | null {
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    for (let i = 0; i < this.list.length; i++) {
+      const m = this.list[i];
+      if (m.item.uid !== uid) continue;
+      const pwr = powerOf(ctx, m.l);
+      if (pwr === 'on') {
+        const powerSys = ctx.systems.get('power') as { statusOf?: Map<string, { text: string; tone: 'ok' | 'info' | 'warn' }> } | undefined;
+        const st = powerSys?.statusOf?.get(uid);
+        return st ? { text: st.text, tone: st.tone } : { text: `已通电 (${ND_COFFEE.watts} W)`, tone: 'ok' };
+      }
+      if (hasPowerOrHeat(ctx, m.l)) return { text: '借炉火加热中', tone: 'ok' };
+      if (pwr === 'flat') return { text: '电瓶留有 20% 打火保护', tone: 'warn' };
+      return { text: '未通电 · 需车内、12 m 内发电机或炉火', tone: 'warn' };
+    }
+    return null;
   }
 
   /** what is in the hands now */
@@ -240,11 +309,16 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     // (the beans ground first, then brewed: docs/V3/plan/growth.md §一 4)
     if (s.brew !== undefined) return s.brew < GRIND_S ? T('正在磨豆', 'Grinding') : T('正在煮', 'Brewing');
     if (s.pour !== undefined) return T('正在流', 'The coffee is running');
-    switch (coffeeLack(m.item)) {
+    const powered = hasPowerOrHeat(this.ctx, m.l);
+    switch (coffeeLack(m.item, powered)) {
       case 'cup':
         return T('先放壶或杯子', 'No pot or cup under the spout');
       case 'coffee':
         return T('没有咖啡豆', 'The hopper is empty');
+      case 'water':
+        return T('缺水', 'Add clean water first');
+      case 'power':
+        return this.ctx && powerOf(this.ctx, m.l) === 'flat' ? T('没电了', 'Battery low') : T('未通电', 'Needs power or heat');
       case 'full':
         return T('杯子满了', 'The cup is full');
       default:
@@ -286,21 +360,93 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     // the switch (and the machine anywhere else): on, or what it lacks said, and it stays off
     if (working(it)) return;
     blip('click', 0.8);
-    const lack = coffeeLack(it);
-    if (lack) return void ctx.player.flashWhy(lack === 'cup' ? '先放壶或杯子' : lack === 'coffee' ? '没有咖啡豆' : '杯子满了');
-    startBrew(it);
+    const powered = hasPowerOrHeat(ctx, m.l);
+    const lack = coffeeLack(it, powered);
+    if (lack) {
+      const msg =
+        lack === 'cup'
+          ? '先放壶或杯子'
+          : lack === 'coffee'
+            ? '没有咖啡豆'
+            : lack === 'water'
+              ? '缺水'
+              : lack === 'power'
+                ? powerOf(ctx, m.l) === 'flat'
+                  ? '没电了'
+                  : '未通电'
+                : '杯子满了';
+      return void ctx.player.flashWhy(msg);
+    }
+    if (!startBrew(it, powered)) return;
     // (the beans ground first: the grinder, then the brewing's glugs)
     ctx.sound('coffee_grind', 0.9);
     ctx.loose.touch(m.l);
   }
 
-  take(_m: Machine, _kind: PartKind, _held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
-    // Cups and coffee pots dock exclusively through R-mode magnetic placement (cupSlot) so LMB never conflicts with brewing.
-    return null;
+  take(m: Machine, kind: PartKind, held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
+    // Pour clean water into the coffee maker reservoir via hopper or body; cups/pots dock via R-mode cupSlot.
+    if ((kind !== 'hopper' && kind !== 'body') || working(m.item)) return null;
+    if (held.kind === 'tool') {
+      const toolWhy = nonWaterToolWhy(held.tool);
+      if (toolWhy) {
+        return {
+          ok: false,
+          word: toolWhy.includes('冷却液') ? T('含冷却液不可饮用', 'Contains coolant') : T('需清水', 'Needs clean water'),
+        };
+      }
+    }
+    if (held.kind === 'item' && itemCoolantRatio(held.item) > 1e-4) {
+      return { ok: false, word: T('含冷却液不可饮用', 'Contains coolant') };
+    }
+    const hv = heldVessel(held);
+    if (!hv) return null;
+    if (held.kind === 'item' && held.item.item === 'ing_milk') return null;
+    if (hv.liquid !== null && hv.liquid !== 'water') {
+      if (held.kind === 'item' && isCup(held.item)) return null;
+      return { ok: false, word: T('需清水', 'Needs clean water') };
+    }
+    if (hv.litres < 0.01) {
+      if (held.kind === 'item' && isCup(held.item)) return null;
+      if (coffeeWaterRoom(m.item) <= 0.005) return null;
+      return { ok: false, word: T('缺水', 'Vessel is empty') };
+    }
+    if (coffeeWaterRoom(m.item) <= 0.005) {
+      return { ok: false, word: T('水箱满了', 'Water tank full') };
+    }
+    return { ok: true, word: T('倒水', 'Pour water'), keep: true };
   }
 
-  useWith(_m: Machine, _held: NonNullable<Held>): void {
-    // Handled via R-mode cupSlot docking.
+  useWith(m: Machine, held: NonNullable<Held>): void {
+    const ctx = this.ctx;
+    if (!ctx || working(m.item)) return;
+    if (held.kind === 'item' && itemCoolantRatio(held.item) > 1e-4) {
+      ctx.player.flashWhy('含冷却液不可饮用');
+      return;
+    }
+    if (held.kind === 'tool') {
+      const toolWhy = nonWaterToolWhy(held.tool);
+      if (toolWhy) {
+        ctx.player.flashWhy(toolWhy.includes('冷却液') ? '含冷却液不可饮用' : '需清水');
+        return;
+      }
+    }
+    const hv = heldVessel(held);
+    if (!hv || hv.liquid !== 'water' || hv.litres < 0.01) return;
+    const room = coffeeWaterRoom(m.item);
+    if (room <= 0.005) {
+      ctx.player.flashWhy('水箱满了');
+      return;
+    }
+    const moved = addCoffeeWater(m.item, Math.min(room, hv.litres));
+    if (moved <= 0) return;
+    hv.litres = Math.max(0, hv.litres - moved);
+    if (hv.litres <= 0.005) {
+      hv.litres = 0;
+      hv.liquid = null;
+    }
+    ctx.sound('pour_water', 0.8);
+    ctx.loose.touch(m.l);
+    ctx.player.flashWhy(`水箱 ${coffeeWaterOf(m.item).toFixed(2)}/${ND_COFFEE.waterMax.toFixed(1)} L`);
   }
 
   /** R-mode magnetic snap for coffee pots and mugs aiming near an empty, idle coffee maker */
@@ -369,8 +515,17 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     for (const m of this.list) {
       const it = m.item;
       if (!working(it)) continue;
-      const r = coffeeStep(it, dt);
+      const powered = hasPowerOrHeat(ctx, m.l);
+      const r = coffeeStep(it, dt, powered);
       const near = this.near2(m) < 64;
+      if (r.stopped) {
+        ctx.loose.touch(m.l);
+        if (near) {
+          ctx.sound('power_off', 0.5);
+          ctx.player.flashWhy(powerOf(ctx, m.l) === 'flat' ? '没电了' : '未通电');
+        }
+        continue;
+      }
       const st = coffeeOf(it);
       // continuous bubbling glugs while brewing after the beans finish grinding, and steady pouring sound while flowing into the cup
       if (st.brew !== undefined && st.brew >= GRIND_S && near) {
@@ -545,7 +700,16 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     return {
       machines: this.list.map((m) => {
         const s = coffeeOf(m.item);
-        return { uid: m.l.uid, looked: m.looked, fill: s.fill ?? 0, cup: s.cup ? { item: s.cup.item, litres: s.cup.litres ?? 0, room: cupRoom(s.cup) } : null, brew: s.brew ?? null, pour: s.pour ?? null, lack: coffeeLack(m.item) };
+        return {
+          uid: m.l.uid,
+          looked: m.looked,
+          fill: s.fill ?? 0,
+          water: coffeeWaterOf(m.item),
+          cup: s.cup ? { item: s.cup.item, litres: s.cup.litres ?? 0, room: cupRoom(s.cup) } : null,
+          brew: s.brew ?? null,
+          pour: s.pour ?? null,
+          lack: coffeeLack(m.item, hasPowerOrHeat(this.ctx, m.l)),
+        };
       }),
     };
   }
@@ -571,6 +735,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   };
 
   dispose(): void {
+    if (activeCoffeeSys === this) activeCoffeeSys = null;
     if (this.ctx) {
       const slots = placeSlots(this.ctx);
       const i = slots.indexOf(this.cupSlot);

@@ -9,12 +9,17 @@
  * Pure: no three, no DOM.
  */
 import { itemDef, type ItemInstance } from '../../modcar/items';
+import { isCoolantContaminated } from './water';
 
 export const ND_COFFEE = {
   /** a bag poured in (s) */
   pourS: 1,
   /** what a bag is good for (L of coffee) */
   bag: 1,
+  /** clean water reservoir capacity (L) */
+  waterMax: 1.0,
+  /** electrical draw while brewing (W) */
+  watts: 600,
   /** brewing (s), then the flow into the cup (L/s) */
   brewS: 7.5,
   flow: 0.5,
@@ -23,6 +28,8 @@ export const ND_COFFEE = {
 export interface NdCoffeeState {
   /** the coffee in its hopper, as litres it is still good for */
   fill?: number;
+  /** clean water in its reservoir (L, 0..ND_COFFEE.waterMax) */
+  water?: number;
   /** the cup under its spout (it goes with the machine) */
   cup?: ItemInstance;
   /** brewing: seconds since the switch; pouring: litres still to run into the cup */
@@ -66,14 +73,45 @@ export function working(m: ItemInstance): boolean {
   return s.brew !== undefined || s.pour !== undefined;
 }
 
-/** what it still lacks before it can brew ('' nothing) */
-export type CoffeeLack = 'cup' | 'coffee' | 'full' | 'busy' | '';
+/** clean water currently in the coffee maker's reservoir (L) */
+export function coffeeWaterOf(m: ItemInstance): number {
+  return Math.max(0, coffeeOf(m).water ?? 0);
+}
 
-export function coffeeLack(m: ItemInstance): CoffeeLack {
+/** remaining room in the coffee maker's water reservoir (L) */
+export function coffeeWaterRoom(m: ItemInstance): number {
+  return Math.max(0, ND_COFFEE.waterMax - coffeeWaterOf(m));
+}
+
+/** add clean water (L) into the coffee maker's reservoir; returns litres actually added */
+export function addCoffeeWater(m: ItemInstance, litres: number): number {
+  if (!(litres > 0)) return 0;
+  const s = st(m);
+  const cur = Math.max(0, s.water ?? 0);
+  const add = Math.max(0, Math.min(litres, ND_COFFEE.waterMax - cur));
+  if (add <= 1e-5) return 0;
+  s.water = Math.round((cur + add) * 10000) / 10000;
+  return add;
+}
+
+/** cancel an active brew cycle (e.g. power/heat lost mid-brew); returns true if a brew was aborted */
+export function abortBrew(m: ItemInstance): boolean {
+  const s = m.state?.ndCoffee;
+  if (!s || s.brew === undefined) return false;
+  delete s.brew;
+  return true;
+}
+
+/** what it still lacks before it can brew ('' nothing) */
+export type CoffeeLack = 'cup' | 'coffee' | 'water' | 'power' | 'full' | 'busy' | '';
+
+export function coffeeLack(m: ItemInstance, powered = true): CoffeeLack {
   const s = coffeeOf(m);
   if (working(m)) return 'busy';
   if (!s.cup) return 'cup';
   if ((s.fill ?? 0) <= 1e-4) return 'coffee';
+  if ((s.water ?? 0) <= 1e-4) return 'water';
+  if (!powered) return 'power';
   if (cupRoom(s.cup) <= 1e-4) return 'full';
   return '';
 }
@@ -90,10 +128,12 @@ export function pourBag(m: ItemInstance): boolean {
   return true;
 }
 
-/** a cup put under its spout (none there yet): true when it went */
+/** a cup put under its spout (none there yet; rejects coolant-contaminated or non-coffee-filled mugs): true when it went */
 export function putCup(m: ItemInstance, cup: ItemInstance): boolean {
   const s = st(m);
   if (s.cup || !isCup(cup) || working(m)) return false;
+  if (isCoolantContaminated(cup)) return false;
+  if ((cup.litres ?? 0) > 1e-4 && cup.state?.liquid && cup.state.liquid !== 'coffee') return false;
   s.cup = cup;
   return true;
 }
@@ -108,24 +148,28 @@ export function takeCup(m: ItemInstance): ItemInstance | null {
 }
 
 /** the switch: brewing begins (true) if nothing lacks */
-export function startBrew(m: ItemInstance): boolean {
-  if (coffeeLack(m)) return false;
+export function startBrew(m: ItemInstance, powered = true): boolean {
+  if (coffeeLack(m, powered)) return false;
   st(m).brew = 0;
   return true;
 }
 
-/** a step of brewing and pouring: what ran into the cup this step (L), and whether it has just finished */
-export function coffeeStep(m: ItemInstance, dt: number): { ran: number; done: boolean; poured: boolean } {
+/** a step of brewing and pouring: what ran into the cup this step (L), whether finished, and whether aborted by power loss */
+export function coffeeStep(m: ItemInstance, dt: number, powered = true): { ran: number; done: boolean; poured: boolean; stopped?: boolean } {
   const s = st(m);
   let ran = 0;
   let poured = false;
   if (s.brew !== undefined) {
+    if (!powered) {
+      delete s.brew;
+      return { ran: 0, done: false, poured: false, stopped: true };
+    }
     s.brew += dt;
     if (s.brew < ND_COFFEE.brewS) return { ran, done: false, poured };
-    // brewed: the coffee runs (as much as the hopper has or the cup takes)
+    // brewed: the coffee runs (bounded strictly by hopper beans, reservoir water, and cup room)
     dt = s.brew - ND_COFFEE.brewS;
     delete s.brew;
-    const want = Math.min(s.fill ?? 0, s.cup ? cupRoom(s.cup) : 0);
+    const want = Math.min(s.fill ?? 0, s.water ?? 0, s.cup ? cupRoom(s.cup) : 0);
     if (want <= 1e-5) return { ran, done: true, poured };
     s.pour = want;
     poured = true;
@@ -134,11 +178,13 @@ export function coffeeStep(m: ItemInstance, dt: number): { ran: number; done: bo
     const d = Math.min(s.pour, ND_COFFEE.flow * dt);
     s.pour -= d;
     s.fill = Math.max(0, (s.fill ?? 0) - d);
+    s.water = Math.max(0, (s.water ?? 0) - d);
     if (s.cup) s.cup.litres = (s.cup.litres ?? 0) + d;
     ran = d;
     if (s.pour <= 1e-6) {
       delete s.pour;
       if ((s.fill ?? 0) <= 1e-4) delete s.fill;
+      if ((s.water ?? 0) <= 1e-4) delete s.water;
       return { ran, done: true, poured };
     }
   }

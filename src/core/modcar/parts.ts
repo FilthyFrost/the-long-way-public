@@ -697,8 +697,7 @@ const CAB: PartDef[] = [
   P({ id: 'seat_office', cat: 'seat', name: { zh: '办公椅', en: 'Office chair' }, mass: 14, carry: 'medium', tags: ['meme'], seat: { eyeUp: 1.02, eyeBack: 0.12, comfort: 0.7, swivel: true } }),
   P({ id: 'seat_saddle', cat: 'seat', name: { zh: '摩托坐垫', en: 'Motorcycle saddle' }, mass: 3, carry: 'small', tags: ['stock:moto'], seat: { eyeUp: 0.86, eyeBack: 0.05, comfort: 0.4 } }),
   P({ id: 'seat_crate', cat: 'seat', name: { zh: '木箱', en: 'Wooden crate' }, mass: 6, carry: 'medium', tags: ['meme'], seat: { eyeUp: 0.96, eyeBack: 0.05, comfort: 0.15 } }),
-  P({ id: 'radio_old', cat: 'radio', name: { zh: '老式收音机', en: 'Old radio' }, mass: 1.5, carry: 'small', tags: ['stock:sedan', 'stock:pickup', 'stock:van', 'stock:turtle', 'stock:goat', 'stock:snail', 'stock:camel'], radio: { tape: false, watts: 8 } }),
-  P({ id: 'radio_tape', cat: 'radio', name: { zh: '卡带机', en: 'Tape deck' }, mass: 2, carry: 'small', tags: ['stock:rv', 'stock:wagon', 'stock:fox', 'stock:buffalo', 'stock:rhino', 'stock:elephant'], radio: { tape: true, watts: 12 } }),
+  P({ id: 'radio_tape', cat: 'radio', name: { zh: '卡带机', en: 'Tape deck' }, mass: 2, carry: 'small', tags: ['stock:sedan', 'stock:pickup', 'stock:van', 'stock:turtle', 'stock:goat', 'stock:snail', 'stock:camel', 'stock:rv', 'stock:wagon', 'stock:fox', 'stock:buffalo', 'stock:rhino', 'stock:elephant'], radio: { tape: true, watts: 12 } }),
   P({ id: 'hb_stock', cat: 'handbrake', name: { zh: '手刹', en: 'Handbrake' }, mass: 2, carry: 'small', tags: ['stock:sedan', 'stock:pickup', 'stock:rv', 'stock:van', 'stock:turtle', 'stock:goat', 'stock:wagon', 'stock:fox', 'stock:snail', 'stock:buffalo', 'stock:rhino', 'stock:elephant', 'stock:camel'], handbrake: { strength: 1 } }),
   P({ id: 'hb_drift', cat: 'handbrake', name: { zh: '漂移长杆手刹', en: 'Drift handbrake' }, mass: 3, carry: 'small', handbrake: { strength: 1.6 } }),
   P({ id: 'gl_stock', cat: 'gearLever', name: { zh: '挡杆', en: 'Gear lever' }, mass: 1, carry: 'small', tags: ['stock:sedan', 'stock:pickup', 'stock:rv', 'stock:van', 'stock:turtle', 'stock:goat', 'stock:wagon', 'stock:snail', 'stock:buffalo', 'stock:rhino', 'stock:elephant', 'stock:camel'], gearLever: { shift: 1 } }),
@@ -773,14 +772,22 @@ export function keepInsideClean(inst: { part: string; dirt: number; rust: number
   if (inst.crust !== undefined) inst.crust = 0;
 }
 
+/** retired part ids mapped to their canonical replacement (for seamless save/URL migration) */
+export const RETIRED_PARTS: Readonly<Record<string, string>> = { radio_old: 'radio_tape' };
+
+/** map a retired part id to its canonical replacement; unknown ids pass through unchanged */
+export function normalizePartId(id: string): string {
+  return Object.prototype.hasOwnProperty.call(RETIRED_PARTS, id) ? RETIRED_PARTS[id] : id;
+}
+
 export function partDef(id: string): PartDef {
-  const p = BY_ID.get(id);
+  const p = BY_ID.get(normalizePartId(id));
   if (!p) throw new Error(`unknown ModCar part "${id}"`);
   return p;
 }
 
 export function hasPart(id: string): boolean {
-  return BY_ID.has(id);
+  return BY_ID.has(normalizePartId(id));
 }
 
 export function partsOf(cat: Category): PartDef[] {

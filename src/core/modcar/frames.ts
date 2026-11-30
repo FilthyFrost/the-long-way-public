@@ -124,7 +124,7 @@ export const CAT_LABEL: Record<Category, Text> = {
   roof: { zh: '车顶', en: 'roof' },
   armor: { zh: '侧装甲', en: 'side armour' },
   horn: { zh: '喇叭', en: 'horn' },
-  radio: { zh: '收音机', en: 'radio' },
+  radio: { zh: '卡带机', en: 'tape deck' },
   handbrake: { zh: '手刹', en: 'handbrake' },
   gearLever: { zh: '挡杆', en: 'gear lever' },
   ignition: { zh: '点火开关', en: 'ignition' },

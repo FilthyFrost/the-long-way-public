@@ -15,7 +15,7 @@ import { keepInsideClean, partDef } from '../../core/modcar/parts';
 import { paintHex } from '../../core/modcar/palette';
 import { paintNow, sprayTier } from '../../core/modcar/paint';
 import { toolModelId, type Tool } from '../../core/modcar/tools';
-import type { ThingBox } from '../../core/modcar/cargo';
+import type { CargoZone, ThingBox } from '../../core/modcar/cargo';
 import type { PartInstance } from '../../core/modcar/types';
 import type { RenderCore } from '../render/core';
 import type { CarLook } from '../render/carMaterials';
@@ -118,6 +118,14 @@ export interface Carrier {
   readonly solid?: { readonly solid: Solid };
   /** tag prefix of composite walkable solids owned by this carrier (VehicleWalkSolids.prefix) */
   readonly solidTag?: string;
+  /** open non-wall cargo zone containing world point (wx, wy, wz), optionally including open door/trunk entry portals (zero alloc) */
+  openCargoZoneAt?(wx: number, wy: number, wz: number, margin?: number, portal?: boolean): CargoZone | null;
+  /** world-space floor height of `zone` at world (wx, wz) (zero alloc) */
+  cargoZoneFloorAt?(wx: number, wz: number, zone: CargoZone): number;
+  /** clamp world point (wx, wy, wz) slightly inward from `zone` edges into `out` (zero alloc) */
+  clampToCargoZone?(wx: number, wy: number, wz: number, zone: CargoZone, halfX: number, halfZ: number, out: { x: number; y: number; z: number }): void;
+  /** softly contain horizontal flight against `zone` interior walls/backrest (zero alloc); returns true when deflected */
+  containInCargoZone?(wx: number, wy: number, wz: number, vx: number, vz: number, zone: CargoZone, out: { x: number; z: number; vx: number; vz: number }): boolean;
 }
 
 /** what a thing comes down onto: the height of that surface (world), the vehicle it rides with there, the thing lying about it lies on */
@@ -346,6 +354,10 @@ export class LooseThings {
   private readonly qa = new THREE.Quaternion();
   private readonly qLie = new THREE.Quaternion();
   private readonly va = new THREE.Vector3();
+  private readonly clampOut = { x: 0, y: 0, z: 0 };
+  private readonly containOut = { x: 0, z: 0, vx: 0, vz: 0 };
+  private readonly zoneHit: { cr: Carrier | null; zone: CargoZone | null } = { cr: null, zone: null };
+  private readonly capSup: Support = { y: 0, on: null, under: null };
 
   /** Place a non-riding loose item's object at (x, y, z) with its upright yaw or static side-lie quaternion (zero alloc). */
   private poseStatic(l: Loose): void {
@@ -1028,6 +1040,14 @@ export class LooseThings {
         y = v;
         on = cr;
       }
+      const cz = cr.openCargoZoneAt?.(mx, fromY, mz, 0.06);
+      if (cz && cr.cargoZoneFloorAt) {
+        const fy = cr.cargoZoneFloorAt(mx, mz, cz);
+        if (fy <= fromY + 0.08 && fy > y) {
+          y = fy;
+          on = cr;
+        }
+      }
     }
     // a thing lying about straight under its middle: it lies on its top there, or on what of it (or of what else lies
     // there) stands a little higher under the rest of it — a chest's iron bands — but not on what rises well over it
@@ -1143,6 +1163,8 @@ export class LooseThings {
       this.solidsNear(foot.x, foot.z, reach + 0.5, near);
       const body = on?.solid?.solid;
       const ownTag = on?.solidTag ?? '';
+      const checkY = y + box.minY + Math.max(0.05, (box.maxY - box.minY) * 0.25);
+      const carriers = this.carriers();
       for (const b of near) {
         if (b === body || b.y1 <= y0 + 0.02 || b.y0 >= y1 - 0.01) continue;
         // Inside a composite walkable vehicle (RV/camper/truck), NEVER skip its interior walls or roof solids!
@@ -1150,6 +1172,20 @@ export class LooseThings {
         if (ownTag && b.tag.startsWith(ownTag)) {
           const isWallOrRoof = b.tag.endsWith(':wall') || b.tag.endsWith(':roof');
           if (!isWallOrRoof && (b.floor || shrink >= 1)) continue;
+        }
+        // Exempt a carrier's solid :body shell whenever the item is inside/entering an open non-wall cargo zone.
+        if (b.tag.endsWith(':body')) {
+          let owner: Carrier | null = ownTag && b.tag.startsWith(ownTag) ? on : null;
+          if (!owner) {
+            for (let ci = 0; ci < carriers.length; ci++) {
+              const cr = carriers[ci];
+              if (cr.solidTag && b.tag.startsWith(cr.solidTag)) {
+                owner = cr;
+                break;
+              }
+            }
+          }
+          if (owner?.openCargoZoneAt?.(foot.x, checkY, foot.z, 0.08, true)) continue;
         }
         if (rectsOverlap(foot, b)) return `solid:${b.tag}`;
       }
@@ -1198,8 +1234,74 @@ export class LooseThings {
     l.fresh = undefined;
   }
 
+  /** find an open non-wall cargo zone carrier at (wx, wy, wz) (zero alloc) */
+  private findOpenCargoZone(wx: number, wy: number, wz: number, margin: number, prefer: Carrier | null = null): { cr: Carrier; zone: CargoZone } | null {
+    if (prefer?.openCargoZoneAt) {
+      const z = prefer.openCargoZoneAt(wx, wy, wz, margin);
+      if (z) {
+        this.zoneHit.cr = prefer;
+        this.zoneHit.zone = z;
+        return this.zoneHit as { cr: Carrier; zone: CargoZone };
+      }
+    }
+    const carriers = this.carriers();
+    for (let i = 0; i < carriers.length; i++) {
+      const cr = carriers[i];
+      if (cr === prefer || !cr.openCargoZoneAt) continue;
+      const z = cr.openCargoZoneAt(wx, wy, wz, margin);
+      if (z) {
+        this.zoneHit.cr = cr;
+        this.zoneHit.zone = z;
+        return this.zoneHit as { cr: Carrier; zone: CargoZone };
+      }
+    }
+    return null;
+  }
+
+  /** clamp inward slightly, tag l.stow, immediately ride on `cr` and re-weigh */
+  private captureInCargoZone(l: Loose, box: ThingBox, cr: Carrier, zone: CargoZone, sup: Support): void {
+    const hx = (box.maxX - box.minX) * 0.5;
+    const hz = (box.maxZ - box.minZ) * 0.5;
+    let cur = sup;
+    if (cr.clampToCargoZone) {
+      const cy = Math.max(l.y, cur.y) + Math.max(0.02, -box.minY);
+      cr.clampToCargoZone(l.x, cy, l.z, zone, hx, hz, this.clampOut);
+      const moved = Math.hypot(this.clampOut.x - l.x, this.clampOut.z - l.z) > 1e-4;
+      l.x = this.clampOut.x;
+      l.z = this.clampOut.z;
+      if (moved) {
+        const ns = this.supportFor(box, l.x, l.z, l.yaw, Math.max(l.y, cur.y) + box.minY + 0.15, l);
+        if (Number.isFinite(ns.y) && (ns.on === cr || ns.under?.riding?.on === cr)) cur = ns;
+      }
+    }
+    let y = cur.y;
+    let under = cur.under?.riding?.on === cr ? cur.under : null;
+    if (cr.cargoZoneFloorAt) {
+      const fy = cr.cargoZoneFloorAt(l.x, l.z, zone);
+      if (!Number.isFinite(y) || y < fy - 0.05) {
+        y = fy;
+        under = null;
+      }
+    }
+    this.capSup.y = y;
+    this.capSup.on = cr;
+    this.capSup.under = under;
+    l.stow = zone.id;
+    this.settleOn(l, box, this.capSup, 'fell');
+    this.reseatAbove(l);
+    this.weightChanged?.(cr);
+  }
+
   /** a thing let fall comes down where it is: on the surface under it; in the way of something there, moved to the nearest place within a metre clear of everything */
   private land(l: Loose, box: ThingBox, sup: Support): void {
+    const targetCr = sup.on ?? sup.under?.riding?.on ?? null;
+    if (targetCr) {
+      const hitZone = this.findOpenCargoZone(l.x, Math.max(l.y + box.minY, sup.y) + 0.04, l.z, 0.06, targetCr);
+      if (hitZone && hitZone.cr === targetCr) {
+        this.captureInCargoZone(l, box, targetCr, hitZone.zone, sup);
+        return;
+      }
+    }
     let s = sup;
     if (this.blockerAt(box, l.x, s.y + REST_GAP - box.minY, l.z, l.yaw, l, s.under, s.on)) {
       const free = this.freeSpot(l, box, l.x, l.z, l.y + box.minY + 0.05);
@@ -1336,6 +1438,14 @@ export class LooseThings {
       } else {
         l.z = nz;
       }
+      // Gently contain tossed items against open non-wall cargo zone interior walls/backrest so they settle inside
+      const inZone = this.findOpenCargoZone(l.x, l.y + box.minY + 0.05, l.z, 0.06, sup.on ?? sup.under?.riding?.on ?? null);
+      if (inZone && inZone.cr.containInCargoZone && inZone.cr.containInCargoZone(l.x, l.y + box.minY + 0.05, l.z, f.vx, f.vz, inZone.zone, this.containOut)) {
+        l.x = this.containOut.x;
+        l.z = this.containOut.z;
+        f.vx = this.containOut.vx;
+        f.vz = this.containOut.vz;
+      }
       // up / down: bounce off interior ceilings while rising, settle/bounce onto floors while falling
       const ny = l.y + f.vy * h;
       if (f.vy > 0 && this.blockerAt(box, l.x, ny, l.z, l.yaw, l, sup.under, sup.on, 0.95)) {
@@ -1345,6 +1455,14 @@ export class LooseThings {
       } else {
         sup = this.supportFor(box, l.x, l.z, l.yaw, l.y + box.minY + 0.02, l);
         if (ny + box.minY <= sup.y + REST_GAP) {
+          const targetCr = sup.on ?? sup.under?.riding?.on ?? null;
+          if (targetCr) {
+            const hitZone = this.findOpenCargoZone(l.x, Math.max(l.y + box.minY, sup.y) + 0.04, l.z, 0.06, targetCr);
+            if (hitZone && hitZone.cr === targetCr) {
+              this.captureInCargoZone(l, box, targetCr, hitZone.zone, sup);
+              return;
+            }
+          }
           l.y = sup.y + REST_GAP - box.minY;
           if (f.vy < -1.5) {
             f.vy = -f.vy * 0.25;

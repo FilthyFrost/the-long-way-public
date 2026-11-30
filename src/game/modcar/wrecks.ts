@@ -16,7 +16,7 @@ import { itemSig } from '../../core/modcar/items';
 import type { Build, PartInstance } from '../../core/modcar/types';
 import { isRare, rollFound, rollWreck, type WreckRoll } from '../../core/modcar/wrecks';
 import { lootRules } from '../../core/modcar/loot';
-import { PAD_FROM, type Site } from '../../core/world/sites';
+import { PAD_FROM, SITE_SLOT, type Site } from '../../core/world/sites';
 import { SitePlanner, vehiclePlan, type VehiclePlanned } from '../../core/modcar/schedule';
 import { roomRev } from '../../core/modcar/aboard';
 import { frameSize } from '../../core/modcar/frames';
@@ -25,6 +25,7 @@ import type { World } from '../../core/world/terrain';
 import type { RenderCore } from '../render/core';
 import type { SavedLoose } from './save';
 import type { ModVehicle } from './vehicle';
+import { PRUNE_BEHIND_M, siteIdOf, stretchOf } from './worldSave';
 
 /** come this close to a wreck and it is there; go this far off and it goes (m) */
 export const WRECK_NEAR = 230;
@@ -44,6 +45,36 @@ export interface SavedWreck {
   loose: SavedLoose[];
   /** which making of its living space the things in it were put in under (core/modcar/aboard.ts roomRev); absent: the first */
   room?: number;
+  /** road arc length (m) where this wreck stands, for behind-player pruning */
+  s?: number;
+  /** true when modified/looted/pushed by the player; explicit false marks an untouched entry eligible for pruning */
+  touched?: boolean;
+}
+
+/**
+ * Prune explicitly untouched kept wrecks more than `maxBehind` metres behind `playerS`,
+ * always preserving genuinely player-modified or looted wrecks (`touched !== false`).
+ */
+export function pruneKeptWrecks(
+  kept: Map<string, SavedWreck>,
+  playerS: number,
+  sOf: (id: string, w: SavedWreck) => number | null,
+  maxBehind = PRUNE_BEHIND_M,
+  isUnchanged?: (id: string, w: SavedWreck) => boolean,
+): number {
+  if (!Number.isFinite(playerS) || playerS <= maxBehind) return 0;
+  const cutoff = playerS - maxBehind;
+  let pruned = 0;
+  for (const [id, w] of [...kept]) {
+    const untouch = w.touched === false || (isUnchanged ? isUnchanged(id, w) : false);
+    if (!untouch) continue;
+    const ws = sOf(id, w);
+    if (ws !== null && Number.isFinite(ws) && ws < cutoff) {
+      kept.delete(id);
+      pruned++;
+    }
+  }
+  return pruned;
 }
 
 /** the wrecks in a save: the ones kept as they were left, the ones taken (vehicles of one's own now) */
@@ -424,7 +455,7 @@ export class Wrecks {
       } else roll = rollWreck(sp.seed, sp.type, sp.stripped, sp.s, false, lootRules(this.host.world?.rules?.version ?? 1));
       v = this.host.addVehicle(roll.build, sp.x, sp.z, sp.yaw);
     }
-    const l: LiveWreck = { spot: sp, v, roll, x0: k?.x ?? sp.x, z0: k?.z ?? sp.z, sig: '', kept: !!k, opened: new Set(), greeted: false };
+    const l: LiveWreck = { spot: sp, v, roll, x0: k?.x ?? sp.x, z0: k?.z ?? sp.z, sig: '', kept: !!k && k.touched !== false, opened: new Set(), greeted: false };
     this.live.set(sp.id, l);
     this.byVehicle.set(v, l);
     this.spawned++;
@@ -451,7 +482,32 @@ export class Wrecks {
   private keep(l: LiveWreck): void {
     const v = l.v;
     const rev = roomRev(v.build.frame);
-    this.kept.set(l.spot.id, { build: v.build, x: v.sim.px, z: v.sim.pz, yaw: v.sim.yaw, loose: this.host.ridersOf(v), ...(rev ? { room: rev } : {}) });
+    this.kept.set(l.spot.id, {
+      build: v.build,
+      x: v.sim.px,
+      z: v.sim.pz,
+      yaw: v.sim.yaw,
+      loose: this.host.ridersOf(v),
+      ...(rev ? { room: rev } : {}),
+      s: Math.round(l.spot.s * 100) / 100,
+      touched: true,
+    });
+  }
+
+  /** Road arc length `s` of a saved wreck (m), from explicit `w.s`, live spot, or stretch metadata. */
+  private wreckSOf(id: string, w: SavedWreck): number | null {
+    if (typeof w.s === 'number' && Number.isFinite(w.s)) return w.s;
+    const live = this.live.get(id);
+    if (live) return live.spot.s;
+    const sid = siteIdOf(id);
+    const k = stretchOf(sid);
+    if (k < 0) return null;
+    const world = this.host.world;
+    if (world?.sites?.ready?.(k)) {
+      const found = world.sites.sitesOf(k).find((x) => x.id === sid);
+      return found ? found.s : null;
+    }
+    return (k + 1) * SITE_SLOT;
   }
 
   private despawn(l: LiveWreck): void {
@@ -467,9 +523,21 @@ export class Wrecks {
     for (const l of [...this.live.values()]) this.despawn(l);
   }
 
-  /** for the save: the kept ones (the touched ones there now too), the taken ones */
-  snapshot(): WrecksSave {
+  /** for the save: the kept ones (the touched ones there now too), the taken ones; prunes untouched kept entries > maxBehind behind playerS */
+  snapshot(playerS?: number, maxBehind = PRUNE_BEHIND_M): WrecksSave {
     for (const l of this.live.values()) if (this.touched(l)) this.keep(l);
+    if (playerS !== undefined && Number.isFinite(playerS) && playerS > maxBehind) {
+      pruneKeptWrecks(
+        this.kept,
+        playerS,
+        (id, w) => this.wreckSOf(id, w),
+        maxBehind,
+        (id) => {
+          const live = this.live.get(id);
+          return !!live && live.sig !== '' && !this.touched(live);
+        },
+      );
+    }
     return { kept: Object.fromEntries(this.kept), gone: [...this.gone] };
   }
 

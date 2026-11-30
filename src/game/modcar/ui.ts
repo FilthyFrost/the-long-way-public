@@ -151,14 +151,15 @@ const CSS = `
 export const HELP = `<h3>按键</h3>
 <h5>鼠标</h5><table>
 <tr><td class="k">左键</td><td class="v">拿 · 开 · 用 · 坐</td></tr>
-<tr><td class="k">长按左键</td><td class="v">装 · 拆（无主功能件）· 修 · 喷 · 刮</td></tr>
+<tr><td class="k">长按左键</td><td class="v">装 · 拆零件 · 修 · 喷 · 刮 · 倒/抽液</td></tr>
 <tr><td class="k">按住右键</td><td class="v">放大视野（摆放时自由转）</td></tr>
 <tr><td class="k">滚轮</td><td class="v">换格 · 切倒/抽方向 · 调距离 / 喷嘴</td></tr>
 </table>
 <h5>键盘</h5><table>
 <tr><td class="k"><b>W</b><b>A</b><b>S</b><b>D</b> · <b>Shift</b> · <b>空格</b> · <b>C</b></td><td class="v">走 · 切冲刺 · 跳 · 蹲</td></tr>
-<tr><td class="k"><b>E</b> / 长按 <b>E</b></td><td class="v">吃 · 喝 · 手电 · 拍照 · 穿脱 · 倒/抽液 · 拆门 / 收电器</td></tr>
-<tr><td class="k"><b>Q</b> · <b>R</b></td><td class="v">轻抛 / 长按蓄力投掷 · 摆放（<b>Q</b> <b>E</b> 转 90°）</td></tr>
+<tr><td class="k"><b>E</b> / 长按 <b>E</b></td><td class="v">吃 · 喝 · 手电 · 拍照 · 穿脱 · 拆门 / 收电器</td></tr>
+<tr><td class="k"><b>Q</b> · <b>R</b></td><td class="v">收纳进容器 / 轻抛 / 长按投掷 · 摆放（<b>Q</b> <b>E</b> 转 90°）</td></tr>
+<tr><td class="k">长按 <b>F</b></td><td class="v">倒空手中容器液体</td></tr>
 <tr><td class="k"><b>1</b>–<b>8</b> · <b>V</b> · <b>Tab</b></td><td class="v">快捷栏 · 换视角 · 车辆 / 穿戴</td></tr>
 </table>
 <h5>开车</h5><table>
@@ -505,7 +506,7 @@ export class ModUI {
     this.assist.innerHTML =
       '<h3>辅助开关</h3>' +
       items.map((it, i) => `<div class="row"><b class="k">${ASSIST_KEY_NAMES[i] ?? '·'}</b><span class="${it.on ? 'on' : 'off'}">${it.on ? '开' : '关'}</span>${it.label}</div>`).join('') +
-      '<div class="foot">按左边的键切换 · F2 关闭 · 默认：硬核（手刹要自己松）</div>';
+      '<div class="foot">按左边的键切换 · F2 关闭</div>';
   }
 
   get assistsShown(): boolean {

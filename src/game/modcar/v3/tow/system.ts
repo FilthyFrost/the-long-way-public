@@ -14,9 +14,15 @@
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import type { SaveSlice } from '../../../../core/kernel/slices';
+import { syncTireCond } from '../../../../core/modcar/build';
 import type { CargoMass } from '../../../../core/modcar/cargo';
 import { frameSize, HITCH_BALL } from '../../../../core/modcar/frames';
+import { partDef } from '../../../../core/modcar/parts';
+import { wearPerMetre } from '../../../../core/modcar/tyres';
 import type { Text } from '../../../../core/modcar/types';
+import { GroundSample } from '../../../../core/world/ground';
+import { Push, pushOut, type Solid } from '../../../../core/world/solids';
+import { TerrainPoint, type World } from '../../../../core/world/terrain';
 import type { GameContext } from '../../kernel/context';
 import type { GarageDevice } from '../../garageStub';
 import type { ModVehicle } from '../../vehicle';
@@ -34,12 +40,63 @@ const MAX_TILT = 0.35;
 export const JACK = 1.05;
 
 const T = (zh: string, en: string): Text => ({ zh, en });
+const WHY_NO_WHEEL = T('挂车缺少车轮，无法拖挂', 'Trailer is missing a wheel');
+
+const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
+const _v = new THREE.Vector3();
+const _out = new THREE.Vector3();
+const _axisY = new THREE.Vector3(0, 1, 0);
+const _axisZ = new THREE.Vector3(0, 0, 1);
+const _axisX = new THREE.Vector3(1, 0, 0);
+
+/** true when every wheel mount on the trailer has a rim fitted (and a tyre whenever that rim requires one) */
+export function trailerHasWheels(t: ModVehicle): boolean {
+  const mounts = t.view.frame.mounts;
+  let rims = 0;
+  for (let i = 0; i < mounts.length; i++) {
+    const m = mounts[i];
+    if (m.cat !== 'rim') continue;
+    rims++;
+    const rim = t.build.parts[m.id];
+    if (!rim) return false;
+    const rd = partDef(rim.part).rim;
+    if (rd?.tire && !rim.sub.tire) return false;
+  }
+  return rims > 0;
+}
+
+/** wheel track width across the trailer's rim mounts (zero alloc) */
+function trailerTrack(t: ModVehicle): number {
+  const mounts = t.view.frame.mounts;
+  let count = 0;
+  let z0 = 0;
+  let z1 = 0;
+  let sum = 0;
+  for (let i = 0; i < mounts.length; i++) {
+    const m = mounts[i];
+    if (m.cat !== 'rim') continue;
+    if (count === 0) z0 = m.pos.z;
+    else if (count === 1) z1 = m.pos.z;
+    sum += m.pos.z;
+    count++;
+  }
+  if (count === 2) return Math.abs(z0 - z1) || 1.39;
+  return Math.abs(sum) || 1.39;
+}
 
 /** a vehicle's hitch ball, in its frame (the hitch mount and the ball on it); null: no hitch on it */
-export function hitchLocal(v: ModVehicle): THREE.Vector3 | null {
-  const m = v.view.frame.mounts.find((x) => x.cat === 'hitch');
-  if (!m || v.build.parts[m.id]?.part !== 'hitch_ball') return null;
-  return new THREE.Vector3(m.pos.x + HITCH_BALL.x, m.pos.y + HITCH_BALL.y, m.pos.z + HITCH_BALL.z);
+export function hitchLocal(v: ModVehicle, out?: THREE.Vector3): THREE.Vector3 | null {
+  const mounts = v.view.frame.mounts;
+  for (let i = 0; i < mounts.length; i++) {
+    const m = mounts[i];
+    if (m.cat === 'hitch') {
+      if (v.build.parts[m.id]?.part !== 'hitch_ball') return null;
+      const dst = out ?? new THREE.Vector3();
+      return dst.set(m.pos.x + HITCH_BALL.x, m.pos.y + HITCH_BALL.y, m.pos.z + HITCH_BALL.z);
+    }
+  }
+  return null;
 }
 
 /** a pose (position, quaternion) as the sim keeps it */
@@ -53,14 +110,25 @@ interface PoseQ {
   qw: number;
 }
 
-/** a frame-space point to world through a pose */
-function toWorld(p: PoseQ, local: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
-  return out.copy(local).applyQuaternion(new THREE.Quaternion(p.qx, p.qy, p.qz, p.qw)).add(new THREE.Vector3(p.x, p.y, p.z));
+export interface FollowResult {
+  ax: number;
+  az: number;
+  pose: PoseQ;
 }
 
 /** a vehicle's sim pose as it stands now */
-function simPose(v: ModVehicle): PoseQ {
+function simPose(v: ModVehicle, out?: PoseQ): PoseQ {
   const s = v.sim;
+  if (out) {
+    out.x = s.px;
+    out.y = s.py;
+    out.z = s.pz;
+    out.qx = s.qx;
+    out.qy = s.qy;
+    out.qz = s.qz;
+    out.qw = s.qw;
+    return out;
+  }
   return { x: s.px, y: s.py, z: s.pz, qx: s.qx, qy: s.qy, qz: s.qz, qw: s.qw };
 }
 
@@ -70,7 +138,8 @@ function simPose(v: ModVehicle): PoseQ {
  */
 export function modelToWorld(v: ModVehicle, p: PoseQ, local: { x: number; y: number; z: number }, out: THREE.Vector3): THREE.Vector3 {
   const cg = v.sys.derived.cg;
-  return toWorld(p, new THREE.Vector3(local.x - cg.x, local.y - cg.y, local.z - cg.z), out);
+  _q.set(p.qx, p.qy, p.qz, p.qw);
+  return out.set(local.x - cg.x, local.y - cg.y, local.z - cg.z).applyQuaternion(_q).add(_v.set(p.x, p.y, p.z));
 }
 
 /**
@@ -85,7 +154,8 @@ export function followPose(
   coupler: { x: number; y: number },
   track: number,
   ground: (x: number, z: number) => number,
-): { ax: number; az: number; pose: PoseQ } {
+  out?: FollowResult,
+): FollowResult {
   let dx = H.x - A.x;
   let dz = H.z - A.z;
   const d = Math.hypot(dx, dz) || 1;
@@ -103,13 +173,15 @@ export function followPose(
   const gy = ground(ax, az);
   const gR = ground(ax + rx * (track / 2), az + rz * (track / 2));
   const gL = ground(ax - rx * (track / 2), az - rz * (track / 2));
-  const clamp = (x: number): number => Math.max(-MAX_TILT, Math.min(MAX_TILT, x));
+  const rawRoll = Math.atan2(gL - gR, track);
   // (roll about its long axis: the right side down when it is positive)
-  const roll = clamp(Math.atan2(gL - gR, track));
+  const roll = rawRoll < -MAX_TILT ? -MAX_TILT : rawRoll > MAX_TILT ? MAX_TILT : rawRoll;
   // the pitch that puts its coupling at the ball's height: (L, h·cos roll) turned by it — L·sinθ + c·cosθ = the rise
   const c = coupler.y * Math.cos(roll);
   const R = Math.hypot(L, c);
-  const pitch = clamp(Math.asin(Math.max(-1, Math.min(1, (H.y - gy) / R))) - Math.atan2(c, L));
+  const sinArg = (H.y - gy) / R;
+  const rawPitch = Math.asin(sinArg < -1 ? -1 : sinArg > 1 ? 1 : sinArg) - Math.atan2(c, L);
+  const pitch = rawPitch < -MAX_TILT ? -MAX_TILT : rawPitch > MAX_TILT ? MAX_TILT : rawPitch;
   // where its coupling then comes from its axle: ahead by L·cosθ − c·sinθ, to the right by h·sin roll — its axle put
   // back from the ball by that (the follower's point by the first only: the lean fed back would walk it sideways, frame
   // after frame, across a camber)
@@ -117,23 +189,36 @@ export function followPose(
   const side = coupler.y * Math.sin(roll);
   ax = H.x - dx * along;
   az = H.z - dz * along;
-  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-  q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), pitch));
-  q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), roll));
-  return { ax, az, pose: { x: ax - rx * side, y: gy, z: az - rz * side, qx: q.x, qy: q.y, qz: q.z, qw: q.w } };
+  _q.setFromAxisAngle(_axisY, yaw);
+  _q.multiply(_q2.setFromAxisAngle(_axisZ, pitch));
+  _q.multiply(_q2.setFromAxisAngle(_axisX, roll));
+  if (out) {
+    out.ax = ax;
+    out.az = az;
+    const op = out.pose;
+    op.x = ax - rx * side;
+    op.y = gy;
+    op.z = az - rz * side;
+    op.qx = _q.x;
+    op.qy = _q.y;
+    op.qz = _q.z;
+    op.qw = _q.w;
+    return out;
+  }
+  return { ax, az, pose: { x: ax - rx * side, y: gy, z: az - rz * side, qx: _q.x, qy: _q.y, qz: _q.z, qw: _q.w } };
 }
 
 /** where a vehicle's hitch ball is in the world now (null: no hitch on it) */
 export function ballOf(v: ModVehicle): { x: number; y: number; z: number } | null {
-  const h = hitchLocal(v);
+  const h = hitchLocal(v, _out);
   if (!h) return null;
-  const p = modelToWorld(v, simPose(v), h, new THREE.Vector3());
+  const p = modelToWorld(v, simPose(v), h, _out);
   return { x: p.x, y: p.y, z: p.z };
 }
 
 /** where a vehicle's model origin (on the ground under the middle of its wheels; a trailer's: under its axle) is now */
 export function originOf(v: ModVehicle): { x: number; y: number; z: number } {
-  const p = modelToWorld(v, simPose(v), { x: 0, y: 0, z: 0 }, new THREE.Vector3());
+  const p = modelToWorld(v, simPose(v), { x: 0, y: 0, z: 0 }, _out);
   return { x: p.x, y: p.y, z: p.z };
 }
 
@@ -141,7 +226,7 @@ export function originOf(v: ModVehicle): { x: number; y: number; z: number } {
 export function couplerOf(t: ModVehicle): { x: number; y: number; z: number } | null {
   const f = t.view.frame.towed;
   if (!f) return null;
-  const p = modelToWorld(t, simPose(t), { x: f.coupler.x, y: f.coupler.y, z: 0 }, new THREE.Vector3());
+  const p = modelToWorld(t, simPose(t), { x: f.coupler.x, y: f.coupler.y, z: 0 }, _out);
   return { x: p.x, y: p.y, z: p.z };
 }
 
@@ -150,12 +235,15 @@ interface Link {
   /** the axle point on the plan (the follower's) */
   ax: number;
   az: number;
+  /** last weighed trailer total mass (bare + parts + cargo, kg) */
+  lastMass: number;
 }
 
 export class Towing implements System<GameContext> {
   readonly id = 'tow';
   readonly budget = { cpuMs: 0.15 };
   private ctx: GameContext | null = null;
+  private stepWorld: World | null = null;
   private readonly links = new Map<ModVehicle, Link>();
   /** the trailers stood on their jockey wheels already (posed once, then left alone) */
   private readonly stood = new Set<ModVehicle>();
@@ -164,6 +252,17 @@ export class Towing implements System<GameContext> {
   private readonly devices = new Map<ModVehicle, GarageDevice & { x: number; y: number; z: number }>();
   private readonly v = new THREE.Vector3();
   private readonly pose: PoseQ = { x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 };
+  private readonly nearSolids: Solid[] = [];
+  private readonly push = new Push();
+  private readonly tmpA = new THREE.Vector3();
+  private readonly tmpB = new THREE.Vector3();
+  private readonly tmpQ = new THREE.Quaternion();
+  private readonly hitchPt = new THREE.Vector3();
+  private readonly terrainPt = new TerrainPoint();
+  private readonly groundSample = new GroundSample();
+  private readonly followA = { x: 0, z: 0 };
+  private readonly followOut: FollowResult = { ax: 0, az: 0, pose: { x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 } };
+  private readonly groundFn = (x: number, z: number): number => this.stepWorld?.heightAt(x, z) ?? 0;
 
   readonly slice: SaveSlice<{ links: [string, string][] }> = {
     id: 'tow',
@@ -185,6 +284,29 @@ export class Towing implements System<GameContext> {
     this.ctx = ctx;
     ctx.interact.add({ near: (at, r, out) => this.near(at, r, out) });
     ctx.cargo.extraLoads.push((v) => this.loadsOn(v));
+    ctx.cargo.onWeigh?.push((v) => {
+      const l = this.links.get(v);
+      if (l) {
+        l.lastMass = this.totalMassOf(v, ctx.cargo);
+        ctx.cargo.weigh(l.tow);
+      }
+    });
+  }
+
+  /** single-counted trailer mass: bare frame + mounted parts + live cargo (zero alloc) */
+  private totalMassOf(t: ModVehicle, cargo = this.ctx?.cargo): number {
+    const derivedCargo = t.sys.derived.cargoMass ?? 0;
+    const base = t.sys.derived.mass - derivedCargo;
+    let cargoKg: number;
+    if (typeof cargo?.loadOf === 'function') {
+      cargoKg = cargo.loadOf(t);
+    } else if (t.build.cargo) {
+      cargoKg = 0;
+      for (let i = 0; i < t.build.cargo.length; i++) cargoKg += t.build.cargo[i].m;
+    } else {
+      cargoKg = derivedCargo;
+    }
+    return base + cargoKg;
   }
 
   /** is this trailer on a vehicle, and which */
@@ -200,9 +322,11 @@ export class Towing implements System<GameContext> {
 
   /** hitched now (the harness's; the hold does the same) */
   hitch(trailer: ModVehicle, tow: ModVehicle): boolean {
-    if (!trailer.view.frame.towed || !hitchLocal(tow) || this.trailerOf(tow) || this.links.has(trailer)) return false;
-    const o = modelToWorld(trailer, simPose(trailer), { x: 0, y: 0, z: 0 }, new THREE.Vector3());
-    this.links.set(trailer, { tow, ax: o.x, az: o.z });
+    if (!trailer.view.frame.towed || !trailerHasWheels(trailer) || !hitchLocal(tow, this.tmpA) || this.trailerOf(tow) || this.links.has(trailer)) return false;
+    this.ctx?.cargo.weigh(trailer);
+    this.tmpA.set(0, 0, 0);
+    const o = modelToWorld(trailer, simPose(trailer, this.pose), this.tmpA, this.tmpB);
+    this.links.set(trailer, { tow, ax: o.x, az: o.z, lastMass: this.totalMassOf(trailer) });
     this.stood.delete(trailer);
     // (the chase view stands back over it)
     tow.chaseBack = frameSize(trailer.build.frame).length;
@@ -223,6 +347,7 @@ export class Towing implements System<GameContext> {
   }
 
   step(dt: number, ctx: GameContext): void {
+    this.stepWorld = ctx.world;
     // (saved links back once both their vehicles are about)
     if (this.pending.length) {
       this.pending = this.pending.filter(([tu, vu]) => {
@@ -233,27 +358,39 @@ export class Towing implements System<GameContext> {
         return false;
       });
     }
-    for (const t of ctx.vehicles) {
+    for (let vi = 0; vi < ctx.vehicles.length; vi++) {
+      const t = ctx.vehicles[vi];
       const f = t.view.frame.towed;
       if (!f) continue;
       const l = this.links.get(t);
-      if (!l || !ctx.vehicles.includes(l.tow) || !hitchLocal(l.tow)) {
+      const hitch = l ? hitchLocal(l.tow, this.hitchPt) : null;
+      if (!l || !ctx.vehicles.includes(l.tow) || !hitch) {
         if (l) this.unhitch(t);
         else if (!this.stood.has(t)) this.stand(t);
         t.view.lampsAs = null;
         continue;
+      }
+      if (!trailerHasWheels(t)) {
+        this.unhitch(t);
+        ctx.ui?.say?.('挂车缺少车轮，无法拖挂', 2.5);
+        t.view.lampsAs = null;
+        continue;
+      }
+      // keep towing vehicle load synchronized if trailer cargo or mounted parts changed
+      const mNow = this.totalMassOf(t, ctx.cargo);
+      if (Math.abs(mNow - l.lastMass) > 0.05) {
+        l.lastMass = mNow;
+        ctx.cargo.weigh(l.tow);
       }
       // (plugged into the one that pulls it: its tail lamps, brake lights, reversing lamps and hazards are that one's)
       t.view.lampsAs = l.tow.view.lampsNow;
       // the ball where the vehicle is drawn this frame (its interpolated pose, as its view will be)
       const alpha = l.tow === ctx.seated ? (ctx.renderAlpha ?? 1) : 1;
       l.tow.sim.renderPose(this.pose as never, alpha);
-      const H = modelToWorld(l.tow, this.pose, hitchLocal(l.tow)!, this.v);
-      const g = (x: number, z: number): number => ctx.world?.heightAt(x, z) ?? 0;
-      const track = Math.abs(t.view.frame.mounts.filter((m) => m.cat === 'rim').reduce((a, m) => a + m.pos.z, 0)) || 1.39;
-      const rims = t.view.frame.mounts.filter((m) => m.cat === 'rim');
-      const tr = rims.length === 2 ? Math.abs(rims[0].pos.z - rims[1].pos.z) : track;
-      const was = { x: l.ax, z: l.az };
+      const H = modelToWorld(l.tow, this.pose, hitch, this.v);
+      const tr = trailerTrack(t);
+      const wasX = l.ax;
+      const wasZ = l.az;
       // (folded no further than its drawbar lets it: past JACK the follower turned back to it round the ball)
       const p = this.pose;
       const towYaw = Math.atan2(-2 * (p.qx * p.qz - p.qw * p.qy), 1 - 2 * (p.qy * p.qy + p.qz * p.qz));
@@ -266,11 +403,94 @@ export class Towing implements System<GameContext> {
         l.ax = H.x - Math.cos(y) * d;
         l.az = H.z + Math.sin(y) * d;
       }
-      const fp = followPose(H, { x: l.ax, z: l.az }, f.coupler, tr, g);
+      this.followA.x = l.ax;
+      this.followA.z = l.az;
+      let fp = followPose(H, this.followA, f.coupler, tr, this.groundFn, this.followOut);
+      // world solid obstacle clearance on trailer body
+      if (ctx.player?.solids) {
+        const halfW = t.view.frame.body?.halfWidth ?? 0.85;
+        const topH = t.view.frame.body?.top ?? 1.8;
+        const gy = this.groundFn(fp.ax, fp.az);
+        this.nearSolids.length = 0;
+        ctx.player.solids.solidsNear(fp.ax, fp.az, halfW + 1.5, this.nearSolids);
+        const selfTag = t.walkSolids ? t.walkSolids.prefix : `veh:${t.build.uid}:`;
+        const towTag = l.tow.walkSolids ? l.tow.walkSolids.prefix : `veh:${l.tow.build.uid}:`;
+        let curX = fp.ax;
+        let curZ = fp.az;
+        for (let si = 0; si < this.nearSolids.length; si++) {
+          const s = this.nearSolids[si];
+          if (s.floor) continue;
+          if (s === t.solid?.solid || s === l.tow.solid?.solid) continue;
+          if (s.tag && (s.tag.startsWith(selfTag) || s.tag.startsWith(towTag))) continue;
+          if (s.y1 <= gy + 0.15 || s.y0 >= gy + topH) continue;
+          if (pushOut(s, curX, curZ, halfW, this.push)) {
+            curX = this.push.x;
+            curZ = this.push.z;
+          }
+        }
+        const impinge = Math.hypot(curX - fp.ax, curZ - fp.az);
+        if (impinge > 1e-4) {
+          const L = Math.max(0.5, f.coupler.x);
+          const cdx = H.x - curX;
+          const cdz = H.z - curZ;
+          const cdist = Math.hypot(cdx, cdz);
+          let candYaw = cdist > 1e-4 ? Math.atan2(-cdz, cdx) : towYaw;
+          let candRel = candYaw - towYaw;
+          candRel = Math.atan2(Math.sin(candRel), Math.cos(candRel));
+          if (Math.abs(candRel) > JACK) {
+            candYaw = towYaw + Math.sign(candRel) * JACK;
+          }
+          this.followA.x = H.x - Math.cos(candYaw) * L;
+          this.followA.z = H.z + Math.sin(candYaw) * L;
+          fp = followPose(H, this.followA, f.coupler, tr, this.groundFn, this.followOut);
+          if (impinge > 0.04) {
+            l.tow.sim.vx *= 0.92;
+            l.tow.sim.vz *= 0.92;
+          }
+        }
+      }
       l.ax = fp.ax;
       l.az = fp.az;
-      this.place(t, fp.pose, dt, Math.hypot(fp.ax - was.x, fp.az - was.z));
-
+      const dist = Math.hypot(fp.ax - wasX, fp.az - wasZ);
+      this.place(t, fp.pose, dt, dist);
+      // distance-proportional trailer tire wear
+      if (dist > 1e-4) {
+        let surface = 0;
+        if (ctx.world) {
+          const w = ctx.world as typeof ctx.world & { surfaceAt?: (x: number, z: number) => number };
+          if (typeof w.surfaceAt === 'function') {
+            surface = w.surfaceAt(fp.ax, fp.az);
+          } else if (typeof w.shape === 'function' && typeof w.surfaceOf === 'function') {
+            w.shape(fp.ax, fp.az, this.terrainPt);
+            surface = w.surfaceOf(this.terrainPt);
+          } else if (typeof w.sample === 'function') {
+            w.sample(fp.ax, fp.az, this.groundSample);
+            surface = this.groundSample.surface;
+          }
+        }
+        const loadK = Math.max(0.7, Math.min(2.5, mNow / 450));
+        const mounts = t.view.frame.mounts;
+        let blew = false;
+        for (let mi = 0; mi < mounts.length; mi++) {
+          const m = mounts[mi];
+          if (m.cat !== 'rim') continue;
+          const tyre = t.build.parts[m.id]?.sub.tire;
+          if (!tyre) continue;
+          const td = partDef(tyre.part).tire;
+          if (!td) continue;
+          if (!tyre.flat) {
+            const wear = wearPerMetre(td, surface) * dist * loadK;
+            const cur = tyre.tread ?? (Number.isFinite(tyre.cond) ? tyre.cond : 1);
+            tyre.tread = Math.max(0, cur - wear);
+            if (tyre.tread <= 0) {
+              tyre.flat = true;
+              blew = true;
+            }
+          }
+          syncTireCond(tyre);
+        }
+        if (blew) ctx.ui?.say?.('挂车爆胎了！', 2.5);
+      }
     }
   }
 
@@ -279,38 +499,46 @@ export class Towing implements System<GameContext> {
     const s = t.sim;
     // (the sim at the centre of gravity: the origin's pose moved by cg turned with it)
     const cg = t.sys.derived.cg;
-    const c = toWorld({ ...origin, x: 0, y: 0, z: 0 }, new THREE.Vector3(cg.x, cg.y, cg.z), new THREE.Vector3());
-    const p = { ...origin, x: origin.x + c.x, y: origin.y + c.y, z: origin.z + c.z };
-    s.px = s.ppx = p.x;
-    s.py = s.ppy = p.y;
-    s.pz = s.ppz = p.z;
-    s.qx = s.pqx = p.qx;
-    s.qy = s.pqy = p.qy;
-    s.qz = s.pqz = p.qz;
-    s.qw = s.pqw = p.qw;
-    s.vx = dt > 0 ? (dist / dt) * Math.cos(-Math.atan2(-2 * (p.qx * p.qz - p.qw * p.qy), 1 - 2 * (p.qy * p.qy + p.qz * p.qz))) : 0;
+    this.tmpQ.set(origin.qx, origin.qy, origin.qz, origin.qw);
+    this.tmpA.set(cg.x, cg.y, cg.z).applyQuaternion(this.tmpQ);
+    s.px = s.ppx = origin.x + this.tmpA.x;
+    s.py = s.ppy = origin.y + this.tmpA.y;
+    s.pz = s.ppz = origin.z + this.tmpA.z;
+    s.qx = s.pqx = origin.qx;
+    s.qy = s.pqy = origin.qy;
+    s.qz = s.pqz = origin.qz;
+    s.qw = s.pqw = origin.qw;
+    const yaw = Math.atan2(-2 * (origin.qx * origin.qz - origin.qw * origin.qy), 1 - 2 * (origin.qy * origin.qy + origin.qz * origin.qz));
+    s.vx = dt > 0 ? (dist / dt) * Math.cos(-yaw) : 0;
     s.speed = dt > 0 ? dist / dt : 0;
-    for (const w of s.wheels) if (w.radius > 0.05) w.spin += dist / w.radius;
+    for (let i = 0; i < s.wheels.length; i++) {
+      const w = s.wheels[i];
+      if (w.radius > 0.05) w.spin += dist / w.radius;
+    }
     t.awake = 2;
   }
 
   /** a trailer left standing: on its jockey wheel, its coupling at its standing height, its heading as it is */
   private stand(t: ModVehicle): void {
-    const ctx = this.ctx;
+    const world = this.stepWorld ?? this.ctx?.world ?? null;
     const f = t.view.frame.towed;
-    if (!ctx?.world || !f) return;
+    if (!world || !f) return;
+    this.stepWorld = world;
     const yaw = t.sim.yaw;
     const dx = Math.cos(yaw);
     const dz = -Math.sin(yaw);
     // (its axle on the plan: the model's origin under it)
-    const o = modelToWorld(t, simPose(t), { x: 0, y: 0, z: 0 }, new THREE.Vector3());
+    this.tmpA.set(0, 0, 0);
+    const o = modelToWorld(t, simPose(t, this.pose), this.tmpA, this.tmpB);
     const ax = o.x;
     const az = o.z;
     const hx = ax + dx * f.coupler.x;
     const hz = az + dz * f.coupler.x;
-    const H = { x: hx, y: ctx.world.heightAt(hx, hz) + f.standY, z: hz };
+    this.v.set(hx, world.heightAt(hx, hz) + f.standY, hz);
+    this.followA.x = ax;
+    this.followA.z = az;
     // (the follower from just behind: the heading kept)
-    const fp = followPose(H, { x: ax, z: az }, f.coupler, 1.39, (x, z) => ctx.world!.heightAt(x, z));
+    const fp = followPose(this.v, this.followA, f.coupler, trailerTrack(t), this.groundFn, this.followOut);
     this.place(t, fp.pose, 0, 0);
     this.stood.add(t);
   }
@@ -318,9 +546,9 @@ export class Towing implements System<GameContext> {
   /** what a trailer on this vehicle weighs on it: a share at the hitch, the rest as at the vehicle's middle */
   private loadsOn(v: ModVehicle): readonly CargoMass[] {
     const t = this.trailerOf(v);
-    const h = t ? hitchLocal(v) : null;
+    const h = t ? hitchLocal(v, this.tmpA) : null;
     if (!t || !h) return [];
-    const m = t.sys.derived.mass;
+    const m = this.totalMassOf(t);
     return [
       { m: m * TONGUE, x: h.x, y: h.y, z: h.z },
       { m: m * (1 - TONGUE), x: 0, y: 0.5, z: 0 },
@@ -331,10 +559,12 @@ export class Towing implements System<GameContext> {
   private near(at: { x: number; z: number }, r: number, out: GarageDevice[]): void {
     const ctx = this.ctx;
     if (!ctx) return;
-    for (const t of ctx.vehicles) {
+    for (let i = 0; i < ctx.vehicles.length; i++) {
+      const t = ctx.vehicles[i];
       const f = t.view.frame.towed;
       if (!f) continue;
-      const c = modelToWorld(t, simPose(t), { x: f.coupler.x, y: f.coupler.y + 0.06, z: 0 }, new THREE.Vector3());
+      this.tmpA.set(f.coupler.x, f.coupler.y + 0.06, 0);
+      const c = modelToWorld(t, simPose(t, this.pose), this.tmpA, this.tmpB);
       if (Math.hypot(c.x - at.x, c.z - at.z) > r + 0.5) continue;
       let d = this.devices.get(t);
       if (!d) {
@@ -350,27 +580,39 @@ export class Towing implements System<GameContext> {
 
   /** the vehicle near a trailer's coupling with its ball in reach (null: none), or why not */
   private towNear(t: ModVehicle): { v: ModVehicle } | { why: Text } {
+    if (!trailerHasWheels(t)) return { why: WHY_NO_WHEEL };
     const ctx = this.ctx!;
     const f = t.view.frame.towed!;
-    const c = modelToWorld(t, simPose(t), { x: f.coupler.x, y: f.coupler.y, z: 0 }, new THREE.Vector3());
+    this.tmpA.set(f.coupler.x, f.coupler.y, 0);
+    const c = modelToWorld(t, simPose(t, this.pose), this.tmpA, this.tmpB);
+    const cx = c.x;
+    const cy = c.y;
+    const cz = c.z;
     let best: ModVehicle | null = null;
     let bestD = Infinity;
     let without = false;
     // (a motorcycle rack in the hitch's place: no ball to hitch to — v3/moto-rack, J9e)
     let racked = false;
-    for (const v of ctx.vehicles) {
+    for (let i = 0; i < ctx.vehicles.length; i++) {
+      const v = ctx.vehicles[i];
       if (v === t || v.view.frame.towed || v.view.frame.balance) continue;
-      const near = Math.hypot(v.sim.px - c.x, v.sim.pz - c.z) < 7;
+      const near = Math.hypot(v.sim.px - cx, v.sim.pz - cz) < 7;
       if (!near) continue;
-      const h = hitchLocal(v);
+      const h = hitchLocal(v, this.hitchPt);
       if (!h) {
         without = true;
-        if (v.build.parts[v.view.frame.mounts.find((m) => m.cat === 'hitch')?.id ?? '']?.part === 'moto_rack') racked = true;
+        const mounts = v.view.frame.mounts;
+        for (let mi = 0; mi < mounts.length; mi++) {
+          if (mounts[mi].cat === 'hitch') {
+            if (v.build.parts[mounts[mi].id]?.part === 'moto_rack') racked = true;
+            break;
+          }
+        }
         continue;
       }
-      const H = modelToWorld(v, simPose(v), h, new THREE.Vector3());
-      const dd = Math.hypot(H.x - c.x, H.z - c.z);
-      if (dd < bestD && Math.abs(H.y - c.y) < HITCH_RISE) {
+      const H = modelToWorld(v, simPose(v, this.pose), h, this.v);
+      const dd = Math.hypot(H.x - cx, H.z - cz);
+      if (dd < bestD && Math.abs(H.y - cy) < HITCH_RISE) {
         bestD = dd;
         best = v;
       }

@@ -9,7 +9,7 @@
 import { CARD_CSS, CardView, TONE_COLOUR } from './cards';
 import type { ItemCard, Tone } from './itemInfo';
 
-export type KeyName = 'E' | 'F' | 'G' | 'I' | 'K' | 'C' | 'L' | 'S' | 'W' | 'A' | 'D' | 'Q' | 'Z' | 'M' | 'H' | 'B' | 'R' | 'T' | 'U' | 'V' | 'F1' | 'Space' | 'Shift' | '1' | '2' | 'LMB' | 'RMB' | 'Wheel';
+export type KeyName = 'E' | 'F' | 'G' | 'I' | 'K' | 'C' | 'L' | 'S' | 'W' | 'A' | 'D' | 'Q' | 'Z' | 'M' | 'H' | 'B' | 'R' | 'T' | 'U' | 'V' | 'F1' | 'Space' | 'Shift' | '1' | '2' | '1-8' | 'LMB' | 'RMB' | 'Wheel';
 
 /** one thing a button does: "长按 [左键] 装上" */
 export interface Action {
@@ -21,6 +21,8 @@ export interface Action {
    * button says why for a moment (why, else the text)
    */
   off?: boolean;
+  /** opt-in: still draw this disabled action muted (.mc-acts div.off) when explicit guidance is helpful */
+  showOff?: boolean;
   /** why not, in a few words (with off) */
   why?: string;
 }
@@ -46,6 +48,14 @@ export interface TransferView {
 const CSS = `
 ${CARD_CSS}
 .mc-ic.held, .mc-ic.aim { right: 22px; top: 96px; }
+.mc-ic.held.corner { width: 244px; padding: 8px 12px; }
+.mc-ic.held.corner .hd { padding: 0; background: none; }
+.mc-ic.held.corner .nm { font-size: 16px; }
+.mc-ic.held.corner .cd { margin-top: 4px; font-size: 14px; }
+.mc-ic.held.corner .bd { padding: 0; }
+.mc-ic.held.corner .sec { padding: 6px 0 0; }
+.mc-ic.held.corner .sec:not(:has(.br)), .mc-ic.held.corner .bd:not(:has(.br)) { display: none; }
+.mc-ic.held.corner .tg, .mc-ic.held.corner .st, .mc-ic.held.corner .rw, .mc-ic.held.corner .nt, .mc-ic.held.corner .desc, .mc-ic.held.corner .ft, .mc-ic.held.corner .cols { display: none; }
 .mc-hot { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; gap: 10px; }
 .mc-hot .s { position: relative; width: 62px; height: 62px; box-sizing: border-box; border-radius: 12px; background: var(--grain), linear-gradient(180deg, rgba(120,124,122,0.55), rgba(26,26,26,0.75) 40%, rgba(20,20,20,0.8)); border: 2.5px solid rgba(239,230,211,0.55); box-shadow: 0 0 0 2px var(--ink); transition: transform 0.12s; }
 .mc-hot .s.on { border: 3px solid var(--rim); box-shadow: 0 0 0 2.5px var(--ink), 0 5px 0 1px rgba(10,8,6,0.5); transform: translateY(-4px); }
@@ -119,6 +129,8 @@ export class ItemHud {
   private doneT = 0;
   /** how much longer the held card stays cut down (s) */
   private compactT = 0;
+  /** whether the held card is currently in its compact corner state */
+  private heldCorner = false;
   /** what the cards were last placed for (their drawings, the keys' height, the room) */
   private placed = '';
   /** the keys' height (−1 = to be measured: they changed) */
@@ -150,6 +162,14 @@ export class ItemHud {
     this.xfer = div('mc-xfer mc-frame');
   }
 
+  private syncCorner(): void {
+    const corner = this.held.el.style.display !== 'none' && (this.aim.el.style.display !== 'none' || this.compactT > 0);
+    if (corner !== this.heldCorner) {
+      this.heldCorner = corner;
+      this.held.el.classList.toggle('corner', corner);
+    }
+  }
+
   /**
    * The cards, both down the right of the screen, out of the way of the view: what the mark is on at the top,
    * what is in the hands under it (cut down to what it is and what is in it while the other card is up, and
@@ -164,6 +184,7 @@ export class ItemHud {
     // (the held thing's: its name and how much, no more — docs/V3/plan/prompts.md §五 4)
     this.held.show(on ? held : null, heldCompact || this.compactT > 0, false);
     this.aim.show(on ? aim : null, aimCompact);
+    this.syncCorner();
   }
 
   /** the hotbar (null = hidden: in a seat, the harness) */
@@ -199,10 +220,10 @@ export class ItemHud {
 
   /** what the buttons do right now, one line each, above the hotbar */
   showActions(list: Action[]): void {
-    // (what cannot be done is not drawn: pressed, it says why — the player's sayWhy)
+    // (what cannot be done is not drawn unless opt-in showOff: pressed, it says why — the player's sayWhy)
     const html = list
-      .filter((a) => !a.off)
-      .map((a) => `<div>${actionHtml(a)}</div>`)
+      .filter((a) => !a.off || a.showOff)
+      .map((a) => `<div${a.off ? ' class="off"' : ''}>${actionHtml(a)}</div>`)
       .join('');
     if (html === this.lastActs) return;
     this.lastActs = html;
@@ -269,7 +290,7 @@ export class ItemHud {
     }
     const H = this.root.clientHeight || window.innerHeight;
     if (this.keysH < 0) this.keysH = this.keys.style.display === 'none' ? 0 : this.keys.offsetHeight;
-    const key = `${this.held.drawn}|${this.aim.drawn}|${this.keysH}|${H}|${this.topRight}|${this.held.el.style.display}|${this.aim.el.style.display}|${this.compactT > 0}`;
+    const key = `${this.held.drawn}|${this.aim.drawn}|${this.keysH}|${H}|${this.topRight}|${this.held.el.style.display}|${this.aim.el.style.display}|${this.compactT > 0}|${this.heldCorner}`;
     if (key === this.placed) return;
     this.placed = key;
     /** a card into [top, bottom], about mid (up: how much of it stands above mid); least = the room it gets at the least */
@@ -300,7 +321,8 @@ export class ItemHud {
   }
 
   update(dt: number): void {
-    this.compactT -= dt;
+    if (this.compactT > 0) this.compactT = Math.max(0, this.compactT - dt);
+    this.syncCorner();
     this.place();
     if (this.doneT > -1) {
       this.doneT -= dt;

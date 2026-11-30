@@ -14,7 +14,7 @@ import type { Text } from '../../../../core/modcar/types';
 import { smoothstep } from '../../../../core/math/util';
 import { CROP_IDS, CROP_INFO, ND_FRUIT, type CropId } from '../../../../core/v3/nd/items';
 import { bedsOf, cropOfSeeds, fruitsLeft, growSOf, growing, grownOf, pick, potOf, potStep, POT, sow, stageOf, water } from '../../../../core/v3/nd/plants';
-import { nonWaterToolWhy } from '../../../../core/v3/nd/water';
+import { isCleanWaterVessel, isCoolantContaminated, nonWaterToolWhy } from '../../../../core/v3/nd/water';
 import { floraMaterial } from '../../../scene/flora/material';
 import { surfaceMaterial } from '../../../render/materials';
 import { cloneModel, itemGlb, type Model } from '../../assets';
@@ -58,7 +58,7 @@ function elasticPop(t: number): number {
 function waterIn(h: NonNullable<Held>): { litres: number; holds: number; flow: number; take(l: number): void } | null {
   if (h.kind === 'item' && h.item.item === 'ing_milk') return null;
   const v = heldVessel(h);
-  if (!v || (v.liquid !== null && v.liquid !== 'water')) return null;
+  if (!v || !isCleanWaterVessel(v)) return null;
   return {
     litres: v.litres,
     holds: v.holds,
@@ -302,9 +302,14 @@ export class NdGarden implements System<GameContext>, InteractSource {
     gone: () => this.finishPourNote(),
   };
 
+  private readonly timeSkip = (seconds: number, daylightFrac: number, ambientC: number): void => {
+    this.advanceSleep(seconds, daylightFrac, ambientC);
+  };
+
   init(ctx: GameContext): void {
     this.ctx = ctx;
     ctx.player.hands?.push(this.hands);
+    if (ctx.onTimeSkip && !ctx.onTimeSkip.includes(this.timeSkip)) ctx.onTimeSkip.push(this.timeSkip);
   }
 
   private aimedPot(h: NonNullable<Held>): Pot | null {
@@ -426,6 +431,9 @@ export class NdGarden implements System<GameContext>, InteractSource {
     if (held.kind === 'tool') {
       const toolWhy = nonWaterToolWhy(held.tool);
       if (toolWhy) return { ok: false, word: T(toolWhy, 'Only pure water can water plants') };
+    }
+    if (held.kind === 'item' && isCoolantContaminated(held.item)) {
+      return { ok: false, word: T('含冷却液不可饮用', 'Only pure water can water plants') };
     }
     const hv = heldVessel(held);
     if (hv && hv.liquid !== null && hv.liquid !== 'water') {
@@ -624,19 +632,63 @@ export class NdGarden implements System<GameContext>, InteractSource {
     }
   }
 
+  /** Advance all planted pots and planters across a sleep / world-clock skip (zero allocation). */
+  advanceSleep(seconds: number, daylightFrac: number, ambientC: number): void {
+    void ambientC;
+    const ctx = this.ctx;
+    if (!ctx || !Number.isFinite(seconds) || seconds <= 0) return;
+    this.refresh(ctx);
+    const day = Number.isFinite(daylightFrac) ? Math.max(0, Math.min(1, daylightFrac)) : 0;
+    const scale = ctx.gardenScale?.() ?? 1;
+    const effDt = seconds * scale;
+    const all = this.all;
+    for (let i = 0; i < all.length; i++) {
+      const p = all[i];
+      p.sunAt = -9;
+      if (day <= 0 || !growing(p.item, p.bed)) continue;
+      const light = day * this.shelterLightFactor(p, ctx);
+      p.sun = light;
+      if (light <= 0) continue;
+      const before = potOf(p.item, p.bed);
+      const wasGrown = before.grown ?? 0;
+      const wasWater = before.water ?? 0;
+      const wasStage = stageOf(p.item, p.bed);
+      const ripened = potStep(p.item, effDt, light, p.bed);
+      const after = potOf(p.item, p.bed);
+      const nowStage = stageOf(p.item, p.bed);
+      if (ripened || nowStage !== wasStage) {
+        p.popT = 0;
+        if (ripened) p.recoil = 0.7;
+      }
+      if (ripened || nowStage !== wasStage || (after.grown ?? 0) !== wasGrown || (after.water ?? 0) !== wasWater) {
+        ctx.loose.touch(p.l);
+      }
+    }
+  }
+
+  private shelterLightFactor(p: Pot, ctx: GameContext): number {
+    // v8 FIX-7b: inside an enclosed vehicle cabin without grow light -> 15% sunlight (roof rack / open truck bed gets 100%)
+    if (p.l.riding) {
+      const vs = ctx.vehicles;
+      let enclosed = false;
+      for (let i = 0; i < vs.length; i++) {
+        const carrier = vs[i];
+        if ((carrier as unknown) === p.l.riding.on) {
+          enclosed = carrier.view.frame.enclosed > 0 && p.l.riding.pos.y < carrier.view.frame.body.top - 0.15;
+          break;
+        }
+      }
+      return enclosed ? 0.15 : 1;
+    }
+    const roofed = !!ctx.world && !!ctx.world.sites.coverAt(p.l.x, p.l.y + 1.2, p.l.z);
+    return roofed ? UNDER_ROOF : 1;
+  }
+
   private sunOn(p: Pot, ctx: GameContext): number {
     if (this.time - p.sunAt < SUN_EVERY) return p.sun;
     p.sunAt = this.time;
     const day = smoothstep(0.12, 0.6, (ctx.env.sky as unknown as { daylight?: number }).daylight ?? 1);
-    // v8 FIX-7b: inside an enclosed vehicle cabin without grow light -> 15% sunlight (roof rack / open truck bed gets 100%)
-    if (p.l.riding) {
-      const carrier = ctx.vehicles.find((v) => (v as unknown) === p.l.riding!.on);
-      const enclosed = carrier && carrier.view.frame.enclosed > 0 && p.l.riding.pos.y < carrier.view.frame.body.top - 0.15;
-      p.sun = day * (enclosed ? 0.15 : 1);
-      return p.sun;
-    }
-    const roofed = !!ctx.world && !!ctx.world.sites.coverAt(p.l.x, p.l.y + 1.2, p.l.z);
-    p.sun = day * (roofed ? UNDER_ROOF : 1);
+    p.sun = day * this.shelterLightFactor(p, ctx);
     return p.sun;
   }
 
@@ -958,6 +1010,10 @@ export class NdGarden implements System<GameContext>, InteractSource {
   };
 
   dispose(): void {
+    if (this.ctx?.onTimeSkip) {
+      const i = this.ctx.onTimeSkip.indexOf(this.timeSkip);
+      if (i >= 0) this.ctx.onTimeSkip.splice(i, 1);
+    }
     for (const p of this.all) this.clearPlant(p);
     for (const d of this.drops) d.mesh.removeFromParent();
     this.drops.length = 0;

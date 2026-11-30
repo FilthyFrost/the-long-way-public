@@ -46,9 +46,9 @@ export function roadFixtures(world: World, start: number, end: number, origin: T
         }
         into = { m: matrices, c: colors };
       } else {
-        beam(a,a.clone().addScaledVector(up,0.96),-0.07,0.15,0.15,0x72533c);
-        beam(a,b,0.70,kind==='wood'?0.19:0.11,0.13,0x977856);
-        beam(a,b,0.37,0.10,0.10,0x80664a);
+        beam(a,a.clone().addScaledVector(up,0.85),-0.07,0.14,0.14,0x72533c);
+        beam(a,b,0.58,kind==='wood'?0.16:0.10,0.12,0x977856);
+        beam(a,b,0.30,0.09,0.09,0x80664a);
       }
     }
   }

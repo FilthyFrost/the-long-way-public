@@ -21,7 +21,7 @@
  * Pure: no three, no DOM.
  */
 import { COOLER } from '../kitchen/items';
-import { ND_CHEST, ND_CHEST_RARE } from './dig';
+import { ND_CHEST } from './dig';
 import { ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_TABLE } from './items';
 import { footprint, rectsOverlap, type Box3, type Rect } from './place';
 
@@ -98,7 +98,6 @@ export const STORES: Readonly<Record<string, readonly Board[]>> = {
     B(0.562, 0.088, [-0.135, 0.265], [-0.647, -0.047], ['P_drawer_b'], 'top', 'P_drawer_b'),
   ],
   [ND_CHEST]: CHEST_FLOOR,
-  [ND_CHEST_RARE]: CHEST_FLOOR,
 };
 
 /** the boards of a kind of thing (none: what it holds is not seen in it — a basket, a creel: their lists) */

@@ -107,19 +107,18 @@ describe('J7: the car wears', () => {
     expect(r.sys.build.dirt).toBeLessThan(d);
   });
 
-  it('pushed with the engine off, a flat battery takes enough to crank once', () => {
+  it('pushed with the engine off, a flat battery never charges from rolling', () => {
     const r = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const bat = r.sys.build.parts.battery;
     bat.fluids.charge = 0;
     r.sim.setParkBrake(false);
-    // (rolled 100 m: as one pushes it)
+    // (rolled 100 m with engine stopped: no free alternator push-charging)
     for (let i = 0; i < 200; i++) {
       r.sim.vx = 3;
       run(r, 0.25);
     }
     expect(r.sim.odometer).toBeGreaterThan(80);
-    expect(bat.fluids.charge).toBeGreaterThan(0.08);
-    expect(bat.fluids.charge).toBeLessThanOrEqual(0.12);
+    expect(bat.fluids.charge).toBe(0);
   });
 
   it("the mending kits (Nomad Drive's): the engine +50, a tyre +50 and its flat fixed and tread back, the battery +65; nothing else", () => {
