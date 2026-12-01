@@ -39,19 +39,19 @@ describe('J9c: the roof rack', () => {
     expect(roofZoneOf('moto')).toBeNull();
   });
 
-  it('the plan: the rack is learnt from a sheet of the second chapter (12–30 km) and made at a bench — a part, fitted as parts are', () => {
+  it('the plan: the rack is learnt from a sheet of the second chapter (14–35 km) and made at a bench — a part, fitted as parts are', () => {
     // (docs/V3/plan/finish.md §六 2: no more "held to the vehicle, a sheet for each")
     const r = recipeDef('roof_rack');
     expect(r.chapter).toBe(2);
     expect(r.cost).toEqual({ scrap: 70 });
     expect(r.makes).toEqual({ kind: 'part', part: 'roof_rack' });
     for (const seed of [7, 1000, 8919]) {
-      // v8: Ch.2 has 4 blueprints (roof_rack, grinder, polisher, ladder) -> 4 + 1 = 5 blueprint places
+      // M3: Ch.2 has 6 blueprints (roof_rack, ladder, grinder, polisher, bat_std, rad_std) -> 6 + 1 = 7 blueprint places
       const bp = plan(seed, 100).filter((f) => 'blueprint' in f.thing && f.thing.blueprint === 2);
-      expect(bp.length).toBe(5);
+      expect(bp.length).toBe(7);
       for (const f of bp) {
-        expect(f.s / 1000).toBeGreaterThanOrEqual(12);
-        expect(f.s / 1000).toBeLessThanOrEqual(30);
+        expect(f.s / 1000).toBeGreaterThanOrEqual(14);
+        expect(f.s / 1000).toBeLessThanOrEqual(35);
         expect(f.themes).toContain('garage');
         expect(f.novelty).toBe(false);
       }

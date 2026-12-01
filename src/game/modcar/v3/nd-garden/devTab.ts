@@ -3,7 +3,6 @@
  * kitchen cutting board for seed-saving + all 11 illustrated golden seed packets), plus instant stage/ripen/water controls.
  */
 import { newItem, type ItemInstance } from '../../../../core/modcar/items';
-import { BOARD } from '../../../../core/v3/kitchen/items';
 import { CROP_IDS, CROP_INFO, ND_PLANTER, ND_POT, ND_SEEDS } from '../../../../core/v3/nd/items';
 import { ND_BUCKET } from '../../../../core/v3/nd/water';
 import type { GameContext } from '../../kernel/context';
@@ -39,7 +38,6 @@ export function layGarden(ctx: GameContext): number {
   put(newItem(ND_POT), 1.45, 0.52);
   put(newItem(ND_POT), 1.45, -0.82);
   put(newItem(ND_BUCKET, { litres: 10 }), 1.15, 0.92);
-  put(newItem(BOARD), 1.15, -1.12);
 
   // Lay out all 11 illustrated seed packets right-side-up facing the player in two neat rows
   CROP_IDS.forEach((id, i) => {

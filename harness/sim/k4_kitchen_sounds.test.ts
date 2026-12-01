@@ -131,17 +131,20 @@ describe('the kitchen’s sounds', () => {
     expect(heard()).toContain('ignite');
     expect([...rig.game.loops.keys()]).toEqual(['flame_gas']);
     expect(rig.game.loops.get('flame_gas')).toBeCloseTo(1, 2);
-    // an egg into the hot pan: the oil flares, and it fries
+    // an egg into the hot pan: the oil flares, and it fries; adding tomato plays auto-prep chop + sizzle_in
     rig.give(newItem(ingItem('egg')));
     rig.aim(stove, 'top');
     rig.pressE();
     expect(heard()).toContain('sizzle_in');
     expect(rig.game.loops.get('sizzle')).toBeGreaterThan(0.5);
-    // the caddy
     rig.empty();
-    rig.aim(rig.unit('kit_spice'));
+    rig.give(newItem(ingItem('tomato')));
+    rig.aim(stove, 'top');
     rig.pressE();
-    expect(heard()).toContain('shake');
+    const vegSfx = heard();
+    expect(vegSfx).toContain('chop');
+    expect(vegSfx).toContain('sizzle_in');
+    rig.empty();
     // a low flame: the knob, and everything quieter
     const before = rig.game.loops.get('sizzle')!;
     rig.aim(stove, 'knob');

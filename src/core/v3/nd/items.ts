@@ -31,10 +31,15 @@ export const ND_SOFA_2 = 'nd_sofa_2';
 export const ND_WC = 'nd_wc';
 export const ND_WALL_SHELF = 'nd_wall_shelf';
 export const ND_CABINET = 'nd_cabinet';
-/** furniture for a home on wheels (docs/V3/plan/finish.md §十一 2): a tool board and a rod rack for the wall, a workbench */
+/** furniture for a home on wheels (docs/V3/plan/finish.md §十一 2): a tool board and a rod rack for the wall, a workbench, a mini recycler */
 export const ND_PEGBOARD = 'nd_pegboard';
 export const ND_ROD_RACK = 'nd_rod_rack';
 export const ND_WORKBENCH = 'nd_workbench';
+export const ND_RECYCLER = 'nd_recycler';
+/** Milestone 3 lightweight waterproof shell registered outside BASE_ITEMS via registerItems() */
+export const WEAR_RAINCOAT = 'wear_raincoat';
+/** Alias for the BASE_ITEMS pure-scrap parts crate (10 S, 0 C) used as learned-blueprint tolerance fallback */
+export const CRATE_PARTS_S = 'crate_parts_s';
 /** a folding camp cot (docs/V3/plan/rv.md R3: our own, a bed to put in a motorhome): tools/blender/items/nd_home.py */
 export const ND_COT = 'nd_cot';
 
@@ -139,21 +144,24 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: ND_CABINET, cat: 'furniture', name: { zh: '双门柜', en: 'Cupboard' }, stars: 1, mass: 22, carry: 'large', salvage: { scrap: 3 }, blurb: '两扇门的矮柜，里面一层隔板，台面能放东西。', paint: 0x6c8fae, paint2: 0xf1e8d4 },
     { id: ND_PEGBOARD, cat: 'furniture', carryWalk: FREE, name: { zh: '工具挂板', en: 'Tool board' }, stars: 2, mass: 4, carry: 'medium', salvage: { scrap: 3 }, blurb: '挂到车厢墙上的洞洞板：撬棍、铁锹、探测器、清理铲、手电筒、打磨机各有一个钩子。', paint: 0xd9c9a3, paint2: 0x8a5a3c },
     { id: ND_ROD_RACK, cat: 'furniture', carryWalk: FREE, name: { zh: '鱼竿架', en: 'Rod rack' }, stars: 2, mass: 1.5, carry: 'medium', salvage: { scrap: 2 }, blurb: '挂在车厢墙上的竿架，三根鱼竿横着搁在上面。', paint: 0x6b4a2f, paint2: 0xd9c9a3 },
-    { id: ND_WORKBENCH, cat: 'furniture', name: { zh: '车载工作台', en: 'Van workbench' }, stars: 3, mass: 34, carry: 'large', salvage: { scrap: 20 }, blurb: '带台钳和灯的小工作台。放进有电的车里，路上也能照学会的图纸做东西。', paint: 0x4f6f8a, paint2: 0xb98a5a },
+    { id: ND_WORKBENCH, cat: 'furniture', name: { zh: '车载工作台', en: 'Van workbench' }, stars: 3, mass: 34, carry: 'large', salvage: { scrap: 20, components: 4 }, blurb: '带台钳和灯的小工作台。放进有电的车里，路上也能照学会的图纸做东西。', paint: 0x4f6f8a, paint2: 0xb98a5a },
+    { id: ND_RECYCLER, cat: 'furniture', name: { zh: '车载迷你回收机', en: 'Mini van recycler' }, stars: 4, mass: 36, carry: 'large', salvage: { scrap: 24, components: 5 }, model: 'nd_cabinet', blurb: '紧凑型车载回收机（350 W，受 20% 启车电量保护）：每 4 秒拆解一件物品，按 60% 向下取整返还废料与元件。', paint: 0x3b6e5c, paint2: 0xd99b2e },
+    // ---------------------------------------------------------------- Milestone 3 outdoor wear (registered outside BASE_ITEMS)
+    { id: WEAR_RAINCOAT, cat: 'wear', name: { zh: '防雨冲锋衣', en: 'Rain jacket' }, stars: 1, mass: 0.6, carry: 'small', salvage: { scrap: 4 }, model: 'wear_jacket', blurb: '轻薄防雨冲锋衣（防水 85%）：单穿即可防雨不淋湿，轻便不闷热，严寒仍需换棉服或羽绒服。', paint: 0x257c85, paint2: 0x23292e, wear: { slot: 'jacket', warmth: 3, waterproof: 0.85 } },
     // ---------------------------------------------------------------- photography
     { id: ND_CAMERA, cat: 'photo', name: { zh: '拍立得相机', en: 'Instant camera' }, stars: 4, mass: 0.6, carry: 'small', salvage: { scrap: 4, components: 1 }, blurb: '一台拍立得，照片十二秒显影。', paint: 0xe9e1cd, paint2: 0x3a3d42 },
     { id: ND_FILM, cat: 'photo', name: { zh: '拍立得相纸', en: 'Instant film' }, stars: 2, mass: 0.15, carry: 'small', salvage: { scrap: 1 }, blurb: '一盒十张的相纸。', paint: 0x2e4a6b, paint2: 0xf0e8d6 },
     { id: ND_PHOTO, cat: 'photo', name: { zh: '照片', en: 'Photo' }, stars: 0, mass: 0.01, carry: 'small', salvage: {}, blurb: '一张拍立得照片，能贴在墙上、车上。', paint: 0xf3efe6, paint2: 0x2f3236 },
     // ---------------------------------------------------------------- the kitchen
-    { id: ND_COFFEE_MACHINE, cat: kitchen, name: { zh: '咖啡机', en: 'Coffee machine' }, stars: 3, mass: 3, carry: 'medium', salvage: { scrap: 8 }, blurb: '咖啡豆倒进去，磨好煮好，流进下面的壶或杯子里。', paint: 0xf0e8d8, paint2: 0x26292e },
+    { id: ND_COFFEE_MACHINE, cat: kitchen, name: { zh: '咖啡机', en: 'Coffee machine' }, stars: 3, mass: 3, carry: 'medium', salvage: { scrap: 8, components: 2 }, blurb: '咖啡豆倒进去，磨好煮好，流进下面的壶或杯子里。满耐久可煮 18 壶，报废停机后不可修、可回收返材。', paint: 0xf0e8d8, paint2: 0x26292e },
     { id: ND_COFFEE_PACK, cat: kitchen, name: { zh: '咖啡豆', en: 'Coffee beans' }, stars: 2, mass: 0.25, carry: 'small', salvage: {}, blurb: '一袋咖啡豆，能煮一升。', paint: 0x8a5a3c, paint2: 0xe9d8b4 },
     // (the coffee machine's pot: under its spout it fills, poured into a mug — docs/V3/plan/growth.md §一 4)
     { id: 'coffee_pot', cat: kitchen, name: { zh: '咖啡壶', en: 'Coffee pot' }, stars: 1, mass: 0.4, carry: 'small', salvage: { scrap: 1 }, blurb: '一升的玻璃咖啡壶，提神暖身。', paint: 0x2f3236, paint2: 0xc8323a, drink: { litres: 1, liquid: 'coffee', rate: 0.06, empty: true } },
     { id: ND_MUG, cat: kitchen, name: { zh: '搪瓷杯', en: 'Enamel mug' }, stars: 1, mass: 0.3, carry: 'small', salvage: { scrap: 1 }, blurb: '一个搪瓷马克杯。', paint: 0x3e7f96, paint2: 0xf1ece0, drink: { litres: 0.35, liquid: 'coffee', rate: 0.1, empty: true } },
     // (frying, Nomad Drive's stoves, pans and meat: the kitchen's — docs/V3/plan/growth.md §三)
     // ---------------------------------------------------------------- the garden
-    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下种子浇水晒太阳慢慢挂果（1500–2100 秒），一次性收获后整株消失，需重新播种。', paint: 0xc0673f, paint2: 0xe8d6b0 },
-    { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '三格木质种植箱，可同时种三棵作物；蒸发较单盆快 25%，适合放车顶或露天日照处。', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
+    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下种子浇水晒太阳慢慢挂果（1100–1600 秒），一次性收获后整株消失，需重新播种。', paint: 0xc0673f, paint2: 0xe8d6b0 },
+    { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '三格木质种植箱，可同时种三棵作物；蒸发较单盆快 25%，适合放车顶、露天货斗或车厢窗台种植。', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
     ...CROP_IDS.map(
       (id): ItemRow => {
         const unit = id === 'rice' ? '份大米' : id === 'cabbage' || id === 'lettuce' ? `颗${CROP_INFO[id].zh}` : id === 'garlic' ? '头大蒜' : `个${CROP_INFO[id].zh}`;
@@ -189,8 +197,8 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: 'nd_first_aid', cat: 'med', name: { zh: '急救箱', en: 'First-aid box' }, stars: 3, mass: 1.2, carry: 'small', salvage: {}, blurb: '红色的急救箱。主动使用恢复 25 点生命上限、60 点生命并止伤；随身携带倒下时免死且免扣上限。', paint: 0xb82628, paint2: 0xf7f5f0, eat: { food: 0, hp: 0, sec: KIT_S }, heal: { hp: 60, cap: 25, treat: true }, revive: { hp: 30 } },
     // ---------------------------------------------------------------- ND3: the tools (core/v3/nd/flashlight.ts, dig.ts, pry.ts …)
     { id: 'nd_flashlight', cat: 'gear', name: { zh: '手电筒', en: 'Flashlight' }, stars: 3, mass: 0.6, carry: 'small', salvage: { scrap: 3, components: 1 }, blurb: '大号手电筒，能聚光照远。一节电池亮四分多钟。', paint: 0xc8372f, paint2: 0x2f3236 },
-    { id: 'nd_shovel', cat: 'gear', name: { zh: '铁锹', en: 'Shovel' }, stars: 2, mass: 2.2, carry: 'large', salvage: { scrap: 4 }, blurb: '圆头铁锹。埋着箱子的地方，挖四锹就露出来。', paint: 0x5d8a34, paint2: 0x8a5a3c },
-    { id: 'nd_metal_detector', cat: 'gear', name: { zh: '金属探测器', en: 'Metal detector' }, stars: 4, mass: 1.6, carry: 'large', salvage: { scrap: 6, components: 4 }, blurb: '拿在手里就开着：三十米内埋着东西它就滴滴响，越近响得越急，到了正上方变成长音。', paint: 0xe8a23a, paint2: 0x2f3236 },
+    { id: 'nd_shovel', cat: 'gear', name: { zh: '铁锹', en: 'Shovel' }, stars: 2, mass: 2.2, carry: 'large', salvage: { scrap: 4 }, blurb: '圆头铁锹。埋着箱子的地方，挖四锹就露出来；满耐久可用 32 锹，归零后碎裂。', paint: 0x5d8a34, paint2: 0x8a5a3c },
+    { id: 'nd_metal_detector', cat: 'gear', name: { zh: '金属探测器', en: 'Metal detector' }, stars: 4, mass: 1.6, carry: 'large', salvage: { scrap: 6, components: 4 }, blurb: '拿在手里就开着：三十米内埋着东西它就滴滴响，越近响得越急，到了正上方变成长音。满耐久可探测约 8 分钟，归零后碎裂。', paint: 0xe8a23a, paint2: 0x2f3236 },
     { id: 'nd_crowbar', cat: 'gear', name: { zh: '撬棍', en: 'Crowbar' }, stars: 3, mass: 1.4, carry: 'medium', salvage: { scrap: 5 }, blurb: '撬开卡住或锁着的门和盖子。撬五次就断了。', paint: 0xc8372f, paint2: 0x2f3236 },
     { id: 'nd_compass', cat: 'gear', name: { zh: '指南针', en: 'Compass' }, stars: 2, mass: 0.22, carry: 'small', salvage: { scrap: 2 }, blurb: '便携铜壳圆形指南针。拿在手里盖子自动弹开，红白指针实时指北。', paint: 0xc89a46, paint2: 0x2f3236 },
     { id: 'nd_engine_kit', cat: 'gear', name: { zh: '引擎修理包', en: 'Engine repair kit' }, stars: 3, mass: 2.4, carry: 'medium', salvage: { scrap: 6 }, blurb: '一次性的引擎修理包，修好一半（+50）。', paint: 0xc94a24, paint2: 0xf0ddb0 },
@@ -199,10 +207,10 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: 'nd_charger', cat: 'gear', name: { zh: '电瓶充电器', en: 'Battery charger' }, stars: 3, mass: 2.6, carry: 'medium', salvage: { scrap: 5, components: 1 }, blurb: '一次性的充电器，给汽车电瓶充进 65% 的电。', paint: 0x2d4a34, paint2: 0x24282c },
     { id: 'nd_chest_1', cat: 'furniture', carryWalk: FREE, name: { zh: '宝箱', en: 'Treasure chest' }, stars: 3, mass: 5, carry: 'large', salvage: { scrap: 4 }, blurb: '从土里挖出来的木箱，箍着铁条，挂着锁。要一把钥匙才打得开；锁着的也能搬走。', paint: 0x8a5a3c, paint2: 0x5a5f66, holds: { slots: 16, accepts: ['*'], maxKg: 40 } },
     { id: 'nd_key_1', cat: 'gear', name: { zh: '钥匙', en: 'Key' }, stars: 2, mass: 0.05, carry: 'small', salvage: { scrap: 1 }, blurb: '一把旧铁钥匙。能开埋着的宝箱，也能开锁着的门；用一次就留在锁里了。', paint: 0x6f7a82, paint2: 0x5a5f66 },
-    { id: 'nd_polisher', cat: 'gear', name: { zh: '抛光机', en: 'Polisher' }, stars: 4, mass: 2.6, carry: 'medium', salvage: { scrap: 9, components: 3 }, blurb: '充电式抛光机，让褪色发乌的漆面亮起来。满电 125，一节电池加 100。', paint: 0x3e7fb0, paint2: 0x2f3236 },
+    { id: 'nd_polisher', cat: 'gear', name: { zh: '抛光机', en: 'Polisher' }, stars: 4, mass: 2.6, carry: 'medium', salvage: { scrap: 9, components: 3 }, blurb: '手持抛光机，让褪色发乌的漆面亮起来。无需电池，纯机身耐久约 240 秒运转，归零后碎裂。', paint: 0x3e7fb0, paint2: 0x2f3236 },
     // ---------------------------------------------------------------- tools
-    { id: ND_BATTERY, cat: 'gear', name: { zh: '电池', en: 'Battery' }, stars: 1, mass: 0.4, carry: 'small', salvage: { scrap: 1 }, blurb: '一节大号电池，给打磨机、抛光机或手电充进 100 的电（没电了才换得上）。', paint: 0x2f6b4f, paint2: 0xe8d36a },
-    { id: ND_GRINDER, cat: 'gear', name: { zh: '打磨机', en: 'Grinder' }, stars: 4, mass: 2.4, carry: 'medium', salvage: { scrap: 10, components: 3 }, blurb: '充电式角磨机，锈一磨就掉；慢慢磨比飞快划过去管用。满电能转三分多钟。', paint: 0xe0a23a, paint2: 0x2f3236 },
+    { id: ND_BATTERY, cat: 'gear', name: { zh: '干电池', en: 'Battery' }, stars: 1, mass: 0.4, carry: 'small', salvage: { scrap: 1 }, blurb: '一节大号干电池，专供手电筒和头灯供电。', paint: 0x2f6b4f, paint2: 0xe8d36a },
+    { id: ND_GRINDER, cat: 'gear', name: { zh: '打磨机', en: 'Grinder' }, stars: 4, mass: 2.4, carry: 'medium', salvage: { scrap: 10, components: 3 }, blurb: '手持角磨机，锈一磨就掉；慢慢磨比飞快划过去管用。无需电池，纯机身耐久约 220 秒运转，归零后碎裂。', paint: 0xe0a23a, paint2: 0x2f3236 },
     // ---------------------------------------------------------------- keepsakes: all 51 physical cassettes & 51 physical vinyl records (#28)
     ...TAPES.map((t): ItemRow => ({
       id: t.id,

@@ -75,7 +75,7 @@ import { addPortion, addPotWater, loadCanister, potWaterOf, putVessel, setFire, 
 import { CROP_IDS, CROP_INFO, ND_FRIDGE } from '../../src/core/v3/nd/items';
 import { growSOf, PLANTER_EVAP_MULT, POT } from '../../src/core/v3/nd/plants';
 import { fishKitchenFood, SPOON_MAX_USES, wearSpoonLure } from '../../src/core/v3/fishing/lite/items';
-import { tryDigWormCell, type WormCellState } from '../../src/game/modcar/v3/fishing/system';
+import * as fishingSystem from '../../src/game/modcar/v3/fishing/system';
 import { loadSave, migrateHouseBattery, type SaveV1 } from '../../src/game/modcar/save';
 import { isQuietV8 } from '../../src/core/world/director';
 import { NEWEST_WORLD, rulesFor } from '../../src/core/world/rules';
@@ -83,25 +83,25 @@ import '../../src/core/v3/nd/cards';
 import.meta.glob('../../src/game/modcar/v3/*/index.ts', { eager: true });
 
 describe('v8 Overhaul · Boundary 1: Desert sun exposure, wind chill & zero AC false heatstroke', () => {
-  it('desert sun bare heats to heatstroke (~36 s), full winter coat (warmth=35) faster (~16 s), while AC cab (22-25°C) with winter coat NEVER overheats', () => {
+  it('desert sun bare heats to heatstroke (~144 s, M3 §9.2), full winter coat (warmth=35) faster (~75 s), while AC cab (22-25°C) with winter coat NEVER overheats', () => {
     const bare = newVitals();
     let bareHeatAt = -1;
-    for (let s = 1; s <= 120; s++) {
+    for (let s = 1; s <= 200; s++) {
       // effC = 32 + 8 = 40°C desert sun
       stepVitals(bare, { dt: 1, sprinting: false, jumped: false, ambientC: 32, sunLoadC: 8, warmth: 0, rain: false });
       if (hasEffect(bare, 'heat') && bareHeatAt < 0) bareHeatAt = s;
     }
-    expect(bareHeatAt).toBeGreaterThanOrEqual(50);
-    expect(bareHeatAt).toBeLessThanOrEqual(62);
+    expect(bareHeatAt).toBeGreaterThanOrEqual(135);
+    expect(bareHeatAt).toBeLessThanOrEqual(155);
 
     const coated = newVitals();
     let coatHeatAt = -1;
-    for (let s = 1; s <= 120; s++) {
+    for (let s = 1; s <= 200; s++) {
       stepVitals(coated, { dt: 1, sprinting: false, jumped: false, ambientC: 32, sunLoadC: 8, warmth: 35, rain: false });
       if (hasEffect(coated, 'heat') && coatHeatAt < 0) coatHeatAt = s;
     }
-    expect(coatHeatAt).toBeGreaterThanOrEqual(17);
-    expect(coatHeatAt).toBeLessThanOrEqual(23);
+    expect(coatHeatAt).toBeGreaterThanOrEqual(68);
+    expect(coatHeatAt).toBeLessThanOrEqual(82);
     expect(coatHeatAt).toBeLessThan(bareHeatAt);
 
     // Boundary #1: Wearing full winter coat (warmth = 35) inside 22°C and 25°C AC cab (sunLoadC = 0) -> ZERO heatstroke!
@@ -134,8 +134,8 @@ describe('v8 Overhaul · Boundary 1: Desert sun exposure, wind chill & zero AC f
     const calm = newVitals();
     const windy = newVitals();
     for (let s = 0; s < 30; s++) {
-      stepVitals(calm, { dt: 1, sprinting: false, jumped: false, ambientC: 4, windChillC: 0, warmth: 0, rain: false });
-      stepVitals(windy, { dt: 1, sprinting: false, jumped: false, ambientC: 4, windChillC: 6, warmth: 0, rain: false });
+      stepVitals(calm, { dt: 1, sprinting: false, jumped: false, ambientC: 10, windChillC: 0, warmth: 0, rain: false });
+      stepVitals(windy, { dt: 1, sprinting: false, jumped: false, ambientC: 10, windChillC: 6, warmth: 0, rain: false });
     }
     expect(windy.temp).toBeLessThan(calm.temp);
   });
@@ -604,14 +604,16 @@ describe('v8 Overhaul · Boundaries 6 & 8: 3-zone perishing hysteresis, cooler v
 });
 
 describe('v8 Overhaul · Cooking FIX-5, 11/11 net-water-negative crops, fishing tiers, spoon & worm grid', () => {
-  it('FIX-5 caps 1-clove garlic soup at <= 8 food even perfect, and boiling soup requires 0.25 L water', () => {
+  it('FIX-5 caps 1-clove garlic soup at <= 8 food (single boil never perfect under M3 §6.1), and boiling soup requires 0.25 L water', () => {
     const plain = cook({ way: 'boil', items: ['garlic'], done: 1 });
-    const perf = cook({ way: 'boil', items: ['garlic'], done: 1, cut: 1, seasoned: true });
+    const singleStir = cook({ way: 'boil', items: ['garlic'], done: 1, stirred: true });
+    const pairPerf = cook({ way: 'boil', items: ['garlic', 'onion'], done: 1, stirred: true });
     expect(plain.fail).toBeNull();
-    expect(perf.fail).toBeNull();
-    expect(perf.perfect).toBe(true);
+    expect(singleStir.fail).toBeNull();
+    expect(singleStir.perfect).toBe(false);
+    expect(pairPerf.perfect).toBe(true);
     expect(plain.food).toBeLessThanOrEqual(8);
-    expect(perf.food).toBeLessThanOrEqual(8);
+    expect(singleStir.food).toBeLessThanOrEqual(8);
 
     const stove = newItem(STOVE);
     loadCanister(stove, newItem('kit_gas'));
@@ -649,7 +651,7 @@ describe('v8 Overhaul · Cooking FIX-5, 11/11 net-water-negative crops, fishing 
     expect(PART_BLURB.tank_elephant.zh).not.toContain('柴油');
   });
 
-  it('3-tier fish nutrition (6/10/14), bait_spoon 15-use breakage, and 6 m x 6 m worm digging cell cooldown', () => {
+  it('3-tier fish nutrition (6/10/14), bait_spoon 15-use breakage, and worm digging completely removed in M3 §6.6', () => {
     expect(fishKitchenFood(0, 0.3)).toEqual({ food: 6, stars3: 1 });
     expect(fishKitchenFood(1, 1.2)).toEqual({ food: 10, stars3: 2 });
     expect(fishKitchenFood(2, 4.0)).toEqual({ food: 14, stars3: 3 });
@@ -659,19 +661,14 @@ describe('v8 Overhaul · Cooking FIX-5, 11/11 net-water-negative crops, fishing 
       expect(wearSpoonLure(spoon)).toBe(false);
     }
     expect(wearSpoonLure(spoon)).toBe(true);
-
-    const cells = new Map<string, WormCellState>();
-    expect(tryDigWormCell(cells, 10, 10, 0)).toBe(true);
-    expect(tryDigWormCell(cells, 11, 11, 10)).toBe(true); // same 6m x 6m cell, 2nd dig
-    expect(tryDigWormCell(cells, 11, 11, 20)).toBe(false); // exhausted
-    expect(tryDigWormCell(cells, 18, 10, 20)).toBe(true); // adjacent cell works
-    expect(tryDigWormCell(cells, 11, 11, 605)).toBe(true); // refreshed after 10 min (600 s)
+    expect('tryDigWormCell' in fishingSystem).toBe(false);
   });
 });
 
-describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel rescue, 35 blueprints, generator process fuel & single baseline difficulty', () => {
-  it('World v8 has ~21% quiet slots while keeping v7 untouched; NEWEST_WORLD is 8', () => {
-    expect(NEWEST_WORLD).toBe(8);
+describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel rescue, 38 blueprints (39 recipes), generator process fuel & balanced difficulty', () => {
+  it('World v8 has ~21% quiet slots while keeping v7/v8 frozen; NEWEST_WORLD is 9', () => {
+    expect(NEWEST_WORLD).toBe(9);
+    expect(rulesFor(9).version).toBe(9);
     expect(rulesFor(8).version).toBe(8);
     expect(rulesFor(7).version).toBe(7);
     let quiet = 0;
@@ -697,11 +694,11 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     expect(rescueFinds({}, 90_000, { tankFrac: 0.02, cansL: 0, food: 0, water: 0 }, { v8: true, cooldownKm: Infinity, fuelType: 'petrol' })).toEqual([]);
   });
 
-  it('Boundary #10: 35 blueprints (incl. fridge & hob), roadside generator 0.5 L = 200 s idle + recycle/craft process fuel', () => {
-    expect(BLUEPRINT_RECIPES.length).toBe(35);
-    expect(RECIPES.length).toBe(36);
-    expect(BLUEPRINT_RECIPES.some((r) => r.id === 'fridge' && r.chapter === 6)).toBe(true);
-    expect(BLUEPRINT_RECIPES.some((r) => r.id === 'hob' && r.chapter === 7)).toBe(true);
+  it('Boundary #10: 38 blueprints / 39 recipes (incl. fridge Ch.4 & hob Ch.5), roadside generator 0.5 L = 200 s idle + recycle/craft process fuel', () => {
+    expect(BLUEPRINT_RECIPES.length).toBe(38);
+    expect(RECIPES.length).toBe(39);
+    expect(BLUEPRINT_RECIPES.some((r) => r.id === 'fridge' && r.chapter === 4)).toBe(true);
+    expect(BLUEPRINT_RECIPES.some((r) => r.id === 'hob' && r.chapter === 5)).toBe(true);
 
     const g = newGenerator(ROADSIDE_GENERATOR, 0.5);
     g.on = true;
@@ -732,7 +729,7 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     expect(def.wear).toBe(1);
     expect(def.perish).toBe(1);
     expect(def.deathCapLoss).toBe(20);
-    expect(def.rescueCooldownKm).toBe(25);
+    expect(def.rescueCooldownKm).toBe(20);
     expect(DIFFICULTY.relaxed.deathCapLoss).toBe(0);
     expect(DIFFICULTY.hard.deathCapLoss).toBe(25);
 
@@ -745,7 +742,7 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     const vHotPin = newVitals();
     vHotPin.temp = VITALS.tempCeil;
     const evHotPin = stepVitals(vHotPin, { dt: 1, sprinting: false, jumped: false, ambientC: 38, sunLoadC: 8, warmth: 25, rain: false });
-    expect(evHotPin.tempRate).toBeGreaterThan(0.06);
+    expect(evHotPin.tempRate).toBeGreaterThan(0.03);
 
     const vColdPin = newVitals();
     vColdPin.temp = VITALS.tempFloor;

@@ -34,10 +34,71 @@ export interface Pot {
   /** optional per-item raw food overrides (e.g. caught fish 3-tier weight/rarity nutrition: 6 / 10 / 14) */
   readonly itemFoods?: readonly (number | undefined)[];
   readonly done?: number;
+  /** Milestone 3 Zelda-lite: true when stirred/tossed in-pot (or bowl tossed to completion) */
+  readonly stirred?: boolean;
+  /** alias for `stirred` */
+  readonly tossed?: boolean;
+  /** @deprecated Retired in Milestone 3 (ignored by cook(); retained only for devTab compile compatibility) */
   readonly cut?: number;
+  /** @deprecated Retired in Milestone 3 (ignored by cook(); retained only for devTab compile compatibility) */
   readonly seasoned?: boolean;
   /** real cooking water in a boil pot (L, 0..0.25); omitted by pure recipe-book callers defaults to 0.25 L */
   readonly waterL?: number;
+}
+
+/**
+ * Milestone 3 §6.1: Whole proteins that remain unchopped when pan-fried alone (or with catalyst garnishes),
+ * allowing single-main-protein frying (e.g. steak, chicken leg, fried fish, fried egg, lobster) to achieve `perfect`.
+ */
+export const WHOLE_PROTEINS: ReadonlySet<string> = new Set([
+  'beef',
+  'pork',
+  'chicken',
+  'salmon',
+  '@fish',
+  'egg',
+  'shrimp',
+  'crab',
+  'lobster',
+  'food_dumplings',
+  'food_nuggets',
+]);
+
+/** Milestone 3 §6.1: Light catalyst garnishes that auto-prep/melt around a whole protein during pan-frying. */
+export const CATALYST_GARNISHES: ReadonlySet<string> = new Set([
+  'butter',
+  'garlic',
+  'chili',
+  'honey',
+  'lemon',
+]);
+
+/** True when `id` (or its resolved tags) belongs to `WHOLE_PROTEINS` (including any `@fish` / `fish_*` catch). */
+export function isWholeProtein(id: string, tags?: readonly string[]): boolean {
+  if (WHOLE_PROTEINS.has(id)) return true;
+  if (id.startsWith('fish_')) return true;
+  if (tags && tags.includes('fish')) return true;
+  const f = FOOD[id];
+  if (f && f.tags.includes('fish')) return true;
+  return false;
+}
+
+/**
+ * True when all non-catalyst items in `items` belong to one single `WHOLE_PROTEINS` id/fish
+ * (e.g. `[beef]`, `[beef, butter, garlic]`, `[chicken, honey]`, `[fish_carp, lemon]`).
+ */
+export function isSingleWholeProtein(items: readonly string[], classOf?: ClassOf): boolean {
+  let mainId: string | null = null;
+  for (let i = 0; i < items.length; i++) {
+    const id = items[i];
+    if (CATALYST_GARNISHES.has(id)) continue;
+    const cls = classOf?.(id);
+    const tags = FOOD[id]?.tags ?? (cls ? STAND_INS[cls] : undefined);
+    if (!isWholeProtein(id, tags)) return false;
+    if (mainId === null) mainId = id;
+    else if (mainId !== id) return false;
+  }
+  return mainId !== null;
 }
 
 /** Intrinsic hydration points per portion aligned with RAW_EAT_DEF (dry ingredients yield 0). */
@@ -431,11 +492,15 @@ export function cook(pot: Pot, classOf?: ClassOf): Outcome {
   let stars = computeStars(dish, ps);
   // Prevent zero-fuel cold bowls from reaching ★4-5 off cheap ★1 aromatics/veggies alone
   if (!way.heats && dish.emergent && !ps.some((p) => p.star >= 3)) stars = Math.min(stars, 3);
-  const right = !way.heats || (done >= DONE_RIGHT[0] && done <= DONE_RIGHT[1]);
-  const perfect = right && (pot.cut ?? 0) >= 0.5 && !!pot.seasoned;
   let rawSum = 0;
   for (let i = 0; i < ps.length; i++) rawSum += pot.itemFoods?.[i] ?? ps[i].food;
   const uniqueCount = new Set(ps.map((p) => p.id)).size;
+  const rightHeat = !way.heats || (done >= DONE_RIGHT[0] && done <= DONE_RIGHT[1]);
+  const tossedOrStirred = !!pot.stirred || !!pot.tossed;
+  const perfect =
+    pot.way === 'fry'
+      ? rightHeat && tossedOrStirred && (isSingleWholeProtein(items, classOf) || uniqueCount >= 2)
+      : rightHeat && tossedOrStirred && uniqueCount >= 2;
   const servings = items.length >= 4 && rawSum >= 44 ? 2 : 1;
 
   // FIX-5 (v8): strict rawSum * (1.35 + 0.10 * uniqueCount) cap prevents 1-clove garlic -> 44-food alchemy

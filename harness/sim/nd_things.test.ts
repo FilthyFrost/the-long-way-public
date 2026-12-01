@@ -5,8 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { itemCatalogueProblems, itemDef, newItem } from '../../src/core/modcar/items';
 import { CAMERA, filmOf, loadFilm, useFilm, zoomAt, ejected, developed } from '../../src/core/v3/nd/camera';
 import { coffeeLack, coffeeMissingList, coffeeOf, coffeeStep, ND_COFFEE, pourBag, putCup, startBrew, takeCup, takesBag } from '../../src/core/v3/nd/coffee';
-import { BATTERY, hasBattery, insertBattery } from '../../src/core/v3/nd/battery';
-import { chargeOf, drainGrinder, GRINDER, biteAt, runLeft } from '../../src/core/v3/nd/grinder';
+import { biteAt, drainGrinder, GRINDER, grinderBroken, grinderDurability, maxRunSecOf, runLeft } from '../../src/core/v3/nd/grinder';
 import { CROP_IDS, CROP_INFO, ND_CAMERA, ND_COFFEE_MACHINE, ND_FRIDGE, ND_FRUIT, ND_GRINDER, ND_MUG, ND_POT, ND_SEEDS, registerNdItems } from '../../src/core/v3/nd/items';
 import { cropOfSeeds, CROPS, fruitsLeft, grownOf, growSOf, pick, POT, potOf, potStep, sow, stageOf, uproot, waitsFor, water } from '../../src/core/v3/nd/plants';
 import { FOOD } from '../../src/core/v3/kitchen/pantry';
@@ -104,15 +103,15 @@ describe('ND things', () => {
     expect(potOf(p).grown).toBe(0);
     expect(waitsFor(p, 0)).toBe('sun');
     expect(waitsFor(p, 1)).toBeNull();
-    // by day: quick crop (tomato) ripens in 1500s (v8 FIX-7b) on a single watering (POT.lastsS = 2400s per L)
+    // by day: quick crop (tomato) ripens in 1100s (M3 §6.6 25% compression) on a single watering (POT.lastsS = 1750s per L)
     let ripe = false;
     let t = 0;
     while (!ripe && t < 2000) {
       ripe = potStep(p, 1);
       t += 1;
     }
-    expect(growSOf('tomato')).toBe(1500);
-    expect(t).toBeCloseTo(1500, 0);
+    expect(growSOf('tomato')).toBe(1100);
+    expect(t).toBeCloseTo(1100, 0);
     expect(stageOf(p)).toBe(4);
     expect(waitsFor(p)).toBeNull();
     expect(fruitsLeft(p)).toEqual([0, 1, 2]);
@@ -152,8 +151,8 @@ describe('ND things', () => {
       expect(CROPS[id].n).toBe(CROP_INFO[id].bears);
       expect(CROPS[id].n).toBeGreaterThanOrEqual(1);
       expect(CROPS[id].n).toBeLessThanOrEqual(4);
-      expect(growSOf(id)).toBeGreaterThanOrEqual(1500);
-      expect(growSOf(id)).toBeLessThanOrEqual(2100);
+      expect(growSOf(id)).toBeGreaterThanOrEqual(1100);
+      expect(growSOf(id)).toBeLessThanOrEqual(1600);
       const p = newItem(ND_POT);
       sow(p, id);
       for (let t = 0; t < 3000 && stageOf(p) < 4; t += 10) {
@@ -165,25 +164,27 @@ describe('ND things', () => {
     expect(CROP_INFO.watermelon.stars).toBe(3);
   });
 
-  it('a battery goes into a grinder only once its own is spent, and puts 100 in of its 125', () => {
+  it('grinder (220 s) and polisher (240 s) use pure non-rechargeable durability (M3 §6.4, no batteries) and break at 0', () => {
     const g = newItem(ND_GRINDER);
-    expect(hasBattery(g, GRINDER.max)).toBe(true);
-    expect(insertBattery(g, GRINDER.max)).toBe(false);
-    for (let i = 0; i < 400; i++) drainGrinder(g, 1);
-    expect(chargeOf(g)).toBe(0);
-    expect(hasBattery(g, GRINDER.max)).toBe(false);
-    expect(insertBattery(g, GRINDER.max)).toBe(true);
-    expect(chargeOf(g)).toBe(BATTERY.charge);
-    expect(runLeft(g)).toBeCloseTo(153.85, 1);
-    expect(insertBattery(g, GRINDER.max)).toBe(false);
+    const p = newItem('nd_polisher');
+    expect(maxRunSecOf(g.item)).toBe(220);
+    expect(maxRunSecOf(p.item)).toBe(240);
+    expect(GRINDER.max).toBe(220);
+    expect(grinderDurability(g)).toBe(1);
+    expect(grinderBroken(g)).toBe(false);
+    expect(runLeft(g)).toBeCloseTo(220, 4);
+    expect(runLeft(p)).toBeCloseTo(240, 4);
+    for (let i = 0; i < 220; i++) drainGrinder(g, 1);
+    expect(grinderDurability(g)).toBe(0);
+    expect(grinderBroken(g)).toBe(true);
+    expect(runLeft(g)).toBe(0);
   });
 
-  it('the grinder runs some 192 s on its charge; bites hardest held still', () => {
+  it('the grinder drains proportionally to run time (scaled by wearK) and bites hardest held still', () => {
     const g = newItem(ND_GRINDER);
-    expect(chargeOf(g)).toBe(GRINDER.max);
-    expect(runLeft(g)).toBeCloseTo(192.3, 1);
-    for (let i = 0; i < 100; i++) drainGrinder(g, 1);
-    expect(chargeOf(g)).toBeCloseTo(GRINDER.max - 65, 6);
+    for (let i = 0; i < 110; i++) drainGrinder(g, 1);
+    expect(grinderDurability(g)).toBeCloseTo(0.5, 4);
+    expect(runLeft(g)).toBeCloseTo(110, 2);
     // (a sweep takes it all: whole up to a metre a second, a third of it waved at 2.5 — docs/V3/plan/hands.md §五)
     expect(biteAt(0)).toBe(1);
     expect(biteAt(0.75)).toBe(1);

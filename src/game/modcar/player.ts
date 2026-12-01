@@ -32,6 +32,7 @@ import { paintHex } from '../../core/modcar/palette';
 import { compare, perfWith, quickPerf } from '../../core/modcar/stats';
 import { countOf, itemDef, itemMass, putInside, roomInside, setFreshRate, settleItem, stampFresh, itemVeil, type DrinkLiquid, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
 import { BAIT_MAX_USES, baitUsesLeft, SPOON_MAX_USES } from '../../core/v3/fishing/lite/items';
+import { BATTERY, chargeLeft, ND_BATTERY } from '../../core/v3/nd/battery';
 import { BUFF_WORTH } from '../../core/v3/cooking/buffs';
 import { cleanerOf, liquidOf, pour, pourTank, siphon, siphonTank, siphonUse, tankLitres, tankUse, TOOL_INFO, toolCoolantRatio, toolName, toolUse, wearCleaner, type Cleaner, type FuelTank, type LiquidKind, type Tool } from '../../core/modcar/tools';
 import { engineHeatOf } from '../../core/modcar/systems';
@@ -43,7 +44,7 @@ import type { Land } from '../../core/onfoot/land';
 import { Push, pushOut, SolidSet, type SolidSource } from '../../core/world/solids';
 import { GhostLayer, type GhostSpec } from './ghosts';
 import type { Action, SlotView, TransferView } from './hudItems';
-import { boxFullness, deviceCard, drinkTone, fitCard, FUEL_ZH, hexCss, itemCardKept, itemLabel, itemLabelPlain, partCard, toolCard, vehicleCard, type ItemCard, type Tone } from './itemInfo';
+import { boxFullness, deviceCard, drinkTone, fitCard, FUEL_BADGE, FUEL_ZH, hexCss, itemCardKept, itemLabel, itemLabelPlain, partCard, toolCard, vehicleCard, type ItemCard, type Tone } from './itemInfo';
 import { drinkLabel, medUseLabel } from './i18n';
 import { itemNow } from './itemTime';
 import { DROP_BLOCKED, type Loose, type LooseThings } from './loose';
@@ -489,6 +490,8 @@ export interface InsideSpace {
 /** Nomad Drive surface-carry micro-jitter deadband: skip deltas below 0.5 mm and 0.02 deg */
 const CARRY_MIN_POS = 0.0005;
 const CARRY_MIN_YAW = (0.02 * Math.PI) / 180;
+/** Headlamps below this charge (out of 100) accept a fresh nd_battery reload (covers both depleted and low charge). */
+export const HEADLAMP_RELOAD_BELOW = 99.5;
 
 export class ModPlayer {
   readonly walker: FootWalker;
@@ -670,6 +673,10 @@ export class ModPlayer {
   readonly slots: Held[] = [null, null];
   /** the backpack one has on (its slots are the hotbar's after the first two) */
   pack: ItemInstance | null = null;
+  /** the head lamp one has on (7th equip slot: 'lamp', leaving the 5 WearSlot clothing slots untouched) */
+  lamp: ItemInstance | null = null;
+  /** whether the worn head lamp flood light is currently switched on */
+  lampOn = false;
   sel = 0;
   target: Target | null = null;
   readonly ghosts = new GhostLayer();
@@ -1059,6 +1066,60 @@ export class ModPlayer {
   }
 
   /**
+   * Put a head lamp on into the 7th equip slot ('lamp'), or take it off into a free hand slot (null).
+   * Swapping replaces any previously worn head lamp back into the hand slot vacated by the new one.
+   */
+  wearLamp(item: ItemInstance | null): boolean {
+    if (item && !itemDef(item.item).lamp) return false;
+    const old = this.lamp;
+    if (!item) {
+      if (!old) return false;
+      const i = !this.slots[this.sel] ? this.sel : this.slots.findIndex((h) => !h);
+      if (i < 0) return false;
+      this.slots[i] = { kind: 'item', item: old };
+      this.lamp = null;
+      this.lampOn = false;
+      return true;
+    }
+    const from = this.slots.findIndex((h) => h?.kind === 'item' && h.item === item);
+    if (from >= 0) {
+      this.slots[from] = old ? { kind: 'item', item: old } : null;
+    } else if (old) {
+      const room = !this.slots[this.sel] ? this.sel : this.slots.findIndex((h) => !h);
+      if (room < 0) return false;
+      this.slots[room] = { kind: 'item', item: old };
+    }
+    this.lamp = item;
+    this.lampOn = false;
+    return true;
+  }
+
+  /**
+   * Reload a depleted or low head lamp (worn by default, or an explicit target item) using one dry battery (`nd_battery`).
+   * Consumes 1 battery from `batterySlotIndex` (or the first carried `nd_battery` slot) and restores charge to 100.
+   */
+  reloadLamp(batterySlotIndex?: number, targetLamp?: ItemInstance): 'ok' | 'no_lamp' | 'full' | 'no_battery' {
+    const lamp = targetLamp ?? this.lamp;
+    if (!lamp || !itemDef(lamp.item).lamp) return 'no_lamp';
+    if (chargeLeft(lamp, BATTERY.charge) >= HEADLAMP_RELOAD_BELOW) return 'full';
+    let idx = -1;
+    if (batterySlotIndex !== undefined) {
+      const h = this.slots[batterySlotIndex];
+      if (h?.kind === 'item' && h.item.item === ND_BATTERY) idx = batterySlotIndex;
+    } else {
+      idx = this.slots.findIndex((h) => h?.kind === 'item' && h.item.item === ND_BATTERY);
+    }
+    if (idx < 0) return 'no_battery';
+    const bat = this.slots[idx];
+    if (bat?.kind !== 'item') return 'no_battery';
+    if ((bat.item.n ?? 1) > 1) bat.item.n = (bat.item.n ?? 1) - 1;
+    else this.slots[idx] = null;
+    (lamp.state ??= {}).charge = BATTERY.charge;
+    this.host.sound('click', 0.85);
+    return 'ok';
+  }
+
+  /**
    * Drop an arbitrary Held thing near the player's feet (used by the TAB 3D equipment screen when
    * hands are full or freeing backpack slots). Tries a small fan of offsets before falling back to
    * standing feet so emergency stripping in tight spaces never soft-locks.
@@ -1098,10 +1159,14 @@ export class ModPlayer {
     return true;
   }
 
-  /** Equip a clothing item or backpack directly from a hotbar/pack slot index. */
-  equipFromSlot(index: number): 'clothes' | 'pack' | 'blocked_pack' | 'none' {
+  /** Equip a clothing item, backpack, or head lamp (or reload worn head lamp with nd_battery) from a hotbar/pack slot index. */
+  equipFromSlot(index: number): 'clothes' | 'pack' | 'lamp' | 'reload_lamp' | 'lamp_full' | 'blocked_pack' | 'none' {
     const h = this.slots[index];
     if (!h || h.kind !== 'item') return 'none';
+    if (h.item.item === ND_BATTERY && this.lamp) {
+      const r = this.reloadLamp(index);
+      return r === 'ok' ? 'reload_lamp' : r === 'full' ? 'lamp_full' : 'none';
+    }
     const d = itemDef(h.item.item);
     if (d.wear) {
       if (this.wearClothes(h.item)) {
@@ -1117,11 +1182,18 @@ export class ModPlayer {
       }
       return 'blocked_pack';
     }
+    if (d.lamp) {
+      if (this.wearLamp(h.item)) {
+        this.host.sound('cloth');
+        return 'lamp';
+      }
+      return 'none';
+    }
     return 'none';
   }
 
-  /** Unequip worn clothing or backpack directly onto the ground (for full-hands emergency stripping). */
-  dropWornToGround(slot: WearSlot | 'pack'): 'ok' | 'empty' | 'pack_occupied' {
+  /** Unequip worn clothing, backpack, or head lamp directly onto the ground (for full-hands emergency stripping). */
+  dropWornToGround(slot: WearSlot | 'pack' | 'lamp'): 'ok' | 'empty' | 'pack_occupied' {
     if (slot === 'pack') {
       if (!this.pack) return 'empty';
       if (this.slots.slice(2).some(Boolean)) return 'pack_occupied';
@@ -1129,6 +1201,15 @@ export class ModPlayer {
       this.slots.length = 2;
       if (this.sel >= 2) this.sel = 0;
       this.pack = null;
+      this.dropThing({ kind: 'item', item: old });
+      this.host.sound('cloth');
+      return 'ok';
+    }
+    if (slot === 'lamp') {
+      if (!this.lamp) return 'empty';
+      const old = this.lamp;
+      this.lamp = null;
+      this.lampOn = false;
       this.dropThing({ kind: 'item', item: old });
       this.host.sound('cloth');
       return 'ok';
@@ -2673,7 +2754,14 @@ export class ModPlayer {
     if (hu && held && hu.takesF?.(held)) return true;
     if (held?.kind !== 'item') return false;
     const d = itemDef(held.item.item);
-    return (!!d.drink && (held.item.litres ?? 0) > 0.001 && !isCoolantContaminated(held.item)) || !!d.eat || !!d.pack || !!heldUseOf(held.item)?.takesF;
+    return (
+      (!!d.drink && (held.item.litres ?? 0) > 0.001 && !isCoolantContaminated(held.item)) ||
+      !!d.eat ||
+      !!d.pack ||
+      !!d.lamp ||
+      (held.item.item === ND_BATTERY && !!this.lamp && chargeLeft(this.lamp, BATTERY.charge) < HEADLAMP_RELOAD_BELOW) ||
+      !!heldUseOf(held.item)?.takesF
+    );
   }
 
   private act(dt: number, dropKey: boolean): void {
@@ -2895,6 +2983,42 @@ export class ModPlayer {
         } else this.flashWhy('先空出多的格子');
       }
       return;
+    }
+    // Hold E 0.5 s with a head lamp in the hands (withheld when aimed target claims E)
+    if (held?.kind === 'item' && itemDef(held.item.item).lamp && this.secondary && !targetClaimsSec) {
+      if (this.spent) return;
+      this.selectT += dt;
+      this.progress = this.selectT / ND_HOLD_S.wear;
+      if (this.progress >= 1) {
+        this.progress = 0;
+        this.selectT = 0;
+        this.spent = true;
+        if (this.wearLamp(held.item)) {
+          host.sound('cloth');
+          this.flashWhy('戴上了头灯');
+        }
+      }
+      return;
+    }
+    // Hold E 0.5 s with nd_battery in the hands: reload a lying head lamp under crosshair, or the worn head lamp
+    if (held?.kind === 'item' && held.item.item === ND_BATTERY && this.secondary) {
+      const lyingLamp = t?.kind === 'loose' && t.loose.item && itemDef(t.loose.item.item).lamp ? t.loose : null;
+      const targetLamp = lyingLamp ? lyingLamp.item! : !targetClaimsSec ? this.lamp : null;
+      if (targetLamp && chargeLeft(targetLamp, BATTERY.charge) < HEADLAMP_RELOAD_BELOW) {
+        if (this.spent) return;
+        this.selectT += dt;
+        this.progress = this.selectT / BATTERY.insertS;
+        if (this.progress >= 1) {
+          this.progress = 0;
+          this.selectT = 0;
+          this.spent = true;
+          if (this.reloadLamp(this.sel, targetLamp) === 'ok') {
+            if (lyingLamp) host.loose.touch?.(lyingLamp);
+            this.flashWhy('头灯换上了电池');
+          }
+        }
+        return;
+      }
     }
     if (!t) return;
     if ((t.kind === 'ghost' || t.kind === 'looseSub') && held?.kind === 'part' && this.primary) {
@@ -3288,7 +3412,8 @@ export class ModPlayer {
   private containerCard(v: ModVehicle, liquid: LiquidKind): ItemCard | null {
     const m = v.view.fillerMount(liquid);
     const inst = m ? v.build.parts[m] : null;
-    return inst ? partCard(inst, { mount: v.view.frame.name.zh, place: 'mounted' }) : null;
+    const engineFuel = liquid === 'fuel' ? v.sys.derived.engine?.engine?.fuel : undefined;
+    return inst ? partCard(inst, { mount: v.view.frame.name.zh, place: 'mounted', engineFuel }) : null;
   }
 
   /** where a liquid's filler is, in words */
@@ -3353,6 +3478,10 @@ export class ModPlayer {
           acts.push({ keys: E, text: this.pickWords(heldName(h), !!held, h.kind === 'item' && room < countOf(h.item) ? room : 0) });
           const off = held ? null : subOff(t.loose);
           if (off) acts.push({ keys: F, hold: true, text: off === 'tire' ? '拆下轮胎' : '拆下涡轮' });
+          if (held?.kind === 'item' && held.item.item === ND_BATTERY && t.loose.item && itemDef(t.loose.item.item).lamp) {
+            const needCharge = chargeLeft(t.loose.item, BATTERY.charge) < HEADLAMP_RELOAD_BELOW;
+            acts.push(needCharge ? { keys: F, hold: true, text: '装入电池' } : { keys: F, hold: true, text: '装入电池', off: true, why: '电量已满' });
+          }
           break;
         }
         case 'looseSub':
@@ -3375,7 +3504,8 @@ export class ModPlayer {
           const inst = t.v.build.parts[t.mount.id];
           if (!inst) break;
           const pu = this.partUseFor(t.v, t.mount, held);
-          aim = pu?.card?.(t.v, t.mount) ?? partCard(inst, { mount: t.mount.label[ui.lang], place: 'mounted' });
+          const engineFuel = t.mount.cat === 'fuelTank' ? t.v.sys.derived.engine?.engine?.fuel : undefined;
+          aim = pu?.card?.(t.v, t.mount) ?? partCard(inst, { mount: t.mount.label[ui.lang], place: 'mounted', engineFuel });
           if (pu) {
             acts.push(...pu.actions(t.v, t.mount, held));
           } else {
@@ -3411,7 +3541,9 @@ export class ModPlayer {
           const L = LIQUID[t.liquid];
           aim = this.containerCard(t.v, t.liquid);
           if (!t.open) {
-            if (t.liquid === 'fuel' && t.v.view.hasFlap) acts.push({ keys: E, text: '打开 <b>加油口盖</b>' });
+            const ft = t.liquid === 'fuel' ? t.v.sys.derived.engine?.engine?.fuel : undefined;
+            const fTag = ft ? ` ${FUEL_BADGE[ft]}` : '';
+            if (t.liquid === 'fuel' && t.v.view.hasFlap) acts.push({ keys: E, text: `打开 <b>加油口盖${fTag}</b>` });
             else if (t.liquid === 'fuel') acts.push({ keys: E, hold: true, text: '倒', off: true, why: `先开${L.filler}盖` });
             else acts.push({ keys: E, hold: true, text: '倒', off: true, why: '先开引擎盖' });
             break;
@@ -3443,8 +3575,10 @@ export class ModPlayer {
         }
         case 'cap': {
           const open = t.v.view.capOpen;
+          const ft = t.v.sys.derived.engine?.engine?.fuel;
+          const fTag = ft ? ` ${FUEL_BADGE[ft]}` : '';
           aim = this.containerCard(t.v, 'fuel');
-          acts.push({ keys: E, text: `${open ? '关上' : '打开'} <b>加油口盖</b>` });
+          acts.push({ keys: E, text: `${open ? '关上' : '打开'} <b>加油口盖${fTag}</b>` });
           break;
         }
         case 'paint': {
@@ -3713,6 +3847,11 @@ export class ModPlayer {
           const lang = this.host.ui.lang ?? 'zh';
           if (d.pack) {
             out.push({ keys: F, hold: true, text: '背上' });
+          } else if (d.lamp) {
+            out.push({ keys: F, hold: true, text: this.lamp ? '换上头灯' : '戴上头灯' });
+          } else if (h.item.item === ND_BATTERY && this.lamp) {
+            const needCharge = chargeLeft(this.lamp, BATTERY.charge) < HEADLAMP_RELOAD_BELOW;
+            out.push(needCharge ? { keys: F, hold: true, text: '给头灯换电池' } : { keys: F, hold: true, text: '给头灯换电池', off: true, why: '头灯已满电' });
           } else if (d.wear) {
             out.push({ keys: F, hold: true, text: this.worn[d.wear.slot] ? '换上' : '穿上' });
           } else if (d.drink) {
@@ -3780,9 +3919,17 @@ export class ModPlayer {
                 tone: (baitUsesLeft(h.item) > baitMax * 0.4 ? 'good' : baitUsesLeft(h.item) > baitMax * 0.15 ? 'mid' : 'bad') as Tone,
               }
             : undefined;
+      const lampFill =
+        h.kind === 'item' && itemDef(h.item.item).lamp
+          ? (() => {
+              const ch = chargeLeft(h.item, BATTERY.charge);
+              return { value: ch, max: BATTERY.charge, tone: (ch > 25 ? 'charge' : 'bad') as Tone };
+            })()
+          : undefined;
       const fill =
         spray ??
         baitFill ??
+        lampFill ??
         (t && liquid
           ? {
               value: t.litres ?? 0,

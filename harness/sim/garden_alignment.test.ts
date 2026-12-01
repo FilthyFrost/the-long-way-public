@@ -5,10 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import '../../src/game/modcar/v3/kitchen/index';
 import '../../src/game/modcar/v3/nd-garden/index';
-import { cleanItem, itemDef, itemModelOf, newItem } from '../../src/core/modcar/items';
-import { BOARD } from '../../src/core/v3/kitchen/items';
-import { boardLack, boardPut } from '../../src/core/v3/kitchen/kit';
-import { FOOD_LOOK } from '../../src/core/v3/kitchen/looks';
+import { cleanItem, hasItem, itemDef, itemModelOf, newItem } from '../../src/core/modcar/items';
 import { FOOD } from '../../src/core/v3/kitchen/pantry';
 import { CROP_IDS, CROP_INFO, ND_FRUIT, ND_PLANTER, ND_POT, ND_SEEDS, RETIRED_CROPS } from '../../src/core/v3/nd/items';
 import { cropOfFruit, cropOfSeeds, fruitsLeft, growSOf, pick, POT, potOf, potStep, sow, stageOf, water } from '../../src/core/v3/nd/plants';
@@ -27,15 +24,15 @@ describe('11-crop garden alignment & lifecycle', () => {
     }
   });
 
-  it('grows all 11 crops cleanly through Stage 0 -> 4 at v8 FIX-7b pace (1500-2100 s, regrow 25%, all 11 strictly net water negative)', () => {
+  it('grows all 11 crops cleanly through Stage 0 -> 4 at M3 §6.6 pace (1100-1600 s, POT.lastsS = 1750 s, all 11 strictly net water negative)', () => {
     for (const id of CROP_IDS) {
       const pot = newItem(ND_POT);
       expect(sow(pot, id)).toBe(true);
       expect(stageOf(pot)).toBe(0);
       water(pot, POT.holds);
       const total = growSOf(id);
-      expect(total).toBeGreaterThanOrEqual(1500);
-      expect(total).toBeLessThanOrEqual(2100);
+      expect(total).toBeGreaterThanOrEqual(1100);
+      expect(total).toBeLessThanOrEqual(1600);
 
       // Step through all stages
       const stages = new Set<number>([stageOf(pot)]);
@@ -65,17 +62,9 @@ describe('11-crop garden alignment & lifecycle', () => {
     }
   });
 
-  it('board accepts choppable golden crops only (no seed-saving extraction on non-choppable rice — Round 4 #1)', () => {
-    for (const id of CROP_IDS) {
-      const board = newItem(BOARD);
-      if (FOOD_LOOK[id]?.chop) {
-        expect(boardLack(board, { id }), id).toBeNull();
-        expect(boardPut(board, { id }), id).toBe(true);
-      } else {
-        expect(boardLack(board, { id }), id).toBe('nocut');
-        expect(boardPut(board, { id }), id).toBe(false);
-      }
-    }
+  it('kit_board and kit_spice are retired in M3 §6.1 (no cutting board or seed-saving)', () => {
+    expect(hasItem('kit_board')).toBe(false);
+    expect(hasItem('kit_spice')).toBe(false);
   });
 
   it('cleanly migrates all 8 retired legacy seed packets and planted pots from old saves', () => {

@@ -135,9 +135,9 @@ describe('Phase 2: Real Settings, Presets, VRAM Estimator & Units', () => {
 });
 
 describe('Phase 3: AAA Context-Aware KeybindManager', () => {
-  it('registers all 27 bindings with context-aware conflict rules and Escape lock', () => {
+  it('registers all 28 bindings with context-aware conflict rules and Escape lock', () => {
     stubStorage();
-    expect(BIND_SPECS.length).toBe(27);
+    expect(BIND_SPECS.length).toBe(28);
     expect(contextsConflict('foot', 'drive')).toBe(false);
     expect(contextsConflict('foot', 'foot')).toBe(true);
     expect(contextsConflict('shared', 'foot')).toBe(true);

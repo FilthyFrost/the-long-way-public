@@ -14,8 +14,8 @@
 import { describe, expect, it } from 'vitest';
 import { countOf, hasItem, itemDef, newItem } from '../../src/core/modcar/items';
 import { knows, newBook, pinned, togglePin } from '../../src/core/v3/kitchen/book';
-import { BOARD, BOWL, cutItem, dishItem, GAS, GAS_FULL, ingItem, PLATE, SPICE, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
-import { asksStir, canister, fireOf, gasOf, hasCanister, kitOf, phaseOf, potOf, vesselOf } from '../../src/core/v3/kitchen/kit';
+import { BOWL, cutItem, dishItem, GAS, GAS_FULL, ingItem, PLATE, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
+import { asksStir, canister, fireOf, gasOf, hasCanister, phaseOf, potOf, vesselOf } from '../../src/core/v3/kitchen/kit';
 import { itemCard } from '../../src/game/modcar/itemInfo';
 import { kitchen } from '../../src/game/modcar/v3/kitchen/index';
 import { kitchenRig } from './v3/kitchenRig';
@@ -51,7 +51,9 @@ describe('the kitchen module in the game', () => {
     const rig = await kitchenRig();
     expect(rig.game.reports).toEqual([]);
     expect(rig.game.written).toEqual([]);
-    for (const id of [STOVE, GAS, BOARD, PLATE, BOWL, SPICE, ...Object.values(VESSEL), ingItem('tomato'), cutItem('tomato'), dishItem('tomato_egg'), dishItem('mess')]) expect(hasItem(id), id).toBe(true);
+    for (const id of [STOVE, GAS, PLATE, BOWL, ...Object.values(VESSEL), ingItem('tomato'), cutItem('tomato'), dishItem('tomato_egg'), dishItem('mess')]) expect(hasItem(id), id).toBe(true);
+    expect(hasItem('kit_board')).toBe(false);
+    expect(hasItem('kit_spice')).toBe(false);
     expect(rig.game.systems.get('kitchen')).toBe(kitchen);
     const tab = rig.game.openTab('kitchen')!;
     const labels = tab.buttons.map((b) => b.label);
@@ -63,7 +65,7 @@ describe('the kitchen module in the game', () => {
   it('a kitchen laid out by the tab: every piece of cookware is found by the mark, a stove as three', async () => {
     const rig = await laid();
     const kinds = kitchen.list.map((u) => u.item.item).sort();
-    expect(kinds).toEqual([BOARD, SPICE, STOVE, VESSEL.boil, VESSEL.mix].sort());
+    expect(kinds).toEqual([STOVE, VESSEL.boil, VESSEL.mix].sort());
     const stove = rig.unit(STOVE);
     expect(hasCanister(stove.item)).toBe(true);
     expect(gasOf(stove.item)).toBe(GAS_FULL);
@@ -77,39 +79,18 @@ describe('the kitchen module in the game', () => {
     expect(rig.word()).toBe('取出燃气罐');
     expect(rig.aim(stove, 'top')).toBe(`device:kitchen:${uid}:top`);
     expect(rig.word()).toBe('放食材');
-    const board = rig.unit(BOARD);
-    expect(rig.aim(board)).toBe(`device:kitchen:${board.loose.uid}:all`);
-    expect(rig.word()).toBe('放食材');
     // the card of a stove says what is in it
     const card = itemCard(stove.item);
     expect(card.bars.find((b) => b.label === '燃气')?.text).toContain('100%');
     expect(card.rows.find((r) => r.label === '炉头上')?.value).toBe('平底锅');
   });
 
-  it('a meal the whole way: board, knife, pan, salt, flame, a toss, a plate — and a new recipe in the book', async () => {
+  it('a meal the whole way (Zelda-lite M3 §6.1): tomato + egg straight into pan, flame, toss, plate — and a new perfect recipe in the book', async () => {
     const rig = await laid();
     const stove = rig.unit(STOVE);
-    const board = rig.unit(BOARD);
-    // a tomato onto the board (single item per slot — Round 4 #1), cut with three strokes
+    // into the pan directly (auto-prep, zero board/spice friction): tomato, then egg
     rig.empty();
     rig.give(newItem(ingItem('tomato')));
-    rig.aim(board);
-    expect(rig.word()).toBe('放上案板');
-    rig.pressE();
-    expect(kitOf(board.item).food).toEqual({ id: 'tomato' });
-    expect(rig.held()).toBeNull();
-    expect(rig.word()).toBe('切 <b>番茄</b>');
-    rig.pressE();
-    rig.pressE();
-    expect(kitOf(board.item).food).toMatchObject({ id: 'tomato', chops: 2 });
-    rig.pressE();
-    expect(kitOf(board.item).food).toMatchObject({ id: 'tomato', cut: 1 });
-    expect(rig.game.said.at(-1)).toBe('切好了');
-    expect(rig.word()).toBe('拿起 <b>番茄</b>');
-    rig.pressE();
-    expect(kitOf(board.item).food).toBeUndefined();
-    expect(rig.item(0)?.item).toBe(cutItem('tomato'));
-    // into the pan: the cut tomato, then an egg
     rig.player.sel = 0;
     rig.aim(stove, 'top');
     expect(rig.word()).toBe('放进 <b>番茄</b>');
@@ -121,13 +102,8 @@ describe('the kitchen module in the game', () => {
     rig.aim(stove, 'top');
     rig.pressE();
     expect(potOf(stove.item)?.items.map((p) => p.id)).toEqual(['tomato', 'egg']);
-    // a pinch from the caddy lying by the stove
-    rig.empty();
-    rig.aim(rig.unit(SPICE));
-    expect(rig.word()).toBe('撒 <b>盐</b>');
-    rig.pressE();
-    expect(potOf(stove.item)?.season).toEqual(['salt']);
     // the flame, and what the pot says as it goes
+    rig.empty();
     rig.aim(stove, 'knob');
     rig.pressE();
     expect(fireOf(stove.item)).toBe(2);
@@ -327,25 +303,17 @@ describe('the kitchen module in the game', () => {
     rig.empty();
     rig.lookAt(1, 1.6, -3);
     expect(ghosts()).toEqual([]);
-    // a tomato: onto the board, into the pan on the stove, into the bowl (used where it stands) — not into the pots put away
-    // Round 4 #10: food ghosts only appear on the currently focused vessel/board (no ambient xray clutter)
+    // a tomato: focused food ghosts on the pan on the stove and on the bowl (no ambient xray clutter)
     rig.give(newItem(ingItem('tomato')));
-    rig.aim(rig.unit(BOARD));
-    rig.frames(2);
-    expect(ghosts()).toEqual([`food:${ingItem('tomato')}*`]);
-    expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([BOARD]);
     rig.aim(rig.unit(STOVE), 'top');
     rig.frames(2);
+    expect(ghosts()).toEqual([`food:${ingItem('tomato')}*`]);
     expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([STOVE]);
     rig.aim(rig.unit(VESSEL.mix));
     rig.frames(2);
     expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([VESSEL.mix]);
-    // an egg is not cut: no ghost on the board even when aimed directly at it
     rig.empty();
     rig.give(newItem(ingItem('egg')));
-    rig.aim(rig.unit(BOARD));
-    rig.frames(2);
-    expect(kitchen.ghosts).toEqual([]);
     rig.aim(rig.unit(STOVE), 'top');
     rig.frames(2);
     expect(kitchen.ghosts.map((g) => g.unit?.item.item)).toEqual([STOVE]);

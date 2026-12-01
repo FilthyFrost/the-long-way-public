@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { fitSub, newInstance } from '../../core/modcar/build';
 import { addTo, canAfford, costTotal, hits, itemSalvage, partSalvage, recipeDef, RECIPES, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../core/modcar/crafting';
+import { durabilitySpec } from '../../core/modcar/durability';
 import { isFoodOrConsumableDef, itemDef, itemPaint, MATERIAL_IDS, MATERIALS, newItem, type ItemInstance } from '../../core/modcar/items';
 import { partDef } from '../../core/modcar/parts';
 import { newTool, SCRAPERS, tankLitres, toolName } from '../../core/modcar/tools';
@@ -368,10 +369,20 @@ const BUBBLE_CSS = `
 
 const HAMMER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="#17120f" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 9l5-5 4 4-5 5z" fill="#c9cdd2"/><path d="M10.5 10.5l9 9" /></svg>';
 
-/** what a thing would be, as held (for its picture, its card and its model) */
+/** what a thing would be, as held (for its picture, its card and its model): crafted vessels settled empty, durable items at 100% with broken cleared */
 export function heldOfMakes(m: Makes): NonNullable<Held> {
   if (m.kind === 'tool') return { kind: 'tool', tool: newTool(m.tool, { ...(m.tier ? { tier: m.tier } : {}), ...(m.fuel ? { fuel: m.fuel, litres: 0 } : {}), ...(m.colour !== undefined ? { colour: m.colour } : {}) }) };
-  if (m.kind === 'item') return { kind: 'item', item: initCraftedVessel(newItem(m.item)) };
+  if (m.kind === 'item') {
+    const item = initCraftedVessel(newItem(m.item));
+    if (durabilitySpec(item.item)) {
+      const st = (item.state ??= {});
+      st.durability = 1;
+      if (st.broken) delete st.broken;
+    } else if (item.state?.broken) {
+      delete item.state.broken;
+    }
+    return { kind: 'item', item };
+  }
   const inst = newInstance(m.part, { charge: 1 });
   if (m.tire) fitSub(inst, 'tire', newInstance(m.tire));
   return { kind: 'part', inst };
@@ -692,8 +703,8 @@ export class Workshop {
           if (isFoodOrConsumableDef(d)) {
             return { ok: false, word: text('食物和食材不能回收', 'Food and consumables cannot be recycled') };
           }
-          if (h.item.inside && h.item.inside.length > 0) {
-            return { ok: false, word: text('先把里面的东西拿出来', 'Empty it before recycling') };
+          if ((h.item.inside && h.item.inside.length > 0) || (h.item.state?.carried && h.item.state.carried.length > 0)) {
+            return { ok: false, word: text('请先清空里面物品', 'Empty items inside first') };
           }
         }
         const y = salvageOfHeld(h);
@@ -1003,7 +1014,7 @@ export class Workshop {
       const gr = this.worldOf(this.rm.mark('M_grind', this.v2, [0, 0.85, 0]));
       for (const l of [...this.host.loose.list]) {
         if (l.riding || Math.abs(l.x - m.x) > 0.3 || Math.abs(l.z - m.z) > 0.36 || l.y < gr.y - 0.25 || l.y > m.y + 0.3) continue;
-        if (l.item && (isFoodOrConsumableDef(itemDef(l.item.item)) || (l.item.inside?.length ?? 0) > 0)) continue;
+        if (l.item && (isFoodOrConsumableDef(itemDef(l.item.item)) || (l.item.inside?.length ?? 0) > 0 || (l.item.state?.carried?.length ?? 0) > 0)) continue;
         const h: NonNullable<Held> = l.part ? { kind: 'part', inst: l.part } : l.tool ? { kind: 'tool', tool: l.tool } : { kind: 'item', item: l.item! };
         if (!salvageText(salvageOfHeld(h))) continue;
         const from = new THREE.Vector3(l.x - this.host.origin.x, l.y - this.host.origin.y + 0.1, l.z - this.host.origin.z);

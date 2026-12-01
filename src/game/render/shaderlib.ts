@@ -23,8 +23,8 @@ const tex = sharedTextures();
 /** how many openings and lamps a room can have (the starting garage's door, windows and skylights; its pendant lamps) */
 export const ROOM_OPENINGS = 10;
 export const ROOM_LAMPS = 10;
-/** portable local lamps (desk lamps, solar lanterns) active anywhere — inside RVs, buildings, or outdoors */
-export const LOCAL_LAMPS = 4;
+/** portable local lamps (slots 0..3: desk lamps & solar lanterns; slot 4: worn headlamp near-camera flood) */
+export const LOCAL_LAMPS = 5;
 
 export const globals = {
   ...(OPENING_WEIGHT_ENABLED ? openingWeightUniforms : {}),

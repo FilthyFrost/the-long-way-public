@@ -49,12 +49,12 @@ describe('ModCar tyre wear (Drive Beyond Horizons)', () => {
     expect([1, 0.8, 0.76, 0.75, 0.6, 0.5, 0.3, 0.25, 0.1, 0].map(tyreStage)).toEqual([0, 0, 0, 1, 1, 2, 2, 3, 3, 3]);
   });
 
-  it('a road tyre lasts 40 km of asphalt, ten a stage; rough ground wears it faster, an off-road tyre slower, a slick fastest', () => {
+  it('a road tyre lasts 55 km of asphalt (M3 §8.1); rough ground wears it faster, an off-road tyre slower, a slick fastest', () => {
     const road = partDef('tire_road').tire!;
     const off = partDef('tire_offroad').tire!;
     const slick = partDef('tire_slick').tire!;
-    expect(1 / (wearPerMetre(road, Surface.Asphalt) * 1000)).toBeCloseTo(40, 6);
-    // (a stage is ten kilometres of asphalt)
+    expect(1 / (wearPerMetre(road, Surface.Asphalt) * 1000)).toBeCloseTo(55, 6);
+    // (a stage is a quarter of 55 km = 13.75 km of asphalt)
     let tread = 1;
     let km = 0;
     const at: number[] = [];
@@ -64,14 +64,14 @@ describe('ModCar tyre wear (Drive Beyond Horizons)', () => {
       const st = tyreStage(tread);
       if (at.length < st) at.push(km);
     }
-    expect(at.map((x) => Math.round(x))).toEqual([10, 20, 30]);
-    expect(Math.round(km)).toBe(40);
+    expect(at.map((x) => Math.round(x))).toEqual([14, 28, 41]);
+    expect(Math.round(km)).toBe(55);
     expect(wearPerMetre(road, Surface.Gravel)).toBeGreaterThan(wearPerMetre(road, Surface.Asphalt));
     expect(wearPerMetre(off, Surface.Gravel)).toBeLessThan(wearPerMetre(off, Surface.Asphalt));
     expect(wearPerMetre(off, Surface.Gravel)).toBeLessThan(wearPerMetre(road, Surface.Gravel) / 2);
     expect(wearPerMetre(slick, Surface.Asphalt)).toBeGreaterThan(2 * wearPerMetre(road, Surface.Asphalt));
     expect(SLIDE_WEAR).toBe(6);
-    expect(kmLeft(road, 0.5)).toEqual({ bald: 20, lastStage: 10 });
+    expect(kmLeft(road, 0.5)).toEqual({ bald: 27.5, lastStage: 13.75 });
   });
 
   it('only a tyre in its last stage may blow, the balder the likelier, more on rough ground', () => {
@@ -175,7 +175,7 @@ describe('ModCar tyre wear (Drive Beyond Horizons)', () => {
     expect(tyre.cond).toBeCloseTo(tyre.tread!, 9);
   });
 
-  it('overload loadK scales tyre wear up to 1.6x cap, and off-road tyres wear 1.2x faster on hard asphalt', () => {
+  it('overload loadK scales tyre wear up to 1.3x cap (M3 §8.1), and off-road tyres wear 1.2x faster on hard asphalt', () => {
     const off = partDef('tire_offroad').tire!;
     const mud = partDef('tire_mud').tire!;
     const tractor = partDef('tire_tractor').tire!;
@@ -205,12 +205,12 @@ describe('ModCar tyre wear (Drive Beyond Horizons)', () => {
     };
 
     const rateStock = measureWearPerMetre(0);
-    const rateHeavy = measureWearPerMetre(0.3);
+    const rateMid = measureWearPerMetre(0.15);
     const rateCap = measureWearPerMetre(0.8);
     const rateOverCap = measureWearPerMetre(1.5);
-    expect(rateHeavy / rateStock).toBeCloseTo(1.3, 2);
-    expect(rateCap / rateStock).toBeCloseTo(1.6, 2);
-    expect(rateOverCap / rateStock).toBeCloseTo(1.6, 2);
+    expect(rateMid / rateStock).toBeCloseTo(1.15, 2);
+    expect(rateCap / rateStock).toBeCloseTo(1.3, 2);
+    expect(rateOverCap / rateStock).toBeCloseTo(1.3, 2);
   });
 
   it('4-stage progressive gripByTread & rrByTread, plus flat dry (0.38x), flat wet (~0.247x even at tread 0.20), and flat rr (3.50x)', () => {

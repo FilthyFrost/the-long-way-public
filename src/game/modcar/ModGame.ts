@@ -37,7 +37,7 @@ import { RenderCore } from '../render/core';
 import { prepareStartupResources, type StartupResourceReceipt } from '../render/startupResources';
 import { meadowUniforms, PRESSED } from '../render/meadowMaterial';
 import { pressUniforms } from '../render/press';
-import { globals } from '../render/shaderlib';
+import { globals, LOCAL_LAMPS } from '../render/shaderlib';
 import { STYLE } from '../render/style';
 import { LandmarkView } from '../scene/landmarks';
 import { GeothermalView } from '../scene/geothermal';
@@ -75,7 +75,7 @@ import { Ambience, type AmbienceInputs } from './ambience';
 import { footfallGain, footingOf, type Footing } from '../../core/audio/footing';
 import { pickupOf } from '../../core/audio/cueSpec';
 import { BIOMES } from '../../core/world/biomes';
-import { salvageOfHeld, Workshop, WORKSHOP_PLAN, type WorkshopSave } from './workshop';
+import { salvageOfHeld, Workshop, WORKSHOP_PLAN, type WorkshopPlan, type WorkshopSave } from './workshop';
 import { ROADSIDE_GENERATOR } from '../../core/modcar/workshop';
 import type { BedPose, RestFx } from './kernel/context';
 import { MaterialsHud } from './vitalsHud';
@@ -111,7 +111,8 @@ import { applyPreset, loadSettings, saveSettings, type Settings } from './settin
 import { setActiveUnits } from '../../core/modcar/units';
 import { getActiveKeybinds } from '../keybinds';
 import { DIFFICULTY, difficultyOf, vitalsRules, type Difficulty } from '../../core/modcar/difficulty';
-import { PLACES_KEEP } from '../../core/modcar/loot';
+import { PLACES_KEEP, lootRules, stampWildFound } from '../../core/modcar/loot';
+import { hash2, Rng } from '../../core/math/rng';
 import type { PlannedFind, ScheduledThing } from '../../core/modcar/schedule';
 import { climateAhead, regionsAlong, type RoadRegion } from '../../core/modcar/lookahead';
 import { rescueFinds, stockOf as stockOfFound, supplyFactors, type RescueState, type Stocks } from '../../core/modcar/needs';
@@ -149,7 +150,7 @@ import { JournalBook } from './journal';
 import type { NdCamera } from './v3/nd-camera/system';
 import { activeSlot, clearSlot, exportSlot, importSlot, rotateBackups, setActiveSlot, slotHasSave, slotMeta, SLOTS, writeSlotMeta } from './slots';
 import { cleanLook, DEFAULT_LOOK, type CharacterLook } from '../character/looks';
-import type { DrinkLiquid, ItemInstance, WearSlot } from '../../core/modcar/items';
+import type { DrinkLiquid, ItemInstance, ItemState, WearSlot } from '../../core/modcar/items';
 import { zoneOf, type ZoneId } from '../../core/modcar/cargo';
 import { heldName, heldOf } from './player';
 import { CarMaterials } from './materials';
@@ -163,6 +164,7 @@ import { solidWithin, type SolidSource } from '../../core/world/solids';
 import { SITE_SLOT, type Site, type SiteObject } from '../../core/world/sites';
 import { Cockpit, ownDoor, passengerSeat, seatMount, type CockpitHost, type FrontSeat } from './cockpit';
 import { DECK, tapeOf } from '../../core/v3/nd/tapes';
+import { BATTERY, chargeLeft, ND_BATTERY } from '../../core/v3/nd/battery';
 import { isCoolantContaminated } from '../../core/v3/nd/water';
 import { applianceOf, appOf, toggle } from '../../core/v3/appliances/appliances';
 import { electric, fireOf, setFire } from '../../core/v3/kitchen/kit';
@@ -263,7 +265,7 @@ export function readModParams(base: Params, search: string = window.location.sea
     difficulty: difficultyOf(q.get('difficulty')),
     garage: q.get('garage') === 'stub' ? 'stub' : 'workshop',
     keep: false,
-    world: q.get('world') === '1' ? 1 : q.get('world') === '2' ? 2 : q.get('world') === '3' ? 3 : q.get('world') === '4' ? 4 : q.get('world') === '5' ? 5 : q.get('world') === '6' ? 6 : q.get('world') === '7' ? 7 : q.get('world') === '8' ? 8 : NEWEST_WORLD,
+    world: q.get('world') === '1' ? 1 : q.get('world') === '2' ? 2 : q.get('world') === '3' ? 3 : q.get('world') === '4' ? 4 : q.get('world') === '5' ? 5 : q.get('world') === '6' ? 6 : q.get('world') === '7' ? 7 : q.get('world') === '8' ? 8 : q.get('world') === '9' ? 9 : NEWEST_WORLD,
     ...(Number.isInteger(regions) ? { regions } : {}),
     archive: q.get('archive') !== '0',
     nd: q.get('nd'),
@@ -401,6 +403,15 @@ const BASE_WARMTH = 4;
 function oldClothes(): Partial<Record<WearSlot, ItemInstance>> {
   return { jacket: newItem('wear_jacket_torn'), shoes: newItem('wear_shoes_torn') };
 }
+
+/** Reserved uLocalLamp slot index for the worn headlamp near-camera flood (slots 0..3 stay for desk/solar lamps). */
+export const HEADLAMP_SLOT = 4;
+
+/** Unified dry-battery (100 charge) drain & near-camera flood parameters for worn headlamps (Milestone 3 §6.3). */
+export const HEADLAMP_SPEC = {
+  lamp_old: { drain: 0.24, range: 6, r: 1.0, g: 0.82, b: 0.50, gain: 2.6, cosOut: 0.42, cosIn: 0.82 },
+  lamp_std: { drain: 0.20, range: 10, r: 0.94, g: 0.97, b: 1.0, gain: 4.2, cosOut: 0.48, cosIn: 0.86 },
+} as const;
 
 /** what the first project car is missing: the things the checklist asks for, in order */
 export const TUTORIAL_MISSING = ['battery', 'hub_FL', 'hub_RR', 'engine'] as const;
@@ -1045,6 +1056,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
     this.worldView?.dispose();
     this.kernel.dispose();
+    this.clearHeadlampUniform?.();
   }
 
   get origin(): { x: number; y: number; z: number } {
@@ -1302,120 +1314,252 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private readonly genAsked = new Map<Workshop, Parameters<ModGame['genSound']>[0]>();
 
   /**
-   * A roadside garage's machines (Arctic Drive's outposts): its working bench where its old one stood, against the
-   * back wall facing into the room; the recycler beside it; the generator outside its end wall; the cable between
-   * them along the floor and the walls. Null when the garage has no bench.
+   * A roadside garage's or v9 outdoor workshop's machines (Arctic Drive's outposts; Milestone 3 §6.5):
+   * - Gated garage building: working bench where its old one stood against the back wall, 100% recycler beside it,
+   *   generator outside its front gate (or side wall), and cable along walls/floor.
+   * - Outdoor station/works/lay-by workshop (`site.hasWorkshop` with no enclosing gated building): working bench at the
+   *   outdoor anchor pose, 100% recycler beside it, generator nearby on clear level ground, and ground-hugging yellow cable.
+   * Null when the site has no working bench.
    */
   private makeRoadWorkshop(site: Site, save?: WorkshopSave): Workshop | null {
-    const shop = site.objects.find((o) => o.kind === 'building' && o.b?.gate);
     const bench = site.objects.find((o) => o.kind === 'workbench');
-    if (!shop || !bench) return null;
-    const c = Math.cos(shop.yaw);
-    const s = Math.sin(shop.yaw);
-    // (the building's own frame: u along it, v across, its gate's wall at −v)
-    const W = (u: number, v: number): { x: number; z: number } => ({ x: shop.x + c * u - s * v, z: shop.z + s * u + c * v });
-    const bu = (bench.x - shop.x) * c + (bench.z - shop.z) * s;
-    const bv = -(bench.x - shop.x) * s + (bench.z - shop.z) * c;
-    const f = Math.sign(bu) || 1;
-    const hw = shop.w / 2;
-    const hd = shop.d / 2;
-    const inward = Math.atan2(-c, s);
-    const outward = (side: number): number => Math.atan2(s * side, c * side);
-    const floor = shop.y;
-    const benchAt = W(bu, bv);
-    // (a spot clear of everything else the place has: the lift, the car on it, the shelves, the crates and drums outside)
-    const others = site.objects.filter((o) => o !== shop && o !== bench);
-    const clear = (u: number, v: number, r: number): boolean => {
-      const p = W(u, v);
-      for (const o of others) {
-        const oc = Math.cos(o.yaw);
-        const os = Math.sin(o.yaw);
-        const lu = (p.x - o.x) * oc + (p.z - o.z) * os;
-        const lv = -(p.x - o.x) * os + (p.z - o.z) * oc;
-        if (Math.abs(lu) < o.w / 2 + r && Math.abs(lv) < o.d / 2 + r) return false;
-      }
-      return true;
-    };
-    // the recycler along the back wall, beside the bench towards the middle
-    let ru = bu - f * 2.4;
-    for (let k = 0; k < 8 && !clear(ru, hd - 0.65, 0.65); k++) ru -= f * 0.5;
-    const rec = W(ru, hd - 0.65);
-    // Pillar 1: place roadside generator RIGHT OUTSIDE the front gate wall first (clearly visible upon arrival!),
-    // falling back to front-most side wall (never hidden at the back corner).
-    const doorAt = shop.b?.doorAt ?? 0;
-    const doorW = shop.b?.doorW ?? 4.4;
-    let gu = f * (hw + 0.95);
-    let gv = -hd + 0.9;
-    let atFront = false;
-    frontSearch: for (const side of [f, -f]) {
-      for (let k = 0; k < 5; k++) {
-        const u = doorAt + side * (doorW / 2 + 1.05 + k * 0.45);
-        const v = -hd - 0.95;
-        if (Math.abs(u) > hw + 1.1) break;
-        const gp = W(u, v);
-        if (clear(u, v, 0.72) && Math.abs(this.groundAt(gp.x, gp.z) - floor) < 0.75) {
-          gu = u;
-          gv = v;
-          atFront = true;
-          break frontSearch;
+    if (!bench) return null;
+    const shop = site.objects.find((o) => {
+      if (o.kind !== 'building' || !o.b?.gate) return false;
+      const oc = Math.cos(o.yaw);
+      const os = Math.sin(o.yaw);
+      const u = (bench.x - o.x) * oc + (bench.z - o.z) * os;
+      const v = -(bench.x - o.x) * os + (bench.z - o.z) * oc;
+      return Math.abs(u) <= o.w / 2 + 0.5 && Math.abs(v) <= o.d / 2 + 0.5;
+    });
+    if (!shop && !site.hasWorkshop) return null;
+
+    let plan: WorkshopPlan;
+    let inside: (x: number, z: number) => boolean;
+    let floor = bench.y;
+
+    if (shop) {
+      const c = Math.cos(shop.yaw);
+      const s = Math.sin(shop.yaw);
+      // (the building's own frame: u along it, v across, its gate's wall at −v)
+      const W = (u: number, v: number): { x: number; z: number } => ({ x: shop.x + c * u - s * v, z: shop.z + s * u + c * v });
+      const bu = (bench.x - shop.x) * c + (bench.z - shop.z) * s;
+      const bv = -(bench.x - shop.x) * s + (bench.z - shop.z) * c;
+      const f = Math.sign(bu) || 1;
+      const hw = shop.w / 2;
+      const hd = shop.d / 2;
+      const inward = Math.atan2(-c, s);
+      const outward = (side: number): number => Math.atan2(s * side, c * side);
+      floor = shop.y;
+      const benchAt = W(bu, bv);
+      // (a spot clear of everything else the place has: the lift, the car on it, the shelves, the crates and drums outside)
+      const others = site.objects.filter((o) => o !== shop && o !== bench);
+      const clear = (u: number, v: number, r: number): boolean => {
+        const p = W(u, v);
+        for (const o of others) {
+          const oc = Math.cos(o.yaw);
+          const os = Math.sin(o.yaw);
+          const lu = (p.x - o.x) * oc + (p.z - o.z) * os;
+          const lv = -(p.x - o.x) * os + (p.z - o.z) * oc;
+          if (Math.abs(lu) < o.w / 2 + r && Math.abs(lv) < o.d / 2 + r) return false;
         }
-      }
-    }
-    if (!atFront) {
-      sideSearch: for (const side of [f, -f]) {
-        for (let k = 0; k < 10; k++) {
-          const v = -hd + 0.9 + k * 0.6;
-          if (v > hd - 1.0) break;
-          if (clear(side * (hw + 0.95), v, 0.72)) {
-            gu = side * (hw + 0.95);
+        return true;
+      };
+      // the recycler along the back wall, beside the bench towards the middle
+      let ru = bu - f * 2.4;
+      for (let k = 0; k < 8 && !clear(ru, hd - 0.65, 0.65); k++) ru -= f * 0.5;
+      const rec = W(ru, hd - 0.65);
+      // Pillar 1: place roadside generator RIGHT OUTSIDE the front gate wall first (clearly visible upon arrival!),
+      // falling back to front-most side wall (never hidden at the back corner).
+      const doorAt = shop.b?.doorAt ?? 0;
+      const doorW = shop.b?.doorW ?? 4.4;
+      let gu = f * (hw + 0.95);
+      let gv = -hd + 0.9;
+      let atFront = false;
+      frontSearch: for (const side of [f, -f]) {
+        for (let k = 0; k < 5; k++) {
+          const u = doorAt + side * (doorW / 2 + 1.05 + k * 0.45);
+          const v = -hd - 0.95;
+          if (Math.abs(u) > hw + 1.1) break;
+          const gp = W(u, v);
+          if (clear(u, v, 0.72) && Math.abs(this.groundAt(gp.x, gp.z) - floor) < 0.75) {
+            gu = u;
             gv = v;
-            break sideSearch;
+            atFront = true;
+            break frontSearch;
           }
         }
       }
-    }
-    const gen = W(gu, gv);
-    const gf = Math.sign(gu) || f;
-    const inside = (x: number, z: number): boolean => {
-      const u = (x - shop.x) * c + (z - shop.z) * s;
-      const v = -(x - shop.x) * s + (z - shop.z) * c;
-      return Math.abs(u) < hw && Math.abs(v) < hd;
-    };
-    const P = (u: number, v: number, y: number): [number, number, number] => {
-      const p = W(u, v);
-      return [p.x, floor + y, p.z];
-    };
-    /** Ground-hugging point outside (groundAt + y), floor-relative inside (prevents cable burying into sloped aprons) */
-    const PG = (u: number, v: number, y: number): [number, number, number] => {
-      const p = W(u, v);
-      return [p.x, (inside(p.x, p.z) ? floor : this.groundAt(p.x, p.z)) + y, p.z];
-    };
-    // inward = atan2(-c, s) points along -v (outward from front gate toward the arriving road player)
-    const frontHeading = inward;
-    const doorSide = gu >= doorAt ? 1 : -1;
-    const edgeU = doorAt + doorSide * Math.max(0.2, doorW / 2 - 0.16);
-    const cable = atFront
-      ? {
-          toBox: [PG(gu, gv + 0.35, 0.035), PG(edgeU, -hd - 0.35, 0.035), PG(edgeU, -hd + 0.16, 0.04), P(edgeU, -hd + 0.22, 1.1)],
-          box: P(edgeU, -hd + 0.22, 1.28),
-          toRecycler: [P(edgeU, -hd + 0.22, 0.04), P(edgeU, hd - 0.3, 0.035), P(ru + f * 0.45, hd - 0.3, 0.035)],
-          toBench: [P(edgeU, -hd + 0.22, 1.6), P(gf * (hw - 0.2), -hd + 0.22, 1.6), P(gf * (hw - 0.2), hd - 0.18, 1.6), P(bu + f * 0.9, hd - 0.18, 1.6)],
+      if (!atFront) {
+        sideSearch: for (const side of [f, -f]) {
+          for (let k = 0; k < 10; k++) {
+            const v = -hd + 0.9 + k * 0.6;
+            if (v > hd - 1.0) break;
+            if (clear(side * (hw + 0.95), v, 0.72)) {
+              gu = side * (hw + 0.95);
+              gv = v;
+              break sideSearch;
+            }
+          }
         }
-      : {
-          toBox: [PG(gf * (hw + 0.55), gv, 0.035), PG(gf * (hw + 0.14), gv, 0.035), P(gf * (hw - 0.14), gv, 0.12), P(gf * (hw - 0.18), gv, 1.1)],
-          box: P(gf * (hw - 0.17), gv, 1.28),
-          toRecycler: [P(gf * (hw - 0.18), gv, 0.04), P(gf * (hw - 0.6), hd - 0.3, 0.035), P(ru + f * 0.45, hd - 0.3, 0.035)],
-          toBench: [P(gf * (hw - 0.18), gv, 1.6), P(gf * (hw - 0.18), hd - 0.18, 1.6), P(bu + f * 0.9, hd - 0.18, 1.6)],
-        };
-    const plan = {
-      generator: { ...gen, heading: atFront ? frontHeading : outward(gf) },
-      recycler: { ...rec, heading: inward },
-      bench: { ...benchAt, heading: inward },
-      spec: ROADSIDE_GENERATOR,
-      initLitres: 0.5,
-      cableColor: 0xe2b714,
-      cable,
-    };
+      }
+      const gen = W(gu, gv);
+      const gf = Math.sign(gu) || f;
+      inside = (x: number, z: number): boolean => {
+        const u = (x - shop.x) * c + (z - shop.z) * s;
+        const v = -(x - shop.x) * s + (z - shop.z) * c;
+        return Math.abs(u) < hw && Math.abs(v) < hd;
+      };
+      const P = (u: number, v: number, y: number): [number, number, number] => {
+        const p = W(u, v);
+        return [p.x, floor + y, p.z];
+      };
+      /** Ground-hugging point outside (groundAt + y), floor-relative inside (prevents cable burying into sloped aprons) */
+      const PG = (u: number, v: number, y: number): [number, number, number] => {
+        const p = W(u, v);
+        return [p.x, (inside(p.x, p.z) ? floor : this.groundAt(p.x, p.z)) + y, p.z];
+      };
+      // inward = atan2(-c, s) points along -v (outward from front gate toward the arriving road player)
+      const frontHeading = inward;
+      const doorSide = gu >= doorAt ? 1 : -1;
+      const edgeU = doorAt + doorSide * Math.max(0.2, doorW / 2 - 0.16);
+      const cable = atFront
+        ? {
+            toBox: [PG(gu, gv + 0.35, 0.035), PG(edgeU, -hd - 0.35, 0.035), PG(edgeU, -hd + 0.16, 0.04), P(edgeU, -hd + 0.22, 1.1)],
+            box: P(edgeU, -hd + 0.22, 1.28),
+            toRecycler: [P(edgeU, -hd + 0.22, 0.04), P(edgeU, hd - 0.3, 0.035), P(ru + f * 0.45, hd - 0.3, 0.035)],
+            toBench: [P(edgeU, -hd + 0.22, 1.6), P(gf * (hw - 0.2), -hd + 0.22, 1.6), P(gf * (hw - 0.2), hd - 0.18, 1.6), P(bu + f * 0.9, hd - 0.18, 1.6)],
+          }
+        : {
+            toBox: [PG(gf * (hw + 0.55), gv, 0.035), PG(gf * (hw + 0.14), gv, 0.035), P(gf * (hw - 0.14), gv, 0.12), P(gf * (hw - 0.18), gv, 1.1)],
+            box: P(gf * (hw - 0.17), gv, 1.28),
+            toRecycler: [P(gf * (hw - 0.18), gv, 0.04), P(gf * (hw - 0.6), hd - 0.3, 0.035), P(ru + f * 0.45, hd - 0.3, 0.035)],
+            toBench: [P(gf * (hw - 0.18), gv, 1.6), P(gf * (hw - 0.18), hd - 0.18, 1.6), P(bu + f * 0.9, hd - 0.18, 1.6)],
+          };
+      plan = {
+        generator: { ...gen, heading: atFront ? frontHeading : outward(gf) },
+        recycler: { ...rec, heading: inward },
+        bench: { ...benchAt, heading: inward },
+        spec: ROADSIDE_GENERATOR,
+        initLitres: 0.5,
+        cableColor: 0xe2b714,
+        cable,
+      };
+    } else {
+      // Outdoor v9 workshop (station 50%, works 65%, or overdue lay-by fallback) anchored on outdoor `workbench`
+      const c = Math.cos(bench.yaw);
+      const s = Math.sin(bench.yaw);
+      const W = (u: number, v: number): { x: number; z: number } => ({ x: bench.x + c * u - s * v, z: bench.z + s * u + c * v });
+      const facingRoad = Math.atan2(-c, s);
+      const benchIdx = site.objects.indexOf(bench);
+      const benchY = this.groundAt(bench.x, bench.z);
+      floor = benchY;
+      inside = () => false;
+      const clear = (u: number, v: number, r: number): boolean => {
+        const p = W(u, v);
+        if (Math.abs(this.groundAt(p.x, p.z) - benchY) > 0.75) return false;
+        for (let i = 0; i < site.solids.length; i++) {
+          const sd = site.solids[i];
+          if (sd.floor || sd.ref === benchIdx) continue;
+          const sc = Math.cos(sd.yaw);
+          const ss = Math.sin(sd.yaw);
+          const lu = (p.x - sd.x) * sc + (p.z - sd.z) * ss;
+          const lv = -(p.x - sd.x) * ss + (p.z - sd.z) * sc;
+          if (Math.abs(lu) < sd.hx + r && Math.abs(lv) < sd.hz + r) return false;
+        }
+        for (let i = 0; i < site.objects.length; i++) {
+          const o = site.objects[i];
+          if (o === bench || o.kind === 'line' || o.kind === 'patch') continue;
+          if (o.kind === 'prefab' || o.kind === 'building') continue; // covered by exact site.solids above
+          const oc = Math.cos(o.yaw);
+          const os = Math.sin(o.yaw);
+          const lu = (p.x - o.x) * oc + (p.z - o.z) * os;
+          const lv = -(p.x - o.x) * os + (p.z - o.z) * oc;
+          if (Math.abs(lu) < o.w / 2 + r && Math.abs(lv) < o.d / 2 + r) return false;
+        }
+        for (let i = 0; i < site.containers.length; i++) {
+          const cn = site.containers[i];
+          const rad = Math.max(cn.hx, cn.hz) + r + 0.3;
+          if ((p.x - cn.x) ** 2 + (p.z - cn.z) ** 2 < rad * rad) return false;
+        }
+        for (let i = 0; i < site.fuel.length; i++) {
+          const fl = site.fuel[i];
+          const rad = r + 1.15;
+          if ((p.x - fl.x) ** 2 + (p.z - fl.z) ** 2 < rad * rad) return false;
+        }
+        return true;
+      };
+      // Place 100% recycler beside the bench along the pad width, falling back to adjacent clear spots
+      const recCandidates: readonly [number, number][] = [
+        [-2.15, 0],
+        [2.15, 0],
+        [-2.65, 0],
+        [2.65, 0],
+        [-2.15, -0.85],
+        [2.15, -0.85],
+        [-2.0, 0.95],
+        [2.0, 0.95],
+        [-3.2, 0],
+        [3.2, 0],
+        [0, -2.0],
+        [-2.4, -1.6],
+        [2.4, -1.6],
+      ];
+      let ru = -2.15;
+      let rv = 0;
+      for (const [cu, cv] of recCandidates) {
+        if (clear(cu, cv, 0.72)) {
+          ru = cu;
+          rv = cv;
+          break;
+        }
+      }
+      const rec = W(ru, rv);
+      const recSide = ru < 0 ? -1 : 1;
+      // Place petrol generator nearby (opposite side of bench preferred, clear of bench & recycler)
+      const genCandidates: readonly [number, number][] = [
+        [-recSide * 2.1, -0.2],
+        [-recSide * 2.6, -0.2],
+        [recSide * 3.8, -0.2],
+        [-recSide * 2.1, -1.35],
+        [recSide * 2.1, -1.35],
+        [0, -2.15],
+        [-recSide * 1.95, 1.0],
+        [recSide * 3.4, 0.85],
+        [-recSide * 3.1, -0.6],
+      ];
+      let gu = -recSide * 2.1;
+      let gv = -0.2;
+      for (const [cu, cv] of genCandidates) {
+        if (Math.hypot(cu, cv) < 1.6 || Math.hypot(cu - ru, cv - rv) < 1.65) continue;
+        if (clear(cu, cv, 0.65)) {
+          gu = cu;
+          gv = cv;
+          break;
+        }
+      }
+      const gen = W(gu, gv);
+      const PG = (u: number, v: number, y: number): [number, number, number] => {
+        const p = W(u, v);
+        return [p.x, this.groundAt(p.x, p.z) + y, p.z];
+      };
+      const boxV = 0.52;
+      const cable = {
+        toBox: [PG(gu, gv + 0.35, 0.035), PG(gu * 0.5, boxV, 0.035)],
+        box: PG(0, boxV, 0.045),
+        toRecycler: [PG(ru * 0.5, boxV, 0.035), PG(ru, rv + 0.42, 0.035)],
+        toBench: [PG(0, 0.4, 0.14), PG(0, 0.32, 0.58)],
+      };
+      plan = {
+        generator: { ...gen, heading: facingRoad },
+        recycler: { ...rec, heading: facingRoad },
+        bench: { x: bench.x, z: bench.z, heading: facingRoad },
+        spec: ROADSIDE_GENERATOR,
+        initLitres: 0.5,
+        cableColor: 0xe2b714,
+        cable,
+      };
+    }
     const root = new THREE.Group();
     root.name = `roadshop:${site.id}`;
     this.core.scene.add(root);
@@ -1564,7 +1708,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.restore?.places?.doors,
     );
     art.doors = this.doors;
-    this.worldView.skipObject = (o, site) => o.kind === 'wreck' || (o.kind === 'workbench' && site.kind === 'garage') || art.draws(o, site);
+    this.worldView.skipObject = (o, site) => o.kind === 'wreck' || (o.kind === 'workbench' && (site.kind === 'garage' || !!site.hasWorkshop)) || art.draws(o, site);
     this.landmarks = new LandmarkView(this.core, this.world);
     this.geothermal = new GeothermalView(this.core, this.world);
     this.spires = new SpireView(this.core, this.world);
@@ -1980,7 +2124,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.blSky.a = this.blSky.b = 0;
       this.blSky.t = 0;
     }
-    this.env.update(0, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, 0, 0, 0);
+    this.env.update(0, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, 0, 0, 0, this.world ? this.roadS : undefined);
   }
 
   /** the world round where one is, built under the loading card (a few seconds at most) */
@@ -2154,7 +2298,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (this.seated) return 0;
     // (inside a vehicle's living space: shut in as its cab, by its doors)
     const ab = this.player.aboard;
-    if (ab) return 1 - this.cabinOpen(ab.v);
+    if (ab) {
+      // Tadpole trailer has frame.enclosed = 0 (engineless towed box) yet has a solid roof & rear door: stay dry in rain
+      if (ab.v.view.frame.id === 'trailer' || ab.v.view.frame.towed) {
+        const trunk = ab.v.build.parts['trunk'];
+        const doorOpen = !trunk || ab.v.view.panelOpen('trunk') > 0.5;
+        return doorOpen ? 0.65 : 0.90;
+      }
+      return 1 - this.cabinOpen(ab.v);
+    }
     if (this.place === 'garage' && (!this.seamless || this.indoors())) return this.garage?.doorsOpen?.() ? 0.75 : 0.95;
     if (!this.world) return 0;
     const w = this.player.walker;
@@ -2190,12 +2342,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   bodyAirC(): number {
     const out = this.env.state.temp;
     const sv = this.seated;
-    const hasRoof = this.hasSeatRoof(sv);
-    const sealedCab = this.hasSealedCab(sv);
-    if (sv && sv.sys.running && sealedCab) return Math.min(25, Math.max(out, 20));
+    const acV = sv ?? this.player?.aboard?.v ?? null;
+    const hasRoof = this.hasSeatRoof(acV);
+    const sealedCab = this.hasSealedCab(acV);
+    if (acV && acV.sys.running && sealedCab) return Math.min(25, Math.max(out, 20));
     const garage = this.place === 'garage' && (!this.seamless || this.indoors());
-    // (how shut in: a seat's by its cab — a roof over one at least, where the frame has one —, on foot by what is round one)
-    const shut = sv ? (sealedCab ? 0.9 : hasRoof ? 0.4 : 0) : this.shelterNow;
+    // (how shut in: a seat's or standing camper's by its cab — a roof over one at least —, on foot by what is round one)
+    const shut = sv ? (sealedCab ? 0.9 : hasRoof ? 0.4 : 0) : Math.max(this.shelterNow, sealedCab ? 0.9 : hasRoof ? 0.4 : 0);
     let c = out;
     if (garage || shut >= 0.75) c += Math.max(-8, Math.min(8, 20 - c));
     else if (shut >= 0.25 && c > 26) c = Math.max(26, c - 6);
@@ -2232,11 +2385,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private bodyThermal(): { airC: number; sunLoadC: number; windChillC: number; effC: number; inAcCab: boolean; hasFire: boolean; shelter: number; sheltered: boolean } {
     const airC = this.bodyAirC();
     const sv = this.seated;
-    const hasRoof = this.hasSeatRoof(sv);
-    const sealedCab = this.hasSealedCab(sv);
-    const inAcCab = !!sv && sv.sys.running && sealedCab;
+    const acV = sv ?? this.player?.aboard?.v ?? null;
+    const hasRoof = this.hasSeatRoof(acV);
+    const sealedCab = this.hasSealedCab(acV);
+    const inAcCab = !!acV && acV.sys.running && sealedCab;
     const garage = this.place === 'garage' && (!this.seamless || this.indoors());
-    const shelter = garage ? 0.95 : sv ? (sealedCab ? 0.95 : hasRoof ? 0.4 : 0) : this.shelterNow;
+    const shelter = garage ? 0.95 : sv ? (sealedCab ? 0.95 : hasRoof ? 0.4 : 0) : Math.max(this.shelterNow, sealedCab ? 0.95 : hasRoof ? 0.4 : 0);
     const rain = this.env.state.rain;
     const cloud = this.env.state.cloud;
     const daylight = this.env.sky.daylight;
@@ -2321,6 +2475,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
             windChillC: th.windChillC,
             inAcCab: th.inAcCab,
             hasFire: th.hasFire,
+            sheltered: th.shelter >= 0.75,
             warmth: this.warmth(),
             waterproof: wp,
             rain: rainRaw && wp < 0.85,
@@ -2800,6 +2955,14 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
             }
             return { ok: false, reason: 'hands_full' };
           }
+          if (slot === 'lamp') {
+            if (!this.player.lamp) return { ok: false };
+            if (this.player.wearLamp(null)) {
+              this.sound('cloth');
+              return { ok: true };
+            }
+            return { ok: false, reason: 'hands_full' };
+          }
           if (!this.player.worn[slot]) return { ok: false };
           if (this.player.takeOff(slot)) {
             this.sound('cloth');
@@ -2813,8 +2976,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         },
         equipSlot: (index) => {
           const r = this.player.equipFromSlot(index);
-          if (r === 'clothes' || r === 'pack') return { ok: true, kind: r };
+          if (r === 'clothes' || r === 'pack' || r === 'lamp' || r === 'reload_lamp') return { ok: true, kind: r };
           if (r === 'blocked_pack') return { ok: false, reason: 'pack_occupied' };
+          if (r === 'lamp_full') return { ok: false, reason: 'lamp_full' };
           return { ok: false };
         },
         dropSlot: (index) => this.player.dropSlotToGround(index),
@@ -2839,6 +3003,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       herReady: this.her.ready,
       worn: this.player.worn,
       pack: this.player.pack,
+      lamp: this.player.lamp,
+      lampOn: this.player.lampOn,
       slots: this.player.slots,
       selSlot: this.player.sel,
       bodyTempC: this.body.temp,
@@ -3298,6 +3464,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.player.worn = {};
     const worn = s.worn ?? oldClothes();
     for (const [slot, it] of Object.entries(worn)) if (it) this.player.worn[slot as WearSlot] = backInTheWorld(it);
+    this.player.lamp = s.lamp ? backInTheWorld(s.lamp) : null;
+    this.player.lampOn = false;
   }
 
   /** a thing put down where one stands (what a save held in a slot the hotbar no longer has) */
@@ -3339,6 +3507,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       sel: this.player.sel,
       ...(this.player.pack ? { pack: this.player.pack } : {}),
       worn: { ...this.player.worn },
+      ...(this.player.lamp ? { lamp: this.player.lamp } : {}),
       body: this.body,
       ...(this.sleptAt === this.sleptAt ? { sleptAt: this.sleptAt } : {}),
       ...(this.buffs.count ? { buffs: this.buffs.snapshot() } : {}),
@@ -4075,6 +4244,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // (what was being cleaned on it: its masks stay, taken up again if it comes back)
     for (const [key, c] of this.cleaning) if (c.v === v) this.cleaning.delete(key);
     if (this.lastGear.v === v) this.lastGear.v = null;
+    if (this.lightsRemind?.v === v) this.lightsRemind = null;
     if (this.focus === v) this.focus = null;
     if (this.seated === v) this.seated = null;
     v.view.dispose();
@@ -4156,7 +4326,18 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   /** what was left in a wreck, put in its boot or its bed (the first zone with room; what finds none is left out) */
   private async stowLoot(v: ModVehicle, roll: WreckRoll): Promise<void> {
-    const things: NonNullable<Held>[] = [...roll.items.map((id): NonNullable<Held> => ({ kind: 'item', item: newItem(id) })), ...roll.tools.map((t): NonNullable<Held> => ({ kind: 'tool', tool: t }))];
+    const ver = this.world?.rules.version ?? 0;
+    const rules = lootRules(ver);
+    const s = this.world ? this.world.spine.sAtX(v.sim.px) : 0;
+    const baseSeed = hash2(this.world?.seed ?? 1, Math.round(v.sim.px * 10), 0x4b07);
+    const things: NonNullable<Held>[] = [
+      ...roll.items.map((id, i): NonNullable<Held> => {
+        const stamped = ver >= 9 ? stampWildFound({ item: id }, new Rng(hash2(baseSeed, i, 0x7c1d)), s, rules) : { item: id };
+        const st = 'item' in stamped && stamped.state ? { state: JSON.parse(JSON.stringify(stamped.state)) as ItemState } : undefined;
+        return { kind: 'item', item: newItem(id, st) };
+      }),
+      ...roll.tools.map((t): NonNullable<Held> => ({ kind: 'tool', tool: t })),
+    ];
     for (const h of things) {
       // (its own box once its model is in: packed by its real size)
       if (!this.cargo.boxOf(h)) {
@@ -4575,6 +4756,24 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   /** how long Q has been held in a seat (s) */
   private standT = 0;
+
+  /** pending 5 s reminder when exiting a parked vehicle with exterior lights left on (Milestone 3 §8.3) */
+  private lightsRemind: { v: ModVehicle; t: number } | null = null;
+
+  /** tick the 5 s off-engine exterior-lights-on reminder; cancels on re-entry, engine start, or lights off/shed */
+  private stepLightsRemind(dt: number): void {
+    const lr = this.lightsRemind;
+    if (!lr) return;
+    if (this.seated === lr.v || !this.vehicles.includes(lr.v) || lr.v.sys.running || !lr.v.sys.lightsOn) {
+      this.lightsRemind = null;
+      return;
+    }
+    lr.t += dt;
+    if (lr.t >= 5) {
+      this.lightsRemind = null;
+      this.ui.say('车灯还开着（20% 电量自动断电保护）', 4);
+    }
+  }
 
   /** Q held in a seat a third of a second: one gets up and out (requires an open exit door) */
   private standUp(dt: number): void {
@@ -5106,16 +5305,23 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (this.stockKept && Math.abs(this.time - this.stockKept.t) < 2) return this.stockKept.v;
     const fuelType = this.fuelTypeNow();
     const matchFuel = fuelType === 'diesel' ? 'diesel' : 'petrol';
-    const v = { food: 0, water: 0, petrol: 0, tyres: 0, meds: 0, tankFrac: 1, cansL: 0 };
+    const v = { food: 0, water: 0, petrol: 0, tyres: 0, meds: 0, engines: 0, tankFrac: 1, cansL: 0 };
     const portion = (item: string): number => FOOD[item.slice(4)]?.food ?? 0;
     const item = (it: ItemInstance): void => {
       const got = stockOfFound({ item: it.item, n: it.n ?? 1, litres: it.litres, state: it.state }, portion, 1.6, fuelType);
       const coolantBad = isCoolantContaminated(it);
-      for (const k of ['food', 'water', 'tyres', 'meds'] as const) {
+      for (const k of ['food', 'water', 'tyres', 'meds', 'engines'] as const) {
         if (k === 'water' && coolantBad) continue;
         v[k] += got[k] ?? 0;
       }
       for (const x of it.inside ?? []) item(x);
+      const carried = it.state?.carried as readonly { item?: ItemInstance }[] | undefined;
+      if (carried) {
+        for (let i = 0; i < carried.length; i++) {
+          const ci = carried[i]?.item;
+          if (ci) item(ci);
+        }
+      }
     };
     const thing = (h: { item?: ItemInstance | null; tool?: Tool | null }): void => {
       if (h.item) item(h.item);
@@ -5133,6 +5339,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const fuelL = car && tankL > 0 ? car.sys.dash.fuelL : 0;
     v.tankFrac = tankL > 0 ? fuelL / tankL : 1;
     v.petrol = fuelL + v.cansL;
+    // Milestone 3 §3.2 6th dimension ('engines'): with 0 engine kits, cond < 25% triggers H_diff boost (0), else midpoint (1 = 1.0x)
+    if (v.engines <= 0) {
+      const engMount = car?.view.frame.mounts.find((m) => m.cat === 'engine');
+      const engInst = engMount ? car!.build.parts[engMount.id] : undefined;
+      const engCond = engInst ? engInst.cond : 1;
+      v.engines = engCond < 0.25 ? 0 : 1;
+    }
     this.stockKept = { t: this.time, v };
     return v;
   }
@@ -5140,17 +5353,25 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /**
    * Down the road (a world of version 7 on; twice a second): what one is all but out of is at the next place for
    * certain (core/modcar/needs.ts rescueFinds — the tank under fifteen in a hundred with no can aboard, next to
-   * nothing to eat or to drink), and every fifty kilometres the odometer's round number is said, once.
+   * nothing to eat or to drink; v9 weans strictly off past 50 km), plus the v9 35 km climate transition tip and
+   * every fifty kilometres the odometer's round number is said, once.
    */
   private stepRoad(): void {
     const s = this.roadS;
     if (this.place !== 'road' || !this.places) return;
     const now = this.stockNow();
-    const isV8 = (this.world?.rules.version ?? 0) >= 8;
+    const ver = this.world?.rules.version ?? 0;
+    const isV8 = ver >= 8;
+    const isV9 = ver >= 9;
     const presetCd = DIFFICULTY[this.difficulty].rescueCooldownKm;
-    const cooldownKm = Number.isFinite(presetCd) ? presetCd : 25;
-    const fresh = rescueFinds(this.rescue, s, now, isV8 ? { v8: true, cooldownKm, fuelType: this.fuelTypeNow() } : undefined);
+    // Preserve Infinity (disabled rescue) instead of snapping to default cooldown; only default when undefined/NaN.
+    const cooldownKm = presetCd === undefined || Number.isNaN(presetCd) ? (isV9 ? 20 : 25) : presetCd;
+    const fresh = rescueFinds(this.rescue, s, now, isV8 ? { v8: true, v9: isV9, cooldownKm, fuelType: this.fuelTypeNow() } : undefined);
     if (fresh.length) this.addedFinds.push(...this.places.addFinds(fresh));
+    if (isV9 && s >= 35_000 && !this.done.has('v9:climate35')) {
+      this.done.add('v9:climate35');
+      this.ui.say('前方进入极端气候带，注意准备防寒/防暑物资', 5);
+    }
     const k = Math.floor(s / 50_000);
     if (k >= 1 && !this.done.has(`km:${k * 50}`)) {
       this.done.add(`km:${k * 50}`);
@@ -5188,13 +5409,6 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    * one in the hands, not one a place just passed has). Nothing left to learn so far: a box of components.
    */
   blueprintAt(slot: string, chapter: number, s: number, want?: string): ScheduledThing {
-    // (a place that has a sheet of its own — the motorcycle rack's, after the motorcycle: that one while it is still to be
-    // learnt, and no other place near has it then; learnt already, the place has the next one as any other)
-    const own = want ? recipeOfBlueprint(want) : null;
-    if (own && !this.learned.has(own.id)) {
-      this.sheets.set(slot, { r: own.id, s });
-      return { item: blueprintOf(own.id) };
-    }
     /** Recursively check whether an item (or its inside/carried contents) holds the given blueprint ID */
     const itemHasBp = (inst: ItemInstance, bpId: string): boolean => {
       if (inst.item === bpId) return true;
@@ -5223,8 +5437,16 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       }
       return false;
     };
+    // (a place that has a sheet of its own — the motorcycle rack's, after the motorcycle: that one while it is still to be
+    // learnt and not already held/carried, and no other place near has it then; learnt or owned already, the place has the next one as any other)
+    const own = want ? recipeOfBlueprint(want) : null;
+    if (own && !this.learned.has(own.id) && !ownsBp(own.id)) {
+      this.sheets.set(slot, { r: own.id, s });
+      return { item: blueprintOf(own.id) };
+    }
     const next = sheetAt(slot, own ? chapterAt(s / 1000) : chapter, s, this.learned, this.sheets, ownsBp);
-    return { item: next ? blueprintOf(next.id) : 'crate_chem' };
+    const fallback = (this.world?.rules.version ?? 0) >= 9 && hasItem('crate_parts_s') ? 'crate_parts_s' : 'crate_chem';
+    return { item: next ? blueprintOf(next.id) : fallback };
   }
 
   devSpawn(item: DevItem, at: DevPoint | null): void {
@@ -5571,6 +5793,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.ui.showAssists(this.ui.assistsShown ? null : this.assistItems());
         return;
       }
+      if (kb.matches(e.code, 'headlamp') && !e.repeat) {
+        if (this.isModalBlocked() || this.listV || this.tabAt >= 0 || this.deadT >= 0) return;
+        e.preventDefault();
+        this.toggleHeadlamp();
+        return;
+      }
       if (DEV_KEYS && !this.menu.isOpen && e.code === 'F9') {
         e.preventDefault();
         this.askNewGame();
@@ -5688,7 +5916,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       } else if (a === 'lights') {
         v.sys.cycleLights();
         this.sound('switch');
-        if (v.sys.lights !== 'off' && !v.sys.lightsOn) this.player.flashWhy(v.sys.hasPart('headlight') ? '没电了' : '没有车灯');
+        if (v.sys.lights !== 'off' && !v.sys.lightsOn) {
+          this.player.flashWhy(
+            !v.sys.hasPart('headlight')
+              ? '没有车灯'
+              : !v.sys.running && (v.sys.dash.battery ?? 0) > 0.02
+                ? '20% 打火保护（请启引擎开灯）'
+                : '没电了',
+          );
+        }
       } else if (a === 'wipers') {
         if (!v.view.wipers.length) {
           this.player.flashWhy('没有雨刷');
@@ -6044,6 +6280,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.loose.highlight(null);
     this.cockpit.clearLoose();
     this.seated = v;
+    if (this.lightsRemind?.v === v) this.lightsRemind = null;
     this.focus = v;
     v.awake = 3;
     this.input.freeLook = false;
@@ -6113,6 +6350,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
     this.sound(v.view.frame.balance ? 'lever' : 'door_close', v.view.frame.balance ? 0.7 : 1);
     if (!v.view.frame.balance) this.foley?.cue('car_getout', 0.9);
+    if (!force && !v.sys.running && v.sys.lightsOn) {
+      this.lightsRemind = { v, t: 0 };
+    }
   }
 
   /** living spaces are always freely walkable (even moving, or crouched under Turtle's lowered roof) */
@@ -6183,6 +6423,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.input.lookYaw = heading;
     this.input.lookPitch = 0;
     this.sound('cloth', 0.4);
+    if (!v.sys.running && v.sys.lightsOn) {
+      this.lightsRemind = { v, t: 0 };
+    }
   }
 
   /** looking back from the seat into a living space behind it (available at any speed) */
@@ -8042,6 +8285,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     for (const s of this.player.slots) if (s?.kind === 'item') all.push(s.item);
     for (const w of Object.values(this.player.worn)) if (w) all.push(w);
     if (this.player.pack) all.push(this.player.pack);
+    if (this.player.lamp) all.push(this.player.lamp);
     for (const l of this.loose.list) if (l.item) all.push(l.item);
     setPerishEnv(nextBand, scale);
     this.perishBand = nextBand;
@@ -8368,6 +8612,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.standUp(dt);
     }
     this.stepStranded(dt);
+    this.stepLightsRemind(dt);
+    this.stepHeadlamp(dt);
     this.stepKits(dt);
     // Capture attached vehicle pose before vehicles step so surface carry matches this frame's exact displacement.
     if (!this.seated) this.player.prepareCarry();
@@ -8645,7 +8891,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** how open a vehicle's cabin is (0 shut … 1 open): a frame without doors, the doors missing, the ones standing open */
   private cabinOpen(v: ModVehicle): number {
     let open = 1 - v.sys.derived.enclosed;
-    for (const m of v.view.frame.mounts) if (m.cat === 'door' && v.build.parts[m.id]) open += v.view.panelOpen(m.id) * 0.25;
+    const extraDoors = aboardOf(v.build.frame)?.doors;
+    for (const m of v.view.frame.mounts) {
+      const isDoor = m.cat === 'door' || !!extraDoors?.some((d) => d.mount === m.id);
+      if (!isDoor) continue;
+      if (v.build.parts[m.id]) open += v.view.panelOpen(m.id) * 0.25;
+      else if (m.cat !== 'door') open += 0.25;
+    }
     return Math.min(1, Math.max(0, open));
   }
 
@@ -9202,7 +9454,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const prevSkipClouds = this.env.skipCloudsUpdate;
     if (this.batchSubstep || this.garagePortalCulled) this.env.skipCloudsUpdate = true;
     try {
-      this.env.update(dt, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, sim?.vx ?? 0, sim?.vy ?? 0, sim?.vz ?? 0);
+      this.env.update(dt, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, sim?.vx ?? 0, sim?.vy ?? 0, sim?.vz ?? 0, this.world ? this.roadS : undefined);
     } finally {
       this.env.skipCloudsUpdate = prevSkipClouds;
     }
@@ -9214,6 +9466,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // the world's clock goes on to this frame's hour; then the V3 systems, the camera, the origin and the weather final
     this.kernel.tick(this.env.sky, this);
     this.systems.lateUpdate(dt, this);
+    this.updateHeadlamp(cam);
     if (!this.batchSubstep) {
       this.ui.update(dt > 0 ? dt : this.lastUiDt);
       this.updateHudBits();
@@ -9341,6 +9594,106 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     v.view.model.updateMatrixWorld();
     this.cabInv.copy(v.view.model.matrixWorld).invert();
     this.env.precip.setCabin(this.cabInv, cab.min, cab.max);
+  }
+
+  private readonly headlampDir = new THREE.Vector3(1, 0, 0);
+
+  /** Toggle the worn head lamp (default KeyL, formally rebindable 'headlamp' action). */
+  toggleHeadlamp(): boolean {
+    const lamp = this.player.lamp;
+    if (!lamp) {
+      this.player.flashWhy('未佩戴头灯');
+      return false;
+    }
+    const ch = chargeLeft(lamp, BATTERY.charge);
+    if (!this.player.lampOn && ch <= 0) {
+      this.sound('switch', 0.45);
+      const hasBat = this.player.slots.some((h) => h?.kind === 'item' && h.item.item === ND_BATTERY);
+      this.player.flashWhy(hasBat ? '头灯没电了（手持干电池长按 E 或在装备栏换电）' : '头灯没电了（需要干电池）');
+      return false;
+    }
+    this.player.lampOn = !this.player.lampOn;
+    this.sound('switch', 0.55);
+    return this.player.lampOn;
+  }
+
+  /** Drain the worn head lamp's unified dry battery while active (lamp_old: 0.24/s, lamp_std: 0.20/s out of 100). */
+  private stepHeadlamp(dt: number): void {
+    const lamp = this.player.lamp;
+    if (!lamp || !this.player.lampOn) return;
+    if (dt <= 0 || this.deadT >= 0 || !!this.listV || this.tabAt >= 0 || this.menu.isOpen) return;
+    const spec = lamp.item === 'lamp_std' ? HEADLAMP_SPEC.lamp_std : HEADLAMP_SPEC.lamp_old;
+    const next = Math.max(0, chargeLeft(lamp, BATTERY.charge) - spec.drain * dt);
+    (lamp.state ??= {}).charge = next;
+    if (next <= 0) {
+      this.player.lampOn = false;
+      this.sound('switch', 0.5);
+      this.ui.say('头灯没电了（可用干电池更换）', 2.4);
+    }
+  }
+
+  /** Zero reserved uLocalLamp slot 4 (offsets 16..19) without touching portable lamp slots 0..3 or uHeadPos. */
+  private clearHeadlampUniform(): void {
+    if (LOCAL_LAMPS <= HEADLAMP_SLOT) return;
+    const k = HEADLAMP_SLOT * 4;
+    const pArr = globals.uLocalLampP.value as Float32Array;
+    const dArr = globals.uLocalLampD.value as Float32Array;
+    const cArr = globals.uLocalLampC.value as Float32Array;
+    pArr[k] = pArr[k + 1] = pArr[k + 2] = pArr[k + 3] = 0;
+    dArr[k] = dArr[k + 1] = dArr[k + 2] = dArr[k + 3] = 0;
+    cArr[k] = cArr[k + 1] = cArr[k + 2] = cArr[k + 3] = 0;
+  }
+
+  /**
+   * Write the active worn head lamp's near-camera wide flood light into reserved uLocalLampP/D/C slot 4.
+   * Never touches uHeadPos/uHeadDir/uHeadColor (car headlights & handheld flashlight) or slots 0..3 (desk/solar lamps).
+   */
+  private updateHeadlamp(cam: THREE.Camera): void {
+    if (LOCAL_LAMPS <= HEADLAMP_SLOT) return;
+    const lamp = this.player.lamp;
+    const ch = lamp ? chargeLeft(lamp, BATTERY.charge) : 0;
+    if (!lamp || !this.player.lampOn || ch <= 0 || this.deadT >= 0 || this.equipOpen) {
+      this.clearHeadlampUniform();
+      return;
+    }
+    const spec = lamp.item === 'lamp_std' ? HEADLAMP_SPEC.lamp_std : HEADLAMP_SPEC.lamp_old;
+    const share = Math.max(0, Math.min(1, ch / BATTERY.charge));
+    let bright = 0.35 + 0.65 * share;
+    if (share < 0.15) {
+      bright *= 0.78 + 0.22 * Math.sin(this.time * 27) * Math.cos(this.time * 13);
+    }
+    let px: number;
+    let py: number;
+    let pz: number;
+    if (!this.seated && this.her?.thirdPerson) {
+      const o = this.core.origin;
+      px = this.player.eye.x - o.x;
+      py = this.player.eye.y + 0.08 - o.y;
+      pz = this.player.eye.z - o.z;
+      this.headlampDir.set(this.player.dir.x, this.player.dir.y, this.player.dir.z).normalize();
+    } else {
+      px = cam.position.x;
+      py = cam.position.y + 0.06;
+      pz = cam.position.z;
+      cam.getWorldDirection(this.headlampDir).normalize();
+    }
+    const k = HEADLAMP_SLOT * 4;
+    const pArr = globals.uLocalLampP.value as Float32Array;
+    const dArr = globals.uLocalLampD.value as Float32Array;
+    const cArr = globals.uLocalLampC.value as Float32Array;
+    pArr[k] = px;
+    pArr[k + 1] = py;
+    pArr[k + 2] = pz;
+    pArr[k + 3] = spec.range;
+    dArr[k] = this.headlampDir.x;
+    dArr[k + 1] = this.headlampDir.y;
+    dArr[k + 2] = this.headlampDir.z;
+    dArr[k + 3] = spec.cosOut;
+    const g = spec.gain * bright;
+    cArr[k] = spec.r * g;
+    cArr[k + 1] = spec.g * g;
+    cArr[k + 2] = spec.b * g;
+    cArr[k + 3] = spec.cosIn;
   }
 
   /**

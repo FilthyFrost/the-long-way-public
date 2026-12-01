@@ -75,10 +75,8 @@ export const STOVE = 'kit_stove';
 export const STOVE2 = 'kit_stove2';
 export const HOB = 'kit_hob';
 export const GAS = 'kit_gas';
-export const BOARD = 'kit_board';
 export const PLATE = 'kit_plate';
 export const BOWL = 'kit_dish';
-export const SPICE = 'kit_spice';
 export const COOLER = 'kit_cooler';
 export const SPOILED = 'ing_spoiled';
 export const COOLER_DECAY = 0.5;
@@ -95,7 +93,8 @@ export const RETIRED_COOKWARE: Readonly<Record<string, string>> = {
   kit_kettle: 'kit_pot',
 };
 
-export const GAS_FULL = 40 * 60;
+/** Full gas canister duration on high flame (s): 360 s (~15-20 meals per canister; Milestone 3 §6.1) */
+export const GAS_FULL = 360;
 
 export function portionOf(item: string): Portion | null {
   if (item.startsWith('ing_') && FOOD[item.slice(4)]) return { id: item.slice(4) };
@@ -262,16 +261,15 @@ export const SPOILED_ITEM: ItemRow = {
 
 export const INGREDIENT_ITEMS: readonly ItemRow[] = [...FOODS.map(ingRow), ...FOODS.map(cutRow).filter((r): r is ItemRow => r !== null)];
 
-// ------------------------------------------------------------------ the 12 core cookware items (3 core vessels)
+// ------------------------------------------------------------------ the 10 core cookware items (3 core vessels; kit_board & kit_spice retired in Milestone 3)
 
 const T = (zh: string, en: string): Text => ({ zh, en });
 
 export const COOKWARE_ITEMS: readonly ItemRow[] = [
   { id: STOVE, cat: COOKWARE_CAT, name: T('卡式炉', 'Cassette stove'), stars: 2, mass: 1.8, carry: 'medium', salvage: { scrap: 6 }, blurb: '便携的卡式炉。装一罐燃气，放上平底锅或汤锅就能开火。', paint: 0x3e8e87, paint2: 0xede3c8 },
   { id: STOVE2, cat: COOKWARE_CAT, name: T('双头野营炉', 'Two-burner stove'), stars: 3, mass: 3.4, carry: 'medium', salvage: { scrap: 12 }, blurb: '两个炉头并排的野营炉，两口锅能同时开火。', paint: 0xc8553d, paint2: 0xede3c8 },
-  { id: HOB, cat: COOKWARE_CAT, name: T('车载电磁炉', 'Induction hob'), stars: 3, mass: 2.4, carry: 'medium', salvage: { scrap: 8 }, blurb: '纯电车载电磁炉（低火 450 W / 高火 850 W，零燃气消耗），放在车内或 12 m 内运行发电机旁通电即可开火。', paint: 0xede3c8, paint2: 0x2f3236 },
-  { id: GAS, cat: COOKWARE_CAT, name: T('燃气罐', 'Gas canister'), stars: 1, mass: 0.35, carry: 'small', salvage: { scrap: 2 }, blurb: '一罐卡式炉用的燃气。', paint: 0xc8323a, paint2: 0xf4efe2 },
-  { id: BOARD, cat: COOKWARE_CAT, name: T('案板和刀', 'Board and knife'), stars: 1, mass: 0.9, carry: 'small', salvage: { scrap: 2 }, blurb: '切菜熟得快、更入味，下锅事半功倍。', paint: 0xc9a26b, paint2: 0x8a6a48 },
+  { id: HOB, cat: COOKWARE_CAT, name: T('车载电磁炉', 'Induction hob'), stars: 3, mass: 2.4, carry: 'medium', salvage: { scrap: 8, components: 3 }, blurb: '纯电车载电磁炉（低火 450 W / 高火 850 W，零燃气消耗），放在车内或 12 m 内运行发电机旁通电即可开火。', paint: 0xede3c8, paint2: 0x2f3236 },
+  { id: GAS, cat: COOKWARE_CAT, name: T('燃气罐', 'Gas canister'), stars: 1, mass: 0.35, carry: 'small', salvage: { scrap: 2 }, blurb: '一罐卡式炉用的燃气（满罐大火可烧 6 分钟，约煮 15–20 顿热饭）。', paint: 0xc8323a, paint2: 0xf4efe2 },
   { id: VESSEL.fry, cat: COOKWARE_CAT, name: T('平底锅', 'Frying pan'), stars: 1, mass: 1.1, carry: 'small', salvage: { scrap: 5 }, blurb: '煎炒烤全能锅！出菜偏力量与速度，牛排一煎就香。', paint: 0x2f3236, paint2: 0xb85c3e },
   { id: VESSEL.boil, cat: COOKWARE_CAT, name: T('汤锅', 'Soup pot'), stars: 1, mass: 1.6, carry: 'small', salvage: { scrap: 6 }, blurb: '炖煮焖汤全能锅！出菜暖身耐饿还自动补水。', paint: 0xd8c29a, paint2: 0x2f3236 },
   { id: VESSEL.mix, cat: COOKWARE_CAT, name: T('搅拌碗', 'Mixing bowl'), stars: 1, mass: 0.4, carry: 'small', salvage: { scrap: 2 }, blurb: '不用火！做沙拉、三明治、刺身、冰镇奶昔果汁，降温又解渴。', paint: 0x7fb3d5, paint2: 0xf4efe2 },
@@ -290,7 +288,6 @@ export const COOKWARE_ITEMS: readonly ItemRow[] = [
     paint2: 0xf2efe6,
     holds: { slots: 12, accepts: ['*'], maxKg: 30, decay: COOLER_DECAY },
   },
-  { id: SPICE, cat: COOKWARE_CAT, name: T('调料盒', 'Seasonings'), stars: 1, mass: 0.8, carry: 'small', salvage: { scrap: 1 }, blurb: '盐、胡椒、酱油、油、醋和糖，撒一点让菜更完美。', paint: 0xb9915f, paint2: 0xc8323a },
 ];
 
 // ------------------------------------------------------------------ the dishes (REAL default stats, never +0!)

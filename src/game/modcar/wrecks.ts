@@ -126,15 +126,19 @@ const BIG_PLACES: ReadonlySet<string> = new Set(['garage', 'works', 'station', '
 /** the place a wreck of a site stands at (its id less its own part) */
 const placeOf = (id: string): string => id.slice(0, id.lastIndexOf('/w'));
 
+/** World v9 clearance radius (m) for T5 heavy vehicles (`elephant` 9.77 m / `camel` 10.67 m, §2.3). */
+export const VEHICLE_CLEAR_LARGE = 6.6;
+
 /**
  * Where a vehicle to find stands at a place: on its levelled ground, along the road, clear of everything the place has
  * by its own length and a row of its parts beside it (frameSize) — of a prefab building (a Nomad Drive one: its footprint
  * and what of it stands low) by as much, in its yard (core/world/prefabs.ts PrefabCard.yard). Null: no room there.
  */
-function freeSpot(site: Site, k: number, taken: readonly WreckSpot[], frame = 'van'): WreckSpot | null {
+function freeSpot(site: Site, k: number, taken: readonly WreckSpot[], frame = 'van', worldVersion = 8): WreckSpot | null {
   if (site.depth <= 0 || site.halfL <= 5) return null;
   const size = frameSize(frame);
-  const clear = size.length / 2 + 1.2;
+  const isV9Large = worldVersion >= 9 && (frame === 'elephant' || frame === 'camel');
+  const clear = isV9Large ? Math.max(VEHICLE_CLEAR_LARGE, size.length / 2 + 1.2) : size.length / 2 + 1.2;
   const r = new Rng(hash2(site.seed, 0x7e41d, k));
   const cands: [number, number][] = [];
   for (let a = -site.halfL + clear; a <= site.halfL - clear; a += 1.5) for (let b = PAD_FROM + 3; b <= site.depth - size.width - 2; b += 1.5) cands.push([a, b]);
@@ -155,17 +159,66 @@ function freeSpot(site: Site, k: number, taken: readonly WreckSpot[], frame = 'v
   };
   const prefab = site.objects.find((o) => o.kind === 'prefab');
   const low = prefab ? site.solids.filter((sd) => sd.y0 < prefab.y + 2.6) : [];
+  const fitsAt = (x: number, z: number): boolean => {
+    if (site.objects.some((o) => o.kind !== 'line' && o.kind !== 'patch' && (o.kind === 'prefab' ? inBox(x, z, o.x, o.z, o.yaw, o.w / 2, o.d / 2) : near(x, z, o.x, o.z, Math.max(o.w, o.d) / 2 + clear)))) return false;
+    if (low.some((sd) => inBox(x, z, sd.x, sd.z, sd.yaw, sd.hx, sd.hz || sd.hx))) return false;
+    if (site.containers.some((c) => near(x, z, c.x, c.z, Math.max(c.hx, c.hz) + clear))) return false;
+    if (site.loose.some((l) => near(x, z, l.x, l.z, clear)) || site.fuel.some((f) => near(x, z, f.x, f.z, clear))) return false;
+    if (taken.some((t) => near(x, z, t.x, t.z, clear * 2 + 1))) return false;
+    return true;
+  };
   for (const [a, b] of cands) {
     const x = site.x + site.e1x * a + site.e2x * b;
     const z = site.z + site.e1z * a + site.e2z * b;
-    if (site.objects.some((o) => o.kind !== 'line' && o.kind !== 'patch' && (o.kind === 'prefab' ? inBox(x, z, o.x, o.z, o.yaw, o.w / 2, o.d / 2) : near(x, z, o.x, o.z, Math.max(o.w, o.d) / 2 + clear)))) continue;
-    if (low.some((sd) => inBox(x, z, sd.x, sd.z, sd.yaw, sd.hx, sd.hz || sd.hx))) continue;
-    if (site.containers.some((c) => near(x, z, c.x, c.z, Math.max(c.hx, c.hz) + clear))) continue;
-    if (site.loose.some((l) => near(x, z, l.x, l.z, clear)) || site.fuel.some((f) => near(x, z, f.x, f.z, clear))) continue;
-    if (taken.some((t) => near(x, z, t.x, t.z, clear * 2 + 1))) continue;
+    if (!fitsAt(x, z)) continue;
     // (along the road, nose either way)
     const turn = (r.next() - 0.5) * 0.3 + (r.next() < 0.5 ? Math.PI : 0);
     return { id: `${site.id}/wf${k}`, seed: hash2(site.seed, k, 0x3ec5), x, z, yaw: -(site.yaw + turn), type: 1, stripped: false, s: site.s, siteKind: site.kind };
+  }
+  // World v9 (§2.3): flat entrance fallback for elephant/camel parked strictly parallel to the road.
+  // Primary pass uses isotropic `clear` (6.6 m circle); fallback uses exact parallel-parked rectangular clearance
+  // (full 6.6 m half-length along road e1, `width/2 + 1.35 m` cross-road e2) so long 10 m rigs fit cleanly on
+  // 8-12 m entrance aprons without clipping buildings, solids, pumps, or containers.
+  if (isV9Large) {
+    const halfA = clear;
+    const halfB = size.width / 2 + 1.35;
+    const rectHits = (a: number, b: number, px: number, pz: number, rA: number, rB: number): boolean => {
+      const dx = px - site.x;
+      const dz = pz - site.z;
+      const oa = dx * site.e1x + dz * site.e1z;
+      const ob = dx * site.e2x + dz * site.e2z;
+      return Math.abs(a - oa) < halfA + rA && Math.abs(b - ob) < halfB + rB;
+    };
+    const fitsParallel = (a: number, b: number): boolean => {
+      for (const o of site.objects) {
+        if (o.kind === 'line' || o.kind === 'patch') continue;
+        const r = Math.hypot(o.w / 2, o.d / 2);
+        if (rectHits(a, b, o.x, o.z, r, r)) return false;
+      }
+      for (const sd of low) {
+        const r = Math.hypot(sd.hx, sd.hz || sd.hx);
+        if (rectHits(a, b, sd.x, sd.z, r, r)) return false;
+      }
+      for (const c of site.containers) {
+        const r = Math.max(c.hx, c.hz);
+        if (rectHits(a, b, c.x, c.z, r, r)) return false;
+      }
+      for (const l of site.loose) if (rectHits(a, b, l.x, l.z, 0.5, 0.5)) return false;
+      for (const f of site.fuel) if (rectHits(a, b, f.x, f.z, 0.8, 0.8)) return false;
+      for (const t of taken) if (rectHits(a, b, t.x, t.z, halfA + 1, halfB + 1)) return false;
+      return true;
+    };
+    const bMin = Math.max(4.6, PAD_FROM + size.width / 2 + 0.5);
+    const bMax = site.depth - size.width / 2 - 0.5;
+    for (let b = bMin; b <= bMax; b += 0.75) {
+      for (let a = -site.halfL + halfA; a <= site.halfL - halfA; a += 0.75) {
+        if (!fitsParallel(a, b)) continue;
+        const x = site.x + site.e1x * a + site.e2x * b;
+        const z = site.z + site.e1z * a + site.e2z * b;
+        const turn = r.next() < 0.5 ? Math.PI : 0;
+        return { id: `${site.id}/wf${k}`, seed: hash2(site.seed, k, 0x3ec5), x, z, yaw: -(site.yaw + turn), type: 1, stripped: false, s: site.s, siteKind: site.kind };
+      }
+    }
   }
   return null;
 }
@@ -184,7 +237,7 @@ export class VehicleFinds {
   private readonly extra: WreckSpot[] = [];
 
   constructor(readonly world: World) {
-    this.planner = new SitePlanner(vehiclePlan(world.seed, 4000));
+    this.planner = new SitePlanner(vehiclePlan(world.seed, 4000, world.rules.version));
   }
 
   /** the places down to s taken in, in road order: what each holds decided */
@@ -193,16 +246,25 @@ export class VehicleFinds {
     const sites: Site[] = [];
     this.world.sites.between(Math.max(0, this.planner.through - 1), s + 1, sites);
     sites.sort((a, b) => a.s - b.s);
+    const ver = this.world.rules.version;
     // (a big place with levelled ground and room for a vehicle may take the plan's)
-    const room = (x: Site): boolean => BIG_PLACES.has(x.kind) && x.depth > 0 && freeSpot(x, 0, []) !== null;
-    // (and ground for this one's size: a big one waits for a place it fits)
-    this.planner.take(sites.map((x) => ({ id: x.id, s: x.s, kind: x.sort, boxes: room(x) ? 1 : 0, room: (f) => freeSpot(x, 0, [], (f as VehiclePlanned).frame) !== null })));
+    const room = (x: Site): boolean => BIG_PLACES.has(x.kind) && x.depth > 0 && freeSpot(x, 0, [], 'van', ver) !== null;
+    // (and ground for this one's size: a big one waits for a place it fits; v9 caps 1 found vehicle per site so concurrent main/side/companion finds never collide & drop)
+    this.planner.take(
+      sites.map((x) => ({
+        id: x.id,
+        s: x.s,
+        kind: x.sort,
+        boxes: room(x) ? 1 : 0,
+        room: (f) => (ver >= 9 && this.planner.findsAt(x.id).length > 0 ? false : freeSpot(x, 0, [], (f as VehiclePlanned).frame, ver) !== null),
+      })),
+    );
     for (const x of sites) {
       const finds = this.planner.findsAt(x.id) as readonly VehiclePlanned[];
       if (!finds.length || this.picked.has(x.id)) continue;
       const ids = new Set<string>();
       finds.forEach((f, k) => {
-        const sp = freeSpot(x, k, this.extra, f.frame);
+        const sp = freeSpot(x, k, this.extra, f.frame, ver);
         if (!sp) return;
         sp.find = { frame: f.frame, seed: f.seed, tier: f.tier };
         this.extra.push(sp);
@@ -371,7 +433,8 @@ export class Wrecks {
     const out: BesidePart[] = [];
     for (const sp of this.finds()?.at(site) ?? []) {
       if (!sp.find) continue;
-      const v8 = (this.host.world?.rules?.version ?? 1) >= 8 ? { s: sp.s } : undefined;
+      const ver = this.host.world?.rules?.version ?? 1;
+      const v8 = ver >= 8 ? { s: sp.s, version: ver } : undefined;
       const fr = rollFound(sp.find.frame, sp.find.seed, sp.find.tier, v8);
       const size = frameSize(sp.find.frame);
       // (the sim's yaw: forward is (cos yaw, −sin yaw), its right side (sin yaw, cos yaw))
@@ -449,7 +512,8 @@ export class Wrecks {
     } else {
       // (a vehicle to find: its planned frame, bare, its parts beside it — besideAt; the world's wrecks as they roll)
       if (sp.find) {
-        const v8 = (this.host.world?.rules?.version ?? 1) >= 8 ? { s: sp.s } : undefined;
+        const ver = this.host.world?.rules?.version ?? 1;
+        const v8 = ver >= 8 ? { s: sp.s, version: ver } : undefined;
         const fr = rollFound(sp.find.frame, sp.find.seed, sp.find.tier, v8);
         roll = { build: fr.build, items: [], tools: [], special: false, finds: [] };
       } else roll = rollWreck(sp.seed, sp.type, sp.stripped, sp.s, false, lootRules(this.host.world?.rules?.version ?? 1));

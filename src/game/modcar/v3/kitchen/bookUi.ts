@@ -294,7 +294,7 @@ export class BookUi {
       const url = this.pic(d);
       side = `<div class="side${e ? '' : ' no'}">${url ? `<img src="${url}">` : '<i class="ph"></i>'}<div class="name">${e ? d.zh : '？？？'}</div><div class="stars">${'★'.repeat(d.stars)}</div>`;
       side += `<div class="row"><b>厨具</b>${itemDef(VESSEL[d.way]).name.zh}（${WAYS[d.way].zh}）</div>`;
-      if (e) side += `<div class="row"><b>做法</b>${recipeLine(d)}</div><div class="row"><b>做过</b>${e.n} 次${e.p ? ' · 做到过完美' : ' · 还没做到完美'}</div><div class="hint" style="margin-top:6px">切好、调过味、火候正好，就是完美。</div>`;
+      if (e) side += `<div class="row"><b>做法</b>${recipeLine(d)}</div><div class="row"><b>做过</b>${e.n} 次${e.p ? ' · 做到过完美' : ' · 还没做到完美'}</div><div class="hint" style="margin-top:6px">翻炒/拌匀、搭配食材（或整块单蛋白香煎）、火候正好，就是完美。</div>`;
       else side += `<div class="hint">还没做出来过。<br>线索：${hintOf(d)}</div>`;
       if (pin === d) side += '<div class="pinned">已钉住</div>';
       side += '</div>';

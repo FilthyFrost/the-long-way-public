@@ -18,7 +18,7 @@
 import * as THREE from 'three';
 import type { ContainerKind } from '../../core/items/loot';
 import { itemDef, newItem, putInside, stackMax, stampFresh, type ItemInstance, type ItemState } from '../../core/modcar/items';
-import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, plannedKeptV8, PLACES_KEEP, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
+import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, plannedKeptV8, plannedKeptV9, PLACES_KEEP, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
 import { pumpInto, tankRoomOf, type FuelTank, type Tool } from '../../core/modcar/tools';
 import type { FuelType, PartInstance, Text } from '../../core/modcar/types';
 import { SITE_SLOT, shelfBoards, type Site, type SiteContainer, type SiteLoose, type SiteObject } from '../../core/world/sites';
@@ -26,7 +26,7 @@ import { partDef } from '../../core/modcar/parts';
 import { ROADSIDE_GENERATOR, stepGenerator } from '../../core/modcar/workshop';
 import { solidWithin } from '../../core/world/solids';
 import { fitToPlaces, heldBackUntil, placesPlan, scheduleOf, SitePlanner, THEME_WAIT_M, type PlannedFind, type PlanPlace, type ScheduledThing } from '../../core/modcar/schedule';
-import { CHAPTER_KM } from '../../core/modcar/crafting';
+import { CHAPTER_KM_V8 } from '../../core/modcar/crafting';
 import type { Difficulty } from '../../core/modcar/difficulty';
 import { lookAheadFinds, regionsAlong } from '../../core/modcar/lookahead';
 import { supplyCount, type Stocks } from '../../core/modcar/needs';
@@ -118,7 +118,8 @@ export function worldPlan(world: World, seed: number, difficulty: Difficulty = '
   if (version < 7) return finds;
   const to = Math.min(LOOK_TO_M, toKm * 1000);
   const places = planPlaces(world, 0, to);
-  return [...fitToPlaces(finds, places), ...lookAheadFinds(seed, regionsAlong(world.spine.plan, to), places, CHAPTER_KM[2] * 1000)].sort((a, b) => a.s - b.s);
+  const gentleM = version >= 9 ? 20_000 : CHAPTER_KM_V8[2] * 1000;
+  return [...fitToPlaces(finds, places), ...lookAheadFinds(seed, regionsAlong(world.spine.plan, to), places, gentleM)].sort((a, b) => a.s - b.s);
 }
 
 /**
@@ -584,8 +585,8 @@ export class Places {
     const lp: LivePlace = { site, containers: [], devices: [], ports: [], loose: new Map(), workshop: null };
     this.live.set(site.id, lp);
     this.siteS.set(site.id, site.s);
-    // a roadside garage: a bench, a recycler and a generator of its own (Arctic Drive's outposts): made and recycled on the road
-    if (site.kind === 'garage') lp.workshop = this.host.makeWorkshop?.(site, this.shops.get(site.id)) ?? null;
+    // a roadside garage (or v9 station/works with outdoor workshop anchor): bench, 100% recycler & generator
+    if (site.kind === 'garage' || site.hasWorkshop) lp.workshop = this.host.makeWorkshop?.(site, this.shops.get(site.id)) ?? null;
     for (const c of site.containers) {
       // (a wreck's glovebox and boot are the wreck's own: wrecks.ts)
       if (c.kind === 'glovebox' || c.kind === 'boot') continue;
@@ -608,7 +609,8 @@ export class Places {
     if (site.kind === 'station' && tank) {
       let st = this.pumps.get(tank.id) ?? this.livePumps.get(tank.id);
       if (!st) {
-        st = stationFuel(tank.litres, site.seed, this.rules().version >= 8 ? site.s : undefined);
+        const ver = this.rules().version;
+        st = stationFuel(tank.litres, site.seed, ver >= 8 ? site.s : undefined, ver);
         this.livePumps.set(tank.id, st);
       }
       let i = 0;
@@ -970,7 +972,8 @@ export class Places {
     // (… nor, in a world of version 7, a new thing of the plan's before its first is due: nothing of a chapter before it)
     // (and more or less of what one lives on by what one is short of as one comes: needs.ts)
     const factors = this.host.supply?.();
-    const own = ownFound(pc.c, pc.site.s, pc.site.sort, this.rules(), this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key) ?? false), factors, this.host.fuelType?.()).flatMap(heldsOfFound);
+    const heavyVehicle = (this.host.vehicles ?? []).some((v) => (v?.sim?.spec?.mass ?? 0) > 1500);
+    const own = ownFound(pc.c, pc.site.s, pc.site.sort, this.rules(), this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key) ?? false), factors, this.host.fuelType?.(), heavyVehicle).flatMap(heldsOfFound);
     // (a place's finds shared among its own boxes, each in the one with the most room for it: the same way every time)
     const finds = this.findsOf(pc.site);
     if (!finds.length) return own;
@@ -979,14 +982,15 @@ export class Places {
     this.findBoxes.set(pc.site.id, into);
     const rules = this.rules();
     const isV8 = rules.version >= 8;
+    const isV9 = rules.version >= 9;
     const supplyScale = this.keep() >= 0.999 ? 1 : this.keep() / PLACES_KEEP;
     finds.forEach((f, k) => {
       if (into[k] !== i) return;
-      // (a supply of the plan's: v8 gates recurring food/water/med/kit entries along v8 distance curves; v7 & fuel use supplyCount)
+      // (a supply of the plan's: v8/v9 gates recurring food/water/med/kit entries along distance curves; v7 & fuel use supplyCount)
       const seedK = pc.c.seed + k * 31;
       let n: number;
       if (isV8 && (f.entry === 'food' || f.entry === 'water' || f.entry === 'engine_kit' || f.entry === 'tyre_kit' || f.entry === 'painkillers' || f.entry === 'bandage' || f.entry === 'stomach' || f.entry === 'charger')) {
-        n = plannedKeptV8(f.entry, pc.site.s, seedK, supplyScale, factors) ? 1 : 0;
+        n = (isV9 ? plannedKeptV9 : plannedKeptV8)(f.entry, pc.site.s, seedK, supplyScale, factors) ? 1 : 0;
       } else {
         n = factors ? supplyCount(f, factors, seedK) : 1;
       }
@@ -998,8 +1002,11 @@ export class Places {
   /** a planned thing as it is found: a blueprint's place has the sheet the game says it has now (the host's blueprintAt), anything else is itself */
   private sheetOf(t: ScheduledThing, slot: string, s: number): ScheduledThing {
     if ('blueprint' in t) return this.host.blueprintAt?.(slot, t.blueprint, s) ?? t;
-    // (the main thing of a set one has begun already: a box of old components in its place)
-    if (this.host.begun?.('item' in t ? t.item : 'part' in t ? `part:${t.part}` : '')) return { item: 'crate_parts' };
+    const isV9 = this.rules().version >= 9;
+    const key = 'item' in t ? t.item : 'part' in t ? `part:${t.part}` : '';
+    // World v9 (§4.3 & §6.6): exempt rod_willow from begun() replacement so broken bamboo rods never softlock fishing;
+    // replaced duplicate kit mains yield crate_parts_s (10 S, 0 C) in v9.
+    if (!(isV9 && key === 'rod_willow') && this.host.begun?.(key)) return { item: isV9 ? 'crate_parts_s' : 'crate_parts' };
     // (a sheet the plan names: not one learnt already)
     if ('item' in t && t.item.startsWith('bp_')) return this.host.blueprintAt?.(slot, 0, s, t.item) ?? t;
     return t;
@@ -1027,12 +1034,14 @@ export class Places {
     if (!car || !finds.length || typeof this.host.world?.heightAt !== 'function') return;
     const c = Math.cos(car.yaw);
     const s = Math.sin(car.yaw);
-    const isV8 = this.rules().version >= 8;
+    const ver = this.rules().version;
+    const isV8 = ver >= 8;
+    const isV9 = ver >= 9;
     const supplyScale = this.keep() >= 0.999 ? 1 : this.keep() / PLACES_KEEP;
     const factors = this.host.supply?.();
     let n = 0;
     finds.forEach((f, k) => {
-      if (isV8 && !plannedKeptV8(f.entry, site.s, site.seed + k * 31, supplyScale, factors)) return;
+      if (isV8 && !(isV9 ? plannedKeptV9 : plannedKeptV8)(f.entry, site.s, site.seed + k * 31, supplyScale, factors)) return;
       [f.thing, ...(f.with ?? [])].forEach((t, j) => {
         const id = `${site.id}/plan${k}.${j}`;
         const along = -0.5 + 0.65 * n++;

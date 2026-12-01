@@ -53,15 +53,15 @@ export const KITS: readonly KitDef[] = [
     id: 'coffee',
     name: { zh: '咖啡', en: 'Coffee' },
     main: I('nd_coffee_machine'),
-    steps: [{ things: [I('coffee_pot')] }, { things: [I('nd_coffee_pack')] }],
+    steps: [{ things: [I('coffee_pot')] }, { things: [I('nd_coffee_pack'), I('nd_mug')] }],
     themes: [...HOME, 'shop', 'station'],
   },
   {
     id: 'cooking',
     name: { zh: '做饭', en: 'Cooking' },
     main: I('kit_stove'),
-    // (the garden's chapter: the pot, the board and its knife, the bowl things are tossed in)
-    steps: [{ things: [I('kit_gas')] }, { things: [I('kit_pan'), I('kit_spice'), I('kit_plate')] }, { things: [I('kit_pot'), I('kit_board'), I('kit_bowl')], fromKm: 50 }],
+    // Milestone 3 Zelda-lite cooking: kit_board & kit_spice retired; pot & mixing bowl follow in Ch.3 (40 km+)
+    steps: [{ things: [I('kit_gas')] }, { things: [I('kit_pan'), I('kit_plate')] }, { things: [I('kit_pot'), I('kit_bowl')], fromKm: 40 }],
     themes: [...HOME, 'camp', 'shop'],
     held: ['kit_dish'],
   },
@@ -69,31 +69,32 @@ export const KITS: readonly KitDef[] = [
     id: 'garden',
     name: { zh: '种菜', en: 'Growing' },
     main: I('nd_plant_pot'),
-    steps: [{ things: [I('nd_seeds_tomato')] }, { things: [I('nd_bucket')], free: true }, { things: [I('nd_seeds_potato')] }],
+    // Milestone 3 Option B: all 11 golden seeds removed from garden steps/held so they unlock via 3-tier cupboard gating (15/60/85 km)
+    steps: [{ things: [I('nd_bucket')], free: true }],
     themes: [...HOME, 'camp'],
-    // (every other golden packet of seeds: none before the pot is one's own)
-    held: ['apple', 'watermelon', 'lemon', 'rice', 'onion', 'cabbage', 'lettuce', 'garlic', 'chili'].map((id) => `nd_seeds_${id}`),
   },
   {
     id: 'fishing',
     name: { zh: '钓鱼', en: 'Fishing' },
     main: I('rod_willow'),
-    steps: [{ things: [I('fishing_creel')] }, { things: [I('nd_shovel')], free: true }],
+    // Milestone 3 §6.6: nd_shovel moved to treasure.steps, all 5 fish baits unlocked world-wide across real containers
+    steps: [{ things: [I('fishing_creel')] }],
     themes: ['jetty', 'camp', ...HOME],
-    held: ['bait_worm', 'bait_spoon', 'bait_shrimp', 'bait_squid_strip'],
   },
   {
     id: 'treasure',
     name: { zh: '寻宝', en: 'Treasure' },
     main: I('nd_metal_detector'),
-    steps: [{ things: [I('nd_key_1')] }],
+    // Milestone 3 §4.3 / §6.6: detector -> shovel (Step 1, no free flag) -> key (Step 2)
+    steps: [{ things: [I('nd_shovel')] }, { things: [I('nd_key_1')] }],
     themes: [...WORKSHOP, ...HOME, ...MOTEL],
   },
   {
     id: 'refit',
     name: { zh: '翻新', en: 'Refitting' },
     main: I('nd_grinder'),
-    steps: [{ things: [I('nd_battery')], free: true }, { things: [I('nd_polisher')], fromKm: 105 }],
+    // Milestone 3 §6.4: grinder & polisher are pure durability (no dry batteries); polisher follows grinder in Ch.2
+    steps: [{ things: [I('nd_polisher')] }],
     themes: [...WORKSHOP, 'station'],
   },
   {

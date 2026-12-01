@@ -1,10 +1,9 @@
 /**
- * The kitchen system (docs/V3/plan/cooking.md §4, §5): every piece of cookware lying about or riding in a vehicle is
- * something the mark finds and E works — the stove's knob, its canister bay and the vessel on its burner each on
- * their own; a pan or a bowl standing by itself; the board; the seasonings — and whatever is in the hands goes where
- * it can go with E: a canister into the stove, a pan onto the burner, a tomato onto the board or into the pan, a pinch
- * of salt over it, a plate under what is done. Where that is, the thing's own ghost shows (view.ts); where one aims
- * at the ground or a table with a kitchen thing in the hands, it is set down there, facing one.
+ * The kitchen system (Milestone 3 Zelda-lite cooking, §6.1, §6.2 & §3.3): every piece of cookware lying about or
+ * riding in a vehicle is something the mark finds and LMB/E works — the stove's knob, its canister bay and the vessel
+ * on its burner each on their own; a pan, pot or bowl standing by itself — with context-aware auto-prep morph on
+ * ingredient add, induction hob durability shutdown, and bidirectional hold-pour / hold-F clean-water drawback on
+ * soup pots (both freestanding and stove-mounted).
  *
  * What the things hold is their own state (core/v3/kitchen/kit.ts): nothing of it is kept here. The recipe book is
  * the module's slice (book.ts).
@@ -12,6 +11,8 @@
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import type { ThingBox } from '../../../../core/modcar/cargo';
+import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
+import { DURABILITY_SPECS, drainDurability, isBroken } from '../../../../core/modcar/durability';
 import { countOf, freshNow, itemDef, newItem, splitStack, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
 import { dine, drink as drinkVital, eat as eatVital } from '../../../../core/modcar/vitals';
@@ -21,26 +22,29 @@ import { DISHES, WAYS, type DishDef, type Way } from '../../../../core/v3/kitche
 
 /** the dishes by their item */
 const DISH_OF = new Map<string, DishDef>(DISHES.map((d) => [`dish_${d.id}`, d]));
-import { BOARD, dishItem, GAS, GAS_FULL, itemOfPortion, SPICE, STOVE2, WAY_OF, type Portion } from '../../../../core/v3/kitchen/items';
+import { dishItem, GAS, GAS_FULL, itemOfPortion, STOVE2, WAY_OF, type Portion } from '../../../../core/v3/kitchen/items';
 import {
-  addLack, addPortion, addPotWater, asksStir, boardLack, boardPut, boardTake, boilNotReadyWhy, burnersOf, gasFeed, chop, CHOPS, dishUp, electric, fireOf, gasOf, hasCanister, isStove, kitKind, kitOf, loadCanister, nextSeasoning, phaseOf,
-  potOf, POT_WATER_MAX, potWaterOf, putVessel, ready, removePortion, seasonPot, servingsLeft, setFire, SOUP_WATER_L, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, underOf, vesselOf, wayOf,
+  addLack, addPortion, addPotWater, asksStir, boilNotReadyWhy, burnersOf, canDrawPotWater, gasFeed, dishUp, electric, fireOf, gasOf, hasCanister, isStove, kitKind, kitOf, loadCanister, phaseOf,
+  potHasFoodOrBroth, potOf, POT_POUR_RATE, POT_WATER_MAX, potWaterOf, putVessel, ready, removePortion, setFire, SOUP_WATER_L, stir, stoveStep, takeCanister, takePotWater, takeVessel, toss, TOSSES, underOf, vesselOf, wayOf,
   type KitKind, type Missed, type Phase, type StoveTick,
 } from '../../../../core/v3/kitchen/kit';
 import { FISH } from '../../../../core/v3/fishing/lite/fish';
 import { fishKitchenFood, fishOfItem, typicalKg } from '../../../../core/v3/fishing/lite/items';
-import { isCleanWaterVessel, isCoolantContaminated, toolCoolantRatio } from '../../../../core/v3/nd/water';
-import { heldVessel } from '../../nd/vessel';
+import { isCleanWaterVessel, isCoolantContaminated, toolCoolantRatio, type Vessel } from '../../../../core/v3/nd/water';
+import { heldVessel, LIQUID, openingsOf } from '../../nd/vessel';
+import { markerOf } from '../../nd/kit';
 import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
 import { FOOD } from '../../../../core/v3/kitchen/pantry';
 import { classOf, portionOfItem } from '../../../../core/v3/kitchen/standins';
 import type { GarageDevice } from '../../garageStub';
+import type { Action } from '../../hudItems';
 import { itemCardKept, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import { powerOf, type GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import type { Loose } from '../../loose';
-import { heldOf, type Held } from '../../player';
+import { heldOf, type HandsUse, type Held } from '../../player';
+import { LiquidStream } from '../../stream';
 import { placeSlots, type SlotAim, type SlotSource } from '../nd-place/slots';
 
 const T = (zh: string, en: string): Text => ({ zh, en });
@@ -49,8 +53,178 @@ const T = (zh: string, en: string): Text => ({ zh, en });
 const PLACE_REACH = 2.5;
 /** how high the steamer stands over the burner on the pot of water it is set on: the pot's rim (cookware.py kit_pot) */
 export const STEAMER_LIFT = 0.131;
-/** the seasonings on the table reach a pot this near (m) */
-const SPICE_REACH = 1.6;
+const HOB_BROKEN_MSG = '电磁炉已报废停机（不可维修，可送入回收机返材）';
+const HOB_BROKEN_MSG_EN = 'Induction hob broke down (unrepairable, recycle for materials)';
+const POT_DRAW_BLOCKED_MSG = '锅里有食材/热汤，不能吸回清水';
+const POT_COOLANT_MSG = '含冷却液，严禁入锅！';
+/** how far each vessel tips when pouring into kit_pot (rad) */
+const POT_TIP: Readonly<Record<string, number>> = {
+  nd_bucket: 1.0,
+  nd_water_can: 1.15,
+  nd_mug: 1.25,
+  coffee_pot: 1.05,
+  drink_water: 1.7,
+  'tool:bottle': 1.5,
+  'tool:jerrycan': 1.15,
+};
+const UP_Y = new THREE.Vector3(0, 1, 0);
+const AX_Z = new THREE.Vector3(0, 0, 1);
+
+function wearKOf(ctx: GameContext | null): number {
+  if (!ctx) return 1;
+  const liveDiff = (ctx as { difficulty?: unknown }).difficulty;
+  if (liveDiff !== undefined) return DIFFICULTY[difficultyOf(liveDiff)].wear;
+  const v0 = ctx.vehicles?.[0]?.sys?.wearK;
+  if (typeof v0 === 'number' && Number.isFinite(v0) && v0 > 0) return v0;
+  if (ctx.params?.difficulty !== undefined) return DIFFICULTY[difficultyOf(ctx.params.difficulty)].wear;
+  return 1;
+}
+
+export type PotLiquidInspect =
+  | { readonly ok: true; readonly vessel: Vessel; readonly key: string; readonly label: string }
+  | { readonly ok: false; readonly reason: 'coolant' | 'fuel' | 'other'; readonly why: string };
+
+/**
+ * Inspect whether a held item/tool is a liquid container for `kit_pot` bidirectional water transfer (§6.2):
+ *  - Accepts all 6 clean water containers (`drink_water`, `nd_mug`, `tool:bottle`, `nd_bucket`, `nd_water_can`,
+ *    `tool:jerrycan` [water or empty], plus clean `coffee_pot`).
+ *  - Strictly rejects coolant (`coolantRatio > 1e-4`), fuel jerrycans, oilcans, and non-water drinks.
+ *  - Returns `null` for non-vessel items and `ing_milk` (which enters the pot as a cooking ingredient).
+ */
+export function inspectPotLiquidHeld(held: NonNullable<Held>): PotLiquidInspect | null {
+  if (held.kind === 'tool') {
+    const tl = held.tool;
+    if (tl.kind === 'bottle' || tl.kind === 'jerrycan') {
+      if (toolCoolantRatio(tl) > 1e-4) {
+        return { ok: false, reason: 'coolant', why: POT_COOLANT_MSG };
+      }
+      if (tl.kind === 'jerrycan' && !tl.water && (tl.litres ?? 0) > 1e-4) {
+        const f = tl.fuel === 'diesel' ? '柴油' : tl.fuel === 'mix2t' ? '混合油' : '汽油';
+        return { ok: false, reason: 'fuel', why: `油桶里装的是${f}，不能倒入汤锅（先长按 F 倒空）` };
+      }
+      const v = heldVessel(held);
+      if (v && isCleanWaterVessel(v)) {
+        return { ok: true, vessel: v, key: `tool:${tl.kind}`, label: tl.kind === 'jerrycan' ? '油桶' : '水壶' };
+      }
+      return { ok: false, reason: 'other', why: '里面装的不是清水，不能倒入汤锅' };
+    }
+    if (tl.kind === 'oilcan') {
+      return { ok: false, reason: 'other', why: '机油不能倒入汤锅' };
+    }
+    return null;
+  }
+  if (held.kind === 'item') {
+    if (held.item.item === 'ing_milk') return null;
+    if (isCoolantContaminated(held.item)) {
+      return { ok: false, reason: 'coolant', why: POT_COOLANT_MSG };
+    }
+    const v = heldVessel(held);
+    if (!v) return null;
+    if (v.liquid !== null && v.liquid !== 'water') {
+      return { ok: false, reason: 'other', why: '里面装的不是清水，不能倒入汤锅' };
+    }
+    if (!isCleanWaterVessel(v)) {
+      return { ok: false, reason: 'coolant', why: POT_COOLANT_MSG };
+    }
+    return { ok: true, vessel: v, key: held.item.item, label: itemDef(held.item.item).name.zh };
+  }
+  return null;
+}
+
+const POT_BAR_CSS = `
+.kt-wbar { position: absolute; z-index: 4; left: 50%; bottom: 118px; transform: translateX(-50%); width: 468px; padding: 10px 16px 12px; box-sizing: border-box; pointer-events: none; }
+.kt-wbar .top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.kt-wbar .side { display: flex; flex-direction: column; min-width: 0; }
+.kt-wbar .side.r { text-align: right; }
+.kt-wbar .side b { font-size: 13.5px; color: var(--tx-2); font-weight: 700; }
+.kt-wbar .side span { font-size: 16px; font-weight: 700; color: #f6f2ea; }
+.kt-wbar .mid { text-align: center; flex: none; }
+.kt-wbar .mid .tag { font-size: 12px; font-weight: 700; color: #79d2ff; letter-spacing: 0.5px; }
+.kt-wbar .mid .ar { font: 900 22px/1 var(--key-font); color: #5f9fbe; letter-spacing: -0.06em; }
+.kt-wbar .gauge { position: relative; padding-top: 16px; }
+.kt-wbar .track { position: relative; height: 12px; border-radius: 999px; background: rgba(15,18,22,0.78); border: 2px solid var(--ink); overflow: visible; }
+.kt-wbar .fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #4a96bd, #76cdf5); transition: width 0.05s linear; }
+.kt-wbar .mark { position: absolute; left: 25%; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; background: #ffd24a; border-radius: 2px; box-shadow: 0 0 0 1px var(--ink); }
+.kt-wbar .mlbl { position: absolute; left: 25%; top: 0; transform: translateX(-50%); font-size: 11.5px; font-weight: 700; white-space: nowrap; color: #ffd24a; text-shadow: 0 1px 2px rgba(0,0,0,0.85); }
+.kt-wbar.ready .mark { background: #56e37d; }
+.kt-wbar.ready .mlbl { color: #7af29a; }
+`;
+
+/** Dedicated left-to-right cartoon water progress bar with explicit 0.25 L ("可炖汤") threshold tick (§6.2). */
+class PotWaterHud {
+  private readonly style: HTMLStyleElement;
+  private readonly el: HTMLDivElement;
+  private readonly fromName: HTMLElement;
+  private readonly fromAmt: HTMLElement;
+  private readonly toName: HTMLElement;
+  private readonly toAmt: HTMLElement;
+  private readonly tagEl: HTMLElement;
+  private readonly fillEl: HTMLElement;
+  private readonly mlblEl: HTMLElement;
+  private visible = false;
+
+  constructor(root: HTMLElement) {
+    this.style = document.createElement('style');
+    this.style.textContent = POT_BAR_CSS;
+    document.head.appendChild(this.style);
+    this.el = document.createElement('div');
+    this.el.className = 'mc-frame kt-wbar';
+    this.el.style.display = 'none';
+    this.el.innerHTML =
+      '<div class="top">' +
+      '<div class="side l"><b data-fn></b><span data-fa></span></div>' +
+      '<div class="mid"><div class="tag" data-tag></div><div class="ar">›››</div></div>' +
+      '<div class="side r"><b data-tn></b><span data-ta></span></div>' +
+      '</div>' +
+      '<div class="gauge"><div class="mlbl" data-ml>0.25 L 可炖汤</div><div class="track"><div class="fill" data-fl></div><div class="mark"></div></div></div>';
+    root.appendChild(this.el);
+    this.fromName = this.el.querySelector('[data-fn]')!;
+    this.fromAmt = this.el.querySelector('[data-fa]')!;
+    this.toName = this.el.querySelector('[data-tn]')!;
+    this.toAmt = this.el.querySelector('[data-ta]')!;
+    this.tagEl = this.el.querySelector('[data-tag]')!;
+    this.fillEl = this.el.querySelector('[data-fl]')!;
+    this.mlblEl = this.el.querySelector('[data-ml]')!;
+  }
+
+  show(dir: 'in' | 'out', vesselName: string, vesselL: number, vesselHolds: number, potL: number): void {
+    const vAmt = `${vesselL.toFixed(vesselHolds >= 5 ? 1 : 2)} / ${vesselHolds} L`;
+    const pAmt = `${potL.toFixed(2)} / ${POT_WATER_MAX.toFixed(1)} L`;
+    if (dir === 'in') {
+      this.fromName.textContent = vesselName;
+      this.fromAmt.textContent = vAmt;
+      this.toName.textContent = '汤锅';
+      this.toAmt.textContent = pAmt;
+      this.tagEl.textContent = '往汤锅倒水';
+    } else {
+      this.fromName.textContent = '汤锅';
+      this.fromAmt.textContent = pAmt;
+      this.toName.textContent = vesselName;
+      this.toAmt.textContent = vAmt;
+      this.tagEl.textContent = '吸回清水';
+    }
+    const pctFill = Math.max(0, Math.min(100, (potL / POT_WATER_MAX) * 100));
+    this.fillEl.style.width = `${pctFill.toFixed(1)}%`;
+    const readySoup = potL >= SOUP_WATER_L - 1e-4;
+    this.el.classList.toggle('ready', readySoup);
+    this.mlblEl.textContent = readySoup ? '0.25 L 可炖汤 ✓' : '0.25 L 可炖汤';
+    if (!this.visible) {
+      this.visible = true;
+      this.el.style.display = '';
+    }
+  }
+
+  hide(): void {
+    if (!this.visible) return;
+    this.visible = false;
+    this.el.style.display = 'none';
+  }
+
+  dispose(): void {
+    this.el.remove();
+    this.style.remove();
+  }
+}
 /**
  * At the kitchen (docs/V3/plan/finish.md §八 6: 灶台视角): the mark resting on one of its things from within this (m),
  * for this long (s), draws the view in so far (things look a fifth bigger); it lets go this long after the mark has
@@ -119,14 +293,18 @@ const SOUNDS: readonly string[] = [
  */
 export const TIPS = {
   start: '把食材放进锅里就能做出料理！',
-  cut: '切过熟得快',
 } as const;
 
 /** what is said as a pot comes to just right, each way */
 const READY: Readonly<Record<Way, string>> = { fry: '火候正好！', boil: '炖好了！', mix: '拌好了！' };
 
 /** what kept a dish from perfect, said on its card */
-const MISSED: Readonly<Record<Missed, string>> = { cut: '切一切', season: '撒点调料', under: '火候再足一点', over: '早一点出锅' };
+const MISSED: Readonly<Record<Missed, string>> = {
+  stir: '中途翻炒/搅一搅',
+  variety: '多搭一样食材',
+  under: '火候再足一点',
+  over: '早一点出锅',
+};
 
 /** how much of a sound at the stove reaches one d metres off (full within arm's reach, nothing past 8 m) */
 const hearAt = (d: number): number => (d <= 1.2 ? 1 : Math.pow(Math.max(0, 1 - (d - 1.2) / 6.8), 1.6));
@@ -134,9 +312,8 @@ const hearAt = (d: number): number => (d <= 1.2 ? 1 : Math.pow(Math.max(0, 1 - (
 /** the sound of turning what is in a vessel: a spoon round a pot of water, the pan tossed */
 const stirSound = (way: Way | null): string => (way === 'boil' ? 'stir' : 'toss');
 
-/** a distance in the plane, or in space (Math.hypot puts its arguments on the heap on every call: not every frame) */
+/** a distance in the plane (Math.hypot puts its arguments on the heap on every call: not every frame) */
 const dist2 = (dx: number, dz: number): number => Math.sqrt(dx * dx + dz * dz);
-const dist3 = (dx: number, dy: number, dz: number): number => Math.sqrt(dx * dx + dy * dy + dz * dz);
 
 const nameOf = (item: string, lang: 'zh' | 'en' = 'zh'): string => itemDef(item).name[lang];
 /** a portion's name: the ingredient's, or the stand-in's own */
@@ -260,9 +437,9 @@ export class KitDevice implements GarageDevice {
       const box = this.sys.boxOf(l);
       if (box) {
         const m = 0.025;
-        // (what stands in a vessel or lies on the board is part of it: the box is taller by that)
+        // (what stands in a vessel is part of it: the box is taller by that)
         this.b3.min.set(box.minX - m, box.minY - m, box.minZ - m);
-        this.b3.max.set(box.maxX + m, box.maxY + (this.unit.kind === 'board' ? 0.1 : 0.05), box.maxZ + m);
+        this.b3.max.set(box.maxX + m, box.maxY + 0.05, box.maxZ + m);
         const p = this.lray.intersectBox(this.b3, this.hitP);
         if (p) d = p.distanceTo(this.lray.origin);
       } else {
@@ -286,10 +463,10 @@ export class Unit {
   // ---- what just happened, for the view (each read and cleared by it)
   /** the canister was changed (old: one came out; put: one went in) */
   swap: { old: boolean; put: boolean } | null = null;
-  /** a stroke of the knife; a toss or a stir; something went in; a serving came out */
-  chopped = 0;
+  /** a toss or a stir; something went in; a serving came out; last water pour/draw timestamp */
   stirred = 0;
   added = 0;
+  waterPourAt = -9;
   served: { perfect: boolean; fail: boolean; stars: number } | null = null;
 
   constructor(
@@ -565,6 +742,47 @@ export class Kitchen implements System<GameContext>, InteractSource {
   private warmed = false;
   /** the recipe book on screen (bookUi.ts): only on a page */
   private bookUi: { update(): void; dispose(): void; toggle(open?: boolean): void; reveal(r: Reveal): void; readonly open: boolean } | null = null;
+  // ---- bidirectional kit_pot water transfer state (§6.2)
+  private potWaterDown = false;
+  private potFWas = false;
+  private potWaterDir: 'in' | 'out' | null = null;
+  private potWaterUnit: Unit | null = null;
+  private potWaterAt = -9;
+  private potWaterMoved = 0;
+  private potWaterCarry = 0;
+  private potWaterVesselName = '';
+  private potWaterVesselL = 0;
+  private potWaterVesselHolds = 1;
+  private potPinned = false;
+  private potStream: LiquidStream | null = null;
+  private potWaterHud: PotWaterHud | null = null;
+  private readonly potActs: Action[] = [];
+  private readonly potWords: Action[] = [];
+  private readonly tmpA = new THREE.Vector3();
+  private readonly tmpB = new THREE.Vector3();
+  private readonly tmpC = new THREE.Vector3();
+  private readonly tmpPinP = new THREE.Vector3();
+  private readonly tmpPinQ = new THREE.Quaternion();
+  private readonly tmpQa = new THREE.Quaternion();
+  private readonly tmpQb = new THREE.Quaternion();
+
+  /**
+   * HandsUse for bidirectional `kit_pot` water pouring & clean-water drawback (§6.2):
+   * Registered at the FRONT of `ctx.player.hands` (`unshift`) so holding F while aiming at `kit_pot`
+   * draws clean water back instead of triggering `nd-water`'s open-air dump.
+   */
+  readonly hands: HandsUse = {
+    id: 'kitchen',
+    claims: (h) => this.aimedBoilPot(h) !== null,
+    takesF: (h) => this.aimedBoilPot(h) !== null,
+    press: (h) => this.potWaterPress(h),
+    release: () => this.potWaterRelease(),
+    step: (h, dt, _e, _rmb, empty) => this.potWaterStep(h, dt, !!empty),
+    aims: (h) => this.potWaterAims(h),
+    words: (h) => this.potWaterWords(h),
+    transfer: () => null,
+    gone: () => this.stopPotWater(true),
+  };
 
   /** the warmth of the lit stoves told to the game (GameContext.warmers): once */
   private readonly warmer = (x: number, z: number): number => this.warmthAt(x, z);
@@ -572,6 +790,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
   init(ctx: GameContext): void {
     this.game = ctx;
     if (!ctx.warmers.includes(this.warmer)) ctx.warmers.push(this.warmer);
+    if (ctx.player.hands && !ctx.player.hands.includes(this.hands)) ctx.player.hands.unshift(this.hands);
     // (the burners are places a vessel held out to be placed goes onto: nd-place asks them)
     const slots = placeSlots(ctx);
     if (!slots.includes(this.burners)) slots.push(this.burners);
@@ -580,11 +799,13 @@ export class Kitchen implements System<GameContext>, InteractSource {
     this.rev = -1;
     this.later.length = 0;
     this.warmed = false;
+    this.stopPotWater(false);
     if (ctx.core.scene && ctx.loose.root) {
       void import('./view').then(({ KitchenView }) => {
         if (this.game === ctx && !this.view) this.view = new KitchenView(ctx, this);
       });
       if (typeof document !== 'undefined' && ctx.ui.root) {
+        this.potWaterHud ??= new PotWaterHud(ctx.ui.root);
         void import('./bookUi').then(({ BookUi }) => {
           if (this.game === ctx && !this.bookUi) this.bookUi = new BookUi(ctx, this);
         });
@@ -674,12 +895,40 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const held = ctx.player.held;
     if (held?.kind === 'item' && isStove(held.item.item) && fireOf(held.item)) setFire(held.item, 0);
     if (held?.kind === 'item' && held.item.item === STOVE2) for (const b of burnersOf(held.item)) if (fireOf(b)) setFire(b, 0);
+    const wearK = wearKOf(ctx);
     for (let i = 0; i < this.list.length; i++) {
       const u = this.list[i];
       if (u.busy > 0) u.busy = Math.max(0, u.busy - dt);
-      if (u.kind !== 'stove' || !fireOf(u.item)) continue;
+      if (u.kind !== 'stove') continue;
+      const isHob = electric(u.item);
+      if (isHob && isBroken(u.item)) {
+        if (fireOf(u.item) > 0) {
+          setFire(u.item, 0);
+          ctx.loose.touch(u.loose);
+        }
+        continue;
+      }
+      const fireBefore = fireOf(u.item);
+      if (!fireBefore) continue;
       const t = stoveStep(u.item, dt, this.tick, true);
       const close = this.closeTo(u, 9);
+      if (isHob && dt > 0) {
+        // Milestone 3 §3.3B: kit_hob unrepairable durability drain (high = 5400 s, low = 0.6x)
+        const spec = DURABILITY_SPECS.kit_hob;
+        const mult = fireBefore === 1 ? (spec.lowHeatMult ?? 0.6) : 1;
+        const res = drainDurability(u.item, (dt / spec.maxUnits) * mult, wearK);
+        if (res.depletedNow) {
+          // Immediately shut off burner & power draw; keep any pot on top completely intact
+          setFire(u.item, 0);
+          ctx.loose.touch(u.loose);
+          if (this.closeTo(u, 14)) {
+            ctx.sound('power_off', 0.9);
+            ctx.sound('tool_worn', 0.85);
+            ctx.ui.say(HOB_BROKEN_MSG, 4.0);
+          }
+          continue;
+        }
+      }
       if (t.ranOut) {
         ctx.loose.touch(u.loose);
         if (close) {
@@ -777,8 +1026,390 @@ export class Kitchen implements System<GameContext>, InteractSource {
     this.leanIn(dt, ctx);
     this.findGhosts(ctx);
     this.loops(ctx);
+    this.updatePotWaterVisuals(dt, ctx);
     this.view?.update(dt);
     this.bookUi?.update();
+  }
+
+  // ------------------------------------------------------------------ bidirectional kit_pot water transfer (§6.2)
+
+  /** Currently aimed `kit_pot` (freestanding or stove-mounted) when holding a liquid container, or null. */
+  private aimedBoilPot(h: NonNullable<Held>): { device: KitDevice; unit: Unit; info: PotLiquidInspect } | null {
+    const t = this.game?.player.target;
+    if (!t || t.kind !== 'device' || !(t.device instanceof KitDevice)) return null;
+    const d = t.device;
+    const u = d.unit;
+    if (u.busy > 0 || wayOf(u.item) !== 'boil' || (d.part !== 'all' && d.part !== 'top')) return null;
+    const info = inspectPotLiquidHeld(h);
+    if (!info) return null;
+    return { device: d, unit: u, info };
+  }
+
+  private potWaterPress(h: NonNullable<Held>): boolean {
+    const ctx = this.game;
+    const aim = this.aimedBoilPot(h);
+    if (!ctx || !aim) return false;
+    if (!aim.info.ok) {
+      ctx.sound('knob_click', 0.6);
+      ctx.ui.say(aim.info.why, 2.4);
+      ctx.player.flashWhy(aim.info.why);
+      return true;
+    }
+    const v = aim.info.vessel;
+    if (v.litres <= 0.005) {
+      ctx.player.flashWhy('容器是空的');
+      return true;
+    }
+    if (potWaterOf(aim.unit.item) >= POT_WATER_MAX - 0.005) {
+      ctx.player.flashWhy('汤锅已经装满了');
+      return true;
+    }
+    this.potWaterDown = true;
+    this.potWaterDir = 'in';
+    this.potWaterUnit = aim.unit;
+    this.potWaterMoved = 0;
+    this.potWaterCarry = 0;
+    return true;
+  }
+
+  private potWaterRelease(): boolean {
+    if (!this.potWaterDown) return false;
+    this.potWaterDown = false;
+    if (this.potWaterDir === 'in') this.stopPotWater(true);
+    return true;
+  }
+
+  private potWaterStep(h: NonNullable<Held>, dt: number, emptyHeld: boolean): void {
+    const ctx = this.game;
+    if (!ctx || ctx.isModalBlocked?.() || ctx.menuOpen || ctx.seated) {
+      this.potFWas = false;
+      this.stopPotWater(false);
+      return;
+    }
+    const aim = this.aimedBoilPot(h);
+    const fEdge = emptyHeld && !this.potFWas;
+    this.potFWas = emptyHeld;
+    if (!aim) {
+      this.stopPotWater(false);
+      return;
+    }
+    // Priority 1: Hold primary (LMB) to pour clean water INTO kit_pot at 0.35 L/s
+    if (this.potWaterDown) {
+      if (this.potWaterUnit && this.potWaterUnit !== aim.unit) {
+        this.stopPotWater(true);
+        return;
+      }
+      const res = this.stepPotWaterTransfer(aim.unit, h, 'in', dt);
+      if (!res.active) {
+        this.potWaterDown = false;
+        this.stopPotWater(true);
+      }
+      return;
+    }
+    // Priority 2: Hold F to draw clean water BACK from kit_pot into held clean water vessel at 0.35 L/s
+    if (emptyHeld) {
+      if (fEdge) {
+        if (!aim.info.ok) {
+          ctx.sound('knob_click', 0.6);
+          ctx.ui.say(aim.info.why, 2.4);
+          ctx.player.flashWhy(aim.info.why);
+          return;
+        }
+        const lack = canDrawPotWater(aim.unit.item);
+        if (lack === 'has_food') {
+          ctx.sound('knob_click', 0.6);
+          ctx.ui.say(POT_DRAW_BLOCKED_MSG, 2.4);
+          ctx.player.flashWhy(POT_DRAW_BLOCKED_MSG);
+          return;
+        }
+        if (lack === 'empty') {
+          ctx.player.flashWhy('汤锅里没有可吸回的清水');
+          return;
+        }
+        const v = aim.info.vessel;
+        if (v.way === 'out') {
+          ctx.player.flashWhy('这个容器只能倒出');
+          return;
+        }
+        if (v.holds - v.litres <= 0.005) {
+          ctx.player.flashWhy('容器已经装满了');
+          return;
+        }
+        this.potWaterDir = 'out';
+        this.potWaterUnit = aim.unit;
+        this.potWaterMoved = 0;
+        this.potWaterCarry = 0;
+      }
+      if (this.potWaterDir === 'out' && this.potWaterUnit === aim.unit) {
+        const res = this.stepPotWaterTransfer(aim.unit, h, 'out', dt);
+        if (!res.active) this.stopPotWater(true);
+      }
+      return;
+    }
+    if (this.potWaterDir === 'out') this.stopPotWater(true);
+  }
+
+  /**
+   * Execute one continuous `dt` step of bidirectional `kit_pot` water transfer at `POT_POUR_RATE` (0.35 L/s).
+   * Enforces strict coolant/fuel rejection, food/broth drawback safety gate, and exact `Δpot === -Δvessel` conservation.
+   */
+  stepPotWaterTransfer(
+    u: Unit,
+    held: NonNullable<Held>,
+    dir: 'in' | 'out',
+    dt: number,
+  ): { ok: boolean; active: boolean; moved: number; reason?: string } {
+    const it = u.item;
+    if (wayOf(it) !== 'boil') return { ok: false, active: false, moved: 0, reason: 'notpot' };
+    const info = inspectPotLiquidHeld(held);
+    if (!info) return { ok: false, active: false, moved: 0, reason: 'novessel' };
+    if (!info.ok) return { ok: false, active: false, moved: 0, reason: info.why };
+    const v = info.vessel;
+
+    if (dir === 'in') {
+      const potL = potWaterOf(it);
+      const room = Math.max(0, POT_WATER_MAX - potL);
+      if (v.litres <= 1e-4 || room <= 1e-4) return { ok: true, active: false, moved: 0 };
+      if (dt <= 0) return { ok: true, active: true, moved: 0 };
+      this.potWaterCarry += POT_POUR_RATE * dt;
+      const maxAvail = Math.min(v.litres, room);
+      const rawStep = Math.min(this.potWaterCarry, maxAvail);
+      // Quantize to 1e-4 L and absorb boundary <= 1e-4 drops cleanly so Δpot === -Δvessel holds with zero drift
+      let quant =
+        rawStep >= maxAvail - 1e-4
+          ? Math.round(maxAvail * 10000) / 10000
+          : Math.floor(rawStep * 10000) / 10000;
+      if (quant > 0 && v.litres - quant <= 1e-4 && room >= v.litres - 1e-9) {
+        quant = Math.round(v.litres * 10000) / 10000;
+      } else if (quant > 0 && room - quant <= 1e-4 && v.litres >= room - 1e-9) {
+        quant = Math.round(room * 10000) / 10000;
+      }
+      if (quant > 0) {
+        const added = addPotWater(it, quant);
+        if (added > 0) {
+          this.potWaterCarry = Math.max(0, this.potWaterCarry - added);
+          const nextV = v.litres - added;
+          v.litres = nextV <= 1e-4 ? 0 : Math.round(nextV * 10000) / 10000;
+          if (v.litres <= 1e-4) {
+            v.litres = 0;
+            v.liquid = null;
+          }
+          this.potWaterMoved += added;
+          this.game?.loose.touch(u.loose);
+        }
+        this.potWaterDir = 'in';
+        this.potWaterUnit = u;
+        this.potWaterAt = this.time;
+        this.potWaterVesselName = info.label;
+        this.potWaterVesselL = v.litres;
+        this.potWaterVesselHolds = v.holds;
+        u.waterPourAt = this.time;
+        const stillCan = v.litres > 1e-4 && potWaterOf(it) < POT_WATER_MAX - 1e-4;
+        return { ok: true, active: stillCan, moved: added };
+      }
+      this.potWaterDir = 'in';
+      this.potWaterUnit = u;
+      this.potWaterAt = this.time;
+      this.potWaterVesselName = info.label;
+      this.potWaterVesselL = v.litres;
+      this.potWaterVesselHolds = v.holds;
+      u.waterPourAt = this.time;
+      return { ok: true, active: true, moved: 0 };
+    }
+
+    // dir === 'out': strict safety gate — NEVER draw back if any ingredients or cooked/in-progress soup exist
+    if (potHasFoodOrBroth(it)) {
+      return { ok: false, active: false, moved: 0, reason: POT_DRAW_BLOCKED_MSG };
+    }
+    if (v.way === 'out') return { ok: false, active: false, moved: 0, reason: '这个容器只能倒出' };
+    const potL = potWaterOf(it);
+    const vRoom = Math.max(0, v.holds - v.litres);
+    if (potL <= 1e-4 || vRoom <= 1e-4) return { ok: true, active: false, moved: 0 };
+    if (dt <= 0) return { ok: true, active: true, moved: 0 };
+    this.potWaterCarry += POT_POUR_RATE * dt;
+    const maxAvail = Math.min(potL, vRoom);
+    const rawStep = Math.min(this.potWaterCarry, maxAvail);
+    let quant =
+      rawStep >= maxAvail - 1e-4
+        ? Math.round(maxAvail * 10000) / 10000
+        : Math.floor(rawStep * 10000) / 10000;
+    if (quant > 0 && potL - quant <= 1e-4 && vRoom >= potL - 1e-9) {
+      quant = Math.round(potL * 10000) / 10000;
+    } else if (quant > 0 && vRoom - quant <= 1e-4 && potL >= vRoom - 1e-9) {
+      quant = Math.round(vRoom * 10000) / 10000;
+    }
+    if (quant > 0) {
+      const taken = takePotWater(it, quant);
+      if (taken > 0) {
+        this.potWaterCarry = Math.max(0, this.potWaterCarry - taken);
+        if (v.liquid === null) v.liquid = 'water';
+        v.litres = Math.min(v.holds, Math.round((v.litres + taken) * 10000) / 10000);
+        this.potWaterMoved += taken;
+        this.game?.loose.touch(u.loose);
+      }
+      this.potWaterDir = 'out';
+      this.potWaterUnit = u;
+      this.potWaterAt = this.time;
+      this.potWaterVesselName = info.label;
+      this.potWaterVesselL = v.litres;
+      this.potWaterVesselHolds = v.holds;
+      u.waterPourAt = this.time;
+      const stillCan = potWaterOf(it) > 1e-4 && v.holds - v.litres > 1e-4 && !potHasFoodOrBroth(it);
+      return { ok: true, active: stillCan, moved: taken };
+    }
+    this.potWaterDir = 'out';
+    this.potWaterUnit = u;
+    this.potWaterAt = this.time;
+    this.potWaterVesselName = info.label;
+    this.potWaterVesselL = v.litres;
+    this.potWaterVesselHolds = v.holds;
+    u.waterPourAt = this.time;
+    return { ok: true, active: true, moved: 0 };
+  }
+
+  private potWaterAims(h: NonNullable<Held>): Action[] | null {
+    const aim = this.aimedBoilPot(h);
+    if (!aim) return null;
+    this.potActs.length = 0;
+    if (!aim.info.ok) {
+      this.potActs.push({ keys: ['LMB'], text: aim.info.why, off: true, showOff: true, why: aim.info.why });
+      return this.potActs;
+    }
+    const v = aim.info.vessel;
+    const it = aim.unit.item;
+    const w = potWaterOf(it);
+    if (v.litres > 0.005 && w < POT_WATER_MAX - 0.005) {
+      this.potActs.push({ keys: ['LMB'], hold: true, text: '往汤锅倒水' });
+    } else if (w >= POT_WATER_MAX - 0.005) {
+      this.potActs.push({ keys: ['LMB'], hold: true, text: '往汤锅倒水', off: true, why: '汤锅满了' });
+    }
+    const drawLack = canDrawPotWater(it);
+    if (drawLack === null && v.way !== 'out' && v.holds - v.litres > 0.005) {
+      this.potActs.push({ keys: ['F'], hold: true, text: '吸回清水' });
+    } else if (drawLack === 'has_food' && w > 0.01) {
+      this.potActs.push({ keys: ['F'], hold: true, text: '吸回清水', off: true, why: POT_DRAW_BLOCKED_MSG });
+    }
+    if (this.potActs.length === 0) {
+      this.potActs.push({ keys: ['LMB'], hold: true, text: '往汤锅倒水', off: true, why: v.litres <= 0.005 ? '容器是空的' : '汤锅满了' });
+    }
+    return this.potActs;
+  }
+
+  private potWaterWords(h: NonNullable<Held>): Action[] {
+    const aim = this.aimedBoilPot(h);
+    this.potWords.length = 0;
+    if (!aim || !aim.info.ok) return this.potWords;
+    const v = aim.info.vessel;
+    const it = aim.unit.item;
+    const w = potWaterOf(it);
+    if (v.litres > 0.005 && w < POT_WATER_MAX - 0.005) {
+      this.potWords.push({ keys: ['LMB'], hold: true, text: '往汤锅倒水' });
+    }
+    if (canDrawPotWater(it) === null && v.way !== 'out' && v.holds - v.litres > 0.005) {
+      this.potWords.push({ keys: ['F'], hold: true, text: '吸回清水' });
+    }
+    return this.potWords;
+  }
+
+  /** Cleanly stop active kit_pot water transfer and release 3D pin, stream, and HUD progress bar. */
+  stopPotWater(announceDone: boolean): void {
+    const dir = this.potWaterDir;
+    const moved = this.potWaterMoved;
+    this.potWaterDown = false;
+    this.potWaterDir = null;
+    this.potWaterUnit = null;
+    this.potWaterAt = -9;
+    this.potWaterMoved = 0;
+    this.potWaterCarry = 0;
+    if (this.potPinned) {
+      this.potPinned = false;
+      this.game?.heldThing?.pinFor(null);
+    }
+    this.potStream?.update(0, null, this.tmpA, 0, 1);
+    this.potWaterHud?.hide();
+    if (announceDone && dir && moved >= 0.02) {
+      const label = dir === 'in' ? `往汤锅加水 <b>${moved.toFixed(2)} L</b>` : `吸回清水 <b>${moved.toFixed(2)} L</b>`;
+      this.game?.ui?.items?.showDone?.(label);
+    }
+  }
+
+  /** Render-space rim center of a freestanding or stove-mounted kit_pot. */
+  private potMouthRender(u: Unit, out: THREE.Vector3): THREE.Vector3 {
+    const obj = u.loose.obj;
+    obj.updateWorldMatrix(true, false);
+    if (u.kind === 'stove') {
+      const mark = obj.getObjectByName(u.burner > 0 ? 'M_pot_B' : 'M_pot');
+      if (mark) out.copy(mark.position);
+      else out.set(0, 0.121, 0.068 + u.dz);
+      out.y += STEAMER_LIFT;
+    } else {
+      out.set(0, STEAMER_LIFT, 0);
+    }
+    return obj.localToWorld(out);
+  }
+
+  /** Drive vessel tip/dip animation, 3D LiquidStream, pouring SFX, and left-to-right 0.25 L progress bar. */
+  private updatePotWaterVisuals(dt: number, ctx: GameContext): void {
+    const held = ctx.player.held;
+    const u = this.potWaterUnit;
+    const dir = this.potWaterDir;
+    const active = !!u && !!dir && !!held && !ctx.seated && !ctx.menuOpen && !ctx.isModalBlocked?.() && this.time - this.potWaterAt < 0.16 && this.list.includes(u);
+    if (!active) {
+      if (this.potPinned) {
+        this.potPinned = false;
+        ctx.heldThing?.pinFor(null);
+      }
+      this.potStream?.update(dt, null, this.tmpA, 0, 1);
+      this.potWaterHud?.hide();
+      return;
+    }
+    const potL = potWaterOf(u.item);
+    this.potWaterHud?.show(dir, this.potWaterVesselName || '水容器', this.potWaterVesselL, this.potWaterVesselHolds, potL);
+    if (!ctx.core?.scene) return;
+    this.potStream ??= new LiquidStream(ctx.core.scene);
+    const hk = held.kind === 'item' ? held.item.item : held.kind === 'tool' ? `tool:${held.tool.kind}` : '';
+    const ho = openingsOf(held);
+    const mouth = this.potMouthRender(u, this.tmpC);
+    const eye = ctx.player.eye;
+    const o = ctx.core.origin;
+    let dx = mouth.x - (eye.x - o.x);
+    let dz = mouth.z - (eye.z - o.z);
+    const n = Math.hypot(dx, dz) || 1;
+    dx /= n;
+    dz /= n;
+    const spoutNegX = ho.spout.x < -0.01;
+    this.tmpQa.setFromAxisAngle(UP_Y, Math.atan2(-dx, -dz) + (spoutNegX ? Math.PI : 0));
+    const surfaceY = mouth.y - 0.125 + 0.006 + Math.max(0, Math.min(1, potL / POT_WATER_MAX)) * 0.1;
+    const ht = ctx.heldThing;
+    const model = ht?.model;
+    if (dir === 'in') {
+      this.tmpQb.setFromAxisAngle(AX_Z, (POT_TIP[hk] ?? 1.15) * (spoutNegX ? 1 : -1));
+      this.tmpPinQ.copy(this.tmpQa).multiply(this.tmpQb);
+      this.tmpPinP.set(mouth.x - dx * 0.02, mouth.y + 0.12, mouth.z - dz * 0.02);
+      if (ht) {
+        const mk = model ? markerOf(model, 'M_spout', ho.spout) : ho.spout;
+        ht.pinFor({ pos: this.tmpPinP.clone(), q: this.tmpPinQ.clone(), at: mk });
+        this.potPinned = true;
+      }
+      this.tmpA.copy(this.tmpPinP);
+      this.tmpB.set(mouth.x, surfaceY, mouth.z);
+      this.potStream.update(dt, this.tmpA, this.tmpB, LIQUID.water.hex, 1);
+      ctx.sound('pour_water', 1);
+    } else {
+      // Mirror animation: dip vessel mouth over pot rim, animated stream flowing UP into vessel (dir = -1)
+      this.tmpQb.setFromAxisAngle(AX_Z, spoutNegX ? 0.5 : -0.5);
+      this.tmpPinQ.copy(this.tmpQa).multiply(this.tmpQb);
+      this.tmpPinP.set(mouth.x - dx * 0.03, mouth.y + 0.07, mouth.z - dz * 0.03);
+      if (ht) {
+        const mk = model ? markerOf(model, 'M_mouth', ho.mouth) : ho.mouth;
+        ht.pinFor({ pos: this.tmpPinP.clone(), q: this.tmpPinQ.clone(), at: mk });
+        this.potPinned = true;
+      }
+      this.tmpA.set(mouth.x, surfaceY, mouth.z);
+      this.tmpB.copy(this.tmpPinP);
+      this.potStream.update(dt, this.tmpA, this.tmpB, LIQUID.water.hex, -1);
+      ctx.sound('pour_water', 0.85);
+    }
   }
 
   /** a sound a moment from now (s); or a line to say then */
@@ -890,20 +1521,12 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const u = d.unit;
     const it = u.item;
     if (u.busy > 0) return T('换罐', 'Changing the canister');
-    if (d.part === 'knob' && electric(it)) return fireOf(it) ? T('关掉电炉', 'Switch the hotplate off') : T('打开电炉', 'Switch the hotplate on');
+    if (d.part === 'knob' && electric(it)) {
+      if (isBroken(it)) return T('已报废停机', 'Broken');
+      return fireOf(it) ? T('关掉电炉', 'Switch the hotplate off') : T('打开电炉', 'Switch the hotplate on');
+    }
     if (d.part === 'knob') return fireOf(it) ? T('关火', 'Turn the flame off') : T('点火', 'Light it');
     if (d.part === 'bay') return hasCanister(it) ? T('取出燃气罐', 'Take the canister out') : T('装燃气罐', 'Put a canister in');
-    if (u.kind === 'board') {
-      const f = kitOf(it).food;
-      if (!f) return T('放食材', 'Put food on it');
-      if (f.cut) return T(`拿起 <b>${portionName(f)}</b>`, `Take the cut <b>${portionName(f, 'en')}</b>`);
-      return T(`切 <b>${portionName(f)}</b>`, `Cut the <b>${portionName(f, 'en')}</b>`);
-    }
-    if (u.kind === 'spice') {
-      const pot = this.potNear(u);
-      const s = pot ? nextSeasoning(pot.item) : null;
-      return s ? T(`撒 <b>${s.zh}</b>`, `A pinch of <b>${s.en.toLowerCase()}</b>`) : T('撒调料', 'Season');
-    }
     if (u.kind === 'ware') return T('装盘', 'Dish it up');
     // the burner of a stove, or a vessel by itself: what to do, else how the pot is (a word)
     const v = vesselOf(it);
@@ -926,6 +1549,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const it = u.item;
     if (u.busy > 0) return T('正在换', 'Changing the canister');
     if (d.part === 'knob') {
+      if (electric(it) && isBroken(it)) return T(HOB_BROKEN_MSG, HOB_BROKEN_MSG_EN);
       if (fireOf(it)) return null;
       if (electric(it)) {
         const p = this.game ? powerOf(this.game, u.loose) : null;
@@ -937,13 +1561,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
       return gasOf(feed) <= 0 ? T('燃气罐空了', 'The canister is empty') : null;
     }
     if (d.part === 'bay') return hasCanister(it) ? null : T('拿着燃气罐', 'Bring a canister');
-    if (u.kind === 'board') return kitOf(it).food ? null : T('拿着食材', 'Bring something to cut');
     if (u.kind === 'ware') return null;
-    if (u.kind === 'spice') {
-      const pot = this.potNear(u);
-      if (!pot) return T('旁边没有锅', 'No pot near');
-      return nextSeasoning(pot.item) ? null : T('都加过了', 'All six are in');
-    }
     const v = vesselOf(it);
     if (!v) return T('拿着锅', 'Bring a vessel');
     const pot = potOf(it);
@@ -958,6 +1576,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const it = u.item;
     if (u.busy > 0) return null;
     if (d.part === 'knob') {
+      if (electric(it) && isBroken(it)) return null;
       const f = fireOf(it);
       if (!f) return null;
       return f === 2 ? { word: T('调成小火', 'Turn it down'), use: () => this.flame(u, 1) } : { word: T('调成大火', 'Turn it up'), use: () => this.flame(u, 2) };
@@ -975,7 +1594,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
 
   /**
    * What the left button held on a part of a unit takes up (docs/V3/plan/growth.md J1): the vessel standing on a
-   * burner, what lies on the board — else the cookware itself. Null while it is being worked.
+   * burner — else the cookware itself. Null while it is being worked.
    */
   grabbableOf(d: KitDevice): NonNullable<Held> | null {
     const u = d.unit;
@@ -984,10 +1603,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
     if (d.part === 'top') {
       const v = vesselOf(it);
       if (v) return this.proxy(v);
-    }
-    if (u.kind === 'board') {
-      const f = kitOf(it).food;
-      if (f) return this.proxy(itemOfPortion(f));
     }
     return heldOf(u.loose);
   }
@@ -1001,10 +1616,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
       this.liftVessel(u);
       return !vesselOf(u.item);
     }
-    if (u.kind === 'board' && kitOf(u.item).food) {
-      this.offBoard(u);
-      return !kitOf(u.item).food;
-    }
     return ctx.player.takeLoose(u.loose);
   }
 
@@ -1017,22 +1628,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const it = u.item;
     if (d.part === 'knob') return this.flame(u, fireOf(it) ? 0 : 2);
     if (d.part === 'bay') return this.outCanister(u);
-    if (u.kind === 'board') {
-      const f = kitOf(it).food;
-      if (!f) return;
-      if (f.cut) return this.offBoard(u);
-      const n = chop(it);
-      u.chopped++;
-      ctx.sound('chop', 1);
-      ctx.loose.touch(u.loose);
-      if (n >= CHOPS) ctx.player.flashWhy('切好了');
-      return;
-    }
-    if (u.kind === 'spice') {
-      const pot = this.potNear(u);
-      if (!pot) return;
-      return this.pinch(pot);
-    }
     if (u.kind === 'ware') return;
     const v = vesselOf(it);
     if (!v) return;
@@ -1058,7 +1653,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
     }
     const lit = u.kind === 'stove' && fireOf(it) > 0;
     if (!lit && (pot.done ?? 0) <= 0.2) {
-      const p = removePortion(it);
+      const p = removePortion(it, classOf);
       if (p) this.hand(ctx, newItem(itemOfPortion(p)));
       ctx.loose.touch(u.loose);
       return;
@@ -1074,17 +1669,13 @@ export class Kitchen implements System<GameContext>, InteractSource {
   takeOf(d: KitDevice, held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
     const u = d.unit;
     const it = u.item;
-    // v8: any clean water-filled vessel (bottle, water can, bucket, tool:bottle, water jerrycan) can pour water into kit_pot
+    // Bidirectional kit_pot water transfer is handled continuously via Kitchen.hands (HandsUse);
+    // return explicit rejection here for non-water/coolant containers as defense-in-depth.
     if (wayOf(it) === 'boil' && (d.part === 'all' || d.part === 'top')) {
-      if (held.kind === 'item' && isCoolantContaminated(held.item)) {
-        return { ok: false, word: T('含冷却液不可饮用', 'Contains coolant') };
-      }
-      if (held.kind === 'tool' && (held.tool.kind === 'bottle' || held.tool.kind === 'jerrycan') && toolCoolantRatio(held.tool) > 1e-4) {
-        return { ok: false, word: T('含冷却液不可饮用', 'Contains coolant') };
-      }
-      const hv = heldVessel(held);
-      if (hv && isCleanWaterVessel(hv) && hv.liquid === 'water' && hv.litres >= 0.05 && potWaterOf(it) < POT_WATER_MAX - 0.02) {
-        return { ok: true, word: T('给汤锅加水', 'Add water'), keep: true };
+      const liq = inspectPotLiquidHeld(held);
+      if (liq) {
+        if (!liq.ok) return { ok: false, word: T(liq.why, 'Clean water only') };
+        return null;
       }
     }
     if (held.kind !== 'item') return null;
@@ -1121,22 +1712,11 @@ export class Kitchen implements System<GameContext>, InteractSource {
         return { ok: true, word: T('放上炉头', `Set the <b>${nameOf(id, 'en').toLowerCase()}</b> on the burner`) };
       }
     }
-    if (u.kind === 'board') {
-      const p = portionOfItem(id);
-      if (!p) return null;
-      const lack = boardLack(it, p);
-      // (something lies on it already: E is the knife's, or takes what is cut — whatever is in the hands)
-      if (lack === 'busy') return null;
-      if (lack === 'nocut') return no(`${portionName(p)}不用切，直接下锅`, 'This needs no cutting');
-      if (lack === 'cutalready') return no('已经切好了', 'It is cut already');
-      return { ok: true, word: T('放上案板', `Put the <b>${portionName(p, 'en').toLowerCase()}</b> on the board`), keep: true };
-    }
-    if (u.kind === 'spice') return null;
     // into, onto and out of the vessel
     const v = vesselOf(it);
     const p = portionOfItem(id);
     // (it asks to be stirred: that is what E does now, whatever is in the hands — the plate and the next thing wait a press)
-    if (v && asksStir(it) && (p || kind === 'ware' || kind === 'spice')) return null;
+    if (v && asksStir(it) && (p || kind === 'ware')) return null;
     if (p) {
       if (!v) return no('先放锅', 'Set a vessel on the burner first');
       if (id === 'ing_milk' && (held.item.litres ?? 0) < 0.05) return no('牛奶瓶空了', 'The milk bottle is empty');
@@ -1172,13 +1752,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
       void ph;
       return { ok: true, word: T('装盘', 'Dish it up'), keep: true };
     }
-    if (kind === 'spice') {
-      if (!v) return null;
-      if (!potOf(it)) return no(`${nameOf(v)}里还没有东西`, 'There is nothing to season');
-      const s = nextSeasoning(it);
-      if (!s) return no('六种调料都加过了', 'All six are in');
-      return { ok: true, word: T(`撒<b>${s.zh}</b>`, `A pinch of <b>${s.en.toLowerCase()}</b>`), keep: true };
-    }
     return null;
   }
 
@@ -1187,24 +1760,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
     if (!ctx) return;
     const u = d.unit;
     const it = u.item;
-    // v8: pour clean water from any carried water vessel into kit_pot (0.25 L per press)
-    if (wayOf(it) === 'boil' && (d.part === 'all' || d.part === 'top')) {
-      const hv = heldVessel(held);
-      if (hv && isCleanWaterVessel(hv) && hv.liquid === 'water' && hv.litres >= 0.05 && potWaterOf(it) < POT_WATER_MAX - 0.02) {
-        const added = addPotWater(it, Math.min(SOUP_WATER_L, hv.litres));
-        if (added > 0) {
-          hv.litres = Math.max(0, hv.litres - added);
-          if (hv.litres <= 0.005) {
-            hv.litres = 0;
-            hv.liquid = null;
-          }
-          ctx.sound('plop', 0.7);
-          ctx.loose.touch(u.loose);
-          ctx.player.flashWhy(`锅里水 ${potWaterOf(it).toFixed(2)} L`);
-          return;
-        }
-      }
-    }
     if (held.kind !== 'item') return;
     const id = held.item.item;
     const kind = kitKind(id);
@@ -1238,38 +1793,39 @@ export class Kitchen implements System<GameContext>, InteractSource {
       }
       return;
     }
-    if (u.kind === 'board') {
-      const p = portionOfItem(id);
-      if (!p || !boardPut(it, p)) return;
-      this.spend(ctx, held);
-      u.added++;
-      ctx.sound('putdown', 0.3);
-      ctx.loose.touch(u.loose);
-      return;
-    }
     const p = portionOfItem(id);
     if (p) {
       if (id === 'ing_milk' && (held.item.litres ?? 0) < 0.05) return;
-      // v8: caught fish carry 3-tier nutrition (★1 small 6 / ★2 medium 10 / ★3 large 14) into the pot
+      // v8+: caught fish carry 3-tier nutrition (★1 small 6 / ★2 medium 10 / ★3 large 14) into the pot
       const fi = fishOfItem(id);
       const portion = fi >= 0 ? { ...p, food: fishKitchenFood(FISH[fi].tier, held.item.state?.fish?.kg ?? typicalKg(FISH[fi])).food } : p;
-      if (!addPortion(it, portion)) return;
+      const prevPot = potOf(it);
+      const prevCutFlags = prevPot ? prevPot.items.map((x) => !!x.cut) : [];
+      if (!addPortion(it, portion, classOf)) return;
       this.spend(ctx, held);
       u.added++;
-      // (something that could have been cut, into a hot vessel whole: the board, once)
-      const w = wayOf(it);
-      if (!p.cut && FOOD_LOOK[p.id]?.chop && w && WAYS[w].heats && this.list.some((x) => x.kind === 'board') && firstTip(this.book, 'cut')) this.soon('', 0, 0, TIPS.cut);
+      // Milestone 3 §6.1: play chop/prep SFX whenever the added ingredient or a previously whole protein auto-prepped
+      const curItems = potOf(it)?.items ?? [];
+      let didAutoChop = false;
+      for (let i = 0; i < curItems.length; i++) {
+        const ci = curItems[i];
+        const wasCut = i < prevCutFlags.length ? prevCutFlags[i] : false;
+        if (ci.cut && !wasCut && FOOD_LOOK[ci.id]?.chop) {
+          didAutoChop = true;
+          break;
+        }
+      }
+      if (didAutoChop) ctx.sound('chop', 0.85);
       // (into hot oil it flares; into a pot it plops; into a cold pan or the bowl it is just put down)
       const way = wayOf(it);
       const hot = u.kind === 'stove' && fireOf(it) > 0;
       if (way === 'fry') ctx.sound(hot ? 'sizzle_in' : 'putdown', hot ? 1 : 0.3);
       else if (way && WAYS[way].heats) ctx.sound('plop', hot ? 1 : 0.7);
-      else ctx.sound('putdown', 0.25);
+      else if (!didAutoChop) ctx.sound('putdown', 0.25);
       ctx.loose.touch(u.loose);
       return;
     }
     if (kind === 'ware') return this.serve(u, held);
-    if (kind === 'spice') return this.pinch(u);
   }
 
   // ------------------------------------------------------------------ what the buttons come to
@@ -1283,32 +1839,37 @@ export class Kitchen implements System<GameContext>, InteractSource {
     const lack = setFire(u.item, level, hob ? powerOf(ctx, u.loose) : undefined);
     if (lack) {
       ctx.sound('knob_click', 1);
-      if (lack === 'flat') ctx.player.flashWhy('电瓶留有 20% 打火保护，请启动引擎或晒太阳充电');
+      if (lack === 'broken') {
+        ctx.ui.say(HOB_BROKEN_MSG, 3.0);
+        ctx.player.flashWhy(HOB_BROKEN_MSG);
+      } else if (lack === 'flat') ctx.player.flashWhy('电瓶留有 20% 打火保护，请启动引擎或晒太阳充电');
       else if (lack === 'nopower') ctx.player.flashWhy('未通电 · 需车内或 12 m 内运行发电机');
       return;
     }
-    // v8: boiling soup in kit_pot needs 0.25 L water — auto-draw from carried clean water vessel, or refuse dry ignition
+    // boiling soup in kit_pot needs 0.25 L water — auto-draw from carried clean water vessel, or refuse dry ignition
     if (level > 0 && wayOf(u.item) === 'boil' && !potOf(u.item)?.waterSpent && potWaterOf(u.item) < SOUP_WATER_L - 1e-6) {
       let drawn = false;
+      const need = Math.max(0, SOUP_WATER_L - potWaterOf(u.item));
       for (const slot of ctx.player.slots) {
         if (!slot) continue;
-        const hv = heldVessel(slot);
-        if (hv && isCleanWaterVessel(hv) && hv.liquid === 'water' && hv.litres >= SOUP_WATER_L - 1e-4) {
-          const added = addPotWater(u.item, SOUP_WATER_L);
-          hv.litres = Math.max(0, hv.litres - added);
-          if (hv.litres <= 0.005) {
-            hv.litres = 0;
-            hv.liquid = null;
+        const liq = inspectPotLiquidHeld(slot);
+        if (liq && liq.ok && liq.vessel.liquid === 'water' && liq.vessel.litres >= need - 1e-4) {
+          const added = addPotWater(u.item, need);
+          const nextV = liq.vessel.litres - added;
+          liq.vessel.litres = nextV <= 1e-4 ? 0 : Math.round(nextV * 10000) / 10000;
+          if (liq.vessel.litres <= 1e-4) {
+            liq.vessel.litres = 0;
+            liq.vessel.liquid = null;
           }
           drawn = true;
-          ctx.player.flashWhy('已从随身水容器倒入 0.25 L 水煮汤');
+          ctx.player.flashWhy(`已从随身水容器倒入 ${added.toFixed(2)} L 水煮汤`);
           break;
         }
       }
       if (!drawn) {
         setFire(u.item, 0, hob ? powerOf(ctx, u.loose) : undefined);
         ctx.sound('knob_click', 1);
-        ctx.player.flashWhy('汤锅缺水：请拿装水容器左键加水');
+        ctx.player.flashWhy('汤锅缺水（需 ≥ 0.25 L）：请拿装水容器长按左键加水');
         ctx.loose.touch(u.loose);
         return;
       }
@@ -1343,47 +1904,6 @@ export class Kitchen implements System<GameContext>, InteractSource {
     ctx.sound('pan_lift', 1);
     ctx.loose.touch(u.loose);
     this.hand(ctx, vessel);
-  }
-
-  /** what lies on the board into the hands: cut, or whole as it went on */
-  offBoard(u: Unit): void {
-    const ctx = this.game;
-    if (!ctx) return;
-    const f = kitOf(u.item).food;
-    if (!f) return;
-    const item = newItem(itemOfPortion(f));
-    if (ctx.player.roomFor({ kind: 'item', item }) <= 0) return ctx.player.flashWhy('手满了');
-    boardTake(u.item);
-    ctx.sound('pickup', 0.3);
-    ctx.loose.touch(u.loose);
-    this.hand(ctx, item);
-  }
-
-  /** a pinch of the next seasoning over a unit's pot */
-  pinch(u: Unit): void {
-    const ctx = this.game;
-    if (!ctx) return;
-    const s = nextSeasoning(u.item);
-    if (!s || !seasonPot(u.item, s.id)) return ctx.player.flashWhy('都加过了');
-    u.stirred++;
-    ctx.sound('shake', 1);
-    ctx.loose.touch(u.loose);
-  }
-
-  /** the pot with something in it nearest a caddy lying there (null: none within reach) */
-  potNear(caddy: Unit): Unit | null {
-    let best: Unit | null = null;
-    let bd = SPICE_REACH;
-    for (let i = 0; i < this.list.length; i++) {
-      const u = this.list[i];
-      if (u === caddy || !potOf(u.item)?.items.length) continue;
-      const d = dist3(u.loose.x - caddy.loose.x, u.loose.y - caddy.loose.y, u.loose.z - caddy.loose.z);
-      if (d < bd) {
-        bd = d;
-        best = u;
-      }
-    }
-    return best;
   }
 
   /** a serving out of a unit's vessel onto the plate or into the bowl in the hands */
@@ -1659,8 +2179,7 @@ export class Kitchen implements System<GameContext>, InteractSource {
         const focused = !!dv && (dv.part === 'all' || dv.part === 'top' || kind === 'gas');
         if (u.kind === 'stove' && kind === 'gas') this.ghost(u, 'can', id, focused, null);
         else if (u.kind === 'stove' && kind === 'vessel' && WAYS[WAY_OF[id]].heats && !vesselOf(it)) this.ghost(u, 'pot', id, focused, null);
-        // Only show food placement ghost when directly aiming at the board/vessel/burner (eliminates ambient ghost clutter)
-        else if (portion && u.kind === 'board' && !boardLack(it, portion) && focused) this.ghost(u, 'food', id, focused, null);
+        // Only show food placement ghost when directly aiming at the vessel/burner (eliminates ambient ghost clutter)
         else if (portion && (u.kind === 'vessel' || u.kind === 'stove') && vesselOf(it) && !addLack(it) && !asksStir(it) && focused) this.ghost(u, 'food', id, focused, null);
       }
     }
@@ -1687,10 +2206,17 @@ export class Kitchen implements System<GameContext>, InteractSource {
   }
 
   dispose(): void {
+    this.stopPotWater(false);
+    this.potStream?.dispose();
+    this.potStream = null;
+    this.potWaterHud?.dispose();
+    this.potWaterHud = null;
     if (this.game) {
       const slots = placeSlots(this.game);
       const i = slots.indexOf(this.burners);
       if (i >= 0) slots.splice(i, 1);
+      const hi = this.game.player.hands?.indexOf(this.hands) ?? -1;
+      if (hi >= 0) this.game.player.hands!.splice(hi, 1);
     }
     this.view?.dispose();
     this.view = null;

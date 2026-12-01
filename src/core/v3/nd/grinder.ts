@@ -1,19 +1,22 @@
 /**
- * The grinder's rules (docs/ND/PLAN.md, Nomad Drive's Tool-Grinder as the research measured it): its battery holds
- * 125 and running drains 0.65 a second whether or not it is grinding anything — some 192 s from full; its disc
- * comes up to speed in 0.32 s and runs down in 1.5 s; its stroke is 0.28 m across and bites hardest
- * held still, less the faster it is swept, a fifth at 1.5 m/s and more. Its charge rides on it (ItemState.charge).
- * Pure: no three, no DOM.
+ * Grinder & polisher rules (Milestone 3 §3.3, §6.4):
+ * Both `nd_grinder` (220 s active runtime) and `nd_polisher` (240 s active runtime) run purely on
+ * non-repairable durability (`core/modcar/durability.ts`) with ZERO batteries or reloading, shattering
+ * permanently when durability hits 0.
+ *
+ * Its disc comes up to speed in 0.32 s and runs down in 1.5 s; its stroke is 0.28 m across and bites
+ * hardest held still, down to 0.3× at 2.5 m/s and above. Pure: no three, no DOM.
  */
+import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken, type DrainResult } from '../../modcar/durability';
 import type { ItemInstance } from '../../modcar/items';
-import { chargeLeft } from './battery';
 
 export const GRINDER = {
-  /** what a full battery holds, what running drains a second */
-  max: 125,
-  drain: 0.65,
-  /** what a battery from the shelf puts in */
-  battery: 100,
+  /** full active runtime for nd_grinder (s) */
+  grinderSec: DURABILITY_SPECS.nd_grinder.maxUnits,
+  /** full active runtime for nd_polisher (s) */
+  polisherSec: DURABILITY_SPECS.nd_polisher.maxUnits,
+  /** legacy numeric scale kept for compile compatibility with nd-grinder/index.ts */
+  max: DURABILITY_SPECS.nd_grinder.maxUnits,
   /** the disc's spin up and down (s) */
   upS: 0.32,
   downS: 1.5,
@@ -28,23 +31,32 @@ export const GRINDER = {
   steady: 1.0,
 } as const;
 
-/** its charge now (Nomad Drive's grinders are found full: its loot's charge is 1 … 1; spent, its battery is gone: battery.ts) */
-export function chargeOf(g: ItemInstance): number {
-  return chargeLeft(g, GRINDER.max);
+/** full active runtime (s) for a grinder or polisher item id */
+export function maxRunSecOf(itemId: string): number {
+  return DURABILITY_SPECS[itemId]?.maxUnits ?? GRINDER.grinderSec;
 }
 
-/** run for dt: the charge it used (it stops at nothing) */
-export function drainGrinder(g: ItemInstance, dt: number): number {
-  const c = chargeOf(g);
-  const use = Math.min(c, GRINDER.drain * Math.max(0, dt));
-  g.state ??= {};
-  g.state.charge = c - use;
-  return use;
+/** current durability fraction in [0, 1] (missing state.durability defaults to 1.0 for crafted / legacy items) */
+export function grinderDurability(g: ItemInstance): number {
+  return durabilityOf(g);
 }
 
-/** how long it still runs (s) */
-export function runLeft(g: ItemInstance): number {
-  return chargeOf(g) / GRINDER.drain;
+/** true when the grinder/polisher has reached 0 durability */
+export function grinderBroken(g: ItemInstance): boolean {
+  return isBroken(g);
+}
+
+/** run for dt seconds (scaled by difficulty wearK): drains pure durability via durability.ts */
+export function drainGrinder(g: ItemInstance, dt: number, wearK = 1): DrainResult {
+  const sec = Math.max(0, Number.isFinite(dt) ? dt : 0);
+  const maxSec = maxRunSecOf(g.item);
+  return drainDurability(g, sec / maxSec, wearK);
+}
+
+/** remaining active runtime (s) at the given difficulty wearK */
+export function runLeft(g: ItemInstance, wearK = 1): number {
+  const k = Number.isFinite(wearK) && wearK > 0 ? wearK : 1;
+  return (durabilityOf(g) * maxRunSecOf(g.item)) / k;
 }
 
 /** how hard its stroke bites at this speed over the surface (m/s) */

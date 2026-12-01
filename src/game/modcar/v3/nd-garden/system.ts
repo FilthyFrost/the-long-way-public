@@ -45,8 +45,18 @@ const WORD_PICKUP_PLANTER = T('拿起 <b>种植箱</b>', 'Pick it up');
 const PICK_CROP_WORD = Object.fromEntries(CROP_IDS.map((id) => [id, T(`摘${CROP_INFO[id].zh}`, 'Pick it')])) as Record<CropId, Text>;
 const RESOW_CROP_WORD = Object.fromEntries(CROP_IDS.map((id) => [id, T(`改种 <b>${CROP_INFO[id].zh}</b>`, 'Sow these instead')])) as Record<CropId, Text>;
 
-/** how much of the day's sun a plant under a roof has (a window's worth) */
-const UNDER_ROOF = 0.3;
+/** how much of the day's sun a plant under a roof or inside an enclosed vehicle cabin has (M3 §6.6: 0.60 windowsill daylight) */
+export const UNDER_ROOF = 0.6;
+/** Frames whose truck bed ('bed' / 'cargo') is genuinely open to full sky */
+const OPEN_BED_FRAMES = new Set(['pickup', 'buffalo']);
+
+/** Pure stow-based sunlight factor for a plant riding on a vehicle (1.0 roof / open pickup & buffalo bed, 0.60 enclosed cabs/trailers). */
+export function vehicleGardenLightFactor(frameId: string, stow: string | undefined, ridingY?: number, bodyTop?: number): number {
+  if (stow === 'roof') return 1;
+  if ((stow === 'bed' || stow === 'cargo') && OPEN_BED_FRAMES.has(frameId)) return 1;
+  if (!stow && typeof ridingY === 'number' && typeof bodyTop === 'number' && Number.isFinite(bodyTop) && ridingY >= bodyTop - 0.15) return 1;
+  return UNDER_ROOF;
+}
 /** how often a pot's sun is looked at again (s) */
 const SUN_EVERY = 2;
 /** other seeds over a plant: the left button held this long sows them in its place (s) */
@@ -865,18 +875,22 @@ export class NdGarden implements System<GameContext>, InteractSource {
   }
 
   private shelterLightFactor(p: Pot, ctx: GameContext): number {
-    // v8 FIX-7b: inside an enclosed vehicle cabin without grow light -> 15% sunlight (roof rack / open truck bed gets 100%)
+    // M3 §6.6: stow-based lighting — roof & open pickup/buffalo bed get 1.0; enclosed cabs/living areas (incl. turtle/rv/snail/van/trailer/rhino) & indoor roofs get 0.60
     if (p.l.riding) {
+      const stow = p.l.stow;
+      if (stow === 'roof') return 1;
       const vs = ctx.vehicles;
-      let enclosed = false;
+      let frameId = '';
+      let bodyTop: number | undefined;
       for (let i = 0; i < vs.length; i++) {
         const carrier = vs[i];
         if ((carrier as unknown) === p.l.riding.on) {
-          enclosed = carrier.view.frame.enclosed > 0 && p.l.riding.pos.y < carrier.view.frame.body.top - 0.15;
+          frameId = carrier.view.frame.id;
+          bodyTop = carrier.view.frame.body?.top;
           break;
         }
       }
-      return enclosed ? 0.15 : 1;
+      return vehicleGardenLightFactor(frameId, stow, p.l.riding.pos.y, bodyTop);
     }
     const roofed = !!ctx.world && !!ctx.world.sites.coverAt(p.l.x, p.l.y + 1.2, p.l.z);
     return roofed ? UNDER_ROOF : 1;

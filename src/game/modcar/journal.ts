@@ -64,6 +64,16 @@ const FRAME_ID = 'nd_frame';
 const PLATE_ID = 'nd_plate';
 const PHOTO_ID = 'nd_photo';
 const KINDS: ReadonlySet<string> = new Set<string>([...BOBBLES, ...TAPES.map((t) => t.id)]);
+/** Milestone 3 retired item IDs never kept or shown in the journal/codex */
+const RETIRED_JOURNAL_IDS: ReadonlySet<string> = new Set([
+  'kit_board',
+  'kit_spice',
+  'hammer_1',
+  'hammer_2',
+  'hammer_3',
+  'flare_gun',
+  'bp_flashlight',
+]);
 
 const km = (m: number): string => (m >= 10_000 ? `${Math.round(m / 1000)} 公里` : `${(m / 1000).toFixed(1)} 公里`);
 
@@ -215,7 +225,7 @@ export class JournalBook {
     this.rev++;
     if (!s || typeof s !== 'object') return;
     for (const [k, v] of Object.entries(s.cars ?? {})) if (typeof v === 'number' && v > 0) this.cars[k] = v;
-    for (const k of s.keeps ?? []) if (typeof k === 'string') this.keeps.add(k);
+    for (const k of s.keeps ?? []) if (typeof k === 'string' && !RETIRED_JOURNAL_IDS.has(k)) this.keeps.add(k);
     for (const p of s.plates ?? []) if (p && typeof p.text === 'string') this.plates.push({ text: p.text, region: p.region | 0, grade: p.grade | 0, tier: p.tier | 0, oneIn: +p.oneIn || 1 });
     for (const p of s.photos ?? []) if (p && typeof p.key === 'string') this.photos.push({ key: p.key, day: p.day | 0, km: +p.km || 0 });
   }

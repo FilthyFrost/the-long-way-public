@@ -15,7 +15,7 @@ import '../../src/core/v3/nd/cards';
 import.meta.glob('../../src/game/modcar/v3/*/index.ts', { eager: true });
 import { KITS } from '../../src/core/modcar/kits';
 import { SCHEDULE_V8 } from '../../src/core/modcar/schedule';
-import { BIG_ONLY, CHAPTER_KM, EVERY, live7, PACE_KMH, PER_KM, travel8, type Journey7 } from './f6_journey';
+import { BIG_ONLY, CHAPTER_KM_V8, EVERY, live7, PACE_KMH, PER_KM, travel8, type Journey7 } from './f6_journey';
 
 const SEEDS = Array.from({ length: Number(process.env.ROBOT_SEEDS ?? 6) }, (_, k) => 1000 + k * 7919);
 const KM = 300;
@@ -45,8 +45,8 @@ describe('F6 (World v8 Dual-Track): the robot traveller down 300 km of World v8'
       const at = js.map((j) => j.firsts.get(e.id) ?? Infinity);
       rows.push(`${e.id} ${f1(med(at))} (${f1(Math.min(...at))}–${f1(max(at))})`);
       for (const [i, km] of at.entries()) {
-        expect(km, `seed ${SEEDS[i]}: ${e.id}`).toBeGreaterThanOrEqual(CHAPTER_KM[e.chapter]);
-        expect(km, `seed ${SEEDS[i]}: ${e.id}`).toBeLessThanOrEqual(CHAPTER_KM[e.chapter + 1]);
+        expect(km, `seed ${SEEDS[i]}: ${e.id}`).toBeGreaterThanOrEqual(CHAPTER_KM_V8[e.chapter]);
+        expect(km, `seed ${SEEDS[i]}: ${e.id}`).toBeLessThanOrEqual(CHAPTER_KM_V8[e.chapter + 1]);
       }
     }
     // how many new things (the plan's, a set's steps) in any twenty minutes of play

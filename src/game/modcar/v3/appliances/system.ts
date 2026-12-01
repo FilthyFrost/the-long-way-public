@@ -11,14 +11,19 @@
  * it is saved as it is now (places.ts).
  */
 import * as THREE from 'three';
+import type { SaveSlice } from '../../../../core/kernel/slices';
 import type { System } from '../../../../core/kernel/systems';
-import { itemDef, type ItemInstance } from '../../../../core/modcar/items';
+import { hash2 } from '../../../../core/math/rng';
+import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
+import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken } from '../../../../core/modcar/durability';
+import { itemDef, rebaseAllFresh, rebaseFresh, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
 import { appOf, appState, applianceOf, channelOf, COFFEE_POT, nextChannel, toggle, type ApplianceKind } from '../../../../core/v3/appliances/appliances';
+import { ND_FRIDGE } from '../../../../core/v3/nd/items';
 import { deckFalloff, nextOf } from '../../../../core/v3/nd/tapes';
 import { vinylDeck, vinylOf, VINYLS, type Vinyl } from '../../../../core/v3/nd/vinyls';
 import type { GarageDevice } from '../../garageStub';
-import { itemCardKept, type ItemCard } from '../../itemInfo';
+import { itemCardKept, registerItemCardLines, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import { powerOf, type GameContext, type RadioSet } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
@@ -34,6 +39,66 @@ import type { ModVehicle } from '../../vehicle';
 import { CABIN_GLOW, glowOf, makeLook, type ApplianceLook, type LookNow } from './looks';
 import { globals, LOCAL_LAMPS } from '../../../render/shaderlib';
 import { castMesh } from '../../../render/triGrid';
+
+/** slots 0..3 are managed by portable desk/solar lamps; slot 4 is reserved exclusively for the worn headlamp flood light */
+const MAX_PORTABLE_LAMPS = Math.min(4, LOCAL_LAMPS);
+
+const FRIDGE_BROKEN_MSG = '冰箱已报废停机（保鲜失效，可清空后送入回收机返材）';
+const FRIDGE_BROKEN_MSG_EN = 'Fridge broke down (cooling failed — empty and recycle for materials)';
+/** minimum vehicle impact speed (m/s) counted as a hard crash against riding fridges (matches vitals crashDamage threshold) */
+const FRIDGE_CRASH_SPEED = 6;
+/** off-vehicle generator power radius (m) mirroring power/system.ts */
+const FRIDGE_GEN_RADIUS = 12;
+
+function wearKOf(ctx: GameContext | null): number {
+  if (!ctx) return 1;
+  const liveDiff = (ctx as { difficulty?: unknown }).difficulty;
+  if (liveDiff !== undefined) return DIFFICULTY[difficultyOf(liveDiff)].wear;
+  const v0 = ctx.vehicles?.[0]?.sys?.wearK;
+  if (typeof v0 === 'number' && Number.isFinite(v0) && v0 > 0) return v0;
+  if (ctx.params?.difficulty !== undefined) return DIFFICULTY[difficultyOf(ctx.params.difficulty)].wear;
+  return 1;
+}
+
+let fridgeCardLinesRegistered = false;
+function ensureFridgeCardLines(): void {
+  if (fridgeCardLinesRegistered) return;
+  fridgeCardLinesRegistered = true;
+  registerItemCardLines({ item: ND_FRIDGE }, (inst, card) => {
+    const dur = durabilityOf(inst);
+    const broken = isBroken(inst);
+    if (broken) {
+      for (let i = card.bars.length - 1; i >= 0; i--) {
+        if (card.bars[i].label === '电') card.bars.splice(i, 1);
+      }
+      for (let i = card.notes.length - 1; i >= 0; i--) {
+        const txt = card.notes[i].text;
+        if (txt.includes('通电') || txt.includes('发电机') || txt.includes('坏得') || txt.includes('没电了') || txt.includes('电量')) {
+          card.notes.splice(i, 1);
+        }
+      }
+      card.bars.push({ label: '耐久', value: 0, max: 1, text: '已报废停机', tone: 'bad' });
+      card.notes.push({ text: FRIDGE_BROKEN_MSG, tone: 'warn' });
+      return;
+    }
+    const daysLeft = (dur * DURABILITY_SPECS.nd_fridge.maxUnits) / 2400;
+    card.bars.push({
+      label: '耐久',
+      value: dur,
+      max: 1,
+      text: `${Math.round(dur * 100)}%（约 ${daysLeft.toFixed(1)} 天）`,
+      tone: dur > 0.45 ? 'good' : dur > 0.2 ? 'mid' : 'bad',
+    });
+  });
+}
+
+interface PowerSystemLike {
+  step?(dt: number, ctx: GameContext): void;
+  levelOf?: Map<string, number | null>;
+  statusOf?: Map<string, { text: string; tone: 'ok' | 'info' | 'warn'; inVehicle: boolean; powered: boolean }>;
+}
+
+const FRIDGE_LED_DEAD_MAT = new THREE.MeshBasicMaterial({ color: 0x3a1414 });
 
 /** what a vehicle's own cabin dome light (U) gives its interior when switched on (unified for cab and RV rear) */
 const DOME_GLOW = new THREE.Color(1.0, 0.88, 0.72).multiplyScalar(0.95);
@@ -391,13 +456,84 @@ export class Appliances implements System<GameContext>, InteractSource {
   private heardRecord: Unit | null = null;
   private vinylKeepT = 0;
   readonly dealtVinyls = new Set<string>();
+  readonly foundVinyls = new Set<string>();
+  private dealCursor = 0;
+  private lastDealtVinyl = '';
+  private vinylScanRev = -1;
+  private readonly vehicleHitsSeen = new WeakMap<ModVehicle, number>();
+  private readonly chestDealer = (): string[] => [this.dealVinyl()];
+  private readonly powerGuard = (l: Loose): 'on' | 'flat' | null | undefined => (l.item?.item === ND_FRIDGE && isBroken(l.item) ? null : undefined);
+  private readonly skipHandler = (seconds: number): void => {
+    if (this.ctx && seconds > 0) this.stepFridges(seconds, this.ctx, false);
+  };
+  private wrappedPower: { sys: PowerSystemLike; orig: (dt: number, ctx: GameContext) => void } | null = null;
 
-  /** deal the next un-dealt vinyl from the 51-track shuffled world pool */
+  /** Save slice persisting non-repeating 51-vinyl dealt/collected sets across saves */
+  readonly slice: SaveSlice<{ dealt?: string[]; found?: string[]; cursor?: number }> = {
+    id: 'appliances',
+    version: 1,
+    snapshot: () =>
+      this.dealtVinyls.size || this.foundVinyls.size || this.dealCursor > 0
+        ? {
+            dealt: [...this.dealtVinyls].sort(),
+            found: [...this.foundVinyls].sort(),
+            ...(this.dealCursor > 0 ? { cursor: this.dealCursor } : {}),
+          }
+        : undefined,
+    restore: (d) => {
+      this.dealtVinyls.clear();
+      this.foundVinyls.clear();
+      for (const id of d.dealt ?? []) if (vinylOf(id)) this.dealtVinyls.add(id);
+      for (const id of d.found ?? []) if (vinylOf(id)) this.foundVinyls.add(id);
+      this.dealCursor = typeof d.cursor === 'number' && Number.isFinite(d.cursor) && d.cursor >= 0 ? Math.floor(d.cursor) : 0;
+      this.lastDealtVinyl = '';
+    },
+    clear: () => {
+      this.dealtVinyls.clear();
+      this.foundVinyls.clear();
+      this.dealCursor = 0;
+      this.lastDealtVinyl = '';
+    },
+  };
+
+  /**
+   * Deal the next vinyl from the 51-track shuffled world pool:
+   *  - Pass 1 (guaranteed zero duplicates): deals every un-dealt & uncollected vinyl in deterministic `vinylDeck(seed)` order.
+   *  - Pass 2+ (after all 51 have spawned at least once): weights uncollected vinyls 4x vs collected vinyls (1x),
+   *    avoiding immediate back-to-back repeats so players complete all 51 vinyls smoothly.
+   */
   dealVinyl(): string {
     const ctx = this.ctx;
-    const deck = vinylDeck(ctx?.world?.seed ?? ctx?.params.seed ?? 1);
-    const id = this.dealtVinyls.size >= deck.length ? deck[this.dealtVinyls.size % deck.length] : nextOf(deck, this.dealtVinyls);
+    const seed = ctx?.world?.seed ?? ctx?.params?.seed ?? 1;
+    const deck = vinylDeck(seed);
+    const gone = new Set<string>();
+    for (const id of this.foundVinyls) gone.add(id);
+    for (const id of this.dealtVinyls) gone.add(id);
+    let id: string;
+    if (gone.size < deck.length) {
+      id = nextOf(deck, gone);
+    } else {
+      let totalW = 0;
+      for (let i = 0; i < deck.length; i++) {
+        const cand = deck[i];
+        if (deck.length > 1 && cand === this.lastDealtVinyl) continue;
+        totalW += this.foundVinyls.has(cand) ? 1 : 4;
+      }
+      const pick = (hash2(seed | 0, this.dealCursor++, 0x71a1) >>> 0) % Math.max(1, totalW);
+      let acc = 0;
+      id = deck[0];
+      for (let i = 0; i < deck.length; i++) {
+        const cand = deck[i];
+        if (deck.length > 1 && cand === this.lastDealtVinyl) continue;
+        acc += this.foundVinyls.has(cand) ? 1 : 4;
+        if (pick < acc) {
+          id = cand;
+          break;
+        }
+      }
+    }
     this.dealtVinyls.add(id);
+    this.lastDealtVinyl = id;
     return id;
   }
 
@@ -409,12 +545,226 @@ export class Appliances implements System<GameContext>, InteractSource {
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
+    ensureFridgeCardLines();
     ctx.addRadios(this.radios);
-    chestDealers.push(() => [this.dealVinyl()]);
+    if (!chestDealers.includes(this.chestDealer)) chestDealers.push(this.chestDealer);
+    if (ctx.slices && !ctx.slices.ids.includes(this.slice.id)) ctx.slices.register(this.slice);
+    if (ctx.powerAt && !ctx.powerAt.includes(this.powerGuard)) ctx.powerAt.unshift(this.powerGuard);
+    if (ctx.onTimeSkip && !ctx.onTimeSkip.includes(this.skipHandler)) ctx.onTimeSkip.push(this.skipHandler);
+    this.installPowerFridgeGuard(ctx);
     if (ctx.core.scene && ctx.loose.root) {
       this.root = new THREE.Group();
       this.root.name = 'appliances';
       ctx.loose.root.add(this.root);
+    }
+  }
+
+  /** Ensure broken nd_fridge items draw 0 W in Power.step, stay unpowered, keep LED dark, and show shutdown status */
+  private installPowerFridgeGuard(ctx: GameContext): void {
+    if (this.wrappedPower) return;
+    const powerSys = ctx.systems?.get('power') as PowerSystemLike | undefined;
+    if (!powerSys || typeof powerSys.step !== 'function') return;
+    const orig = powerSys.step;
+    const self = this;
+    powerSys.step = function wrappedPowerStep(dt: number, stepCtx: GameContext): void {
+      const list = stepCtx.loose?.list;
+      if (!list || list.length === 0) {
+        orig.call(powerSys, dt, stepCtx);
+        return;
+      }
+      let hidden: { l: Loose; it: ItemInstance }[] | null = null;
+      for (let i = 0; i < list.length; i++) {
+        const l = list[i];
+        const it = l.item;
+        if (it && it.item === ND_FRIDGE && isBroken(it)) {
+          (hidden ??= []).push({ l, it });
+          (l as { item: ItemInstance | null | undefined }).item = undefined;
+        }
+      }
+      if (!hidden) {
+        orig.call(powerSys, dt, stepCtx);
+        return;
+      }
+      try {
+        orig.call(powerSys, dt, stepCtx);
+      } finally {
+        for (let i = 0; i < hidden.length; i++) {
+          const { l, it } = hidden[i];
+          (l as { item: ItemInstance | null | undefined }).item = it;
+          (it.state ??= {}).unpowered = true;
+          self.syncBrokenFridgeLed(l);
+          powerSys.levelOf?.delete(it.uid);
+          powerSys.statusOf?.set(it.uid, {
+            text: FRIDGE_BROKEN_MSG,
+            tone: 'warn',
+            inVehicle: !!l.riding?.on,
+            powered: false,
+          });
+        }
+      }
+    };
+    this.wrappedPower = { sys: powerSys, orig };
+  }
+
+  private syncBrokenFridgeLed(l: Loose): void {
+    const led = l.obj?.getObjectByName('power:fridge_led') as THREE.Mesh | undefined;
+    if (led) {
+      led.material = FRIDGE_LED_DEAD_MAT;
+      led.visible = false;
+    }
+  }
+
+  /** Scan ctx.loose.list (plus inside[] & carried[]) for un-dealt vinyls and stamp non-repeating IDs (mirroring nd-tape) */
+  private scanAndDealVinyls(ctx: GameContext): void {
+    if (ctx.loose.rev !== this.vinylScanRev) {
+      this.vinylScanRev = ctx.loose.rev;
+      const deal = (it: ItemInstance): void => {
+        if (!vinylOf(it.item) || it.state?.dealt) return;
+        it.item = this.dealVinyl();
+        (it.state ??= {}).dealt = true;
+      };
+      for (const l of ctx.loose.list) {
+        const it = l.item;
+        if (!it) continue;
+        deal(it);
+        if (it.inside) for (const x of it.inside) deal(x);
+        const carried = it.state?.carried;
+        if (carried) {
+          for (const c of carried) {
+            if (!c.item) continue;
+            deal(c.item);
+            if (c.item.inside) for (const y of c.item.inside) deal(y);
+          }
+        }
+        // Preserve any vinyl already spinning/placed on a turntable platter and mark it collected
+        const platter = appOf(it).vinyl;
+        if (platter && vinylOf(platter.item)) {
+          this.foundVinyls.add(platter.item);
+          this.dealtVinyls.add(platter.item);
+          (platter.state ??= {}).dealt = true;
+        }
+      }
+    }
+    const inHands = this.vinylInHands();
+    if (inHands) {
+      this.foundVinyls.add(inHands.item);
+      (inHands.state ??= {}).dealt = true;
+    }
+  }
+
+  /** True when an nd_fridge is intact and currently powered & running (vehicle power or generator within 12 m) */
+  private isFridgeRunning(ctx: GameContext, l: Loose, it: ItemInstance): boolean {
+    if (isBroken(it)) return false;
+    const pwr = powerOf(ctx, l);
+    if (pwr !== null) return pwr === 'on' && !it.state?.unpowered;
+    if (it.state?.unpowered) return false;
+    if (l.riding?.on) return true;
+    return !!ctx.generatorOnNear?.(l.x, l.z, FRIDGE_GEN_RADIUS);
+  }
+
+  /**
+   * Apply durability wear to an nd_fridge with CRITICAL freshness continuity on breakdown:
+   * 1. Pre-rebase stored food while fridge is still powered (0.12x) BEFORE setting broken/unpowered.
+   * 2. Set state.broken = true & state.unpowered = true (cutting 45 W draw via Power guard).
+   * 3. Post-rebase stored food so its fk smoothly switches to 1.0x open-air rate from `now` with zero retroactive rot jump.
+   */
+  private applyFridgeWear(ctx: GameContext, l: Loose, it: ItemInstance, deltaFrac: number, wearK: number, now: number, notify: boolean): boolean {
+    if (isBroken(it) || deltaFrac <= 0) return false;
+    const stepFrac = deltaFrac * wearK;
+    const cur = durabilityOf(it);
+    const willBreak = cur - stepFrac <= 1e-7;
+    if (willBreak && it.inside?.length) {
+      // CRITICAL: lock in freshness at powered 0.12x rate BEFORE broken/unpowered flips effectiveDecayOf to 1.0x
+      rebaseAllFresh(it.inside, now, it);
+      for (let i = 0; i < it.inside.length; i++) rebaseFresh(it.inside[i], now);
+    }
+    const res = drainDurability(it, deltaFrac, wearK);
+    if (!res.depletedNow) return false;
+
+    const st = (it.state ??= {});
+    st.durability = 0;
+    st.broken = true;
+    st.unpowered = true;
+    if (it.inside?.length) {
+      // Now that broken=true & unpowered=true, update fk smoothly to open-air 1.0x from t0 = now
+      rebaseAllFresh(it.inside, now, it);
+    }
+    this.syncBrokenFridgeLed(l);
+    ctx.loose.touch(l);
+
+    if (notify) {
+      ctx.emitSparks?.(l.x, l.y + 0.65, l.z, 0, 1.0, 0, 1.6, 12, 'spark');
+      const v = l.riding?.on as ModVehicle | undefined;
+      const w = ctx.player?.walker;
+      const near = (!!v && (ctx.seated === v || ctx.player?.aboard?.v === v)) || !w || Math.hypot(l.x - w.x, l.z - w.z) < 12;
+      if (near) {
+        ctx.sound('power_off', 0.85);
+        ctx.sound('tool_worn', 0.8);
+        ctx.ui?.say?.(ctx.ui.lang === 'en' ? FRIDGE_BROKEN_MSG_EN : FRIDGE_BROKEN_MSG, 4.0);
+      }
+    }
+    return true;
+  }
+
+  /** Step durability wear for all powered running nd_fridge items (6 game-days = 14,400 s at 100%, scaled by wearK) */
+  private stepFridges(dt: number, ctx: GameContext, notify = true): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const list = ctx.loose?.list;
+    if (!list || list.length === 0) return;
+    const now = itemNow();
+    const wearK = wearKOf(ctx);
+    const maxSec = DURABILITY_SPECS.nd_fridge.maxUnits;
+    for (let i = 0; i < list.length; i++) {
+      const l = list[i];
+      const it = l.item;
+      if (!it || it.item !== ND_FRIDGE) continue;
+      if (isBroken(it)) {
+        if (!it.state?.unpowered) {
+          (it.state ??= {}).unpowered = true;
+          if (it.inside?.length) rebaseAllFresh(it.inside, now, it);
+        }
+        this.syncBrokenFridgeLed(l);
+        continue;
+      }
+      if (safeDt <= 0 || !this.isFridgeRunning(ctx, l, it)) continue;
+      this.applyFridgeWear(ctx, l, it, safeDt / maxSec, wearK, now, notify);
+    }
+  }
+
+  /** Inflict hard-crash durability damage (-0.05) on all intact nd_fridge items riding in `vehicle` (or any vehicle when omitted) */
+  crashDamage(vehicle?: ModVehicle | null, ctxOverride?: GameContext): number {
+    const ctx = ctxOverride ?? this.ctx;
+    const list = ctx?.loose?.list;
+    if (!ctx || !list) return 0;
+    const loss = DURABILITY_SPECS.nd_fridge.crashLoss ?? 0.05;
+    const now = itemNow();
+    let hitCount = 0;
+    for (let i = 0; i < list.length; i++) {
+      const l = list[i];
+      const it = l.item;
+      if (!it || it.item !== ND_FRIDGE || isBroken(it)) continue;
+      const ridingOn = l.riding?.on as ModVehicle | undefined;
+      if (!ridingOn) continue;
+      if (vehicle && ridingOn !== vehicle) continue;
+      this.applyFridgeWear(ctx, l, it, loss, 1, now, true);
+      hitCount++;
+    }
+    return hitCount;
+  }
+
+  /** Detect hard vehicle collisions (v.sim.hits delta with lastHitSpeed >= 6 m/s) and apply fridge crash wear */
+  private checkVehicleCrashes(ctx: GameContext): void {
+    const vehicles = ctx.vehicles;
+    if (!vehicles) return;
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      const hits = v.sim?.hits;
+      if (typeof hits !== 'number') continue;
+      const prev = this.vehicleHitsSeen.get(v);
+      this.vehicleHitsSeen.set(v, hits);
+      if (prev !== undefined && hits !== prev && (v.sim?.lastHitSpeed ?? 0) >= FRIDGE_CRASH_SPEED) {
+        this.crashDamage(v, ctx);
+      }
     }
   }
 
@@ -474,10 +824,14 @@ export class Appliances implements System<GameContext>, InteractSource {
   step(dt: number, ctx: GameContext): void {
     this.time += dt;
     this.refresh(ctx);
+    this.scanAndDealVinyls(ctx);
+    this.checkVehicleCrashes(ctx);
+    this.stepFridges(dt, ctx, true);
   }
 
   lateUpdate(dt: number, ctx: GameContext): void {
     this.refresh(ctx);
+    this.scanAndDealVinyls(ctx);
     const n = this.now;
     n.dt = dt;
     n.t = this.time;
@@ -584,11 +938,11 @@ export class Appliances implements System<GameContext>, InteractSource {
     ctx.heldThing.setCabinLamp?.(handLamp);
     ctx.loose.mats?.lookOf?.('kitchen:held:pot')?.setCabinLamp(handLamp);
     (globals.uCabinLamp.value as THREE.Color).copy(handLamp);
-    // Feed up to LOCAL_LAMPS (4) nearest lit portable desk/solar lamps into global shader uniforms for real 3D lighting
+    // Feed up to MAX_PORTABLE_LAMPS (4, slots 0..3) nearest lit portable desk/solar lamps; slot 4 is reserved for worn headlamp
     this.syncLocalLamps(ctx, night);
   }
 
-  /** push nearest lit portable desk lamps and solar lanterns into shaderlib uLocalLamp* uniforms */
+  /** push nearest lit portable desk lamps and solar lanterns into shaderlib uLocalLamp* uniforms (slots 0..3 only) */
   private syncLocalLamps(ctx: GameContext, night: number): void {
     const cam = ctx.core.camera?.position;
     const pArr = globals.uLocalLampP.value as Float32Array;
@@ -615,8 +969,8 @@ export class Appliances implements System<GameContext>, InteractSource {
       }
     }
     if (cands.length > 1) cands.sort((a, b) => a.d2 - b.d2);
-    const n = Math.min(LOCAL_LAMPS, cands.length);
-    for (let i = 0; i < LOCAL_LAMPS; i++) {
+    const n = Math.min(MAX_PORTABLE_LAMPS, cands.length);
+    for (let i = 0; i < MAX_PORTABLE_LAMPS; i++) {
       const k = i * 4;
       if (i < n) {
         const s = cands[i];
@@ -716,6 +1070,9 @@ export class Appliances implements System<GameContext>, InteractSource {
     pl.slots[slot] = old ? { kind: 'item', item: old } : null;
     s.vinyl = item;
     s.vinylAt = 0;
+    this.foundVinyls.add(item.item);
+    this.dealtVinyls.add(item.item);
+    (item.state ??= {}).dealt = true;
     const pwr = powerOf(ctx, u.loose);
     if (pwr === 'on') s.on = true;
     else delete s.on;
@@ -813,21 +1170,45 @@ export class Appliances implements System<GameContext>, InteractSource {
       playing: this.radios.map((r) => r.song),
       vinyl: this.vinylVoice?.vinyl ?? '',
       vinylCount: VINYLS.length,
+      dealtVinyls: this.dealtVinyls.size,
+      foundVinyls: this.foundVinyls.size,
     };
   }
 
   dispose(): void {
+    const cdIdx = chestDealers.indexOf(this.chestDealer);
+    if (cdIdx >= 0) chestDealers.splice(cdIdx, 1);
+    if (this.ctx?.powerAt) {
+      const pi = this.ctx.powerAt.indexOf(this.powerGuard);
+      if (pi >= 0) this.ctx.powerAt.splice(pi, 1);
+    }
+    if (this.ctx?.onTimeSkip) {
+      const si = this.ctx.onTimeSkip.indexOf(this.skipHandler);
+      if (si >= 0) this.ctx.onTimeSkip.splice(si, 1);
+    }
+    if (this.wrappedPower) {
+      this.wrappedPower.sys.step = this.wrappedPower.orig;
+      this.wrappedPower = null;
+    }
     this.vinylVoice?.dispose();
     this.vinylVoice = null;
     const pArr = globals.uLocalLampP.value as Float32Array;
     const dArr = globals.uLocalLampD.value as Float32Array;
     const cArr = globals.uLocalLampC.value as Float32Array;
-    pArr.fill(0);
-    dArr.fill(0);
-    cArr.fill(0);
+    const end = MAX_PORTABLE_LAMPS * 4;
+    pArr.fill(0, 0, end);
+    dArr.fill(0, 0, end);
+    cArr.fill(0, 0, end);
     (globals.uCabinLamp.value as THREE.Color).setRGB(0, 0, 0);
     for (const u of [...this.list]) this.drop(u);
     this.root?.removeFromParent();
     this.root = null;
+  }
+}
+
+declare module '../../../../core/modcar/items' {
+  interface ItemState {
+    /** stamped once a physical tape or vinyl record has been dealt its unique world deck ID */
+    dealt?: boolean;
   }
 }

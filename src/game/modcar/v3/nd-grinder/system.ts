@@ -1,33 +1,66 @@
 /**
- * The ND grinder in the game (docs/ND/PLAN.md; its rules: core/v3/nd/grinder.ts). In the hands, the left button held
- * runs it: its disc comes up to speed in 0.32 s (engaging at 0.12, and runs down in 1.5 s when let go), its motor
- * whines and drains its battery, 0.65 a second of 125, whether or not it touches anything. Aiming within 2.5 m of a
- * vehicle's body or a part shows a circular footprint ring and compact diegetic battery gauge; pressing LMB pins the
- * tool at an 18-degree working bevel with tangential micro-chatter, carving circular capsule strokes 0.28 m across
- * with material-modulated tangential spark waterfalls, rust flakes, scrape foley, and camera/gamepad feedback.
- *
- * The polisher (Nomad Drive's polish tool) is the same tool another way: the same battery and drain, the same way to
- * the surface, its foam pad on it; it boosts clearcoat polish (PartInstance.polish, the body's polish: even on full-
- * condition paint), hardest held still (0.7) and weaker swept fast (0.3 from 2 m/s), emitting periodic warm-white
- * sparkle glint bursts; and the grinder takes that shine off again, as it takes the rust.
+ * The ND grinder & polisher in the game (Milestone 3 §3.3, §6.4; rules: core/v3/nd/grinder.ts).
+ * Both tools run purely on non-repairable durability (nd_grinder: 220 s; nd_polisher: 240 s; scaled by
+ * difficulty wearK) with ZERO batteries or reloading. In the hands, holding LMB spins up the disc/pad in
+ * 0.32 s (engaging at 0.12, coasting down in 1.5 s) and drains durability while running. Aiming within 2.5 m
+ * of a vehicle's body or part shows a circular footprint ring and compact diegetic durability gauge. When
+ * durability reaches 0, the tool shatters with 3D debris shards, spark/flake particles, breakage SFX, and a
+ * toast, and disappears from the hand.
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
+import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
 import type { ItemInstance } from '../../../../core/modcar/items';
 import type { Cleaner, Tool } from '../../../../core/modcar/tools';
-import { biteAt, chargeOf, drainGrinder, GRINDER, spinStep } from '../../../../core/v3/nd/grinder';
+import { biteAt, drainGrinder, GRINDER, grinderBroken, grinderDurability, maxRunSecOf, spinStep } from '../../../../core/v3/nd/grinder';
 import { ND_GRINDER } from '../../../../core/v3/nd/items';
-import { BATTERY, hasBattery, insertBattery, ND_BATTERY } from '../../../../core/v3/nd/battery';
 import type { Text } from '../../../../core/modcar/types';
 import type { GarageDevice } from '../../garageStub';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import type { Loose } from '../../loose';
-import { itemCardKept, type ItemCard } from '../../itemInfo';
+import { itemCardKept, registerItemCardLines, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import type { Action } from '../../hudItems';
 import type { GameContext } from '../../kernel/context';
 import type { HandsUse, Held, ScrubHit } from '../../player';
 import { markerOf, Whine } from '../../nd/kit';
+
+function wearKOf(ctx: GameContext | null): number {
+  if (!ctx) return 1;
+  const liveDiff = (ctx as { difficulty?: unknown }).difficulty;
+  if (liveDiff !== undefined) return DIFFICULTY[difficultyOf(liveDiff)].wear;
+  const v0 = ctx.vehicles?.[0]?.sys?.wearK;
+  if (typeof v0 === 'number' && Number.isFinite(v0) && v0 > 0) return v0;
+  if (ctx.params?.difficulty !== undefined) return DIFFICULTY[difficultyOf(ctx.params.difficulty)].wear;
+  return 1;
+}
+
+let grinderCardLinesRegistered = false;
+export function ensureGrinderCardLines(): void {
+  if (grinderCardLinesRegistered) return;
+  grinderCardLinesRegistered = true;
+  for (const item of [GRINDER_CFG.item, POLISHER_CFG.item]) {
+    registerItemCardLines({ item }, (inst, card) => {
+      const dur = grinderDurability(inst);
+      const leftSec = Math.round(dur * maxRunSecOf(inst.item));
+      card.bars.push({
+        label: '耐久',
+        value: dur,
+        max: 1,
+        text: dur > 0 ? `${Math.round(dur * 100)}%（约 ${leftSec} 秒）` : '已报废',
+        tone: dur > 0.45 ? 'good' : dur > 0.2 ? 'mid' : 'bad',
+      });
+    });
+  }
+}
+
+interface ShatterShard {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rot: THREE.Vector3;
+  age: number;
+  life: number;
+}
 
 /** the one tool or the other: what it is, its working face and the child that spins, what it does to the surface */
 export interface SurfaceToolCfg {
@@ -88,7 +121,7 @@ const T = (zh: string, en: string): Text => ({ zh, en });
 const clamp01 = (v: number): number => (Number.isFinite(v) ? (v < 0 ? 0 : v > 1 ? 1 : v) : 0);
 
 /** pre-allocated prompt action tuples (Gate P4 compliant, zero per-frame allocations) */
-const ACT_EMPTY: Action[] = [{ keys: ['LMB'], hold: true, text: '开机', off: true, why: '没电了' }];
+const ACT_EMPTY: Action[] = [{ keys: ['LMB'], hold: true, text: '开机', off: true, why: '已报废' }];
 const ACT_IDLE: Action[] = [{ keys: ['LMB'], hold: true, text: '开机' }];
 const ACT_GRIND: Action[] = [{ keys: ['LMB'], hold: true, text: '打磨' }];
 const ACT_POLISH: Action[] = [{ keys: ['LMB'], hold: true, text: '抛光' }];
@@ -96,7 +129,7 @@ const ACT_POLISH: Action[] = [{ keys: ['LMB'], hold: true, text: '抛光' }];
 /** Cleaner extension carrying the circular capsule SDF stroke flag for the rotary grinder */
 type RoundCleaner = Cleaner & { round: boolean };
 
-/** a grinder lying about: E picks it up; with a battery in the hands and its own spent, E held half a second puts it in */
+/** a grinder or polisher lying about: E picks it up (no battery insertion; pure durability tool) */
 class GrinderThing implements GarageDevice {
   readonly id: string;
   readonly radius = 0.2;
@@ -119,23 +152,16 @@ class GrinderThing implements GarageDevice {
     return this.loose.item!;
   }
   get word(): Text {
-    const pct = Math.round((chargeOf(this.item) / GRINDER.max) * 100);
-    if (this.sys.batteryInHand() && !hasBattery(this.item, GRINDER.max)) return T('装上电池', 'Put the battery in');
     const name = this.sys.cfg.name;
-    void pct;
     return T(`拿起 <b>${name}</b>`, 'Pick it up');
   }
-  get holdS(): number | undefined {
-    return this.sys.batteryInHand() && !hasBattery(this.item, GRINDER.max) ? BATTERY.insertS : undefined;
-  }
+  readonly holdS: number | undefined = undefined;
   get card(): ItemCard {
     return itemCardKept(this.item, itemNow(), this.sys.time);
   }
   readonly alt = null;
   use(): void {
-    const b = this.sys.batteryInHand();
-    if (b && !hasBattery(this.item, GRINDER.max)) this.sys.insert(this.loose, b);
-    else this.sys.pickUp(this.loose);
+    this.sys.pickUp(this.loose);
   }
 }
 
@@ -206,7 +232,7 @@ export class NdGrinder implements System<GameContext>, InteractSource {
   };
   private atModel: THREE.Object3D | null = null;
   private disc: { obj: THREE.Object3D; q0: THREE.Quaternion; model: THREE.Object3D; a: number } | null = null;
-  /** pooled 3D footprint preview ring + compact diegetic world-space battery gauge */
+  /** pooled 3D footprint preview ring + compact diegetic world-space durability gauge */
   private overlayScene: THREE.Scene | null = null;
   private ringGroup: THREE.Group | null = null;
   private ringGeo: THREE.RingGeometry | null = null;
@@ -215,13 +241,15 @@ export class NdGrinder implements System<GameContext>, InteractSource {
   private ringInkMat: THREE.MeshBasicMaterial | null = null;
   private barGroup: THREE.Group | null = null;
   private barBgGeo: THREE.PlaneGeometry | null = null;
-  private barNubGeo: THREE.PlaneGeometry | null = null;
   private barTrackGeo: THREE.PlaneGeometry | null = null;
   private barFillGeo: THREE.PlaneGeometry | null = null;
   private barBgMat: THREE.MeshBasicMaterial | null = null;
   private barTrackMat: THREE.MeshBasicMaterial | null = null;
   private barFillMat: THREE.MeshBasicMaterial | null = null;
   private barFillMesh: THREE.Mesh | null = null;
+  /** transient 3D debris shards spawned when the tool shatters at 0 durability */
+  private shardGeo: THREE.BoxGeometry | null = null;
+  private readonly shards: ShatterShard[] = [];
   /** the grinders lying about, as devices */
   private readonly lying = new Map<Loose, GrinderThing>();
   private rev = -1;
@@ -244,8 +272,8 @@ export class NdGrinder implements System<GameContext>, InteractSource {
         if (ctx && (ctx.seated || ctx.menuOpen || ctx.isModalBlocked?.() || ctx.isResting?.() || ctx.isUiOverlayOpen?.())) {
           return false;
         }
-        if (chargeOf(h.item) <= 0) {
-          this.ctx?.player.flashWhy('没电了');
+        if (grinderBroken(h.item) || grinderDurability(h.item) <= 0) {
+          if (ctx) this.shatterHeld(ctx, h.item, null);
           return true;
         }
         this.on = true;
@@ -290,12 +318,13 @@ export class NdGrinder implements System<GameContext>, InteractSource {
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
+    ensureGrinderCardLines();
     ctx.player.hands?.push(this.hands);
   }
 
   private words(h: NonNullable<Held>): Action[] {
     if (h.kind !== 'item') return [];
-    if (chargeOf(h.item) <= 0) return ACT_EMPTY;
+    if (grinderBroken(h.item) || grinderDurability(h.item) <= 0) return ACT_EMPTY;
     if (!(this.hit ?? this.hoverHit)) return ACT_IDLE;
     return this.cfg.work === 'grind' ? ACT_GRIND : ACT_POLISH;
   }
@@ -312,22 +341,23 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
     const isPolisher = this.cfg.work === 'polish';
 
-    const hadCharge = chargeOf(it) > 0;
-    if (this.on && hadCharge && safeDt > 0) drainGrinder(it, safeDt);
-    const charge = chargeOf(it);
-    const emptyNow = charge <= 0;
-    if (this.on && emptyNow) {
-      // (its battery spent and gone: a new one goes in where it lies)
-      this.on = false;
-      ctx.sound('power_on', 0.2);
-      ctx.player.flashWhy('没电了');
+    const hadDur = grinderDurability(it) > 0 && !grinderBroken(it);
+    let depletedNow = false;
+    if (this.on && hadDur && safeDt > 0) {
+      depletedNow = drainGrinder(it, safeDt, wearKOf(ctx)).depletedNow;
+    }
+    const dur = grinderDurability(it);
+    const emptyNow = dur <= 0 || grinderBroken(it);
+    if (depletedNow || (this.on && emptyNow)) {
+      this.shatterHeld(ctx, it, this.hit ?? this.hoverHit);
+      return;
     }
     const activeRun = this.on && !emptyNow;
     this.spin = emptyNow ? 0 : spinStep(this.spin, activeRun, safeDt);
     // the disc turning on the model in the hands
     this.turnDisc(safeDt);
 
-    // Always raycast up to REACH (2.5 m) while holding a charged tool so hover preview ring & ScrubHud work before LMB
+    // Always raycast up to REACH (2.5 m) while holding an intact tool so hover preview ring & ScrubHud work before LMB
     const p = ctx.player;
     const org = ctx.core.origin;
     this.o.set(p.eye.x - org.x, p.eye.y - org.y, p.eye.z - org.z);
@@ -481,8 +511,8 @@ export class NdGrinder implements System<GameContext>, InteractSource {
         }
       }
 
-      // Footprint preview ring, diegetic world-space battery bar & live ScrubHud reporting
-      this.updateOverlay(ctx, hover, charge / GRINDER.max, engaged);
+      // Footprint preview ring, diegetic world-space durability bar & live ScrubHud reporting
+      this.updateOverlay(ctx, hover, dur, engaged);
       ctx.setToolScrubState?.(hover, engaged, this.cfg.work);
       this.ownsScrubState = true;
     } else {
@@ -668,7 +698,7 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     this.ringGroup.add(inkMesh, ringMesh);
     scene.add(this.ringGroup);
 
-    // 2. Compact pooled world-space diegetic battery charge bar (dark cel frame + terminal nub + track + left-anchored fill)
+    // 2. Compact pooled world-space diegetic durability bar (sleek cel frame + track + left-anchored fill, no battery nub)
     this.barBgGeo = new THREE.PlaneGeometry(BAR_W, BAR_H);
     this.barBgMat = new THREE.MeshBasicMaterial({
       color: 0x16191f,
@@ -680,12 +710,6 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     const bgMesh = new THREE.Mesh(this.barBgGeo, this.barBgMat);
     bgMesh.renderOrder = 7;
     bgMesh.frustumCulled = false;
-
-    this.barNubGeo = new THREE.PlaneGeometry(0.005, 0.009);
-    const nubMesh = new THREE.Mesh(this.barNubGeo, this.barBgMat);
-    nubMesh.position.set(BAR_W * 0.5 + 0.0025, 0, 0);
-    nubMesh.renderOrder = 7;
-    nubMesh.frustumCulled = false;
 
     this.barTrackGeo = new THREE.PlaneGeometry(BAR_INNER_W, BAR_INNER_H);
     this.barTrackMat = new THREE.MeshBasicMaterial({
@@ -718,7 +742,7 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     this.barGroup.name = `${this.cfg.id}:batteryBar`;
     this.barGroup.visible = false;
     this.barGroup.frustumCulled = false;
-    this.barGroup.add(bgMesh, nubMesh, trackMesh, this.barFillMesh);
+    this.barGroup.add(bgMesh, trackMesh, this.barFillMesh);
     scene.add(this.barGroup);
 
     this.overlayScene = scene;
@@ -795,7 +819,6 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     this.ringMat?.dispose();
     this.ringInkMat?.dispose();
     this.barBgGeo?.dispose();
-    this.barNubGeo?.dispose();
     this.barTrackGeo?.dispose();
     this.barFillGeo?.dispose();
     this.barBgMat?.dispose();
@@ -809,13 +832,104 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     this.ringInkMat = null;
     this.barGroup = null;
     this.barBgGeo = null;
-    this.barNubGeo = null;
     this.barTrackGeo = null;
     this.barFillGeo = null;
     this.barBgMat = null;
     this.barTrackMat = null;
     this.barFillMat = null;
     this.barFillMesh = null;
+  }
+
+  /** Shatter held grinder/polisher on hitting 0 durability: particles + 3D debris shards + SFX + toast + slot removal */
+  private shatterHeld(ctx: GameContext, it: ItemInstance, hit: ScrubHit | null): void {
+    const isPolisher = this.cfg.work === 'polish';
+    const org = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
+    const p = ctx.player;
+    const rx = hit ? hit.point.x : p.eye.x - org.x + p.dir.x * 0.55;
+    const ry = hit ? hit.point.y : p.eye.y - org.y + p.dir.y * 0.55 - 0.08;
+    const rz = hit ? hit.point.z : p.eye.z - org.z + p.dir.z * 0.55;
+    const wx = rx + org.x;
+    const wy = ry + org.y;
+    const wz = rz + org.z;
+
+    ctx.emitSparks?.(wx, wy, wz, 0, 1.4, 0, 3.2, 22, 'spark');
+    ctx.emitSparks?.(wx, wy, wz, 0, 1.1, 0, 2.6, 16, 'flake');
+    this.spawnShatterShards(ctx, rx, ry, rz, isPolisher ? 0x3e7fb0 : 0xe0a23a);
+    ctx.sound('tool_worn', 1.0);
+    ctx.sound('shred', 0.5);
+    ctx.addToolFeedback?.(0.75, 0.55, 0.75);
+
+    const msg = isPolisher ? '抛光机已报废碎裂' : '打磨机已报废碎裂';
+    ctx.ui?.say?.(msg, 2.8);
+    p.flashWhy?.(msg);
+
+    this.stop();
+    const sel = p.sel;
+    if (p.slots[sel]?.kind === 'item' && (p.slots[sel] as { kind: 'item'; item: ItemInstance }).item === it) {
+      p.slots[sel] = null;
+    } else {
+      const idx = p.slots.findIndex((s) => s?.kind === 'item' && s.item === it);
+      if (idx >= 0) p.slots[idx] = null;
+    }
+  }
+
+  private spawnShatterShards(ctx: GameContext, rx: number, ry: number, rz: number, primaryHex: number): void {
+    const scene = ctx.core?.scene;
+    if (!scene) return;
+    this.shardGeo ??= new THREE.BoxGeometry(0.032, 0.018, 0.024);
+    for (let i = 0; i < 10; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 3 === 0 ? 0x2f3236 : primaryHex,
+        transparent: true,
+        opacity: 0.95,
+      });
+      const mesh = new THREE.Mesh(this.shardGeo, mat);
+      mesh.name = `${this.cfg.id}:shard`;
+      mesh.position.set(rx, ry, rz);
+      mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      scene.add(mesh);
+      const a = (i / 10) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const spd = 1.4 + Math.random() * 1.8;
+      this.shards.push({
+        mesh,
+        vel: new THREE.Vector3(Math.cos(a) * spd, 1.1 + Math.random() * 1.6, Math.sin(a) * spd),
+        rot: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14),
+        age: 0,
+        life: 0.55 + Math.random() * 0.25,
+      });
+    }
+  }
+
+  private stepShards(dt: number): void {
+    if (!this.shards.length || dt <= 0) return;
+    for (let i = this.shards.length - 1; i >= 0; i--) {
+      const s = this.shards[i];
+      s.age += dt;
+      if (s.age >= s.life) {
+        s.mesh.removeFromParent();
+        (s.mesh.material as THREE.Material).dispose();
+        this.shards.splice(i, 1);
+        continue;
+      }
+      s.vel.y -= 9.5 * dt;
+      s.mesh.position.addScaledVector(s.vel, dt);
+      s.mesh.rotation.x += s.rot.x * dt;
+      s.mesh.rotation.y += s.rot.y * dt;
+      s.mesh.rotation.z += s.rot.z * dt;
+      const k = 1 - s.age / s.life;
+      s.mesh.scale.setScalar(Math.max(0.15, k));
+      (s.mesh.material as THREE.MeshBasicMaterial).opacity = k;
+    }
+  }
+
+  private clearShards(): void {
+    for (const s of this.shards) {
+      s.mesh.removeFromParent();
+      (s.mesh.material as THREE.Material).dispose();
+    }
+    this.shards.length = 0;
+    this.shardGeo?.dispose();
+    this.shardGeo = null;
   }
 
   private turnDisc(dt: number): void {
@@ -857,24 +971,6 @@ export class NdGrinder implements System<GameContext>, InteractSource {
 
   // ------------------------------------------------------------------ lying about
 
-  /** the battery in the hands, if that is what they hold */
-  batteryInHand(): ItemInstance | null {
-    const h = this.ctx?.player.held;
-    return h?.kind === 'item' && h.item.item === ND_BATTERY ? h.item : null;
-  }
-
-  /** a battery from the hands into a grinder lying about whose own is spent (the battery is used up) */
-  insert(l: Loose, battery: ItemInstance): void {
-    const ctx = this.ctx!;
-    if (!insertBattery(l.item!, GRINDER.max)) return;
-    const p = ctx.player;
-    const i = p.slots.findIndex((h) => h?.kind === 'item' && h.item === battery);
-    if (i >= 0) p.slots[i] = null;
-    ctx.loose.touch(l);
-    ctx.sound('latch', 0.6);
-    ctx.player.flashWhy('换上了电池');
-  }
-
   pickUp(l: Loose): void {
     const ctx = this.ctx!;
     if (!ctx.player.takeLoose(l)) ctx.player.flashWhy('手满了');
@@ -905,8 +1001,9 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     for (const l of [...this.lying.keys()]) if (!seen.has(l)) this.lying.delete(l);
   }
 
-  lateUpdate(_dt: number, ctx: GameContext): void {
+  lateUpdate(dt: number, ctx: GameContext): void {
     this.guardActiveContext(ctx);
+    this.stepShards(dt);
     if (this.barGroup && this.barGroup.visible && ctx.core?.camera) {
       this.barGroup.quaternion.copy(ctx.core.camera.quaternion);
     }
@@ -929,21 +1026,22 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     run: (on: boolean): boolean => {
       const h = this.ctx?.player.held;
       if (h?.kind !== 'item' || h.item.item !== this.cfg.item) return false;
-      this.on = on && chargeOf(h.item) > 0;
+      this.on = on && grinderDurability(h.item) > 0;
       return this.on;
     },
-    /** a grinder lying about: uid, where, its charge */
-    lying: (): { uid: string; x: number; y: number; z: number; charge: number }[] => [...this.lying.keys()].map((l) => ({ uid: l.uid, x: l.x, y: l.y, z: l.z, charge: chargeOf(l.item!) })),
-    /** a grinder lying about run flat (its battery spent) */
+    /** a grinder lying about: uid, where, its durability */
+    lying: (): { uid: string; x: number; y: number; z: number; durability: number }[] =>
+      [...this.lying.keys()].map((l) => ({ uid: l.uid, x: l.x, y: l.y, z: l.z, durability: grinderDurability(l.item!) })),
+    /** a grinder lying about worn to 0 durability */
     spend: (uid: string): boolean => {
       const l = [...this.lying.keys()].find((x) => x.uid === uid);
       if (!l) return false;
-      l.item!.state = { ...(l.item!.state ?? {}), charge: 0 };
+      l.item!.state = { ...(l.item!.state ?? {}), durability: 0 };
       return true;
     },
-    charge: (): number => {
+    durability: (): number => {
       const h = this.ctx?.player.held;
-      return h?.kind === 'item' && h.item.item === this.cfg.item ? chargeOf(h.item as ItemInstance) : -1;
+      return h?.kind === 'item' && h.item.item === this.cfg.item ? grinderDurability(h.item as ItemInstance) : -1;
     },
     /** the shine on what it is on now (0 … 1), and polished so far */
     shine: (): { on: number; polished: number } => ({ on: this.hit ? this.shineOf(this.hit) : -1, polished: this.polished }),
@@ -959,5 +1057,6 @@ export class NdGrinder implements System<GameContext>, InteractSource {
     this.atModel = null;
     this.disc = null;
     this.disposeOverlay();
+    this.clearShards();
   }
 }

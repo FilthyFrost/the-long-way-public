@@ -20,13 +20,14 @@ import { countOf, itemDef, type ItemInstance, type WearSlot } from '../../core/m
 import { partDef } from '../../core/modcar/parts';
 import { toolName } from '../../core/modcar/tools';
 import type { VitalsRules } from '../../core/modcar/vitals';
+import { BATTERY, chargeLeft, ND_BATTERY } from '../../core/v3/nd/battery';
 import { TONE_COLOUR } from './cards';
 import { getActiveKeybinds } from '../keybinds';
 import type { EquipStudio } from './equipStudio';
 import { itemLabel } from './itemInfo';
-import type { Held } from './player';
+import { HEADLAMP_RELOAD_BELOW, type Held } from './player';
 
-export type EquipSlotId = WearSlot | 'pack';
+export type EquipSlotId = WearSlot | 'pack' | 'lamp';
 
 export interface EquipTabInfo {
   readonly id: 'equip' | 'cargo' | 'car';
@@ -39,6 +40,8 @@ export interface EquipSnapshot {
   readonly herReady: boolean;
   readonly worn: Partial<Record<WearSlot, ItemInstance>>;
   readonly pack: ItemInstance | null;
+  readonly lamp: ItemInstance | null;
+  readonly lampOn: boolean;
   readonly slots: readonly Held[];
   readonly selSlot: number;
   readonly bodyTempC: number;
@@ -67,7 +70,7 @@ export interface EquipUiHost {
   selectTab(id: 'equip' | 'cargo' | 'car'): void;
   unequipToHand(slot: EquipSlotId): { ok: boolean; reason?: 'hands_full' | 'pack_occupied' };
   unequipToGround(slot: EquipSlotId): { ok: boolean; reason?: 'pack_occupied' };
-  equipSlot(index: number): { ok: boolean; kind?: 'clothes' | 'pack'; reason?: 'pack_occupied' };
+  equipSlot(index: number): { ok: boolean; kind?: 'clothes' | 'pack' | 'lamp' | 'reload_lamp'; reason?: 'pack_occupied' | 'lamp_full' };
   dropSlot(index: number): boolean;
   close(): void;
   say(text: string, seconds?: number): void;
@@ -123,6 +126,12 @@ ${TABBAR_CSS}
 .mc-eq-sq.pop { animation: mc-eq-pop 0.26s cubic-bezier(0.2, 1.45, 0.4, 1); }
 @keyframes mc-eq-pop { 0% { transform: scale(0.94); } 55% { transform: scale(1.045); } 100% { transform: scale(1); } }
 .mc-eq-sq img { width: 74%; height: 74%; object-fit: contain; display: block; pointer-events: none; filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.48)); }
+.mc-eq-sq .sfill { position: absolute; left: 8px; right: 8px; bottom: 6px; height: 4px; background: rgba(0, 0, 0, 0.65); overflow: hidden; pointer-events: none; }
+.mc-eq-sq .sfill i { display: block; height: 100%; }
+.mc-eq-sq .sbadge { position: absolute; right: 5px; top: 5px; padding: 1px 5px; font: 700 10px/1.2 "PingFang SC","Microsoft YaHei",sans-serif; border-radius: 3px; pointer-events: none; letter-spacing: 0.04em; }
+.mc-eq-sq .sbadge.on { background: rgba(255, 224, 128, 0.9); color: #191612; }
+.mc-eq-sq .sbadge.low { background: rgba(242, 168, 66, 0.88); color: #191612; }
+.mc-eq-sq .sbadge.bad { background: rgba(232, 86, 72, 0.92); color: #fff; }
 .mc-eq-lbl { font: 500 13.5px/1 "PingFang SC","Microsoft YaHei",sans-serif; letter-spacing: 0.1em; color: rgba(235, 240, 248, 0.44); pointer-events: none; }
 .mc-eq-fallback { font: 600 12.5px/1.25 "PingFang SC","Microsoft YaHei",sans-serif; color: rgba(244, 246, 250, 0.88); text-align: center; padding: 0 8px; pointer-events: none; }
 
@@ -140,6 +149,7 @@ ${TABBAR_CSS}
 .mc-eq-pslot.empty { cursor: default; opacity: 0.72; }
 .mc-eq-pslot.wearable { border-bottom: 2px solid rgba(142, 232, 166, 0.78); }
 .mc-eq-pslot.packable { border-bottom: 2px solid rgba(242, 206, 118, 0.84); }
+.mc-eq-pslot.lampable { border-bottom: 2px solid rgba(132, 214, 255, 0.86); }
 .mc-eq-pslot:not(.empty):hover { background: rgba(36, 44, 54, 0.5); border-color: rgba(255, 255, 255, 0.36); transform: translateY(-1px); }
 .mc-eq-pslot:not(.empty):hover::before { --b: #ffffff; }
 .mc-eq-pslot.warn { border-color: #ff6b5a !important; box-shadow: inset 0 0 12px rgba(255, 95, 78, 0.32), 0 0 12px rgba(255, 95, 78, 0.55) !important; animation: mc-eq-shake 0.36s ease-in-out 2; }
@@ -167,6 +177,7 @@ const LEFT_SLOTS: readonly SlotMeta[] = [
 ];
 
 const RIGHT_SLOTS: readonly SlotMeta[] = [
+  { id: 'lamp', label: '头灯', gridPos: 'grid-row:1;grid-column:1' },
   { id: 'jacket', label: '上装', gridPos: 'grid-row:2;grid-column:1' },
   { id: 'pack', label: '背包', gridPos: 'grid-row:2;grid-column:2' },
   { id: 'pants', label: '裤子', gridPos: 'grid-row:3;grid-column:1' },
@@ -383,7 +394,7 @@ export class EquipUi {
       const pSlot = target.closest('[data-pslot]') as HTMLElement | null;
       if (pSlot) {
         e.stopPropagation();
-        if (pSlot.classList.contains('wearable') || pSlot.classList.contains('packable')) {
+        if (pSlot.classList.contains('wearable') || pSlot.classList.contains('packable') || pSlot.classList.contains('lampable')) {
           this.tryEquip(Number(pSlot.dataset.pslot));
         }
       }
@@ -484,15 +495,22 @@ export class EquipUi {
     const snap = this.host.snapshot();
     const h = snap.slots[index];
     const targetSlot: EquipSlotId | null =
-      h?.kind === 'item' ? (itemDef(h.item.item).wear?.slot ?? (itemDef(h.item.item).pack ? 'pack' : null)) : null;
+      h?.kind === 'item'
+        ? h.item.item === ND_BATTERY && snap.lamp
+          ? 'lamp'
+          : (itemDef(h.item.item).wear?.slot ?? (itemDef(h.item.item).pack ? 'pack' : itemDef(h.item.item).lamp ? 'lamp' : null))
+        : null;
     const res = this.host.equipSlot(index);
     if (res.ok) {
       if (targetSlot) this.triggerPop(targetSlot);
       if (res.kind === 'pack') this.host.studio.peekBack();
+      if (res.kind === 'reload_lamp') this.host.say('头灯已换上新电池（100%）', 2.0);
       this.lastKey = '';
     } else if (res.reason === 'pack_occupied') {
       this.triggerPackWarn();
       this.host.say('先把多余背包格里的东西移出或右键丢弃，再更换小背包。', 2.6);
+    } else if (res.reason === 'lamp_full') {
+      this.host.say('头灯电量已满。', 1.8);
     }
   }
 
@@ -531,14 +549,20 @@ export class EquipUi {
     this.noHerBadge.style.display = snap.herReady ? 'none' : '';
 
     const wornKey = ALL_SLOTS.map((m) => {
-      const it = m.id === 'pack' ? snap.pack : snap.worn[m.id];
+      const it = m.id === 'pack' ? snap.pack : m.id === 'lamp' ? snap.lamp : snap.worn[m.id];
       const ic = it ? snap.iconOf({ kind: 'item', item: it }) : null;
-      return `${m.id}:${it?.uid ?? ''}:${ic ? 1 : 0}`;
+      const extra = m.id === 'lamp' && it ? `:${snap.lampOn ? 1 : 0}:${Math.round(chargeLeft(it, BATTERY.charge))}` : '';
+      return `${m.id}:${it?.uid ?? ''}:${ic ? 1 : 0}${extra}`;
     }).join('|');
     const slotKey = snap.slots
       .map((h, i) => {
         if (!h) return `${i}:-`;
-        const id = h.kind === 'item' ? `${h.item.uid}:${h.item.n ?? 1}:${Math.round((h.item.litres ?? 0) * 10)}` : h.kind === 'part' ? h.inst.uid : h.tool.uid;
+        const id =
+          h.kind === 'item'
+            ? `${h.item.uid}:${h.item.n ?? 1}:${Math.round((h.item.litres ?? 0) * 10)}:${Math.round(h.item.state?.charge ?? 100)}`
+            : h.kind === 'part'
+              ? h.inst.uid
+              : h.tool.uid;
         return `${i}:${id}:${snap.iconOf(h) ? 1 : 0}`;
       })
       .join(',');
@@ -557,9 +581,12 @@ export class EquipUi {
         : '';
     this.topEl.innerHTML = `${tabsHtml}<button type="button" class="mc-eq-close" data-close="1" title="关闭 (${esc(kb.labelOf('inventoryTab'))})">×</button>`;
 
-    // 2. 6 floating frosted 96x96 equipment squares
+    const lampKeyLbl = kb.labelOf('headlamp');
+    const lampNeedsCharge = !!snap.lamp && chargeLeft(snap.lamp, BATTERY.charge) < HEADLAMP_RELOAD_BELOW;
+
+    // 2. 7 floating frosted 96x96 equipment squares (hat/gloves/shoes + lamp/jacket/pack/pants)
     const renderSquare = (meta: SlotMeta): string => {
-      const it = meta.id === 'pack' ? snap.pack : snap.worn[meta.id];
+      const it = meta.id === 'pack' ? snap.pack : meta.id === 'lamp' ? snap.lamp : snap.worn[meta.id];
       const posAttr = meta.gridPos ? ` style="${meta.gridPos}"` : '';
       const popCls = popActive === meta.id ? ' pop' : '';
       if (!it) {
@@ -567,13 +594,31 @@ export class EquipUi {
       }
       const d = itemDef(it.item);
       const icon = snap.iconOf({ kind: 'item', item: it });
-      const caption = d.wear
-        ? `${d.name.zh} · +${d.wear.warmth}`
-        : d.pack
-          ? `${d.name.zh} · +${d.pack.slots}格`
-          : d.name.zh;
+      const wpPct = d.wear?.waterproof && d.wear.waterproof > 0 ? Math.round(d.wear.waterproof * 100) : 0;
+      let extraHtml = '';
+      let caption: string;
+      if (d.wear) {
+        caption = `${d.name.zh} · +${d.wear.warmth}${wpPct > 0 ? ` · 防水${wpPct}%` : ''}`;
+      } else if (d.pack) {
+        caption = `${d.name.zh} · +${d.pack.slots}格`;
+      } else if (d.lamp) {
+        const ch = chargeLeft(it, BATTERY.charge);
+        const pct = Math.max(0, Math.min(100, Math.round((ch / BATTERY.charge) * 100)));
+        const col = pct > 25 ? TONE_COLOUR.charge : TONE_COLOUR.bad;
+        const badge = snap.lampOn
+          ? '<span class="sbadge on">开</span>'
+          : pct <= 0
+            ? '<span class="sbadge bad">没电</span>'
+            : pct <= 25
+              ? `<span class="sbadge low">${pct}%</span>`
+              : '';
+        extraHtml = `${badge}<div class="sfill"><i style="width:${pct}%;background:${col}"></i></div>`;
+        caption = `${d.name.zh} · 电量 ${pct}% · ${snap.lampOn ? '已开启' : pct <= 0 ? '没电（点干电池换电）' : `按 ${lampKeyLbl} 开关`}`;
+      } else {
+        caption = d.name.zh;
+      }
       const body = icon ? `<img src="${icon}" alt="">` : `<span class="mc-eq-fallback">${esc(d.name.zh)}</span>`;
-      return `<div class="mc-eq-sq${popCls}" data-eqslot="${meta.id}" draggable="true"${posAttr}>${body}<span class="mc-eq-cap">${esc(caption)}</span></div>`;
+      return `<div class="mc-eq-sq${popCls}" data-eqslot="${meta.id}" draggable="true"${posAttr}>${body}${extraHtml}<span class="mc-eq-cap">${esc(caption)}</span></div>`;
     };
 
     this.leftCol.innerHTML = LEFT_SLOTS.map(renderSquare).join('');
@@ -594,18 +639,29 @@ export class EquipUi {
       const def = h.kind === 'item' ? itemDef(h.item.item) : null;
       const isWear = !!def?.wear;
       const isPack = !!def?.pack;
-      const hintCls = isPack ? ' packable' : isWear ? ' wearable' : '';
+      const isLamp = !!def?.lamp;
+      const isLampBattery = h.kind === 'item' && h.item.item === ND_BATTERY && lampNeedsCharge;
+      const hintCls = isPack ? ' packable' : isLamp || isLampBattery ? ' lampable' : isWear ? ' wearable' : '';
       const count = h.kind === 'item' ? countOf(h.item) : 1;
       let fillHtml = '';
       if (h.kind === 'item' && def?.drink && (h.item.litres ?? 0) > 0) {
         const pct = Math.min(100, ((h.item.litres ?? 0) / Math.max(0.01, def.drink.litres)) * 100);
         fillHtml = `<div class="pfill"><i style="width:${pct.toFixed(0)}%;background:${TONE_COLOUR.water}"></i></div>`;
+      } else if (h.kind === 'item' && def?.lamp) {
+        const ch = chargeLeft(h.item, BATTERY.charge);
+        const pct = Math.max(0, Math.min(100, Math.round((ch / BATTERY.charge) * 100)));
+        fillHtml = `<div class="pfill"><i style="width:${pct}%;background:${pct > 25 ? TONE_COLOUR.charge : TONE_COLOUR.bad}"></i></div>`;
       }
+      const wpPct = def?.wear?.waterproof && def.wear.waterproof > 0 ? Math.round(def.wear.waterproof * 100) : 0;
       const cap = def?.wear
-        ? `${name} · +${def.wear.warmth}`
+        ? `${name} · +${def.wear.warmth}${wpPct > 0 ? ` · 防水${wpPct}%` : ''}`
         : def?.pack
           ? `${name} · +${def.pack.slots}格`
-          : name;
+          : def?.lamp && h.kind === 'item'
+            ? `${name} · 电量 ${Math.round((chargeLeft(h.item, BATTERY.charge) / BATTERY.charge) * 100)}% · ${def.lamp.range}m`
+            : isLampBattery
+              ? `${name} · 点击给头灯换电`
+              : name;
       pSlotsHtml.push(
         `<div class="mc-eq-pslot${hintCls}${warn ? ' warn' : ''}" data-pslot="${i}" draggable="true">` +
           `<div class="pn">${i + 1}</div>` +

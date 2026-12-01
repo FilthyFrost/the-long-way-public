@@ -88,10 +88,12 @@ export function regionOfPlaceIn(seed: number, k: number, sc: Scene, road?: RoadT
   });
 }
 
-/** how far down the road a journey of version 7 is a gentle one (m): the first chapter of the journey (core/modcar/crafting.ts CHAPTER_KM) */
+/** how far down the road a journey of version 7/8 is a gentle one (m): frozen at 12 km */
 export const GENTLE_M = 12_000;
+/** how far down the road a journey of version 9 is a gentle one (m): Milestone 3 20 km gentle start */
+export const GENTLE_M_V9 = 20_000;
 
-/** the journey of a world of version 4, 5 or 7, on its road */
+/** the journey of a world of version 4, 5, 7/8 or 9, on its road */
 export class EarthRoad {
   readonly earth: EarthJourney;
   /** version 5's director of the roads (null: version 4's journey, its roads its regions' written by hand) */
@@ -107,10 +109,13 @@ export class EarthRoad {
     readonly home = 0,
     /** the widest blend the chapter plan allows (rules.ts transition at the world's scale) */
     readonly widest = 2000,
-    /** the journey's version: 4, 5 (the scenic roads) or 7 (the scenic roads from a gentle beginning: docs/V3/plan/finish.md §二 6) */
+    /** the journey's version: 4, 5 (scenic roads), 7 (12 km gentle) or 9 (20 km gentle) */
     readonly version: EarthVersion = 4,
   ) {
-    this.earth = new EarthJourney(seed | 0, version === 7 ? { drama: true, gentle: GENTLE_M } : version === 5 ? { drama: true } : {});
+    this.earth = new EarthJourney(
+      seed | 0,
+      version === 9 ? { drama: true, gentle: GENTLE_M_V9 } : version === 7 ? { drama: true, gentle: GENTLE_M } : version === 5 ? { drama: true } : {},
+    );
     this.roads = version >= 5 ? new RoadDirector(this.earth, seed | 0) : null;
     this.push({ kind: 'home', scene: null, buffer: null, index: 0, region: home, slots: this.slotsOf(PLACE_SLOTS), border: 0, threshold: null, thresholdLength: 0 });
   }
@@ -205,7 +210,7 @@ export const DEALER_V5: ChapterDealer = {
 };
 
 /**
- * The dealer of world version 7 (rules.ts ChapterDealer; docs/V3/plan/finish.md §二 6): version 5's, its journey begun
+ * The dealer of world version 7/8 (rules.ts ChapterDealer; docs/V3/plan/finish.md §二 6): version 5's, its journey begun
  * gently — the first twelve kilometres of the road through mild country, neither the snow's nor the desert's.
  */
 export const DEALER_V7: ChapterDealer = {
@@ -214,6 +219,18 @@ export const DEALER_V7: ChapterDealer = {
   },
   next(deal) {
     return dealt(earthRoad(deal.seed, deal.scale, deal.rules.slot, deal.startRegion, deal.rules.transition(deal.scale), 7).chapter(deal.regions.length));
+  },
+};
+
+/**
+ * The dealer of world version 9 (Milestone 3): scenic Earth roads with a 20 km gentle start (GENTLE_M_V9).
+ */
+export const DEALER_V9: ChapterDealer = {
+  first(deal) {
+    return dealt(earthRoad(deal.seed, deal.scale, deal.rules.slot, deal.startRegion, deal.rules.transition(deal.scale), 9).chapter(0));
+  },
+  next(deal) {
+    return dealt(earthRoad(deal.seed, deal.scale, deal.rules.slot, deal.startRegion, deal.rules.transition(deal.scale), 9).chapter(deal.regions.length));
   },
 };
 

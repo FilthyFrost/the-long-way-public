@@ -897,7 +897,7 @@ export const ND_BUILDINGS: Readonly<Record<string, NdBuilding>> = {
   },
 };
 
-/** Minimum road distance (m) before high-tier ND repair kits & power tools appear at ND prefab spots (Pillar 4). Furniture, nd_wc and fuel.jerrycan stay ungated at s = 0. */
+/** Minimum road distance (m) before high-tier ND repair kits & power tools appear at ND prefab spots (v6-v8 frozen). */
 export const ND_KIT_FROM_M: Readonly<Record<string, number>> = {
   nd_engine_kit: 12_000,
   nd_charger: 12_000,
@@ -906,8 +906,31 @@ export const ND_KIT_FROM_M: Readonly<Record<string, number>> = {
   nd_metal_detector: 45_000,
 };
 
+/** World v9 (Milestone 3 §4.3/§6.6) prefab distance gates: cleans legacy 12 km engine/charger caps and aligns to 6-chapter scale. */
+export const ND_KIT_FROM_M_V9: Readonly<Record<string, number>> = {
+  nd_grinder: 14_000,
+  nd_polisher: 14_000,
+  nd_cot: 35_000,
+  nd_fridge: 60_000,
+  nd_metal_detector: 90_000,
+};
+
+const ND_RETIRED_V9: ReadonlySet<string> = new Set(['flare_gun', 'hammer_1', 'hammer_2', 'hammer_3', 'kit_board', 'kit_spice']);
+const ND_SEEDS_T2: ReadonlySet<string> = new Set(['nd_seeds_chili', 'nd_seeds_apple', 'nd_seeds_lemon']);
+const LOCKED_FIRST_AID_SPOT = /^(lk\d|store_b$|ut_a$|cl0$|cl1$)/;
+
+function v9MinM(id: string): number {
+  if (id.startsWith('nd_seeds_')) {
+    if (id === 'nd_seeds_watermelon') return 85_000;
+    if (ND_SEEDS_T2.has(id)) return 60_000;
+    return 15_000;
+  }
+  return ND_KIT_FROM_M_V9[id] ?? 0;
+}
+
 /** the things a building's spots hold for a seed: the same every visit (`s`: how far along the road, for km-gated high-tier kits); nothing at the spots in `skip` */
-export function furnishOf(b: NdBuilding, seed: number, s: number, out: PrefabThing[], skip?: ReadonlySet<string>): void {
+export function furnishOf(b: NdBuilding, seed: number, s: number, out: PrefabThing[], skip?: ReadonlySet<string>, worldVersion?: number): void {
+  const isV9 = (worldVersion ?? 0) >= 9;
   const spots = new Map(b.geo.spots.map((sp) => [sp.name, sp]));
   b.furnish.forEach((f, i) => {
     const sp = spots.get(f.spot);
@@ -915,7 +938,16 @@ export function furnishOf(b: NdBuilding, seed: number, s: number, out: PrefabThi
     const r = new Rng(hash2(seed | 0, i, 0x7a5e));
     if (f.chance !== undefined && r.next() >= f.chance) return;
     // (the old game's kinds, with a dot, as they are: the places make them what they are in ModCar; km-gate high-tier ND kits)
-    const known = f.items.filter((id) => (id.includes('.') || hasItem(id)) && (ND_KIT_FROM_M[id] ?? 0) <= s);
+    const allowFirstAid = !isV9 || (LOCKED_FIRST_AID_SPOT.test(f.spot) && s >= 50_000 && (hash2(seed | 0, i, 0xfa1d) & 0xff) < 46);
+    const known = f.items.filter((id) => {
+      if (!(id.includes('.') || hasItem(id))) return false;
+      if (isV9) {
+        if (ND_RETIRED_V9.has(id)) return false;
+        if (id === 'nd_first_aid' && !allowFirstAid) return false;
+        return v9MinM(id) <= s;
+      }
+      return (ND_KIT_FROM_M[id] ?? 0) <= s;
+    });
     if (!known.length) return;
     const item = f.any ? known[Math.floor(r.next() * known.length) % known.length] : known[0];
     if (!item) return;
@@ -1122,7 +1154,7 @@ export function cardOf(id: string, b: NdBuilding): PrefabCard {
     ...(g.wrecks?.length ? { wrecks: g.wrecks } : {}),
     ...(boxes.length ? { boxes } : {}),
     ...(yard > 0 ? { yard } : {}),
-    furnish: (seed, s, out, skip) => furnishOf(b, seed, s, out, skip),
+    furnish: ((seed: number, s: number, out: PrefabThing[], skip?: ReadonlySet<string>, worldVersion?: number) => furnishOf(b, seed, s, out, skip, worldVersion)) as PrefabCard['furnish'],
   };
 }
 

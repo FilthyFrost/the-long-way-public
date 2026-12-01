@@ -99,8 +99,8 @@ export class Environment {
     opts: { hour?: number; weather?: string; stage?: number; slow?: boolean; world?: number } = {},
   ) {
     // (the weather that only changes slowly, docs/V3/plan/finish.md §十二: asked for by the game; a world of version 7
-    // has one sky's cloud for the whole of it)
-    this.weather = new WeatherSystem(seed, { slow: !!opts.slow, oneSky: !!opts.slow && (opts.world ?? 0) >= 7 });
+    // has one sky's cloud for the whole of it; version 9 gates climate extremes by road distance)
+    this.weather = new WeatherSystem(seed, { slow: !!opts.slow, oneSky: !!opts.slow && (opts.world ?? 0) >= 7, worldVersion: opts.world });
     this.state = this.weather.state;
     if (opts.hour !== undefined && Number.isFinite(opts.hour)) this.clock.setHour(opts.hour, 0);
     if (opts.weather && (WEATHER_KINDS as readonly string[]).includes(opts.weather)) this.weather.force = opts.weather as WeatherKind;
@@ -150,8 +150,9 @@ export class Environment {
    * @param time    simulated seconds
    * @param ba,bb,bt biome mix at the player
    * @param camVel  camera velocity in world space
+   * @param roadS   optional road distance (m) for V9 3-stage climate gating
    */
-  update(dt: number, time: number, ba: number, bb: number, bt: number, world: World | null, vx: number, vy: number, vz: number): void {
+  update(dt: number, time: number, ba: number, bb: number, bt: number, world: World | null, vx: number, vy: number, vz: number, roadS?: number): void {
     this.lastTime = time;
     const sky = this.sky;
     this.clock.state(time, sky);
@@ -165,9 +166,9 @@ export class Environment {
     // dials' copy of it is made again each frame)
     let w = this.weather.state;
     this.stepAcc += dt;
-    if (dt === 0) w = this.weather.step(0, time, sky.hour, sky.daylight, ba, bb, bt);
+    if (dt === 0) w = this.weather.step(0, time, sky.hour, sky.daylight, ba, bb, bt, roadS);
     while (this.stepAcc >= 0.25) {
-      w = this.weather.step(0.25, time, sky.hour, sky.daylight, ba, bb, bt);
+      w = this.weather.step(0.25, time, sky.hour, sky.daylight, ba, bb, bt, roadS);
       this.stepAcc -= 0.25;
     }
     if (this.tune) {

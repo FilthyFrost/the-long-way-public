@@ -6,10 +6,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { newInstance } from '../../src/core/modcar/build';
-import { BLUEPRINT_RECIPES, blueprintOf, chapterAt, CHAPTER_KM, itemSalvage, nextBlueprint, partSalvage, partStars, RECIPES, recipeDef, recipeOfBlueprint, recipeOpen, sheetAt, SHEET_KEPT_M, stockOf, toolSalvage, type Cost, type Makes } from '../../src/core/modcar/crafting';
+import { BLUEPRINT_RECIPES, blueprintOf, chapterAt, CHAPTER_END_KM, CHAPTER_KM, chapterRange, itemSalvage, nextBlueprint, partSalvage, partStars, RECIPES, recipeDef, recipeOfBlueprint, recipeOpen, sheetAt, SHEET_KEPT_M, stockOf, toolSalvage, type Cost, type Makes } from '../../src/core/modcar/crafting';
 import { hasItem, itemDef, ITEMS, MATERIAL_IDS, MATERIALS, newItem } from '../../src/core/modcar/items';
 import { PARTS, partDef } from '../../src/core/modcar/parts';
-import { plan } from '../../src/core/modcar/schedule';
+import { plan, SCHEDULE_V9 } from '../../src/core/modcar/schedule';
 import { newTool } from '../../src/core/modcar/tools';
 import type { GameContext } from '../../src/game/modcar/kernel/context';
 import type { HandsUse, Held } from '../../src/game/modcar/player';
@@ -99,7 +99,12 @@ describe('F5: what the recycler gives (the plan\'s table)', () => {
     const things = ITEMS.filter((d) => (d.salvage.components ?? 0) > 0)
       .map((d) => d.id)
       .sort();
-    expect(things).toEqual(['crate_chem', 'crate_lye', 'junk_camera', 'junk_clockradio', 'junk_fax', 'junk_record', 'junk_solar_lamp', 'junk_transceiver', 'junk_tv', 'junk_tv_dead', 'nd_camera', 'nd_charger', 'nd_flashlight', 'nd_fridge', 'nd_grinder', 'nd_metal_detector', 'nd_polisher'].sort());
+    expect(things).toEqual([
+      'crate_chem', 'crate_lye', 'junk_camera', 'junk_clockradio', 'junk_fax', 'junk_record',
+      'junk_solar_lamp', 'junk_transceiver', 'junk_tv', 'junk_tv_dead', 'kit_hob', 'nd_camera',
+      'nd_charger', 'nd_coffee_machine', 'nd_flashlight', 'nd_fridge', 'nd_grinder',
+      'nd_metal_detector', 'nd_polisher', 'nd_recycler', 'nd_workbench', 'rod_sea',
+    ].sort());
     // a television, a fax, a transceiver: ten or so and three or four; a fridge 18 and 6; a box of each sort
     for (const id of ['junk_tv', 'junk_fax', 'junk_transceiver']) {
       const s = itemDef(id).salvage;
@@ -119,14 +124,13 @@ describe('F5: what the bench makes', () => {
     expect(RECIPES.filter((r) => recipeOpen(r)).map((r) => r.id)).toEqual(['scraper_1']);
     expect(recipeDef('scraper_1').cost).toEqual({ scrap: 50 });
     const table: Record<string, [number, number, number]> = {
-      crowbar: [1, 40, 0], jerrycan: [1, 60, 0], flashlight: [1, 30, 2],
-      roof_rack: [2, 70, 0], grinder: [2, 90, 8], polisher: [2, 90, 8], ladder: [2, 45, 0],
-      cot: [3, 70, 0], battery: [3, 20, 2], wall_shelf: [3, 40, 0], pegboard: [3, 40, 0], moto_rack: [3, 80, 0],
-      tire_kit: [4, 35, 0], rain_bucket: [4, 50, 2], hitch_ball: [4, 40, 0], shovel: [4, 50, 0],
-      engine_kit: [5, 60, 3], wheel_road: [5, 80, 0], creel: [5, 30, 0], spoon: [5, 15, 0], rod_rack: [5, 30, 0],
-      van_bench: [6, 150, 10], bat_house: [6, 80, 10], fridge: [6, 100, 12], charger: [6, 40, 4], bat_std: [6, 40, 0], rad_std: [6, 60, 0], locker: [6, 90, 0], rod_swift: [6, 120, 6],
-      roof_solar: [7, 120, 15], hob: [7, 80, 8], metal_detector: [7, 110, 12], rod_pro: [7, 220, 14],
-      rod_sea: [8, 350, 24], rod_heron: [8, 280, 20],
+      crowbar: [1, 40, 0], jerrycan: [1, 60, 0], battery: [1, 20, 2],
+      roof_rack: [2, 70, 0], ladder: [2, 45, 0], grinder: [2, 90, 8], polisher: [2, 90, 8], bat_std: [2, 40, 2], rad_std: [2, 60, 0],
+      cot: [3, 70, 0], wall_shelf: [3, 40, 0], pegboard: [3, 40, 0], tire_kit: [3, 35, 0], rain_bucket: [3, 50, 2], coffee_machine: [3, 70, 6], moto_rack: [3, 80, 0], van_bench: [3, 150, 10],
+      engine_kit: [4, 60, 3], rad_big: [4, 95, 4], creel: [4, 30, 0], spoon: [4, 15, 0], fridge: [4, 100, 12], bat_house: [4, 80, 10], hitch_ball: [4, 40, 0], rod_swift: [4, 120, 6], planter: [4, 60, 0],
+      charger: [5, 40, 4], wheel_road: [5, 80, 0], van_recycler: [5, 160, 14], roof_solar: [5, 120, 15], hob: [5, 80, 8], shovel: [5, 50, 0], rod_rack: [5, 30, 0], rod_pro: [5, 220, 14],
+      metal_detector: [6, 110, 12], locker: [6, 90, 0], rod_sea: [6, 350, 24],
+      rod_heron: [6, 280, 20],
     };
     expect(BLUEPRINT_RECIPES.map((r) => r.id)).toEqual(Object.keys(table));
     for (const r of BLUEPRINT_RECIPES) {
@@ -227,41 +231,42 @@ describe('F5: learning', () => {
 });
 
 describe('F5: the sheets down the road', () => {
-  it('the chapters by the kilometre: 12, 30, 50, 75, 105, 140, 190', () => {
-    expect([0, 11.9, 12, 29.9, 30, 50, 75, 105, 140, 189.9, 190, 500].map(chapterAt)).toEqual([1, 1, 2, 2, 3, 4, 5, 6, 7, 7, 8, 8]);
-    expect([...CHAPTER_KM].slice(2)).toEqual([12, 30, 50, 75, 105, 140, 190]);
+  it('the chapters by the kilometre (M3 6-chapter scale): 14, 35, 60, 90, 125, end 150', () => {
+    expect([0, 13.9, 14, 34.9, 35, 60, 90, 125, 150, 500].map(chapterAt)).toEqual([1, 1, 2, 2, 3, 4, 5, 6, 6, 6]);
+    expect([...CHAPTER_KM].slice(2)).toEqual([14, 35, 60, 90, 125]);
+    expect(CHAPTER_END_KM).toBe(150);
   });
 
   it('the next sheet: the first not learnt, of a chapter one has come to; never the one a lake\'s master has', () => {
     const none = new Set<string>();
     expect(nextBlueprint(1, none)?.id).toBe('crowbar');
-    expect(nextBlueprint(1, new Set(['crowbar', 'jerrycan', 'flashlight']))).toBeNull();
+    expect(nextBlueprint(1, new Set(['crowbar', 'jerrycan', 'battery']))).toBeNull();
     expect(nextBlueprint(2, none)?.id).toBe('crowbar');
     expect(nextBlueprint(2, new Set(['crowbar']))?.id).toBe('jerrycan');
-    expect(nextBlueprint(2, new Set(['crowbar', 'jerrycan', 'flashlight', 'roof_rack', 'grinder', 'polisher', 'ladder']))).toBeNull();
-    expect(nextBlueprint(3, new Set(['crowbar', 'jerrycan', 'flashlight', 'roof_rack', 'grinder', 'polisher', 'ladder']))?.id).toBe('cot');
+    expect(nextBlueprint(2, new Set(['crowbar', 'jerrycan', 'battery', 'roof_rack', 'ladder', 'grinder', 'polisher', 'bat_std', 'rad_std']))).toBeNull();
+    expect(nextBlueprint(3, new Set(['crowbar', 'jerrycan', 'battery', 'roof_rack', 'ladder', 'grinder', 'polisher', 'bat_std', 'rad_std']))?.id).toBe('cot');
     // (one in the hands, one lying at a place just passed: the one after)
-    expect(nextBlueprint(2, none, (r) => r === 'crowbar' || r === 'jerrycan')?.id).toBe('flashlight');
+    expect(nextBlueprint(2, none, (r) => r === 'crowbar' || r === 'jerrycan')?.id).toBe('battery');
     const all = new Set(BLUEPRINT_RECIPES.filter((r) => !r.rare).map((r) => r.id));
-    expect(nextBlueprint(8, all)).toBeNull();
+    expect(nextBlueprint(6, all)).toBeNull();
   });
 
   it('a place keeps its sheet until it is learnt; the next place has another; a sheet missed comes again further on', () => {
     const learned = new Set<string>();
     const kept = new Map<string, { r: string; s: number }>();
     // two places of the second chapter, three kilometres apart
-    expect(sheetAt('a', 2, 13_000, learned, kept)?.id).toBe('crowbar');
-    expect(sheetAt('a', 2, 13_000, learned, kept)?.id).toBe('crowbar');
-    expect(sheetAt('b', 2, 16_000, learned, kept)?.id).toBe('jerrycan');
-    expect(kept.get('a')).toEqual({ r: 'crowbar', s: 13_000 });
+    expect(sheetAt('a', 2, 15_000, learned, kept)?.id).toBe('crowbar');
+    expect(sheetAt('a', 2, 15_000, learned, kept)?.id).toBe('crowbar');
+    expect(sheetAt('b', 2, 18_000, learned, kept)?.id).toBe('jerrycan');
+    expect(kept.get('a')).toEqual({ r: 'crowbar', s: 15_000 });
     // the first one's learnt: asked again (one comes back), that place has the next one neither learnt nor at the other
     learned.add('crowbar');
-    expect(sheetAt('a', 2, 13_000, learned, kept)?.id).toBe('flashlight');
+    expect(sheetAt('a', 2, 15_000, learned, kept)?.id).toBe('battery');
     // one in the hands is not given again
-    expect(sheetAt('c', 2, 20_000, learned, kept, (r) => r === 'roof_rack')?.id).toBe('grinder');
-    // further on than SHEET_KEPT_M from where it lay, a sheet not learnt comes again: the jerrycan's, left at b
-    expect(SHEET_KEPT_M).toBe(15_000);
-    expect(sheetAt('d', 3, 16_000 + SHEET_KEPT_M + 500, learned, kept)?.id).toBe('jerrycan');
+    expect(sheetAt('c', 2, 20_000, learned, kept, (r) => r === 'roof_rack')?.id).toBe('ladder');
+    // further on than SHEET_KEPT_M (6 km) from where it lay, a sheet not learnt comes again: the jerrycan's, left at b
+    expect(SHEET_KEPT_M).toBe(6_000);
+    expect(sheetAt('d', 3, 18_000 + SHEET_KEPT_M + 500, learned, kept)?.id).toBe('jerrycan');
     // nothing left to learn so far: nothing (the place has something else), and the place is forgotten
     for (const r of BLUEPRINT_RECIPES) if (r.chapter <= 2) learned.add(r.id);
     kept.set('e', { r: 'crowbar', s: 28_000 });
@@ -269,69 +274,68 @@ describe('F5: the sheets down the road', () => {
     expect(kept.has('e')).toBe(false);
   });
 
-  it('the plan: in each chapter as many places as it has sheets and one more, within its kilometres; from 190 km one every 12–16 km', () => {
+  it('the plan (v9): in each of chapters 1–6 as many places as it has sheets and one more, within its kilometres; from 150 km one every 12–16 km', () => {
     for (const seed of [7, 1000, 8919, 31337]) {
-      const p = plan(seed, 330).filter((f) => 'blueprint' in f.thing);
-      for (let c = 2; c <= 7; c++) {
-        const here = p.filter((f) => 'blueprint' in f.thing && f.thing.blueprint === c);
+      const p = plan(seed, 300, 'standard', SCHEDULE_V9).filter((f) => 'blueprint' in f.thing);
+      for (let c = 1; c <= 6; c++) {
+        const here = p.filter((f) => f.entry.startsWith(`bp${c}_`));
+        const [a, b] = chapterRange(c);
         expect(here.length, `chapter ${c}`).toBe(BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length + 1);
         for (const f of here) {
-          expect(f.s / 1000).toBeGreaterThanOrEqual(CHAPTER_KM[c]);
-          expect(f.s / 1000).toBeLessThanOrEqual(CHAPTER_KM[c + 1]);
+          expect(f.s / 1000).toBeGreaterThanOrEqual(a);
+          expect(f.s / 1000).toBeLessThanOrEqual(b);
         }
       }
-      const far = p.filter((f) => 'blueprint' in f.thing && f.thing.blueprint === 8).map((f) => f.s / 1000);
-      expect(far[0]).toBeGreaterThanOrEqual(190);
-      expect(far[0]).toBeLessThanOrEqual(198);
+      const far = p.filter((f) => f.entry === 'bp_endless').map((f) => f.s / 1000);
+      expect(far[0]).toBeGreaterThanOrEqual(CHAPTER_END_KM);
+      expect(far[0]).toBeLessThanOrEqual(CHAPTER_END_KM + 8);
       for (let i = 1; i < far.length; i++) {
         expect(far[i] - far[i - 1]).toBeGreaterThanOrEqual(12 - 1e-6);
         expect(far[i] - far[i - 1]).toBeLessThanOrEqual(16 + 1e-6);
       }
-      // enough places for every sheet by 300 km, about one every eight to ten kilometres from the twelfth
-      const by300 = p.filter((f) => f.s <= 300_000).length;
-      expect(by300).toBeGreaterThanOrEqual(BLUEPRINT_RECIPES.filter((r) => !r.rare).length);
-      expect((300 - 12) / by300).toBeLessThanOrEqual(10);
-      expect((300 - 12) / by300).toBeGreaterThanOrEqual(6);
+      // 43 finite road slots cover all 37 road blueprints before 150 km
+      const by150 = p.filter((f) => f.s <= CHAPTER_END_KM * 1000).length;
+      expect(by150).toBe(43);
+      expect(by150).toBeGreaterThanOrEqual(BLUEPRINT_RECIPES.filter((r) => !r.rare).length);
     }
   });
 
-  it('driven: taking and learning every sheet as it comes, each is learnt in its chapter, in order, none twice', () => {
+  it('driven: taking and learning every sheet as it comes, each is learnt in its chapter respecting minKm, none twice', () => {
     for (const seed of [7, 1000, 8919]) {
       const learned = new Set<string>();
       const kept = new Map<string, { r: string; s: number }>();
       const order: string[] = [];
-      plan(seed, 330)
+      plan(seed, 220, 'standard', SCHEDULE_V9)
         .filter((f) => 'blueprint' in f.thing)
         .forEach((f, i) => {
           const r = sheetAt(`p${i}`, (f.thing as { blueprint: number }).blueprint, f.s, learned, kept);
           if (!r) return;
           expect(learned.has(r.id)).toBe(false);
-          // (never a sheet of a chapter one has not come to)
+          // (never a sheet of a chapter one has not come to, nor before minKm)
           expect(r.chapter).toBeLessThanOrEqual(chapterAt(f.s / 1000));
+          if (r.minKm !== undefined) expect(f.s / 1000).toBeGreaterThanOrEqual(r.minKm);
           learned.add(r.id);
           order.push(r.id);
         });
-      expect(order).toEqual(BLUEPRINT_RECIPES.filter((r) => !r.rare).map((r) => r.id));
+      expect(new Set(order)).toEqual(new Set(BLUEPRINT_RECIPES.filter((r) => !r.rare).map((r) => r.id)));
+      expect(order.length).toBe(37);
     }
   });
 
-  it('driven past every other place: what was missed comes again — by 400 km everything of the first chapters is learnt, what is left is of the last ones', () => {
+  it('driven past every other place: what was missed comes again — by 320 km everything of chapters 1–5 is learnt, what is left is of the last ones', () => {
     const learned = new Set<string>();
     const kept = new Map<string, { r: string; s: number }>();
-    plan(7, 400)
+    plan(7, 320, 'standard', SCHEDULE_V9)
       .filter((f) => 'blueprint' in f.thing)
       .forEach((f, i) => {
         const r = sheetAt(`p${i}`, (f.thing as { blueprint: number }).blueprint, f.s, learned, kept);
         // (every other place is driven past: its sheet stays there)
         if (r && i % 2 === 0) learned.add(r.id);
       });
-    // (half the places down 400 km: some twenty-five sheets of the twenty-nine. A sheet driven past comes again at the
-    // first place fifteen kilometres on — which, the places twelve to sixteen kilometres apart from the 190th, may be
-    // the next one driven past again: one of the sixth chapter's can stay behind so, the rest are the end of the list)
     const seq = BLUEPRINT_RECIPES.filter((r) => !r.rare);
     const left = seq.filter((r) => !learned.has(r.id));
-    expect(learned.size).toBeGreaterThanOrEqual(24);
-    expect(left.every((r) => r.chapter >= 6), left.map((r) => r.id).join(' ')).toBe(true);
-    expect(seq.filter((r) => r.chapter <= 5).every((r) => learned.has(r.id))).toBe(true);
+    expect(learned.size).toBeGreaterThanOrEqual(27);
+    expect(left.every((r) => r.chapter >= 5), left.map((r) => r.id).join(' ')).toBe(true);
+    expect(seq.filter((r) => r.chapter <= 4).every((r) => learned.has(r.id))).toBe(true);
   });
 });

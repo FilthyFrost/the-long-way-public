@@ -18,8 +18,11 @@
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import type { SaveSlice } from '../../../../core/kernel/slices';
-import { hash2 } from '../../../../core/math/rng';
+import { hash2, Rng } from '../../../../core/math/rng';
+import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
+import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken } from '../../../../core/modcar/durability';
 import { itemDef, newItem, putInside, type ItemInstance } from '../../../../core/modcar/items';
+import { lootRules, stampWildFound } from '../../../../core/modcar/loot';
 import type { Text } from '../../../../core/modcar/types';
 import { beepFor, chestLoot, chestUnder, DETECT, DIG, keyFor, LOCK, ND_CHEST, ND_DETECTOR, ND_KEY, ND_SHOVEL, treasuresOf, type Treasure } from '../../../../core/v3/nd/dig';
 import type { Site } from '../../../../core/world/sites';
@@ -28,7 +31,7 @@ import { surfaceMaterial } from '../../../render/materials';
 import { cloneModel, itemGlb, type Model } from '../../assets';
 import type { GarageDevice } from '../../garageStub';
 import type { Action } from '../../hudItems';
-import { itemCardKept, type ItemCard } from '../../itemInfo';
+import { itemCardKept, registerItemCardLines, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import type { GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
@@ -36,6 +39,48 @@ import type { Loose } from '../../loose';
 import { applyMaterials, CarMaterials } from '../../materials';
 import type { HandsUse, Held } from '../../player';
 import { blenderBox, blip, boxHit, chestDealers, extraOf, markerOf, meshHit, modelOf, Tone } from '../../nd/kit';
+
+function wearKOf(ctx: GameContext | null): number {
+  if (!ctx) return 1;
+  const liveDiff = (ctx as { difficulty?: unknown }).difficulty;
+  if (liveDiff !== undefined) return DIFFICULTY[difficultyOf(liveDiff)].wear;
+  const v0 = ctx.vehicles?.[0]?.sys?.wearK;
+  if (typeof v0 === 'number' && Number.isFinite(v0) && v0 > 0) return v0;
+  if (ctx.params?.difficulty !== undefined) return DIFFICULTY[difficultyOf(ctx.params.difficulty)].wear;
+  return 1;
+}
+
+registerItemCardLines({ item: ND_DETECTOR }, (inst, card) => {
+  const dur = durabilityOf(inst);
+  const leftSec = Math.round(dur * DURABILITY_SPECS.nd_metal_detector.maxUnits);
+  card.bars.push({
+    label: '耐久',
+    value: dur,
+    max: 1,
+    text: dur > 0 ? `${Math.round(dur * 100)}%（约 ${leftSec} 秒）` : '已报废',
+    tone: dur > 0.45 ? 'good' : dur > 0.2 ? 'mid' : 'bad',
+  });
+});
+
+registerItemCardLines({ item: ND_SHOVEL }, (inst, card) => {
+  const dur = durabilityOf(inst);
+  const leftDigs = Math.ceil(dur * DURABILITY_SPECS.nd_shovel.maxUnits - 1e-6);
+  card.bars.push({
+    label: '耐久',
+    value: dur,
+    max: 1,
+    text: dur > 0 ? `${Math.round(dur * 100)}%（约 ${Math.max(0, leftDigs)} 锹）` : '已报废',
+    tone: dur > 0.45 ? 'good' : dur > 0.2 ? 'mid' : 'bad',
+  });
+});
+
+interface DigShard {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rot: THREE.Vector3;
+  age: number;
+  life: number;
+}
 
 const T = (zh: string, en: string): Text => ({ zh, en });
 const Y = new THREE.Vector3(0, 1, 0);
@@ -177,6 +222,8 @@ export class NdDig implements System<GameContext>, InteractSource {
   private steelMat: THREE.Material | null = null;
   private patchGeo: THREE.BufferGeometry | null = null;
   private puffs: { mesh: THREE.Mesh; v: THREE.Vector3; t: number }[] = [];
+  private shardGeo: THREE.BoxGeometry | null = null;
+  private readonly shards: DigShard[] = [];
   /** the shovel's stroke: when it began, where it went in (render space), how it was turned */
   private stroke: { t0: number; at: THREE.Vector3; yaw: number } | null = null;
   private lastStroke = -9;
@@ -220,9 +267,9 @@ export class NdDig implements System<GameContext>, InteractSource {
   readonly shovel: HandsUse = {
     id: 'nd-dig:shovel',
     claims: (h) => h.kind === 'item' && h.item.item === ND_SHOVEL,
-    press: (_h, from) => {
+    press: (h, from) => {
       if (from !== 'mouse') return false;
-      this.dig();
+      this.dig(h);
       return true;
     },
     step: (_h, dt) => this.strokeStep(dt),
@@ -239,7 +286,7 @@ export class NdDig implements System<GameContext>, InteractSource {
   readonly detector: HandsUse = {
     id: 'nd-dig:detector',
     claims: (h) => h.kind === 'item' && h.item.item === ND_DETECTOR,
-    step: (_h, dt) => this.detectStep(dt),
+    step: (h, dt) => this.detectStep(h, dt),
     words: () => this.detectWords(),
     gone: () => {
       this.tone.set(false);
@@ -363,9 +410,15 @@ export class NdDig implements System<GameContext>, InteractSource {
     return '挖';
   }
 
-  private dig(): void {
+  private dig(held?: NonNullable<Held>): void {
     const ctx = this.ctx!;
     if (this.time - this.lastStroke < DIG.coolS) return;
+    const shovelItem = held?.kind === 'item' && held.item.item === ND_SHOVEL ? held.item : ctx.player.held?.kind === 'item' && ctx.player.held.item.item === ND_SHOVEL ? ctx.player.held.item : null;
+    if (shovelItem && (isBroken(shovelItem) || durabilityOf(shovelItem) <= 0)) {
+      const p = ctx.player;
+      this.shatterTool(ctx, shovelItem, 'shovel', p.eye.x + p.dir.x * 0.6, p.eye.y + p.dir.y * 0.6 - 0.1, p.eye.z + p.dir.z * 0.6);
+      return;
+    }
     const h = this.groundHit();
     if (typeof h === 'string') {
       ctx.ui.say(h, 1.6);
@@ -395,12 +448,18 @@ export class NdDig implements System<GameContext>, InteractSource {
           rs.move = 0;
         } else this.rise(t, r.stage, r.stage - 1);
       }
-      return;
+    } else {
+      blip('dig', 0.75);
+      this.sand(h.x, h.y, h.z);
+      for (const f of ctx.dug ?? []) f(h.x, h.y, h.z);
     }
-    blip('dig', 0.75);
-    this.sand(h.x, h.y, h.z);
-    // (bare ground turned over: whoever cares what comes up with it — the fishing's worms by a water)
-    for (const f of ctx.dug ?? []) f(h.x, h.y, h.z);
+    // Drain (1 / 32) * wearK per valid dig stroke; shatter cleanly after resolving this dig
+    if (shovelItem) {
+      const res = drainDurability(shovelItem, 1 / DURABILITY_SPECS.nd_shovel.maxUnits, wearKOf(ctx));
+      if (res.depletedNow || res.left <= 0) {
+        this.shatterTool(ctx, shovelItem, 'shovel', h.x, h.y + 0.15, h.z);
+      }
+    }
   }
 
   /** the shovel's stroke: into the ground (0.14 s), up with a scoop (0.18 s), back to the hands */
@@ -610,9 +669,24 @@ export class NdDig implements System<GameContext>, InteractSource {
     return out.set(x, (ctx.world?.heightAt(x, z) ?? w.y) + 0.12, z);
   }
 
-  private detectStep(dt: number): void {
+  private detectStep(held: NonNullable<Held>, dt: number): void {
     const ctx = this.ctx!;
+    if (held.kind !== 'item') return;
+    if (ctx.seated || ctx.menuOpen || ctx.isModalBlocked?.() || ctx.isResting?.() || ctx.isUiOverlayOpen?.()) {
+      this.tone.set(false);
+      this.unpin();
+      return;
+    }
     const c = this.coil(this.v);
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const drain =
+      safeDt > 0
+        ? drainDurability(held.item, safeDt / DURABILITY_SPECS.nd_metal_detector.maxUnits, wearKOf(ctx))
+        : { left: durabilityOf(held.item), depletedNow: isBroken(held.item) || durabilityOf(held.item) <= 0, mode: 'shatter' as const };
+    if (drain.depletedNow || drain.left <= 0) {
+      this.shatterTool(ctx, held.item, 'detector', c.x, c.y + 0.25, c.z);
+      return;
+    }
     // (where the coil is: held there, flat over the ground, at its own size)
     const o = ctx.core.origin;
     const w = ctx.player.walker;
@@ -622,7 +696,7 @@ export class NdDig implements System<GameContext>, InteractSource {
     ctx.heldThing.pinFor({ pos: new THREE.Vector3(c.x - o.x, c.y - o.y, c.z - o.z), q: this.qa.clone(), at });
     this.pinned = true;
     // what it hears, ten times a second: the nearest chest not dug at, on the plan
-    if ((this.detNext -= dt) <= 0) {
+    if ((this.detNext -= safeDt) <= 0) {
       this.detNext = DETECT.everyS;
       let best: Treasure | null = null;
       let bd: number = DETECT.range;
@@ -645,9 +719,96 @@ export class NdDig implements System<GameContext>, InteractSource {
         this.led = 6;
         this.beepAt = this.time + b;
       }
-      this.led = Math.max(0.6, this.led - (6 / 0.12) * dt);
+      this.led = Math.max(0.6, this.led - (6 / 0.12) * safeDt);
     } else this.led = 0.6;
     this.showLed(model);
+  }
+
+  /** Shatter held metal detector or shovel at 0 durability: clean audio/pin, particles + 3D shards + SFX + toast + slot removal */
+  private shatterTool(ctx: GameContext, it: ItemInstance, kind: 'detector' | 'shovel', wx: number, wy: number, wz: number): void {
+    if (kind === 'detector') {
+      this.tone.set(false);
+      this.heard = null;
+      this.led = 0;
+      this.ledMesh?.removeFromParent();
+    } else {
+      this.stroke = null;
+    }
+    this.unpin();
+
+    const o = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
+    if (kind === 'detector') {
+      ctx.emitSparks?.(wx, wy, wz, 0, 1.3, 0, 2.8, 18, 'spark');
+      ctx.emitSparks?.(wx, wy, wz, 0, 1.0, 0, 2.4, 14, 'flake');
+      this.spawnShards(ctx, wx - o.x, wy - o.y, wz - o.z, 0xd4a438, 0x2a2d32);
+      ctx.sound('tool_worn', 1.0);
+      ctx.sound('power_off', 0.6);
+      blip('fail', 0.8);
+    } else {
+      ctx.emitSparks?.(wx, wy, wz, 0, 1.3, 0, 2.5, 16, 'flake');
+      this.spawnShards(ctx, wx - o.x, wy - o.y, wz - o.z, 0x8d6338, 0x6c727a);
+      ctx.sound('tool_worn', 1.0);
+      blip('strike', 0.9);
+    }
+    ctx.addToolFeedback?.(0.65, 0.45, 0.65);
+
+    const msg = kind === 'detector' ? '金属探测器已报废碎裂' : '铁锹已报废碎裂';
+    ctx.ui?.say?.(msg, 2.8);
+    ctx.player.flashWhy?.(msg);
+
+    const p = ctx.player;
+    const sel = p.sel;
+    if (p.slots[sel]?.kind === 'item' && (p.slots[sel] as { kind: 'item'; item: ItemInstance }).item === it) {
+      p.slots[sel] = null;
+    } else {
+      const idx = p.slots.findIndex((s) => s?.kind === 'item' && s.item === it);
+      if (idx >= 0) p.slots[idx] = null;
+    }
+  }
+
+  private spawnShards(ctx: GameContext, rx: number, ry: number, rz: number, c1: number, c2: number): void {
+    const scene = ctx.core?.scene;
+    if (!scene) return;
+    this.shardGeo ??= new THREE.BoxGeometry(0.036, 0.018, 0.022);
+    for (let i = 0; i < 9; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? c1 : c2, transparent: true, opacity: 0.95 });
+      const mesh = new THREE.Mesh(this.shardGeo, mat);
+      mesh.name = 'nd-dig:shard';
+      mesh.position.set(rx, ry, rz);
+      mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      scene.add(mesh);
+      const a = (i / 9) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const spd = 1.2 + Math.random() * 1.7;
+      this.shards.push({
+        mesh,
+        vel: new THREE.Vector3(Math.cos(a) * spd, 1.0 + Math.random() * 1.5, Math.sin(a) * spd),
+        rot: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14),
+        age: 0,
+        life: 0.55 + Math.random() * 0.25,
+      });
+    }
+  }
+
+  private stepShards(dt: number): void {
+    if (!this.shards.length || dt <= 0) return;
+    for (let i = this.shards.length - 1; i >= 0; i--) {
+      const s = this.shards[i];
+      s.age += dt;
+      if (s.age >= s.life) {
+        s.mesh.removeFromParent();
+        (s.mesh.material as THREE.Material).dispose();
+        this.shards.splice(i, 1);
+        continue;
+      }
+      s.vel.y -= 9.5 * dt;
+      s.mesh.position.addScaledVector(s.vel, dt);
+      s.mesh.rotation.x += s.rot.x * dt;
+      s.mesh.rotation.y += s.rot.y * dt;
+      s.mesh.rotation.z += s.rot.z * dt;
+      const k = 1 - s.age / s.life;
+      s.mesh.scale.setScalar(Math.max(0.15, k));
+      (s.mesh.material as THREE.MeshBasicMaterial).opacity = k;
+    }
   }
 
   private showLed(model: THREE.Object3D | null): void {
@@ -753,16 +914,35 @@ export class NdDig implements System<GameContext>, InteractSource {
       it.state.chest.filled = true;
       const seed = hash2(this.hashStr(it.state.chest.from ?? it.uid), 0x5eed, 0);
       // (the keepsakes dealt to it first, in place of as many of its own: a bobblehead, a tape)
-      const isV8 = (ctx.world?.rules.version ?? 0) >= 8;
+      const ver = ctx.world?.rules.version ?? 0;
+      const isV8 = ver >= 8;
       const chestS = ctx.world ? ctx.world.spine.sAtX(b.l.x) : 0;
       const own = chestLoot(
         seed,
         false,
-        isV8 ? { s: chestS, supply: ctx.supplyScale?.() ?? 1, factors: ctx.supplyFactorsNow?.() } : undefined,
+        isV8 ? { s: chestS, supply: ctx.supplyScale?.() ?? 1, factors: ctx.supplyFactorsNow?.(), version: ver } : undefined,
       );
       const dealt: string[] = [];
       for (const deal of chestDealers) dealt.push(...deal(false));
-      for (const id of [...dealt, ...own.slice(dealt.length)]) putInside(it, newItem(id), itemNow());
+      const now = itemNow();
+      // Preserve both keepsakes (bobblehead, tape, vinyl) and chestLoot() survival items within the 6-item chest fill cap,
+      // prioritizing scarce nd_first_aid and dropping low-priority filler (nd_wooden_hand) first if combined items exceed 6.
+      const CHEST_FILL_CAP = 6;
+      const keptDealt = dealt.slice(0, CHEST_FILL_CAP);
+      const ownRoom = Math.max(0, CHEST_FILL_CAP - keptDealt.length);
+      let keptOwn = own;
+      if (keptOwn.length > ownRoom) {
+        const rank = (id: string): number => (id === 'nd_first_aid' ? 0 : id === 'nd_wooden_hand' ? 2 : 1);
+        keptOwn = [...keptOwn].sort((a, b) => rank(a) - rank(b)).slice(0, ownRoom);
+      }
+      const rules = lootRules(ver);
+      for (const id of keptDealt) putInside(it, newItem(id, { state: { dealt: true } }), now);
+      for (let i = 0; i < keptOwn.length; i++) {
+        const id = keptOwn[i];
+        const stamped = ver >= 9 ? stampWildFound({ item: id }, new Rng(hash2(seed, i, 0x7a31)), chestS, rules) : { item: id };
+        const st = 'item' in stamped && stamped.state ? { state: stamped.state } : undefined;
+        putInside(it, newItem(id, st), now);
+      }
       ctx.loose.touch(b.l);
     }
     // (what is in it lies in it, seen and taken out where it lies: v3/nd-store)
@@ -867,6 +1047,7 @@ export class NdDig implements System<GameContext>, InteractSource {
     }
     this.stepRising(dt, ctx);
     this.stepBoxes(dt);
+    this.stepShards(dt);
     // the patches of sand going, the dust settling
     for (let i = this.patches.length - 1; i >= 0; i--) {
       if (this.time < this.patches[i].until) continue;
@@ -937,6 +1118,13 @@ export class NdDig implements System<GameContext>, InteractSource {
     for (const [id, rs] of [...this.rising]) this.unrise(id, rs);
     for (const p of this.patches) p.mesh.removeFromParent();
     for (const b of this.boxes.values()) b.lock?.removeFromParent();
+    for (const s of this.shards) {
+      s.mesh.removeFromParent();
+      (s.mesh.material as THREE.Material).dispose();
+    }
+    this.shards.length = 0;
+    this.shardGeo?.dispose();
+    this.shardGeo = null;
   }
 }
 

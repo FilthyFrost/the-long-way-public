@@ -39,7 +39,7 @@ import { BAIT_MAX_USES, baitUsesLeft, wearBait } from '../../src/core/v3/fishing
 import { ForageField, ForagePoint } from '../../src/core/v3/forage/field';
 import { FORAGE_KINDS, forageKind } from '../../src/core/v3/forage/kinds';
 import { NO_BONUS, pickResult } from '../../src/core/v3/forage/rules';
-import { BOARD, STOVE, STOVE2 } from '../../src/core/v3/kitchen/items';
+import { STOVE, STOVE2 } from '../../src/core/v3/kitchen/items';
 import * as kitchenKit from '../../src/core/v3/kitchen/kit';
 import { CROP_IDS, ND_FRUIT, ND_POT, ND_SEEDS } from '../../src/core/v3/nd/items';
 import { fruitsLeft, pick, potOf, potStep, sow, stageOf, water } from '../../src/core/v3/nd/plants';
@@ -123,7 +123,8 @@ describe('Round 4 #1: Global zero-stacking, single-harvest crops, consumable bai
 
   it('crops are strictly single-harvest (last fruit uproots plant, soil moisture preserved), saveSeeds is removed, and seeds spawn from 0 km', () => {
     expect('saveSeeds' in kitchenKit).toBe(false);
-    expect(kitchenKit.boardLack(newItem(BOARD), { id: 'rice' })).toBe('nocut');
+    expect('boardLack' in kitchenKit).toBe(false);
+    expect(hasItem('kit_board')).toBe(false);
 
     const pot = newItem(ND_POT);
     expect(sow(pot, 'tomato')).toBe(true);

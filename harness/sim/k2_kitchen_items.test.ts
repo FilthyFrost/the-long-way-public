@@ -6,7 +6,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { hasItem, itemCatalogueProblems, itemDef, itemPaint, newItem } from '../../src/core/modcar/items';
 import { DISHES } from '../../src/core/v3/kitchen/dishes';
-import { BOARD, COOKWARE_ITEMS, cutItem, dishItem, DISH_ITEMS, GAS, ingItem, INGREDIENT_ITEMS, itemOfPortion, KITCHEN_ITEMS, PLATE, BOWL, portionOf, recipeLine, STOVE, VESSEL, WAY_OF } from '../../src/core/v3/kitchen/items';
+import { COOKWARE_ITEMS, cutItem, dishItem, DISH_ITEMS, GAS, ingItem, INGREDIENT_ITEMS, itemOfPortion, KITCHEN_ITEMS, PLATE, BOWL, portionOf, recipeLine, STOVE, VESSEL, WAY_OF } from '../../src/core/v3/kitchen/items';
 import { DISH_LOOK, FAIL_LOOK, FOOD_LOOK, lookProblems, MEALS, PREPS } from '../../src/core/v3/kitchen/looks';
 import { FOODS } from '../../src/core/v3/kitchen/pantry';
 import kitchenModule from '../../src/game/modcar/v3/kitchen/index';
@@ -81,9 +81,11 @@ describe('the kitchen: its things in the catalogue', () => {
       expect(hasItem(id), id).toBe(true);
       expect(WAY_OF[id]).toBe(way);
     }
-    for (const id of [STOVE, GAS, BOARD, PLATE, BOWL]) expect(hasItem(id), id).toBe(true);
-    // 12 core cookware items (3 core vessels: pan, pot, bowl + stoves/board/plates/bowls/spice/cooler/gas)
-    expect(COOKWARE_ITEMS.length).toBe(12);
+    for (const id of [STOVE, GAS, PLATE, BOWL]) expect(hasItem(id), id).toBe(true);
+    expect(hasItem('kit_board')).toBe(false);
+    expect(hasItem('kit_spice')).toBe(false);
+    // 10 core cookware items (kit_board & kit_spice retired in M3 §6.1)
+    expect(COOKWARE_ITEMS.length).toBe(10);
     // Round 4 #1: global zero-stacking — plates, bowls, stoves, and gas canisters are all single-slot items
     expect(itemDef(PLATE).stack).toBeUndefined();
     expect(itemDef(STOVE).stack).toBeUndefined();
@@ -141,7 +143,7 @@ describe('the kitchen: its models', () => {
       total += g.tris;
     }
     void rows;
-    expect(want.size).toBeGreaterThanOrEqual(28 + 12 + 15);
+    expect(want.size).toBeGreaterThanOrEqual(28 + 10 + 15);
     expect(want.has('forage_lump')).toBe(true);
     expect(total / want.size).toBeLessThan(4500);
   });
@@ -149,8 +151,6 @@ describe('the kitchen: its models', () => {
   it('keeps apart what moves on the cookware, and marks where things go', () => {
     const stove = glb(STOVE).nodes;
     for (const n of ['COVER', 'LEVER', 'KNOB_fire', 'M_pot', 'M_flame', 'M_can']) expect(stove, n).toContain(n);
-    const board = glb(BOARD).nodes;
-    for (const n of ['P_knife', 'M_food', 'M_knife']) expect(board, n).toContain(n);
     for (const id of Object.values(VESSEL)) expect(glb(id).nodes, id).toContain('M_food');
     expect(glb(VESSEL.boil).nodes).toContain('LID');
   });

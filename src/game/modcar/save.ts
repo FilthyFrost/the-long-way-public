@@ -25,13 +25,14 @@
  */
 import { fitAxles, reserveUids, syncTireCond } from '../../core/modcar/build';
 import { frameDef } from '../../core/modcar/frames';
-import { cleanItem, forEachItem, hasItem, newItem, reserveItemUids, retiredKind, stampFresh, type ItemInstance, type LoadLoss } from '../../core/modcar/items';
+import { cleanItem, forEachItem, hasItem, itemDef, newItem, reserveItemUids, retiredKind, stampFresh, type ItemInstance, type LoadLoss } from '../../core/modcar/items';
 import { difficultyOf, type Difficulty } from '../../core/modcar/difficulty';
 import { engineHeatOf, HEAT_UNLOCK } from '../../core/modcar/systems';
 import type { BuffsSave } from '../../core/v3/cooking/buffs';
 import type { WearSlot } from '../../core/modcar/items';
 import type { Vitals } from '../../core/modcar/vitals';
-import type { Stock } from '../../core/modcar/crafting';
+import { stockOf, type Stock } from '../../core/modcar/crafting';
+import { GAS_FULL } from '../../core/v3/kitchen/items';
 import type { KitsState } from '../../core/modcar/kits';
 import type { RescueState } from '../../core/modcar/needs';
 import type { PlannedFind } from '../../core/modcar/schedule';
@@ -39,7 +40,7 @@ import type { WorkshopSave } from './workshop';
 import type { WrecksSave } from './wrecks';
 import type { PlacesSave } from './places';
 import { isManuallyCleanable, keepInsideClean, normalizePartId, partDef } from '../../core/modcar/parts';
-import { TOOL_INFO, newTool, reserveToolUids, retireTool, type Tool } from '../../core/modcar/tools';
+import { SCRAPERS, TOOL_INFO, newTool, reserveToolUids, retireTool, type Tool } from '../../core/modcar/tools';
 import type { Build, PartInstance, Text } from '../../core/modcar/types';
 import { WorldClock, type ClockSave } from '../../core/kernel/clock';
 import type { SliceRecord } from '../../core/kernel/slices';
@@ -122,6 +123,8 @@ export interface SaveV1 {
   pack?: ItemInstance;
   /** the clothes one has on, by where they go (absent in saves from before J6: the old jacket and shoes, as one always had them) */
   worn?: Partial<Record<WearSlot, ItemInstance>>;
+  /** the head lamp one has on (7th equip slot: 'lamp', Milestone 3 §6.3) */
+  lamp?: ItemInstance | null;
   /** the body: life and health, stamina, food, water, energy, temperature, what lasts a while */
   body?: Vitals;
   /** where one last slept: how far along the road (m) — the pause menu goes back there (absent: nowhere yet) */
@@ -254,6 +257,16 @@ function walkThings(s: SaveV1, keep: (slot: SavedSlot) => boolean): void {
       else delete s.worn[k];
     }
   }
+  // (7th equip slot: head lamp)
+  if (s.lamp !== undefined) {
+    if (s.lamp && typeof s.lamp === 'object') {
+      const slot: SavedSlot = { item: s.lamp };
+      if (keep(slot) && slot.item) s.lamp = slot.item;
+      else delete s.lamp;
+    } else {
+      delete s.lamp;
+    }
+  }
 }
 
 /** every thing one carries that a save holds, wherever it is held, each with what is in it (nothing is changed) */
@@ -278,6 +291,7 @@ export function forEachSavedItem(s: SaveV1, fn: (x: ItemInstance, box: ItemInsta
     }
   }
   if (s.pack) forEachItem(s.pack, fn);
+  if (s.lamp) forEachItem(s.lamp, fn);
   for (const it of Object.values(s.worn ?? {})) if (it) forEachItem(it, fn);
 }
 
@@ -399,6 +413,153 @@ function offMounts(build: Build): PartInstance[] {
   return out;
 }
 
+/** Milestone 3 retired items converted losslessly into exact catalogue salvage on load before unknownKinds/cleanItem. */
+const RETIRED_SALVAGE: Readonly<Record<string, { scrap?: number; components?: number }>> = {
+  // Removed from kitchen/items.ts & blueprints (exact pre-M3 catalogue salvage values)
+  kit_board: { scrap: 2 },
+  kit_spice: { scrap: 1 },
+  bp_flashlight: { scrap: 2 },
+  // Still registered in BASE_ITEMS (resolved dynamically via itemDef(id).salvage so it can never drift)
+  hammer_1: { scrap: 6 },
+  hammer_2: { scrap: 14 },
+  hammer_3: { scrap: 15 },
+  flare_gun: { scrap: 35 },
+};
+
+function retiredSalvageOf(id: string): { scrap?: number; components?: number } | null {
+  if (!Object.prototype.hasOwnProperty.call(RETIRED_SALVAGE, id)) return null;
+  return hasItem(id) ? itemDef(id).salvage : RETIRED_SALVAGE[id];
+}
+
+/**
+ * Milestone 3 pre-unknownKinds lossless save migration:
+ *   - Converts retired items (`kit_board`, `kit_spice`, `hammer_1..3`, `flare_gun`, `bp_flashlight`) across
+ *     all holders (`hands`, `worn`, `pack`, `lamp`, `loose`, `wrecks.kept[].loose`, `places.left`, nested
+ *     `inside[]`, and furniture `state.carried[]`) into exact catalogue scrap/component credits in `s.stock`
+ *     without incrementing `loss.unknown`.
+ *   - Downgrades retired tier-2/3 scrapers (including inside `state.carried[]`) to tier 1 via `retireTool()`,
+ *     crediting the exact SCRAPERS salvage delta (+4 S for tier 2, +7 S for tier 3).
+ *   - Strips `'flashlight'` from `s.learned` and deletes any `s.sheets` entries pointing to `r === 'flashlight'`.
+ *   - Clamps legacy `kit_gas` / stove canister gas values into `[0, GAS_FULL]` (`[0, 360]`).
+ */
+export function migrateRetiredThings(s: SaveV1): void {
+  const credit = (scrap: number, components = 0): void => {
+    if (scrap <= 0 && components <= 0) return;
+    const cur = stockOf(s.stock);
+    cur.scrap += scrap;
+    cur.components += components;
+    s.stock = cur;
+  };
+
+  const migrateTool = (t: unknown): void => {
+    if (!isTool(t)) return;
+    if (t.kind === 'scraper' && (t.tier === 2 || t.tier === 3)) {
+      credit(SCRAPERS[t.tier].salvage.scrap - SCRAPERS[1].salvage.scrap, 0);
+      retireTool(t);
+    }
+  };
+
+  const clampGas = (r: Record<string, unknown>): void => {
+    const id = r.item;
+    if (id !== 'kit_gas' && id !== 'kit_stove' && id !== 'kit_stove2') return;
+    const st = r.state;
+    if (!st || typeof st !== 'object' || Array.isArray(st)) return;
+    const so = st as Record<string, unknown>;
+    if (id === 'kit_gas' && typeof so.gas === 'number' && Number.isFinite(so.gas)) {
+      so.gas = Math.max(0, Math.min(GAS_FULL, so.gas));
+    }
+    const kit = so.kit;
+    if (kit && typeof kit === 'object' && !Array.isArray(kit)) {
+      const ko = kit as Record<string, unknown>;
+      if (typeof ko.gas === 'number' && Number.isFinite(ko.gas)) {
+        ko.gas = Math.max(0, Math.min(GAS_FULL, ko.gas));
+      }
+    }
+    if (id === 'kit_stove2' && Array.isArray(so.burners)) {
+      for (const b of so.burners) {
+        if (b && typeof b === 'object' && !Array.isArray(b)) clampGas(b as Record<string, unknown>);
+      }
+    }
+  };
+
+  const migrateItem = (raw: unknown, depth = 0): boolean => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || depth > 8) return true;
+    const r = raw as Record<string, unknown>;
+    const sal = typeof r.item === 'string' ? retiredSalvageOf(r.item) : null;
+    if (sal) {
+      const n = r.n;
+      const qty = typeof n === 'number' && !Number.isNaN(n) ? (n < 1 ? 0 : Math.min(Math.floor(n), 9999)) : 1;
+      if (qty > 0) credit((sal.scrap ?? 0) * qty, (sal.components ?? 0) * qty);
+      return false;
+    }
+    clampGas(r);
+    if (Array.isArray(r.inside)) {
+      const kept: unknown[] = [];
+      for (const x of r.inside) {
+        if (migrateItem(x, depth + 1)) kept.push(x);
+      }
+      if (kept.length) r.inside = kept;
+      else delete r.inside;
+    }
+    const st = r.state;
+    if (st && typeof st === 'object' && !Array.isArray(st)) {
+      const so = st as Record<string, unknown>;
+      if (Array.isArray(so.carried)) {
+        const kept: unknown[] = [];
+        for (const c of so.carried) {
+          if (!c || typeof c !== 'object' || Array.isArray(c)) {
+            kept.push(c);
+            continue;
+          }
+          const co = c as Record<string, unknown>;
+          if (co.tool !== undefined) migrateTool(co.tool);
+          if (co.item !== undefined && !migrateItem(co.item, depth + 1)) continue;
+          kept.push(c);
+        }
+        if (kept.length) so.carried = kept;
+        else delete so.carried;
+        if (Object.keys(so).length === 0) delete r.state;
+      }
+    }
+    return true;
+  };
+
+  walkThings(s, (slot) => {
+    if (slot.part) return true;
+    if (slot.tool) {
+      migrateTool(slot.tool);
+      return true;
+    }
+    if (slot.item !== undefined) return migrateItem(slot.item, 0);
+    return true;
+  });
+
+  if (Array.isArray(s.learned)) {
+    const next = s.learned.filter((id) => id !== 'flashlight');
+    if (next.length !== s.learned.length) s.learned = next;
+  }
+  if (s.sheets && typeof s.sheets === 'object') {
+    for (const k of Object.keys(s.sheets)) {
+      if (s.sheets[k]?.r === 'flashlight') delete s.sheets[k];
+    }
+  }
+  if (Array.isArray(s.finds)) {
+    const isRetiredThing = (t: unknown): boolean =>
+      !!t && typeof t === 'object' && typeof (t as { item?: unknown }).item === 'string' && Object.prototype.hasOwnProperty.call(RETIRED_SALVAGE, (t as { item: string }).item);
+    const nextFinds = s.finds.filter((f) => {
+      if (!f || typeof f !== 'object') return false;
+      if (isRetiredThing(f.thing)) return false;
+      if (Array.isArray(f.with)) {
+        const w = f.with.filter((x) => !isRetiredThing(x));
+        if (w.length) f.with = w;
+        else delete f.with;
+      }
+      return true;
+    });
+    if (nextFinds.length !== s.finds.length) s.finds = nextFinds;
+  }
+}
+
 /**
  * A save made ready to be played on, in place. Throws when a vehicle or a part in it is of a kind this build
  * does not have (the save is then set aside). Otherwise: every thing one carries is cleaned and what cannot
@@ -469,6 +630,9 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
   for (const w of Object.values(s.wrecks?.kept ?? {})) if (!Array.isArray(w.loose)) w.loose = [];
   const left: Record<string, unknown> | undefined = s.places?.left;
   if (left && typeof left === 'object') for (const id of Object.keys(left)) if (!Array.isArray(left[id])) delete left[id];
+
+  // Milestone 3 lossless migration BEFORE unknownKinds()/cleanItem() so retired items credit stock with 0 unknown loss
+  migrateRetiredThings(s);
 
   const tools: Tool[] = [];
   walkThings(s, (slot) => {

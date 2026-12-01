@@ -10,13 +10,14 @@
  * the developer's tab 厨房 (devTab.ts). The rules are in core/v3/kitchen.
  */
 import type { SaveSlice } from '../../../../core/kernel/slices';
+import { DURABILITY_SPECS, durabilityOf, isBroken } from '../../../../core/modcar/durability';
 import { hasItemCat, itemDef, registerItemCat, registerItems, retireItem, type ItemInstance } from '../../../../core/modcar/items';
 import { KITCHEN_CAT } from '../../../../core/v3/appliances/items';
 import { asksFor, cleanBook, knows, newBook, pinned, type BookData } from '../../../../core/v3/kitchen/book';
 import { defaultDishBuffs, dishesWith, STAR_DEFAULT_FOOD } from '../../../../core/v3/kitchen/cook';
 import { DISH, RETIRED_DISHES, WAYS } from '../../../../core/v3/kitchen/dishes';
-import { BOARD, dishItem, GAS, GAS_FULL, HOB, INGREDIENT_CAT, KITCHEN_ITEMS, MEAL_CAT, portionOf, RETIRED_COOKWARE, STOVE, STOVE2, VESSEL, WAY_OF } from '../../../../core/v3/kitchen/items';
-import { burnersOf, CHOPS, fireOf, gasOf, hasCanister, kitOf, phaseOf, potOf, TOSSES, vesselOf } from '../../../../core/v3/kitchen/kit';
+import { dishItem, GAS, GAS_FULL, HOB, INGREDIENT_CAT, KITCHEN_ITEMS, MEAL_CAT, portionOf, RETIRED_COOKWARE, STOVE, STOVE2, VESSEL, WAY_OF } from '../../../../core/v3/kitchen/items';
+import { burnersOf, fireOf, gasOf, hasCanister, phaseOf, potOf, POT_WATER_MAX, potWaterOf, SOUP_WATER_L, TOSSES, vesselOf } from '../../../../core/v3/kitchen/kit';
 import { FOOD, FOODS, GARDEN_BED, LARDER_SHELF, LIKES, RETIRED_INGREDIENTS } from '../../../../core/v3/kitchen/pantry';
 import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
 import { BUFFS } from '../../../../core/v3/cooking/buffs';
@@ -88,18 +89,29 @@ function gasBar(card: ItemCard, gas: number): void {
   });
 }
 
+const HOB_BROKEN_MSG = '电磁炉已报废停机（不可维修，可送入回收机返材）';
+
 /** what is in a vessel, and how far along */
 function potLines(card: ItemCard, inst: ItemInstance): void {
   const v = vesselOf(inst);
   if (!v) return;
   const way = WAY_OF[v];
+  if (way === 'boil') {
+    const w = potWaterOf(inst);
+    card.bars.push({
+      label: '水量',
+      value: w,
+      max: POT_WATER_MAX,
+      text: `${w.toFixed(2)} / ${POT_WATER_MAX.toFixed(1)} L${w >= SOUP_WATER_L - 1e-4 ? ' · 可炖汤' : ` · 需 ≥ ${SOUP_WATER_L} L`}`,
+      tone: w >= SOUP_WATER_L - 1e-4 ? 'water' : w > 0.01 ? 'mid' : 'bad',
+    });
+  }
   const pot = potOf(inst);
   if (!pot) {
     card.notes.push({ text: '空的', tone: 'info' });
     return;
   }
-  card.rows.push({ value: `${pot.items.length} 样`, label: pot.items.map((p) => `${p.cut ? '切好的' : ''}${portionName(p.id)}`).join('、') });
-  if (pot.season?.length) card.rows.push({ value: `${pot.season.length} 种`, label: '调料加过了' });
+  card.rows.push({ value: `${pot.items.length} 样`, label: pot.items.map((p) => portionName(p.id)).join('、') });
   if (pot.out) card.notes.push({ text: '锅里还有一份', tone: 'ok' });
   else if (!WAYS[way].heats) card.notes.push({ text: (pot.toss ?? 0) >= 1 ? '拌好了' : `拌 ${Math.round((pot.toss ?? 0) * TOSSES)}/${TOSSES}`, tone: (pot.toss ?? 0) >= 1 ? 'ok' : 'info' });
   else {
@@ -126,21 +138,27 @@ registerItemCardLines({ item: STOVE2 }, (inst, card) => {
     card.rows.push({ value: `${hasCanister(b) ? `气 ${Math.round((gasOf(b) / GAS_FULL) * 100)}%` : '没有燃气罐'} · ${f === 2 ? '大火' : f === 1 ? '小火' : '关着'} · ${v ? itemDef(v).name.zh : '空着'}`, label: `${side}边的炉头` });
   });
 });
-// (the hob: its heat and what stands on it; the power it draws on is the power module's line)
+// (the hob: its durability, heat and what stands on it; the power it draws on is the power module's line)
 registerItemCardLines({ item: HOB }, (inst, card) => {
+  const broken = isBroken(inst);
+  const dur = durabilityOf(inst);
+  const leftMin = Math.ceil((dur * DURABILITY_SPECS.kit_hob.maxUnits) / 60 - 1e-6);
+  card.bars.push({
+    label: '耐久',
+    value: dur,
+    max: 1,
+    text: broken ? '已报废停机' : `${Math.round(dur * 100)}%（高火约 ${Math.max(0, leftMin)} 分钟）`,
+    tone: dur > 0.45 ? 'good' : dur > 0.2 ? 'mid' : 'bad',
+  });
+  if (broken) card.notes.push({ text: HOB_BROKEN_MSG, tone: 'warn' });
   const f = fireOf(inst);
-  card.rows.push({ value: f === 2 ? '大火' : f === 1 ? '小火' : '关着', label: '电炉' });
+  card.rows.push({ value: broken ? '已报废' : f === 2 ? '大火' : f === 1 ? '小火' : '关着', label: '电炉' });
   const v = vesselOf(inst);
   card.rows.push({ value: v ? itemDef(v).name.zh : '空着', label: '炉盘上' });
   potLines(card, inst);
 });
 registerItemCardLines({ item: GAS }, (inst, card) => gasBar(card, gasOf(inst)));
 for (const id of Object.values(VESSEL)) registerItemCardLines({ item: id }, (inst, card) => potLines(card, inst));
-registerItemCardLines({ item: BOARD }, (inst, card) => {
-  const f = kitOf(inst).food;
-  if (!f) card.notes.push({ text: '空着', tone: 'info' });
-  else card.rows.push({ value: f.cut ? '切好了' : `${f.chops ?? 0}/${CHOPS} 刀`, label: portionName(f.id) });
-});
 registerItemCardLines({ cat: MEAL_CAT.id }, (inst, card) => {
   const meal = inst.state?.meal;
   const dishId = inst.item.startsWith('dish_') ? inst.item.slice(5) : '';

@@ -70,6 +70,10 @@ export interface ItemState {
   unpowered?: boolean;
   /** volumetric coolant contamination ratio (0..1) on liquid vessels; > 1e-4 blocks drinking, watering, and cooking */
   coolantRatio?: number;
+  /** Milestone 3 item durability fraction (0..1; undefined means 1.0 for legacy saves and fresh crafted items) */
+  durability?: number;
+  /** Milestone 3 unrepairable appliance shutdown flag (fridge, coffee machine, induction hob) */
+  broken?: boolean;
 }
 
 export interface ItemDef {
@@ -247,9 +251,9 @@ I('wear_beanie', 'wear', '毛线帽', 'Beanie', 3, 0.2, { scrap: 3 }, '一顶厚
 I('wear_trapper', 'wear', '护耳帽', 'Trapper hat', 4, 0.45, { scrap: 3 }, '带护耳的皮毛帽，风再大也吹不透。', { paint: 0x5a3a2b, paint2: 0xd8c29a, wear: { slot: 'hat', warmth: 7 } });
 I('wear_jacket_torn', 'wear', '破外套', 'Torn jacket', 0, 1, { scrap: 1 }, '袖子都磨破了，聊胜于无。', { model: 'wear_jacket', paint: 0x6f7a82, paint2: 0x5a3a2b, wear: { slot: 'jacket', warmth: 3 } });
 I('wear_sweater_torn', 'wear', '破毛衣', 'Torn sweater', 0, 0.8, { scrap: 1 }, '起球又破洞的毛衣，还能挡点风。', { paint: 0x7a7f45, paint2: 0xd8c29a, wear: { slot: 'jacket', warmth: 3 } });
-I('wear_jacket', 'wear', '夹克', 'Jacket', 1, 1, { scrap: 4 }, '一件结实的旧夹克，春秋天正好。', { paint: 0x9e3b2f, paint2: 0x2f3236, wear: { slot: 'jacket', warmth: 5 } });
-I('wear_padded', 'wear', '棉服', 'Padded jacket', 3, 1.2, { scrap: 6 }, '厚实的棉服，冬天出门就靠它了。', { paint: 0x2e4a6b, paint2: 0xd8c29a, wear: { slot: 'jacket', warmth: 7, waterproof: 0.25 } });
-I('wear_down', 'wear', '羽绒服', 'Down jacket', 4, 1.2, { scrap: 9 }, '鼓鼓囊囊的羽绒服，零下二十度也不怕。', { paint: 0xe07b39, paint2: 0x2f3236, wear: { slot: 'jacket', warmth: 10, waterproof: 0.35 } });
+I('wear_jacket', 'wear', '夹克', 'Jacket', 1, 1, { scrap: 4 }, '一件结实的旧夹克，春秋天正好。', { paint: 0x9e3b2f, paint2: 0x2f3236, wear: { slot: 'jacket', warmth: 5, waterproof: 0.35 } });
+I('wear_padded', 'wear', '棉服', 'Padded jacket', 3, 1.2, { scrap: 6 }, '厚实的棉服，冬天出门就靠它了。', { paint: 0x2e4a6b, paint2: 0xd8c29a, wear: { slot: 'jacket', warmth: 7, waterproof: 0.35 } });
+I('wear_down', 'wear', '羽绒服', 'Down jacket', 4, 1.2, { scrap: 9 }, '鼓鼓囊囊的羽绒服，零下二十度也不怕。', { paint: 0xe07b39, paint2: 0x2f3236, wear: { slot: 'jacket', warmth: 10, waterproof: 0.45 } });
 I('wear_pants_torn', 'wear', '破裤子', 'Torn trousers', 0, 0.8, { scrap: 1 }, '膝盖磨出洞的裤子。', { model: 'wear_pants', paint: 0x6f7a82, paint2: 0x5a3a2b, wear: { slot: 'pants', warmth: 3 } });
 I('wear_pants', 'wear', '工装裤', 'Work trousers', 1, 0.9, { scrap: 3 }, '口袋多、耐磨，修车穿正合适。', { paint: 0xb9915f, paint2: 0x5a3a2b, wear: { slot: 'pants', warmth: 5 } });
 I('wear_pants_lined', 'wear', '加绒裤', 'Fleece-lined trousers', 3, 1, { scrap: 5 }, '里面一层绒，腿再也不打哆嗦。', { model: 'wear_pants', paint: 0x2f3236, paint2: 0xc8323a, wear: { slot: 'pants', warmth: 7 } });
@@ -266,7 +270,7 @@ I('wear_gloves_ski', 'wear', '滑雪手套', 'Ski gloves', 4, 0.3, { scrap: 7 },
 I('pack_old', 'pack', '旧背包', 'Old backpack', 1, 1, { scrap: 3 }, '背上它能多带两样东西。带子有点松。', { paint: 0x7a7f45, paint2: 0x5a3a2b, pack: { slots: 2 } });
 I('pack_std', 'pack', '帆布背包', 'Canvas rucksack', 3, 1, { scrap: 6 }, '结实的帆布背包，能多带三样东西。', { paint: 0xb85c3e, paint2: 0x5a3a2b, pack: { slots: 3 } });
 I('pack_hike', 'pack', '登山包', 'Hiking pack', 4, 1.2, { scrap: 8 }, '带骨架的登山包，能多带四样东西。', { paint: 0x3e8e87, paint2: 0x2f3236, pack: { slots: 4 } });
-I('lamp_old', 'lamp', '旧头灯', 'Old head lamp', 1, 0.4, { scrap: 7 }, '戴在头上，L 开关。灯光发黄，照得不远。', { paint: 0x2f3236, paint2: 0xd4a53b, lamp: { range: 7 } });
+I('lamp_old', 'lamp', '旧头灯', 'Old head lamp', 1, 0.4, { scrap: 7 }, '戴在头上，L 开关。灯光发黄，照得不远。', { paint: 0x2f3236, paint2: 0xd4a53b, lamp: { range: 6 } });
 I('lamp_std', 'lamp', '头灯', 'Head lamp', 3, 0.4, { scrap: 10 }, '戴在头上，L 开关。又白又亮，照得远。', { model: 'lamp_old', paint: 0xe07b39, paint2: 0x2f3236, lamp: { range: 10 } });
 
 // ------------------------------------------------------------------ gear
@@ -932,7 +936,7 @@ const roundRate = (k: number): number => Math.round(Math.max(0, k) * 10000) / 10
  */
 export function effectiveDecayOf(box: ItemInstance | null, band: PerishBand = activePerishBand, scale: number = activePerishScale): number {
   const envK = PERISH_BAND_MULT[band];
-  if (!box || box.state?.unpowered) return roundRate(envK * scale);
+  if (!box || box.state?.unpowered || box.state?.broken) return roundRate(envK * scale);
   if (box.item === 'nd_fridge') return roundRate((itemDef(box.item).holds?.decay ?? 0.12) * scale);
   if (box.item === 'kit_cooler') return roundRate((itemDef(box.item).holds?.decay ?? 0.5) * Math.min(1.25, envK) * scale);
   return roundRate((itemDef(box.item).holds?.decay ?? 1) * envK * scale);
@@ -1356,6 +1360,16 @@ function cleaned(raw: unknown, loss: LoadLoss, inner: boolean): ItemInstance | n
     const cr = inst.state.coolantRatio;
     if (typeof cr !== 'number' || !Number.isFinite(cr) || cr <= 1e-4) delete inst.state.coolantRatio;
     else inst.state.coolantRatio = Math.min(1, cr);
+    if (Object.keys(inst.state).length === 0) delete inst.state;
+  }
+  if (inst.state?.durability !== undefined) {
+    const dv = inst.state.durability;
+    if (typeof dv !== 'number' || !Number.isFinite(dv)) delete inst.state.durability;
+    else inst.state.durability = Math.min(1, Math.max(0, dv));
+    if (Object.keys(inst.state).length === 0) delete inst.state;
+  }
+  if (inst.state?.broken !== undefined) {
+    if (typeof inst.state.broken !== 'boolean' || !inst.state.broken) delete inst.state.broken;
     if (Object.keys(inst.state).length === 0) delete inst.state;
   }
   if (r.inside !== undefined) {

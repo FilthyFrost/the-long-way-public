@@ -286,7 +286,12 @@ export class Site {
   bare: number[] = [];
   /** counts up whenever something of it is moved (a car shoved a crate): whoever draws it draws it again */
   version = 0;
+  /** true when this site hosts an active roadside workbench + 100% recycler (garage 100%, v9 station 50% & works 65% outdoor) */
+  hasWorkshop?: boolean;
 }
+
+/** World v9 heavy vehicle clearance radius (m) for T5 elephant/camel yard expansion (§2.3). */
+export const VEHICLE_CLEAR_LARGE = 6.6;
 
 /**
  * (world version 7; docs/V3/plan/finish.md §二 6) The ten waters with a lord of their own: the first due from this far
@@ -302,6 +307,13 @@ export const LORD_EVERY_M = 20_000;
 export const LORD_APART = 8;
 export const LORD_APART_LATE = 2;
 const LORD_LATE_M = 5_000;
+
+/** World v9 (Milestone 3 §6.6) compressed Lake Lord cadence: mean ~8 lords in 0-150 km, 3rd lord (~rod_heron) mean ~91 km. */
+export const LORD_FROM_M_V9 = 54_000;
+export const LORD_EVERY_M_V9 = 9_000;
+export const LORD_APART_V9 = 3;
+export const LORD_APART_LATE_V9 = 1;
+export const LORD_LATE_M_V9 = 2_000;
 
 /** a place's refrigerator as it stands (m: across, deep, tall): the ice box's model, a little smaller than a filling station's */
 const FRIDGE: readonly [number, number, number] = [0.75, 0.65, 1.65];
@@ -399,10 +411,11 @@ export class SitePlan implements SolidSource {
   private readonly byId = new Map<string, Site>();
   private readonly seed: number;
   private growing = false;
-  /** slots since the last place, since the last filling station, and (v7) since the last roadside garage */
+  /** slots since the last place, since the last filling station, since the last roadside garage (v7-8), and since any workshop (v9) */
   private sincePlace = 1;
   private sinceStation = 3;
   private sinceGarage = 3;
+  private sinceWorkshop = 2;
   private lastKind: SiteKind = 'roadside';
   private readonly br: { river: River | null; mask: number } = { river: null, mask: 0 };
   private stations = 0;
@@ -420,6 +433,8 @@ export class SitePlan implements SolidSource {
    * fixed where its card has it (a box of the place's, not a thing to carry off)
    */
   private readonly cold: boolean;
+  /** (world version 9) Milestone 3 outdoor workshop density, compressed Lake Lords, large-vehicle yards & 6-chapter gating */
+  private readonly v9: boolean;
   private readonly ndAt = new Map<string, number>();
   /** (world version 7) retry queue for oversized major ND prefabs that failed fit(), plus per-card spawn counts for bag-weighted fairness */
   private readonly pendingMajor: string[] = [];
@@ -437,6 +452,7 @@ export class SitePlan implements SolidSource {
     this.seed = hash2(seed | 0, 0x517e, 77);
     this.nd = world.rules.version >= 6;
     this.cold = world.rules.version >= 7;
+    this.v9 = world.rules.version >= 9;
     // (a world of version 6 lays Nomad Drive's buildings: made without their cards it would be another world)
     if (this.nd) for (const d of PREFAB_DICE) if (!prefabCard(d.id)) throw new Error(`a world of version 6 lays the prefab '${d.id}', and its card is not registered (import core/v3/nd/cards first)`);
   }
@@ -635,6 +651,10 @@ export class SitePlan implements SolidSource {
       here.push(second);
       if (this.cold && second.kind === 'garage') this.sinceGarage = 0;
     }
+    if (this.v9) {
+      const hasWs = !!(place?.hasWorkshop || extra?.hasWorkshop || second?.hasWorkshop);
+      this.sinceWorkshop = hasWs ? 0 : this.sinceWorkshop + 1;
+    }
     for (const v of this.makeVerge(k, place ?? extra, new Rng(hash2(k, 0x51e1, this.seed)), second)) here.push(v);
     for (const site of here) this.byId.set(site.id, site);
   }
@@ -695,11 +715,15 @@ export class SitePlan implements SolidSource {
     const boxes = dice ? (card.boxes ?? []) : [];
     const th = this.things;
     th.length = 0;
-    card.furnish?.(site.seed, this.cold ? site.s : Infinity, th, boxes.length ? new Set(boxes.map((b) => b.spot)) : undefined);
+    type FurnishWithVersion = (seed: number, s: number, out: PrefabThing[], skip?: ReadonlySet<string>, worldVersion?: number) => void;
+    (card.furnish as FurnishWithVersion | undefined)?.(site.seed, this.cold ? site.s : Infinity, th, boxes.length ? new Set(boxes.map((b) => b.spot)) : undefined, this.world.rules.version);
     for (let i = 0; i < th.length; i++) {
       const t = th[i];
-      // FIX-8b (World v8 only; preserves v6/v7 prefabs): gate nd_fridge to Ch.6 (>=121.5 km) & nd_cot to Ch.3 (>=30 km)
-      if (this.world.rules.version >= 8) {
+      // World v8 (frozen): nd_fridge >= 121.5 km, nd_cot >= 30 km; World v9 (§4.3/§6.6): nd_fridge >= 60 km, nd_cot >= 35 km
+      if (this.v9) {
+        if (t.item === 'nd_fridge' && site.s < 60_000) continue;
+        if (t.item === 'nd_cot' && site.s < 35_000) continue;
+      } else if (this.world.rules.version >= 8) {
         if (t.item === 'nd_fridge' && site.s < 121_500) continue;
         if (t.item === 'nd_cot' && site.s < 30_000) continue;
       }
@@ -714,6 +738,11 @@ export class SitePlan implements SolidSource {
     for (const wk of card.wrecks ?? []) {
       const [w, d, h] = WRECK_SIZE[wk.type & 3];
       this.wreck(site, this.putIn(site, o, 'wreck', wk.u, wk.v, wk.yaw, w, d, h, (wk.type & 3) + (wk.stripped ? 8 : 0)), r);
+    }
+    // World v9 (§6.5): station (50%) & works (65%) ND prefabs place an outdoor workshop/recycler anchor in their yard
+    if (this.v9) {
+      if (site.kind === 'garage') site.hasWorkshop = true;
+      else if (this.shouldHaveOutdoorWorkshop(site) && this.placeOutdoorWorkshopAnchor(site, card, o)) site.hasWorkshop = true;
     }
     this.finish(site);
   }
@@ -797,10 +826,15 @@ export class SitePlan implements SolidSource {
    * it); the slot's second place when it is to keep away from `avoid`. Null: no room for it here.
    */
   private layDice(k: number, card: PrefabCard, r: Rng, avoid: Site | null): Site | null {
-    const yard = card.yard ?? 0;
+    let yard = card.yard ?? 0;
+    // World v9 (§2.3): expand ND prefab yard width from 120 km+ so T5 heavy vehicles (elephant/camel, clear=6.6m) fit cleanly
+    if (this.v9 && !avoid && k * SITE_SLOT >= 120_000 && yard > 0) {
+      yard = Math.max(yard + 4, Math.ceil(VEHICLE_CLEAR_LARGE * 2 + 2));
+    }
     const front = PAD_FROM + Math.max(card.setback, ND_FRONT);
     const L = card.w / 2 + card.margin + yard / 2;
-    const W = front + card.d + card.margin;
+    const baseW = front + card.d + card.margin;
+    const W = this.v9 && !avoid && k * SITE_SLOT >= 120_000 && yard > 0 ? Math.max(baseW, PAD_FROM + 16) : baseW;
     const skirt = 14;
     const fit = this.fit(k, L, W, skirt, null, 0, r.next() < 0.5 ? 1 : -1, 7.5, r, null, avoid);
     if (!fit) return null;
@@ -833,16 +867,27 @@ export class SitePlan implements SolidSource {
     const lake = water && water.kind === 'lake' ? water : null;
     // a filling station is never more than a tank away: one in the first few stretches, then every 22 km at the latest
     const needStation = this.sinceStation >= (world.rules.version >= 2 ? 16 : 18) || (this.stations === 0 && k >= 5);
-    // (world version 7, Pillar 1) roadside workshop pity: at least one garage every 14–16 stretches (~17.5–20 km, max gap <= 25 km)
-    const needGarage = this.cold && this.sinceGarage >= 14;
+    // (world version 7-8, Pillar 1) roadside workshop pity: at least one garage every 14 stretches;
+    // (world version 9, §6.5) unified workshop pity across garage (100%) / station (50%) / works (65%): ceiling 6 stretches (~7.5 km -> guaranteed 8-12 km)
+    const needGarage = !this.v9 && this.cold && this.sinceGarage >= 14;
+    const needWorkshop = this.v9 && this.sinceWorkshop >= 6;
     // every stretch of coast road has its lighthouse, about the middle of it
     const light = this.lightRun(k);
-    // a quiet stretch is left alone (quiet.ts) — unless the tank or workshop pity needs it
-    if (!needStation && !needGarage && !light && world.quiet(k)) return null;
+    // (world version 7+: open-water lake due for a Lake Lord; v9 also lets due Lake Lords break quiet stretches so 0-150 km reliably delivers ~7-8 lords)
+    const lordLake = lake !== null && lake.frozen <= 0.5 && this.shoreGap(lake) < 60 && this.lordDue(k);
+    // a quiet stretch is left alone (quiet.ts) — unless the tank, workshop pity, lighthouse, or a v9 due Lake Lord needs it
+    if (!needStation && !needGarage && !needWorkshop && !light && !(this.v9 && lordLake) && world.quiet(k)) return null;
     // between canyon walls there is no room for more than a lay-by, where the walls stand back
     if (land === 'canyon') {
-      if (r.next() >= (this.sincePlace === 0 ? 0.2 : this.sincePlace === 1 ? 0.45 : 0.8)) return null;
-      return this.tryPlace(k, 'camp', null, r);
+      if (!needWorkshop && r.next() >= (this.sincePlace === 0 ? 0.2 : this.sincePlace === 1 ? 0.45 : 0.8)) return null;
+      const canyonCamp = this.tryPlace(k, 'camp', null, r);
+      if (canyonCamp && this.v9 && this.sinceWorkshop >= 7 && this.placeOutdoorWorkshopAnchor(canyonCamp)) {
+        canyonCamp.hasWorkshop = true;
+        canyonCamp.solids.length = 0;
+        canyonCamp.bare.length = 0;
+        this.finish(canyonCamp);
+      }
+      return canyonCamp;
     }
     // (world version 5: a road with a view has its lookout where the view is: docs/V3/nodes/R3-structures.md)
     const region = this.region((k + 0.5) * SITE_SLOT);
@@ -851,10 +896,9 @@ export class SitePlan implements SolidSource {
     // (the view first: the tank's filling station can wait a stretch, it would not fit on such a road anyway)
     // (world version 7: and so can it for the jetty of a lake a water with a lord is due at — lakes are fewer than
     // stretches; open water: a frozen lake has a hut over a hole in its ice and no jetty, its fish are not a lord's)
-    const lordLake = lake !== null && lake.frozen <= 0.5 && this.shoreGap(lake) < 60 && this.lordDue(k);
     if (view) kind = 'lookout';
     else if (needStation && !lordLake) kind = 'station';
-    else if (needGarage && !lordLake && !light) kind = 'garage';
+    else if ((needGarage || needWorkshop) && !lordLake && !light) kind = 'garage';
     else if (light) kind = 'lighthouse';
     else if (k === 1) kind = 'camp';
     // (not every lake has its jetty: two in five; the others keep their shores to themselves — but, world version 7,
@@ -882,8 +926,8 @@ export class SitePlan implements SolidSource {
       const nd = this.nd && !(water && water.kind === 'river') ? this.diceMajor(k, kind) : null;
       if (nd) return nd;
     }
-    // a river's bridge takes the middle of its stretch: only small places fit beside it (except overdue station / v7 garage pity)
-    if (water && water.kind === 'river' && kind !== 'station' && !(this.cold && needGarage && kind === 'garage')) kind = kind === 'house' || kind === 'camp' ? kind : 'camp';
+    // a river's bridge takes the middle of its stretch: only small places fit beside it (except overdue station / workshop pity)
+    if (water && water.kind === 'river' && kind !== 'station' && !((needGarage || needWorkshop) && kind === 'garage')) kind = kind === 'house' || kind === 'camp' ? kind : 'camp';
     const site = this.tryPlace(k, kind, lake, r, kind === 'lighthouse' ? light : null);
     // (a jetty — or a lighthouse, with its pier out over the sea — laid where a water with a lord was due: it is that
     // water's, if the jetty one fishes it from is there: the water was found below the yard)
@@ -892,19 +936,116 @@ export class SitePlan implements SolidSource {
       this.lordAt = k;
     }
     if (site) return site;
-    // no room for it as drawn: a lay-by with a few crates may still fit
-    return kind !== 'camp' ? this.tryPlace(k, 'camp', null, r) : null;
+    // no room for it as drawn: a lay-by with a few crates may still fit (and under overdue v9 workshop pity, hosts a compact outdoor bench)
+    if (kind === 'camp') return null;
+    const fallback = this.tryPlace(k, 'camp', null, r);
+    if (fallback && this.v9 && this.sinceWorkshop >= 7 && this.placeOutdoorWorkshopAnchor(fallback)) {
+      fallback.hasWorkshop = true;
+      fallback.solids.length = 0;
+      fallback.bare.length = 0;
+      this.finish(fallback);
+    }
+    return fallback;
   }
 
   /**
-   * (world version 7) Is a water with a lord of its own due at stretch k: the next of the ten, each from its own
-   * kilometre on (the first from LORD_FROM_M, one every LORD_EVERY_M after), never within LORD_APART stretches of the one
-   * before it — LORD_APART_LATE when it is overdue by LORD_LATE_M
+   * World v9 (§6.5): decides whether a `station` (50%) or `works` (65%) receives an outdoor roadside workbench
+   * & 100% recycler anchor (forced 100% when `sinceWorkshop >= 6` pity is active).
+   */
+  private shouldHaveOutdoorWorkshop(site: Site): boolean {
+    if (!this.v9) return false;
+    if (site.kind !== 'station' && site.kind !== 'works') return false;
+    if (this.sinceWorkshop >= 6) return true;
+    const threshold = site.kind === 'works' ? 166 : 128; // ~65% works, 50% station
+    const salt = site.kind === 'works' ? 2 : 1;
+    return (hash2(site.seed, 0x7054, salt) & 0xff) < threshold;
+  }
+
+  /**
+   * World v9 (§6.5): places an outdoor `'workbench'` anchor (2.6 x 0.7 m, independent of `b.gate`) on a clear
+   * levelled yard spot of a `station` or `works`, preferring the rear pad edge so front vehicle yards stay open.
+   */
+  private placeOutdoorWorkshopAnchor(site: Site, card?: PrefabCard, prefabObj?: SiteObject): boolean {
+    if (site.depth <= PAD_FROM + 4 || site.halfL <= 4) return false;
+    const bw = 2.6;
+    const bd = 0.7;
+    const padClear = 2.0;
+    const inObb = (x: number, z: number, cx: number, cz: number, yaw: number, hx: number, hz: number, extra: number): boolean => {
+      const c = Math.cos(yaw);
+      const s = Math.sin(yaw);
+      const u = (x - cx) * c + (z - cz) * s;
+      const v = -(x - cx) * s + (z - cz) * c;
+      const du = Math.max(0, Math.abs(u) - hx - bw / 2);
+      const dv = Math.max(0, Math.abs(v) - hz - bd / 2);
+      return du * du + dv * dv < extra * extra;
+    };
+    const prefabLowSolids = card && prefabObj
+      ? card.solids.filter((sd) => sd.y0 + card.plinth < 2.6)
+      : [];
+    const pc = prefabObj ? Math.cos(prefabObj.yaw) : 1;
+    const ps = prefabObj ? Math.sin(prefabObj.yaw) : 0;
+    const clearAt = (x: number, z: number): boolean => {
+      for (const o of site.objects) {
+        if (o.kind === 'line' || o.kind === 'patch') continue;
+        if (o.kind === 'prefab' || o.kind === 'building' || o.kind === 'canopy' || o.kind === 'wallrun' || o.kind === 'silo' || o.kind === 'pipes') {
+          if (inObb(x, z, o.x, o.z, o.yaw, o.w / 2, o.d / 2, padClear)) return false;
+        } else {
+          const rad = Math.max(o.w, o.d) / 2 + 2.0;
+          if ((x - o.x) ** 2 + (z - o.z) ** 2 < rad * rad) return false;
+        }
+      }
+      if (prefabObj) {
+        for (const sd of prefabLowSolids) {
+          const sx = prefabObj.x + pc * sd.u - ps * sd.v;
+          const sz = prefabObj.z + ps * sd.u + pc * sd.v;
+          if (inObb(x, z, sx, sz, prefabObj.yaw + (sd.turn ?? 0), sd.hx, sd.hz || sd.hx, 1.5)) return false;
+        }
+      }
+      for (const c of site.containers) {
+        const rad = Math.max(c.hx, c.hz) + 1.8;
+        if ((x - c.x) ** 2 + (z - c.z) ** 2 < rad * rad) return false;
+      }
+      for (const f of site.fuel) {
+        if ((x - f.x) ** 2 + (z - f.z) ** 2 < 2.2 * 2.2) return false;
+      }
+      for (const l of site.loose) {
+        if ((x - l.x) ** 2 + (z - l.z) ** 2 < 1.6 * 1.6) return false;
+      }
+      return true;
+    };
+    // Prefer rear pad edge (keeps front drive-in / vehicle-find ground open), scanning across yard width
+    const bStart = Math.max(PAD_FROM + 4.5, site.depth - 2.4);
+    const bMin = PAD_FROM + 4.5;
+    const aLimit = site.halfL - 3.2;
+    const flip = (hash2(site.seed, 0x7054, 9) & 1) === 0 ? 1 : -1;
+    for (let b = bStart; b >= bMin - 1e-6; b -= 1.5) {
+      for (let off = aLimit; off >= -aLimit - 1e-6; off -= 1.5) {
+        const a = off * flip;
+        const x = site.x + site.e1x * a + site.e2x * b;
+        const z = site.z + site.e1z * a + site.e2z * b;
+        if (!clearAt(x, z)) continue;
+        const anchor = this.put(site, 'workbench', a, b, 0, bw, bd, 0.9);
+        if (Number.isFinite(site.flat)) anchor.y = site.flat;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * (world version 7 / v9) Is a water with a lord of its own due at stretch k: the next of the ten, each from its own
+   * kilometre on (the first from LORD_FROM_M / LORD_FROM_M_V9, one every LORD_EVERY_M / LORD_EVERY_M_V9 after), never
+   * within LORD_APART stretches of the one before it — LORD_APART_LATE when it is overdue by LORD_LATE_M
    */
   private lordDue(k: number): boolean {
     if (!this.cold || this.lords >= LORD_WATERS) return false;
-    const late = k * SITE_SLOT - (LORD_FROM_M + this.lords * LORD_EVERY_M);
-    return late >= 0 && k - this.lordAt >= (late >= LORD_LATE_M ? LORD_APART_LATE : LORD_APART);
+    const from = this.v9 ? LORD_FROM_M_V9 : LORD_FROM_M;
+    const every = this.v9 ? LORD_EVERY_M_V9 : LORD_EVERY_M;
+    const apart = this.v9 ? LORD_APART_V9 : LORD_APART;
+    const apartLate = this.v9 ? LORD_APART_LATE_V9 : LORD_APART_LATE;
+    const lateM = this.v9 ? LORD_LATE_M_V9 : LORD_LATE_M;
+    const late = k * SITE_SLOT - (from + this.lords * every);
+    return late >= 0 && k - this.lordAt >= (late >= lateM ? apartLate : apart);
   }
 
   /**
@@ -981,7 +1122,8 @@ export class SitePlan implements SolidSource {
       }
       // (world version 5: a lookout over a void stands out over it, on a road as winding as such roads are)
       const brink = kind === 'lookout' && world.rules.version >= 5;
-      const fit = this.fit(k, L, W, skirt, kind === 'jetty' ? lake : null, only, wantSide, kind === 'jetty' || coast ? 7.5 : 5, r, coast, avoid, brink);
+      const cutLimit = kind === 'jetty' || coast || (this.v9 && kind === 'garage' && this.sinceWorkshop >= 6) ? 7.5 : 5;
+      const fit = this.fit(k, L, W, skirt, kind === 'jetty' ? lake : null, only, wantSide, cutLimit, r, coast, avoid, brink);
       if (!fit) continue;
       const site = this.open(k, kind, fit, L, W, skirt, r, avoid ? 'q' : null);
       // (from here on the land of this slot is levelled: heights asked now are the heights things stand on)
@@ -1335,9 +1477,12 @@ export class SitePlan implements SolidSource {
         if (r.next() < 0.3) this.lie(site, 'fuel.drum', 1, -9.3 * f, kb + 0.8, r);
         this.lie(site, pick(['mat.scrap', 'mat.rubber', 'mat.bottle']), 1 + r.int(2), 6.5 * f, kb + 1.4, r);
         this.litter(site, 2 + r.int(3), ['mat.scrap', 'mat.bottle', 'mat.rubber', 'mat.wire', 'food.snack'], r);
+        // World v9 (§6.5): 50% of filling stations (100% under sinceWorkshop pity) host an outdoor workshop/recycler
+        if (this.v9 && this.shouldHaveOutdoorWorkshop(site) && this.placeOutdoorWorkshopAnchor(site)) site.hasWorkshop = true;
         break;
       }
       case 'garage': {
+        site.hasWorkshop = true;
         const gb = W - 8.4;
         const shop = this.building(site, -2 * f, gb, 0, 11.6, 8.2, 4.0, { roof: r.next() < 0.6 ? 'mono' : 'flat', doorAt: -2.3 * f, doorW: 4.4, gate: true, windows: [3.7 * f], windowW: 1.6, sign: SIGN.wrench }, paint);
         const floor: SiteObject = { ...shop, h: 0 };
@@ -1457,8 +1602,9 @@ export class SitePlan implements SolidSource {
           // Move bed well clear of front doorAt (-1.7*f) and its full swing arc onto the opposite front corner
           const bp = pl.placeWall('front', 2.6 * f, 2.0, 1.0) ?? pl.placeWall(farWall, -1.2, 2.0, 1.0) ?? { u: 2.6 * f, v: -2.5, yaw: Math.PI };
           bed = this.putIn(site, b, 'bed', bp.u, bp.v, bp.yaw, 2.0, 1.0, 0.5);
-          // Carryable nd_fridge (3 in 4 houses) — FIX-8b: in World v8 gated strictly to Ch.6 (>= 121.5 km)
-          if ((this.world.rules.version < 8 || site.s >= 121_500) && (hash2(site.seed, 0xf21d, 7) & 0xff) < 192) {
+          // Carryable nd_fridge (3 in 4 houses) — v8 frozen >= 121.5 km; v9 (§6.6) Ch.4 >= 60 km
+          const fridgeFrom = this.v9 ? 60_000 : this.world.rules.version >= 8 ? 121_500 : 0;
+          if (site.s >= fridgeFrom && (hash2(site.seed, 0xf21d, 7) & 0xff) < 192) {
             const fp = pl.placeWall('back', 1.3 * f, 0.72, 0.66);
             if (fp) this.looseIn(site, b, 'nd_fridge', fp.u, fp.v, fp.yaw);
           }
@@ -1493,7 +1639,7 @@ export class SitePlan implements SolidSource {
               const ch = pl.placeWall(farWall, 1.3, 0.46, 0.46);
               if (ch) this.looseIn(site, b, 'nd_chair', ch.u, ch.v, ch.yaw);
             }
-          } else if (this.world.rules.version < 8 || site.s >= 30_000) {
+          } else if (site.s >= (this.v9 ? 35_000 : this.world.rules.version >= 8 ? 30_000 : 0)) {
             const ct = pl.placeWall(farWall, 0.3, 1.92, 0.72);
             if (ct) this.looseIn(site, b, 'nd_cot', ct.u, ct.v, ct.yaw);
           }
@@ -1594,13 +1740,14 @@ export class SitePlan implements SolidSource {
         const hb = wb - 5.6;
         const house = this.building(site, -9.5 * f, hb, 0, 6.4, 5.2, 3.3, { roof: 'flat', doorAt: 1.3 * f, doorW: 1.1, windows: [-1.5 * f], windowW: 1.3, sideWindows: true, sign: SIGN.works }, 0);
         const floor: SiteObject = { ...house, h: 0 };
-        let bench: SiteObject;
+        const wantOutdoorWs = this.v9 && this.shouldHaveOutdoorWorkshop(site);
+        let bench: SiteObject | null = null;
         if (this.cold) {
           const pl = new RoomPlanner(6.4, 5.2, {
             doors: [doorZoneHelper({ wall: 'front', pos: 1.3 * f, width: 1.1, roomW: 6.4, roomD: 5.2, hinge: 1 })],
           });
           const bp = pl.placeWall('back', -1.5 * f, 2.2, 0.7) ?? { u: -1.5 * f, v: 1.97, yaw: 0 };
-          bench = this.putIn(site, house, 'workbench', bp.u, bp.v, bp.yaw, 2.2, 0.7, 0.9);
+          if (!wantOutdoorWs) bench = this.putIn(site, house, 'workbench', bp.u, bp.v, bp.yaw, 2.2, 0.7, 0.9);
           // Floor roller toolbox clear of workbench & walls (eliminates works workbench/toolbox_top clip)
           const tb = pl.placeWall(f > 0 ? 'left' : 'right', -0.5, 0.8, 0.45);
           if (tb) this.container(site, 'toolbox', this.putIn(site, house, 'toolbox', tb.u, tb.v, tb.yaw, 0.8, 0.45, 0.5));
@@ -1611,7 +1758,8 @@ export class SitePlan implements SolidSource {
           this.container(site, 'toolbox', this.putIn(site, house, 'toolbox', -1.9 * f, 2.05, 0, 0.8, 0.45, 0.42, 0, 0.9));
           this.container(site, 'garage', this.putIn(site, house, 'shelf', 2.6 * f, 0.4, quarter(-f), 2.2, 0.5, 2.0));
         }
-        this.lie(site, pick(['tool.wrench', 'mat.wire', 'mat.tape', 'fluid.coolant']), 1, 0.6, -0.05, r, bench);
+        if (bench) this.lie(site, pick(['tool.wrench', 'mat.wire', 'mat.tape', 'fluid.coolant']), 1, 0.6, -0.05, r, bench);
+        else this.lie(site, pick(['tool.wrench', 'mat.wire', 'mat.tape', 'fluid.coolant']), 1, -1.2 * f, 1.4, r, floor);
         this.lie(site, pick(['mat.scrap', 'mat.rubber', 'fuel.oil']), 1, 0.4 * f, -1.2, r, floor);
         const silo = this.put(site, 'silo', (small ? 7.5 : 9.5) * f, wb - (small ? 6.4 : 7.6), 0, 5.6, 5.6, 5.2 + 1.2 * r.next(), paint);
         this.put(site, 'pipes', (small ? 0.4 : 1.2) * f, wb - 5.4, 0, small ? 6.5 : 8.5, 1.5, 1.05, paint);
@@ -1628,6 +1776,10 @@ export class SitePlan implements SolidSource {
         }
         this.lie(site, 'mat.scrap', 1 + r.int(3), 4.2 * f, wb - 3.6, r);
         this.litter(site, 2 + r.int(3), ['mat.scrap', 'mat.wire', 'mat.bottle', 'mat.tape', 'mat.plank'], r);
+        if (wantOutdoorWs) {
+          if (this.placeOutdoorWorkshopAnchor(site)) site.hasWorkshop = true;
+          else this.putIn(site, house, 'workbench', -1.5 * f, 1.97, 0, 2.2, 0.7, 0.9);
+        }
         break;
       }
       case 'lighthouse': {

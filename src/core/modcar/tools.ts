@@ -157,13 +157,18 @@ export function cleanerOf(t: Pick<Tool, 'kind' | 'tier'>): Cleaner | null {
   return null;
 }
 
-/** a tool of a kind no longer in the game made what took its place: the sponge and wire brush become a plastic scraper (in place; true: it was) */
+/** a tool of a kind no longer in the game made what took its place: sponge, brush, and retired metal/gold scrapers become a plastic scraper (in place; true: it was) */
 export function retireTool(t: Tool): boolean {
   if (t.kind === 'sponge' || t.kind === 'brush') {
     t.kind = 'scraper';
     t.tier = 1;
     t.life = 1;
     delete t.litres;
+    return true;
+  }
+  if (t.kind === 'scraper' && (t.tier === 2 || t.tier === 3)) {
+    t.tier = 1;
+    t.life = Number.isFinite(t.life) ? Math.max(0, Math.min(1, t.life!)) : 1;
     return true;
   }
   return false;

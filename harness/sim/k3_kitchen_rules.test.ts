@@ -5,13 +5,12 @@ import { itemDef, newItem, type ItemInstance } from '../../src/core/modcar/items
 import { asksFor, cleanBook, comboKey, FAILS_KEPT, fillBook, hintOf, knownFail, knows, newBook, note, pinned, tally, togglePin } from '../../src/core/v3/kitchen/book';
 import { POT_MAX } from '../../src/core/v3/kitchen/cook';
 import { DISH, DISHES } from '../../src/core/v3/kitchen/dishes';
-import { BOARD, BOWL, dishItem, GAS, GAS_FULL, PLATE, SPICE, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
+import { BOWL, dishItem, GAS, GAS_FULL, PLATE, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
 import {
-  addLack, addPortion, addPotWater, asksStir, bandsOf, boardLack, boardPut, boardTake, canister, chop, CHOPS, COOK_S, cutShare, dishUp, emptyPot, fireOf, gasOf, GAS_LOW,
-  hasCanister, kitKind, kitOf, loadCanister, nextSeasoning, outcomeOf, phaseOf, potOf, putVessel, ready, removePortion, seasonPot, servingsLeft, setFire,
-  SOUP_WATER_L, stir, stoveStep, takeCanister, takeVessel, toss, TOSSES, vesselOf, wayOf, type StoveTick,
+  addLack, addPortion, addPotWater, asksStir, bandsOf, canDrawPotWater, canister, COOK_S, dishUp, emptyPot, fireOf, gasOf, GAS_LOW,
+  hasCanister, kitKind, loadCanister, outcomeOf, phaseOf, potOf, potWaterOf, putVessel, ready, removePortion, servingsLeft, setFire,
+  shouldAutoPrep, SOUP_WATER_L, stir, stoveStep, takeCanister, takePotWater, takeVessel, toss, TOSSES, vesselOf, wayOf, type StoveTick,
 } from '../../src/core/v3/kitchen/kit';
-import { SEASONINGS } from '../../src/core/v3/kitchen/pantry';
 import '../../src/game/modcar/v3/kitchen/index';
 
 const tick = (): StoveTick => ({ burning: false, ranOut: false, before: null, after: null, asked: false });
@@ -34,13 +33,13 @@ function burn(stove: ItemInstance, seconds: number, level: 1 | 2 = 2): StoveTick
 }
 
 describe('the kitchen: its things', () => {
-  it('knows what each is', () => {
+  it('knows what each is (kit_board & kit_spice retired in M3)', () => {
     expect(kitKind(STOVE)).toBe('stove');
     expect(kitKind(GAS)).toBe('gas');
-    expect(kitKind(BOARD)).toBe('board');
+    expect(kitKind('kit_board')).toBeNull();
     expect(kitKind(PLATE)).toBe('ware');
     expect(kitKind(BOWL)).toBe('ware');
-    expect(kitKind(SPICE)).toBe('spice');
+    expect(kitKind('kit_spice')).toBeNull();
     for (const v of Object.values(VESSEL)) expect(kitKind(v), v).toBe('vessel');
     expect(kitKind('junk_tv')).toBeNull();
     expect(kitKind('ing_tomato')).toBeNull();
@@ -67,17 +66,17 @@ describe('the stove and its gas', () => {
     expect(fireOf(stove)).toBe(0);
   });
 
-  it('burns a canister in forty minutes of a high flame, eighty of a low one', () => {
-    expect(GAS_FULL).toBe(2400);
+  it('burns a canister in six minutes of a high flame (360 s, M3 §6.1), twelve of a low one', () => {
+    expect(GAS_FULL).toBe(360);
     const stove = newItem(STOVE);
     loadCanister(stove, newItem(GAS));
     setFire(stove, 2);
     const t = tick();
-    for (let i = 0; i < 600; i++) stoveStep(stove, 1, t);
-    expect(gasOf(stove)).toBeCloseTo(GAS_FULL - 600, 6);
+    for (let i = 0; i < 60; i++) stoveStep(stove, 1, t);
+    expect(gasOf(stove)).toBeCloseTo(GAS_FULL - 60, 6);
     setFire(stove, 1);
-    for (let i = 0; i < 600; i++) stoveStep(stove, 1, t);
-    expect(gasOf(stove)).toBeCloseTo(GAS_FULL - 900, 6);
+    for (let i = 0; i < 60; i++) stoveStep(stove, 1, t);
+    expect(gasOf(stove)).toBeCloseTo(GAS_FULL - 90, 6);
     expect(t.burning).toBe(true);
   });
 
@@ -171,22 +170,18 @@ describe('cooking over the flame', () => {
     }
   });
 
-  it('cooks what was cut a quarter faster, and a full pot a little slower', () => {
-    const whole = stoveWith(VESSEL.fry, 'tomato');
-    const cut = stoveWith(VESSEL.fry, '*tomato');
+  it('auto-preps contextually without cutting speed hack, and a full pot cooks a little slower', () => {
+    const one = stoveWith(VESSEL.fry, 'tomato');
     const full = stoveWith(VESSEL.fry, 'tomato', 'tomato', 'tomato', 'tomato', 'tomato');
-    for (const s of [whole, cut, full]) burn(s, 8);
-    expect(potOf(cut)!.done! / potOf(whole)!.done!).toBeCloseTo(1.25, 2);
-    expect(potOf(full)!.done! / potOf(whole)!.done!).toBeCloseTo(0.8, 2);
-    expect(cutShare(potOf(cut)!)).toBe(1);
-    expect(cutShare(potOf(whole)!)).toBe(0);
-    // (what is never cut does not count against the cook: an egg and rice are as prepared as they get)
-    const p = newItem(VESSEL.fry);
-    addPortion(p, { id: 'egg' });
-    addPortion(p, { id: 'rice' });
-    expect(cutShare(potOf(p)!)).toBe(1);
-    addPortion(p, { id: 'onion' });
-    expect(cutShare(potOf(p)!)).toBe(0);
+    for (const s of [one, full]) burn(s, 8);
+    expect(potOf(full)!.done! / potOf(one)!.done!).toBeCloseTo(0.8, 2);
+    // Single whole protein stays whole in fry (with optional catalyst garnishes), while veg/multi-protein/boil/mix auto-prep
+    expect(shouldAutoPrep('fry', ['beef', 'butter', 'garlic'], 'beef')).toBe(false);
+    expect(shouldAutoPrep('fry', ['beef', 'butter', 'garlic'], 'garlic')).toBe(true);
+    expect(shouldAutoPrep('fry', ['chicken'], 'chicken')).toBe(false);
+    expect(shouldAutoPrep('fry', ['beef', 'onion'], 'beef')).toBe(true);
+    expect(shouldAutoPrep('boil', ['beef'], 'beef')).toBe(true);
+    expect(shouldAutoPrep('mix', ['tomato'], 'tomato')).toBe(true);
   });
 
   it('goes from raw through just right to burnt, and says when it passes from one to the next', () => {
@@ -258,17 +253,16 @@ describe('cooking over the flame', () => {
 });
 
 describe('what comes out of the pot', () => {
-  it('is the dish the things make, perfect when cut, seasoned and just right', () => {
+  it('is the dish the things make, perfect when stirred and just right with >= 2 ingredients (or single whole protein in fry)', () => {
     const plain = stoveWith(VESSEL.fry, 'tomato', 'egg');
     burn(plain, COOK_S.fry);
     const o = outcomeOf(plain);
     expect(o.dish?.id).toBe('tomato_egg');
     expect(o.perfect).toBe(false);
-    const fine = stoveWith(VESSEL.fry, '*tomato', 'egg');
-    expect(seasonPot(fine, 'salt')).toBe(true);
-    expect(seasonPot(fine, 'salt')).toBe(false);
-    expect(seasonPot(fine, 'ketchup')).toBe(false);
-    burn(fine, COOK_S.fry / 1.25);
+    const fine = stoveWith(VESSEL.fry, 'tomato', 'egg');
+    burn(fine, 7);
+    expect(stir(fine)).toBe(true);
+    burn(fine, COOK_S.fry - 7);
     const p = outcomeOf(fine);
     expect(p.dish?.id).toBe('tomato_egg');
     expect(p.perfect).toBe(true);
@@ -293,9 +287,10 @@ describe('what comes out of the pot', () => {
   });
 
   it('is dished up onto a plate as a thing of its own, which says what it feeds and what it was served on', () => {
-    const stove = stoveWith(VESSEL.fry, '*tomato', 'egg');
-    seasonPot(stove, 'salt');
-    burn(stove, COOK_S.fry / 1.25);
+    const stove = stoveWith(VESSEL.fry, 'tomato', 'egg');
+    burn(stove, 7);
+    stir(stove);
+    burn(stove, COOK_S.fry - 7);
     expect(ready(stove)).toBe(true);
     expect(servingsLeft(stove)).toBe(1);
     const served = dishUp(stove, PLATE)!;
@@ -321,7 +316,6 @@ describe('what comes out of the pot', () => {
     expect(a.last).toBe(false);
     expect(servingsLeft(stove)).toBe(1);
     expect(addLack(stove)).toBe('served');
-    expect(seasonPot(stove, 'salt')).toBe(false);
     const b = dishUp(stove, BOWL)!;
     expect(b.last).toBe(true);
     expect(b.item.state?.meal?.food).toBe(a.item.state?.meal?.food);
@@ -371,76 +365,43 @@ describe('a bowl', () => {
   });
 });
 
-describe('the board', () => {
-  it('takes one thing that can be cut, and cuts it in three strokes', () => {
-    const board = newItem(BOARD);
-    expect(chop(board)).toBe(0);
-    expect(board.state).toBeUndefined();
-    // Round 4 #1: seed-saving removed — only choppable ingredients go on the board
-    expect(boardLack(board, { id: 'rice' })).toBe('nocut');
-    expect(boardLack(board, { id: 'shrimp' })).toBe('nocut');
-    expect(boardLack(board, { id: 'tomato', cut: 1 })).toBe('cutalready');
-    expect(boardLack(board, { id: 'forage_whatever' })).toBe('nocut');
-    expect(boardPut(board, { id: 'shrimp' })).toBe(false);
-    expect(boardPut(board, { id: 'tomato' })).toBe(true);
-    expect(boardLack(board, { id: 'onion' })).toBe('busy');
-    expect(kitOf(board).food).toEqual({ id: 'tomato' });
-    for (let i = 1; i < CHOPS; i++) expect(chop(board)).toBe(i);
-    expect(kitOf(board).food?.cut).toBeUndefined();
-    expect(chop(board)).toBe(CHOPS);
-    expect(kitOf(board).food).toEqual({ id: 'tomato', cut: 1 });
-    // (cut is cut)
-    expect(chop(board)).toBe(0);
-    expect(boardTake(board)).toEqual({ id: 'tomato', cut: 1 });
-    expect(board.state).toBeUndefined();
-    expect(boardTake(board)).toBeNull();
-  });
-
-  it('gives back whole what was not cut through', () => {
-    const board = newItem(BOARD);
-    boardPut(board, { id: 'potato' });
-    chop(board);
-    expect(boardTake(board)).toEqual({ id: 'potato' });
-  });
-});
-
-describe('the seasonings', () => {
-  it('are six, the next one to hand each time one has gone in', () => {
-    const pan = newItem(VESSEL.fry);
-    expect(nextSeasoning(pan)).toBeNull();
-    addPortion(pan, { id: 'egg' });
-    const seen: string[] = [];
-    for (let s = nextSeasoning(pan); s; s = nextSeasoning(pan)) {
-      seen.push(s.id);
-      seasonPot(pan, s.id);
-    }
-    expect(seen).toEqual(SEASONINGS.map((s) => s.id));
-    expect(itemDef(SPICE).name.zh).toBe('调料盒');
-  });
-
-  it('go over a pot once each, and not over an empty one', () => {
-    const pan = newItem(VESSEL.fry);
-    expect(seasonPot(pan, 'salt')).toBe(false);
-    expect(pan.state).toBeUndefined();
-    addPortion(pan, { id: 'egg' });
-    for (const s of SEASONINGS) expect(seasonPot(pan, s.id), s.id).toBe(true);
-    expect(potOf(pan)!.season?.length).toBe(6);
+describe('soup pot bidirectional clean water', () => {
+  it('allows drawing clean water back only when pot has no food/broth and conserves exact volume', () => {
+    const pot = newItem(VESSEL.boil);
+    expect(canDrawPotWater(pot)).toBe('empty');
+    const added = addPotWater(pot, 0.4);
+    expect(added).toBeCloseTo(0.4, 4);
+    expect(potWaterOf(pot)).toBeCloseTo(0.4, 4);
+    expect(canDrawPotWater(pot)).toBeNull();
+    const drawn = takePotWater(pot, 0.15);
+    expect(drawn).toBeCloseTo(0.15, 4);
+    expect(potWaterOf(pot)).toBeCloseTo(0.25, 4);
+    // Adding an ingredient immediately blocks drawing clean water back
+    addPortion(pot, { id: 'potato' });
+    expect(canDrawPotWater(pot)).toBe('has_food');
+    expect(takePotWater(pot, 0.1)).toBe(0);
   });
 });
 
 describe('the recipe book', () => {
-  const stove = (...ids: string[]): ReturnType<typeof dishUp> => {
+  const stove = (doStir: boolean, ...ids: string[]): ReturnType<typeof dishUp> => {
     const s = stoveWith(VESSEL.fry, ...ids);
-    seasonPot(s, 'salt');
-    burn(s, COOK_S.fry / (1 + 0.25 * cutShare(potOf(s)!)));
+    if (doStir) {
+      burn(s, 7);
+      stir(s);
+      burn(s, COOK_S.fry - 7);
+    } else {
+      burn(s, COOK_S.fry);
+    }
     return dishUp(s, PLATE);
   };
 
   it('takes in what was made: the first time, the first perfect time, how often', () => {
     const book = newBook();
-    const a = stove('tomato', 'egg')!;
+    const a = stove(false, 'tomato', 'egg')!;
+    expect(a.outcome.perfect).toBe(false);
     expect(note(book, a.way, a.items, a.outcome)).toEqual({ first: true, firstPerfect: false, newFail: false });
-    const b = stove('*tomato', 'egg')!;
+    const b = stove(true, 'tomato', 'egg')!;
     expect(b.outcome.perfect).toBe(true);
     expect(note(book, b.way, b.items, b.outcome)).toEqual({ first: false, firstPerfect: true, newFail: false });
     expect(note(book, b.way, b.items, b.outcome)).toEqual({ first: false, firstPerfect: false, newFail: false });
@@ -456,7 +417,7 @@ describe('the recipe book', () => {
 
   it('remembers a toxic failed combination, whatever order it went in', () => {
     const book = newBook();
-    const m = stove('fly_agaric', 'honey')!;
+    const m = stove(false, 'fly_agaric', 'honey')!;
     expect(m.outcome.fail).toBe('mess');
     expect(note(book, m.way, m.items, m.outcome).newFail).toBe(true);
     expect(note(book, m.way, m.items, m.outcome).newFail).toBe(false);

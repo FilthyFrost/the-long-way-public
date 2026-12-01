@@ -12,7 +12,7 @@ import { BRAKE_HEAT, brakeBite, heatKindOf, stepBrakeHeat, type BrakeHeatKind } 
 import { syncTireCond } from './build';
 import { frameDef } from './frames';
 import { derive, SURFACE_N, tankFuel, type Derived } from './derive';
-import { burstPerKm, SLIDE_WEAR, wearPerMetre, wetGrip } from './tyres';
+import { burstPerKm, OVERLOAD_WEAR_CAP, SLIDE_WEAR, wearPerMetre, wetGrip } from './tyres';
 import { Surface } from '../world/ground';
 import { isManuallyCleanable, isMechanicalPart, mechanicalWearVisual, partDef } from './parts';
 import { batteryCharge, crankProblems, driveProblems, fuelQuality, runProblems, type Problem } from './rules';
@@ -41,16 +41,19 @@ export const REFILL_ABSORB_CAP = 25;
 export const FLAT_SHRED_KM = 3.5;
 
 /**
- * World v8 four-system wear:
- *   - Engine: 0.08/h time wear + 0.0020/km distance wear (x wearK); overheat past 85% heat wears 0.00045/s per point x wearK;
+ * World v9 four-system wear (Milestone 3 §8.1–8.2):
+ *   - Engine: 0.10/h time wear + 0.0035/km distance wear (x wearK); overheat past 85% heat wears 0.00045/s per point x wearK;
  *     oil burn 0.08 L/h (new) -> 1.0 L/h (worn) x wearK; low oil (<15%) wears 0.004/s x wearK.
+ *     At cond <= 0 (limp mode): true 0.68x torque <= 20 km/h tapering to 0 at LIMP_KMH = 26 km/h, and intact-cooling
+ *     steady-state heat clamped <= LIMP_HEAT_CAP (82%) so low-speed crawling never triggers 95% overheat stall lock.
  *   - Radiator (stateless, no temperature/boiling): WATER_H = 0.38 L/h, COOLANT_H = 0.08 L/h, scaled by engine
  *     displacement/heat & hot ambient (>25°C) x wearK; pure water ages radiator 0.05/h (coolant 0.02/h);
  *     cond scales cooling via 2c - c^2 and leaks < 0.35.
  */
-const ENGINE_WEAR_H = 0.08;
-const ENGINE_WEAR_KM = 0.002;
-const LIMP_KMH = 38;
+export const ENGINE_WEAR_H = 0.1;
+export const ENGINE_WEAR_KM = 0.0035;
+export const LIMP_KMH = 26;
+export const LIMP_HEAT_CAP = 82;
 const OIL_SOUND = 0.08;
 const OIL_WORN = 1.0;
 const WATER_H = 0.38;
@@ -247,6 +250,8 @@ export class ModSystems {
   private refillAbsorbed = 0;
   /** hysteresis latch: true after appliances were shed at the 20% starter-keep reserve */
   private applianceCut = false;
+  /** hysteresis latch: true after parked exterior lights were shed at the 20% starter-keep reserve */
+  lightsCut = false;
   /** true when the vehicle's interior dome light is actually powered and illuminated */
   domeLit = false;
   /** live electrical telemetry (W at 1x player-facing wattage scale) for HUD power readouts */
@@ -422,10 +427,12 @@ export class ModSystems {
     const bat = this.instOf('battery');
     if (!bat) {
       this.applianceCut = true;
+      this.lightsCut = true;
       this.domeLit = false;
       this.applianceW = 0;
     } else if ((bat.fluids.charge ?? 0) >= STARTER_KEEP + 0.005) {
       this.applianceCut = false;
+      this.lightsCut = false;
     }
     return this.derived;
   }
@@ -569,6 +576,7 @@ export class ModSystems {
     if (crankProblems(this.build).length || runProblems(this.build).some((p) => p.severity === 'block')) return false;
     this.running = true;
     this.cranking = false;
+    this.lightsCut = false;
     this.refillAbsorbed = 0;
     const ei = this.instOf('engine');
     if (ei?.refillAbsorbed !== undefined) delete ei.refillAbsorbed;
@@ -613,7 +621,11 @@ export class ModSystems {
   }
 
   get lightsOn(): boolean {
-    return this.lights !== 'off' && batteryCharge(this.build) > 0.02 && this.hasPart('headlight');
+    if (this.lights === 'off' || !this.hasPart('headlight')) return false;
+    const charge = batteryCharge(this.build);
+    if (this.running) return charge > 0.02 || this.altW > 0;
+    if (this.lightsCut) return false;
+    return charge > STARTER_KEEP - 1e-6;
   }
 
   /** what keeps it from going: the first blocking problem (for the self-check and the HUD) */
@@ -655,6 +667,7 @@ export class ModSystems {
           this.running = true;
           this.cranking = false;
           this.crankT = 0;
+          this.lightsCut = false;
           const q = eng ? fuelQuality(eng, b) : null;
           this.sputter = q && q.wrong > 0.05 && !q.runs ? 1.8 : -1;
         } else if (this.crankT > 2.2) {
@@ -702,15 +715,24 @@ export class ModSystems {
       }
       // the oil it burns: 0.08 L/h sound, up to 1.0 L/h worn out (x wearK)
       if (ei && ei.fluids.oilL !== undefined) ei.fluids.oilL = Math.max(0, ei.fluids.oilL - ((OIL_SOUND + (OIL_WORN - OIL_SOUND) * (1 - ei.cond)) / 3600) * dt * this.wearK);
-      if (ei) torqueMul *= 0.55 + 0.45 * ei.cond;
-      // worn out: a limp — weak, and no faster than a jog of a car
-      if (ei && ei.cond <= 0) {
-        torqueMul *= sim.speed * 3.6 > LIMP_KMH ? 0 : 0.5;
-        if (!this.limpSaid) {
-          this.limpSaid = true;
-          this.sayText('limp', { zh: '发动机不行了，只能慢慢挪', en: 'The engine is worn out: it will only crawl.' });
+      // Milestone 3 §8.2: monotonic condition torque (0.65x..1.00x) when cond > 0;
+      // worn out (cond <= 0) enters limp mode with true 0.68x torque <= 20 km/h tapering linearly to 0 at LIMP_KMH (26 km/h).
+      if (ei) {
+        if (ei.cond > 0) {
+          torqueMul *= 0.65 + 0.35 * ei.cond;
+          this.limpSaid = false;
+        } else {
+          const kmh = Math.abs(sim.speed) * 3.6;
+          const limpFactor = kmh <= 20 ? 0.68 : kmh < LIMP_KMH ? 0.68 * ((LIMP_KMH - kmh) / (LIMP_KMH - 20)) : 0;
+          torqueMul *= limpFactor;
+          if (!this.limpSaid) {
+            this.limpSaid = true;
+            this.sayText('limp', { zh: '发动机不行了，只能慢慢挪', en: 'The engine is worn out: it will only crawl.' });
+          }
         }
-      } else this.limpSaid = false;
+      } else {
+        this.limpSaid = false;
+      }
     }
     if (!eng) canRun = false;
 
@@ -768,11 +790,22 @@ export class ModSystems {
       const load = Math.max(0, Math.min(1, Math.max(sim.throttle * 0.45, sim.engineKw / Math.max(1, d.peakKw))));
       const kEng = Math.pow(e.heat ?? 1, 0.6);
       const cEng = eiNow ? Math.max(0, Math.min(1, eiNow.cond)) : 1;
+      const limp = cEng <= 0;
       const kAmb = Math.max(0.82, Math.min(1.18, 1 - (amb - 20) * 0.005));
-      const heatGen = (1.5 + (1.98 - 1.5) * load) * kEng * (1 + 0.22 * (1 - cEng));
+      // Milestone 3 §8.2: in limp mode (cEng <= 0), omit the +22% worn heat penalty and scale load heat to limp output;
+      // when cooling is intact, clamp steady-state limp heat <= LIMP_HEAT_CAP (82%, below HEAT_HOT=85 / HEAT_SHUTDOWN=95)
+      // so low-speed crawling never triggers overheat stall lock while missing/dry radiators still overheat to 95%.
+      const effLoad = limp ? load * 0.68 : load;
+      const wornHeatMul = limp ? 1 : 1 + 0.22 * (1 - cEng);
+      const heatGen = (1.5 + (1.98 - 1.5) * effLoad) * kEng * wornHeatMul;
       const airCool = 0.12 + 0.14 * vK;
       const dH = heatGen - airCool - qCool - 1.05 * (this.heat / 100) * kAmb;
-      this.heat = Math.max(0, Math.min(100, this.heat + dH * stepDt));
+      let nextHeat = Math.max(0, Math.min(100, this.heat + dH * stepDt));
+      const coolingIntact = e.cooling === 'air' || (radFill > 0.05 && (this.instOf('radiator')?.cond ?? 0) > 0.05);
+      if (limp && coolingIntact && nextHeat > LIMP_HEAT_CAP) {
+        nextHeat = this.heat <= LIMP_HEAT_CAP ? LIMP_HEAT_CAP : Math.min(this.heat, Math.max(LIMP_HEAT_CAP, this.heat - 1.2 * stepDt));
+      }
+      this.heat = nextHeat;
     } else if (this.heat > floor) {
       const dryRate = env.hoodOpen ? 0.9 : 0.55;
       const wetRate = 1.8 + 0.6 * Math.max(0, Math.min(1, radEff));
@@ -969,30 +1002,38 @@ export class ModSystems {
     return h ? (partDef(h.part).panel?.cooling ?? 0) : 0.05;
   }
 
-  private chassisLoadKwNoDome(): number {
-    const d = this.derived;
+  /** drain-to-0 chassis loads excluding dome light and exterior lamps (horn + radio) */
+  private baseChassisLoadKwNoDome(): number {
     let loadKw = 0;
-    if (this.lightsOn) {
-      const mounts = d.frame.mounts;
-      for (let i = 0; i < mounts.length; i++) {
-        const m = mounts[i];
-        if (m.cat !== 'headlight' && m.cat !== 'taillight' && m.cat !== 'roof') continue;
-        const p = this.build.parts[m.id];
-        if (!p) continue;
-        const def = partDef(p.part);
-        // (a roof light bar comes on with the high beam)
-        loadKw +=
-          ((def.lamp?.watts ?? 0) * (this.lights === 'high' && m.cat === 'headlight' ? 1.3 : 1) +
-            (this.lights === 'high' ? (def.roof?.lightW ?? 0) : 0)) /
-          1000;
-      }
-    }
     if (this.horn) loadKw += 0.06;
     const radio = this.instOf('radio');
     const radioActive = !!(radio && radio.tape && this.radioOn && (radio.vol ?? 10) > 0);
     if (!radioActive && this.radioOn) this.radioOn = false;
     if (radioActive) loadKw += (partDef(radio!.part).radio?.watts ?? 0) / 1000;
     return loadKw;
+  }
+
+  /** demanded exterior vehicle lighting watts (headlights, taillights, high-beam roof light bar) when switch is on */
+  private exteriorLightsW(): number {
+    if (this.lights === 'off' || !this.hasPart('headlight')) return 0;
+    const mounts = this.derived.frame.mounts;
+    let watts = 0;
+    for (let i = 0; i < mounts.length; i++) {
+      const m = mounts[i];
+      if (m.cat !== 'headlight' && m.cat !== 'taillight' && m.cat !== 'roof') continue;
+      const p = this.build.parts[m.id];
+      if (!p) continue;
+      const def = partDef(p.part);
+      // (a roof light bar comes on with the high beam)
+      watts +=
+        (def.lamp?.watts ?? 0) * (this.lights === 'high' && m.cat === 'headlight' ? 1.3 : 1) +
+        (this.lights === 'high' ? (def.roof?.lightW ?? 0) : 0);
+    }
+    return watts;
+  }
+
+  private chassisLoadKwNoDome(): number {
+    return this.baseChassisLoadKwNoDome() + (this.lightsOn ? this.exteriorLightsW() / 1000 : 0);
   }
 
   private liveGenW(sun: number): number {
@@ -1006,7 +1047,9 @@ export class ModSystems {
 
   /**
    * Single-authority net electrical ledger (alternator + solar - chassis loads - camper appliances).
-   * Chassis loads (headlights, horn, radio, interior dome light) drain down to 0%.
+   * Drain-to-0 chassis loads (horn, radio, interior dome light) drain down to 0%.
+   * Exterior vehicle lights (headlight, taillight, roof light bar) are never shed while the engine is running,
+   * and when parked (!this.running) are protected by STARTER_KEEP (20%) with +0.5% anti-strobe hysteresis.
    * Living appliances respect STARTER_KEEP (20%) strictly: when net power is negative and the battery would drop
    * below 20%, appliances shed (returns false) and only net chassis load/generation is committed.
    */
@@ -1019,17 +1062,19 @@ export class ModSystems {
     const roof = this.instOf('roof');
     const solarW = (roof ? (partDef(roof.part).roof?.solarW ?? 0) : 0) * sunEff;
     const genW = altW + solarW;
-    let loadKw = this.chassisLoadKwNoDome();
+    const baseNoDomeW = this.baseChassisLoadKwNoDome() * 1000;
     const bat = this.instOf('battery');
 
     if (!bat) {
       this.altW = altW;
       this.solarW = solarW;
-      this.carLoadW = loadKw * 1000;
+      this.carLoadW = baseNoDomeW;
       this.applianceW = 0;
       this.domeLit = false;
       this.applianceCut = true;
+      this.lightsCut = true;
       this.dash.battery = 0;
+      this.dash.lightsOn = false;
       return false;
     }
 
@@ -1041,21 +1086,81 @@ export class ModSystems {
     }
 
     const c = bat.fluids.charge ?? 0;
+    const cap = partDef(bat.part).battery!.kWh;
     const domeWanted = !!env.domeOn;
-    const domeOnNow = domeWanted && (c > 0.001 || genW >= CEILING_W + loadKw * 1000);
-    if (domeOnNow) loadKw += CEILING_W / 1000;
+    const domeOnNow = domeWanted && (c > 0.001 || genW >= CEILING_W + baseNoDomeW);
+    const baseW = baseNoDomeW + (domeOnNow ? CEILING_W : 0);
+
+    // Exterior vehicle lights (headlight, taillight, roof light bar):
+    // never shed while engine is running; when parked (!running), protected by STARTER_KEEP = 20% + hysteresis.
+    const demandExtW = this.exteriorLightsW();
+    const lightsWanted = this.lights !== 'off' && this.hasPart('headlight');
+    let extW = 0;
+    let cAfterPartialLights: number | null = null;
+    if (lightsWanted) {
+      if (this.running) {
+        this.lightsCut = false;
+        if (c > 0.02 || genW >= baseW + demandExtW) extW = demandExtW;
+      } else {
+        const netBaseW = genW - baseW;
+        const netWithLightsW = netBaseW - demandExtW;
+        const dBase = stepDt > 0 ? ((netBaseW / 1000) * GAME * stepDt) / 3600 / cap : 0;
+        const dExt = stepDt > 0 && demandExtW > 0 ? ((demandExtW / 1000) * GAME * stepDt) / 3600 / cap : 0;
+        const canResume = c >= STARTER_KEEP + 0.005 || (c >= STARTER_KEEP - 1e-6 && netWithLightsW >= 0);
+        if (this.lightsCut && !canResume) {
+          extW = 0;
+        } else if (c < STARTER_KEEP - 1e-6) {
+          this.lightsCut = true;
+          extW = 0;
+        } else if (netWithLightsW >= 0) {
+          this.lightsCut = false;
+          extW = demandExtW;
+        } else if (c <= STARTER_KEEP + 1e-9) {
+          this.lightsCut = true;
+          extW = 0;
+        } else {
+          const cEnd = c + dBase - dExt;
+          if (cEnd >= STARTER_KEEP - 1e-9) {
+            this.lightsCut = false;
+            extW = demandExtW;
+          } else {
+            // Parked exterior lights reached STARTER_KEEP mid-step: drain cleanly down to 20% then shed,
+            // letting only remaining drain-to-0 base loads / solar apply over the rest of the step.
+            const denom = dExt - dBase;
+            const f = denom > 1e-12 ? Math.max(0, Math.min(1, (c - STARTER_KEEP) / denom)) : 0;
+            this.lightsCut = true;
+            extW = 0;
+            cAfterPartialLights = Math.min(1, Math.max(0, STARTER_KEEP + (1 - f) * dBase));
+          }
+        }
+      }
+    } else if (this.running || c >= STARTER_KEEP + 0.005) {
+      this.lightsCut = false;
+    }
 
     this.altW = altW;
     this.solarW = solarW;
-    this.carLoadW = loadKw * 1000;
+    this.carLoadW = baseW + extW;
     this.domeLit = domeOnNow;
 
     const appW = Number.isFinite(applianceW) && applianceW > 0 ? applianceW : 0;
     const netChassisW = genW - this.carLoadW;
     const netAllW = netChassisW - appW;
-    const cap = partDef(bat.part).battery!.kWh;
     const dChassis = stepDt > 0 ? ((netChassisW / 1000) * GAME * stepDt) / 3600 / cap : 0;
     const dApp = stepDt > 0 && appW > 0 ? ((appW / 1000) * GAME * stepDt) / 3600 / cap : 0;
+
+    if (cAfterPartialLights !== null) {
+      const cNext = cAfterPartialLights;
+      bat.fluids.charge = cNext;
+      if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
+      this.applianceW = 0;
+      if (appW > 0) this.applianceCut = true;
+      else if (cNext >= STARTER_KEEP + 0.005 || (cNext >= STARTER_KEEP - 1e-9 && netChassisW > 0)) this.applianceCut = false;
+      this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
+      this.dash.battery = cNext;
+      this.dash.lightsOn = this.lightsOn;
+      return appW <= 0 && (cNext > STARTER_KEEP || (cNext >= STARTER_KEEP - 1e-6 && netChassisW > 0));
+    }
 
     if (appW <= 0) {
       const cNext = Math.min(1, Math.max(0, c + dChassis));
@@ -1067,6 +1172,7 @@ export class ModSystems {
       }
       this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
       this.dash.battery = cNext;
+      this.dash.lightsOn = this.lightsOn;
       return cNext > STARTER_KEEP || (cNext >= STARTER_KEEP - 1e-6 && netChassisW > 0);
     }
 
@@ -1081,6 +1187,7 @@ export class ModSystems {
       this.applianceW = appW;
       this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netAllW >= 0));
       this.dash.battery = cNext;
+      this.dash.lightsOn = this.lightsOn;
       return true;
     }
 
@@ -1091,6 +1198,7 @@ export class ModSystems {
     if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
     this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
     this.dash.battery = cNext;
+    this.dash.lightsOn = this.lightsOn;
     return false;
   }
 
@@ -1297,7 +1405,7 @@ export class ModSystems {
       if (eiDrive.cond < prevDrive) advanceMechanicalWear(eiDrive, 1 - prevDrive, 1 - eiDrive.cond);
     }
     const hotTyreK = env.ambientC > 32 ? 1.15 : 1.0;
-    const loadK = Math.max(1.0, Math.min(1.6, this.derived.mass / Math.max(1, this.derived.stockMass)));
+    const loadK = Math.max(1.0, Math.min(OVERLOAD_WEAR_CAP, this.derived.mass / Math.max(1, this.derived.stockMass)));
     const gb = this.instOf('gearbox');
     if (gb) {
       const prevGb = gb.cond;
@@ -1456,7 +1564,7 @@ export class ModSystems {
     const keyOn = this.running || this.cranking;
     dd.lamps.battery = keyOn && (!this.running || dd.battery < 0.15);
     dd.lamps.oil = keyOn && dd.oil < 0.2;
-    dd.lamps.temp = this.heat >= HEAT_HOT;
+    dd.lamps.temp = this.heat >= HEAT_HOT || (this.running && !!ei && ei.cond <= 0 && this.heat >= HEAT_WARN);
     dd.lamps.fuel = t.total < Math.max(rsv * 1.5, dd.tankL * 0.1);
     dd.lamps.check = keyOn && this.firstProblem() !== null;
     const hubs = this.derived.wheels;

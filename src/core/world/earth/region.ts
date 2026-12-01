@@ -24,12 +24,12 @@ import { GRASSY, accentColour, barkColour, paletteOfPlace, patchesOf, stoneColou
 import { ROAD_BUILD, type RoadType } from '../../earth/roads';
 import { hash2 } from '../../math/rng';
 
-/** the journeys there are of the emergent Earth: version 4's, version 5's with its roads, version 7's — version 5's with a gentle beginning */
-export type EarthVersion = 4 | 5 | 7;
+/** the journeys there are of the emergent Earth: version 4's, version 5's with its roads, version 7's (12 km gentle), version 9's (20 km gentle) */
+export type EarthVersion = 4 | 5 | 7 | 9;
 
-/** the id of the region of a world's place k (a world of version 5's its own: its places are driven by roads of their own; version 7's its own: another journey) */
+/** the id of the region of a world's place k (each Earth version keeps its own prefix so same-seed worlds never collide) */
 export function earthRegionId(seed: number, k: number, version: EarthVersion = 4): string {
-  return version === 7 ? `earth7:${seed | 0}:${k}` : version === 5 ? `earth5:${seed | 0}:${k}` : `earth:${seed | 0}:${k}`;
+  return version === 9 ? `earth9:${seed | 0}:${k}` : version === 7 ? `earth7:${seed | 0}:${k}` : version === 5 ? `earth5:${seed | 0}:${k}` : `earth:${seed | 0}:${k}`;
 }
 
 /** the land's own noise of place k (in place of a registry index: biomes.ts RegionDef.noise) */

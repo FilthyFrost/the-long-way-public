@@ -11,9 +11,12 @@
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
+import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
+import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken } from '../../../../core/modcar/durability';
 import { itemDef, itemPaint, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
 import {
+  abortBrew,
   coffeeLack,
   coffeeMissingList,
   coffeeOf,
@@ -61,6 +64,21 @@ const WHY_GRINDING: Text = T('正在磨豆', 'Grinding');
 const WHY_BREWING: Text = T('正在煮', 'Brewing');
 const WHY_POURING: Text = T('正在流', 'Pouring');
 const WHY_USE_SWITCH: Text = T('请按红开关', 'Use switch');
+const BROKEN_MSG_ZH = '咖啡机已报废停机（不可维修，可送入回收机返材）';
+const BROKEN_MSG_EN = 'Coffee machine broke down (unrepairable, recycle for materials)';
+const WORD_BROKEN: Text = T(BROKEN_MSG_ZH, BROKEN_MSG_EN);
+const WORD_SWITCH_BROKEN: Text = T('已报废停机', 'Broken');
+const WHY_BROKEN: Text = T('已报废停机（不可维修）', 'Broken (unrepairable)');
+
+function wearKOf(ctx: GameContext | null): number {
+  if (!ctx) return 1;
+  const liveDiff = (ctx as { difficulty?: unknown }).difficulty;
+  if (liveDiff !== undefined) return DIFFICULTY[difficultyOf(liveDiff)].wear;
+  const v0 = ctx.vehicles?.[0]?.sys?.wearK;
+  if (typeof v0 === 'number' && Number.isFinite(v0) && v0 > 0) return v0;
+  if (ctx.params?.difficulty !== undefined) return DIFFICULTY[difficultyOf(ctx.params.difficulty)].wear;
+  return 1;
+}
 
 const TAKE_PLACE_POT = { ok: true, word: T('放上咖啡壶', 'Place pot') } as const;
 const TAKE_PLACE_MUG = { ok: true, word: T('放上搪瓷杯', 'Place mug') } as const;
@@ -160,6 +178,16 @@ let activeCoffeeSys: NdCoffee | null = null;
 
 registerItemCardLines({ item: ND_COFFEE_MACHINE }, (inst, card) => {
   const s = coffeeOf(inst);
+  const broken = isBroken(inst);
+  const dur = durabilityOf(inst);
+  const leftPots = Math.ceil(dur * DURABILITY_SPECS.nd_coffee_machine.maxUnits - 1e-6);
+  card.bars.push({
+    label: '耐久',
+    value: dur,
+    max: 1,
+    text: broken ? '已报废停机' : `${Math.round(dur * 100)}%（约 ${Math.max(0, leftPots)} 壶）`,
+    tone: dur > 0.45 ? 'good' : dur > 0.2 ? 'mid' : 'bad',
+  });
   const fill = Math.max(0, s.fill ?? 0);
   card.bars.push({
     label: '咖啡豆',
@@ -169,6 +197,10 @@ registerItemCardLines({ item: ND_COFFEE_MACHINE }, (inst, card) => {
     tone: fill > 0.005 ? 'oil' : 'bad',
   });
   if (s.cup) card.rows.push({ value: itemDef(s.cup.item).name.zh, label: '杯座' });
+  if (broken) {
+    card.notes.push({ text: BROKEN_MSG_ZH, tone: 'warn' });
+    return;
+  }
   if (s.brew !== undefined) {
     card.notes.push({ text: `正在煮咖啡 (${ND_COFFEE.watts} W)`, tone: 'ok' });
     return;
@@ -235,6 +267,7 @@ class Part implements GarageDevice {
   }
   /** the hopper with a bag in the hands: LMB held a second pours it in */
   get holdS(): number | undefined {
+    if (isBroken(this.m.item)) return undefined;
     return this.kind === 'hopper' && bagIn(this.m.sys.held()) && takesBag(this.m.item) ? ND_COFFEE.pourS : undefined;
   }
   holding(p: number): void {
@@ -423,6 +456,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   // ------------------------------------------------------------------ what LMB & E do
 
   switchWord(m: Machine): Text {
+    if (isBroken(m.item)) return WORD_SWITCH_BROKEN;
     return working(m.item) ? WORD_BREWING : WORD_BREW;
   }
 
@@ -434,6 +468,15 @@ export class NdCoffee implements System<GameContext>, InteractSource {
 
   word(m: Machine, kind: PartKind): Text {
     const s = coffeeOf(m.item);
+    if (isBroken(m.item)) {
+      if (kind === 'cup' && s.cup) {
+        if (s.cup.item === 'coffee_pot') return WORD_TAKE_POT;
+        if (s.cup.item === 'nd_mug') return WORD_TAKE_MUG;
+        return T(`拿起 <b>${itemDef(s.cup.item).name.zh}</b>`, 'Take cup');
+      }
+      if (kind === 'switch') return WORD_SWITCH_BROKEN;
+      return WORD_BROKEN;
+    }
     if (kind === 'hopper') return WORD_POUR_BEANS;
     if (kind === 'cup') {
       if (!s.cup) return WORD_PLACE_CUP_EMPTY;
@@ -450,6 +493,10 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     const it = m.item;
     const s = coffeeOf(it);
     if (kind === 'switch') return null;
+    if (isBroken(it)) {
+      if (kind === 'cup' && s.cup) return null;
+      return WHY_BROKEN;
+    }
     if (kind === 'hopper') {
       if (working(it)) return this.busyWhy(it);
       if (bagIn(this.held())) return takesBag(it) ? null : WHY_FULL;
@@ -470,6 +517,12 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     if (!ctx) return;
     const it = m.item;
     const lang = ctx.ui.lang ?? 'zh';
+    if (isBroken(it)) {
+      blip('fail', 0.8);
+      ctx.sound('no_power', 0.6);
+      ctx.ui.say(lang === 'en' ? BROKEN_MSG_EN : BROKEN_MSG_ZH, 3.2);
+      return;
+    }
     blip('click', 0.8);
     if (working(it)) {
       const s = coffeeOf(it);
@@ -512,6 +565,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     const it = m.item;
     const s = coffeeOf(it);
     if (kind === 'hopper') {
+      if (isBroken(it)) return;
       // LMB held a second with a bag in the hands: in it goes, the hopper full, the bag gone
       const bag = bagIn(this.held());
       if (!bag || !pourBag(it)) return;
@@ -542,9 +596,9 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   }
 
   take(m: Machine, kind: PartKind, held: NonNullable<Held>): { ok: boolean; word: Text; keep?: boolean } | null {
-    // Switch and hopper never dock cups; water pouring into the coffee maker is removed.
+    // Switch and hopper never dock cups; broken machines refuse docking new cups; water pouring is removed.
     if (kind !== 'cup' && kind !== 'body') return null;
-    if (working(m.item) || coffeeOf(m.item).cup) return null;
+    if (isBroken(m.item) || working(m.item) || coffeeOf(m.item).cup) return null;
     if (held.kind !== 'item' || !isCup(held.item)) return null;
     if (itemCoolantRatio(held.item) > 1e-4) return TAKE_COOLANT;
     if ((held.item.litres ?? 0) > 1e-4 && held.item.state?.liquid && held.item.state.liquid !== 'coffee') return TAKE_OTHER_LIQ;
@@ -555,7 +609,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
 
   useWith(m: Machine, held: NonNullable<Held>): void {
     const ctx = this.ctx;
-    if (!ctx || held.kind !== 'item' || !isCup(held.item) || working(m.item)) return;
+    if (!ctx || held.kind !== 'item' || !isCup(held.item) || isBroken(m.item) || working(m.item)) return;
     if (!putCup(m.item, held.item)) {
       const p = ctx.player;
       if (!p.slots.includes(held)) p.receive(held);
@@ -581,7 +635,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     let bestDist = Infinity;
     for (let i = 0; i < this.list.length; i++) {
       const m = this.list[i];
-      if (m.l.shut) continue;
+      if (m.l.shut || isBroken(m.item)) continue;
       const s = coffeeOf(m.item);
       if (s.cup || working(m.item)) continue;
       m.l.obj.updateWorldMatrix(true, true);
@@ -616,7 +670,7 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     const ctx = this.ctx;
     const m = this.slotMachine;
     const h = this.slotHeld;
-    if (!ctx || !m || !h || h.kind !== 'item' || working(m.item)) return false;
+    if (!ctx || !m || !h || h.kind !== 'item' || isBroken(m.item) || working(m.item)) return false;
     if (!putCup(m.item, h.item)) return false;
     const p = ctx.player;
     const i = p.slots.indexOf(h);
@@ -633,9 +687,18 @@ export class NdCoffee implements System<GameContext>, InteractSource {
   step(dt: number, ctx: GameContext): void {
     this.time += dt;
     this.refresh(ctx);
+    const wearK = wearKOf(ctx);
     for (let i = 0; i < this.list.length; i++) {
       const m = this.list[i];
       const it = m.item;
+      if (isBroken(it)) {
+        if (working(it)) {
+          abortBrew(it);
+          if (it.state?.ndCoffee?.pour !== undefined) delete it.state.ndCoffee.pour;
+          ctx.loose.touch(m.l);
+        }
+        continue;
+      }
       if (!working(it)) continue;
       const powered = hasPowerOrHeat(ctx, m.l);
       const r = coffeeStep(it, dt, powered);
@@ -655,11 +718,22 @@ export class NdCoffee implements System<GameContext>, InteractSource {
       }
       if ((st.pour !== undefined || r.poured) && near) ctx.sound('pour_water');
       if (r.done) {
+        // Each completed brew pot drains (1 / 18) * wearK; at 0 enters unrepairable broken:true shutdown preserving model & docked cup
+        const drain = drainDurability(it, 1 / DURABILITY_SPECS.nd_coffee_machine.maxUnits, wearK);
         ctx.loose.touch(m.l);
-        const c = coffeeOf(it).cup;
-        if (near) {
-          ctx.sound('clean_ding', 0.5);
-          if (c) ctx.ui.say(ctx.ui.lang === 'en' ? 'Coffee is ready' : '咖啡好了', 2.2);
+        if (drain.depletedNow || isBroken(it)) {
+          ctx.emitSparks?.(m.l.x, m.l.y + 0.25, m.l.z, 0, 0.9, 0, 1.5, 10, 'spark');
+          if (near) {
+            ctx.sound('power_off', 0.85);
+            ctx.sound('tool_worn', 0.8);
+            ctx.ui.say(ctx.ui.lang === 'en' ? BROKEN_MSG_EN : BROKEN_MSG_ZH, 3.6);
+          }
+        } else {
+          const c = coffeeOf(it).cup;
+          if (near) {
+            ctx.sound('clean_ding', 0.5);
+            if (c) ctx.ui.say(ctx.ui.lang === 'en' ? 'Coffee is ready' : '咖啡好了', 2.2);
+          }
         }
       }
     }
@@ -806,10 +880,11 @@ export class NdCoffee implements System<GameContext>, InteractSource {
     }
     const it = m.item;
     const s = coffeeOf(it);
-    const activeWork = working(it);
-    // the lid: open while the hopper is looked at (and while a bag goes in)
-    const bagging = this.time - m.pourAt < 0.12;
-    const want = m.looked || bagging ? 1 : 0;
+    const broken = isBroken(it);
+    const activeWork = !broken && working(it);
+    // the lid: open while the hopper is looked at (and while a bag goes in), shut when broken
+    const bagging = !broken && this.time - m.pourAt < 0.12;
+    const want = !broken && (m.looked || bagging) ? 1 : 0;
     if (m.lidT !== want) m.lidT = want > m.lidT ? Math.min(1, m.lidT + dt / LID_S) : Math.max(0, m.lidT - dt / LID_S);
     if (m.lid) {
       const k = m.lidT * m.lidT * (3 - 2 * m.lidT);

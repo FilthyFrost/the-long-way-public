@@ -20,7 +20,7 @@ import type { System } from '../../../../core/kernel/systems';
 import type { SaveSlice } from '../../../../core/kernel/slices';
 import { hash2 } from '../../../../core/math/rng';
 import { itemDef, type DrinkLiquid } from '../../../../core/modcar/items';
-import { V8_VESSEL_FILL, v8Curve } from '../../../../core/modcar/v8Curves';
+import { curvesFor, v8Curve } from '../../../../core/modcar/v8Curves';
 import type { Text } from '../../../../core/modcar/types';
 import {
   catchRain,
@@ -453,10 +453,10 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       seen.add(l);
       l.device = true;
       if (this.lying.has(l)) continue;
-      // (found where a place laid it: by where, the same every visit; v8 gates large vessel fill by V8_VESSEL_FILL)
+      // (found where a place laid it: by where, the same every visit; v8/v9 gates large vessel fill by versioned vesselFill curve)
       const fillChance =
         ctx.world && ctx.world.rules.version >= 8
-          ? Math.min(1, v8Curve(V8_VESSEL_FILL, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
+          ? Math.min(1, v8Curve(curvesFor(ctx.world.rules.version).vesselFill, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
           : 1;
       if (l.item && foundFill(l.item, hash2(Math.round(l.x * 20), Math.round(l.z * 20), seed), fillChance)) this.rev = -1;
       const open = openingsOf(l);
@@ -486,7 +486,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     const ctx = this.ctx!;
     const fillScale =
       ctx.world && ctx.world.rules.version >= 8
-        ? Math.min(1, v8Curve(V8_VESSEL_FILL, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
+        ? Math.min(1, v8Curve(curvesFor(ctx.world.rules.version).vesselFill, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
         : 1;
     const start = Math.max(PUMP_MIN_L, pumpFound(seed, hashStr(key), fillScale));
     const p: Pump = {

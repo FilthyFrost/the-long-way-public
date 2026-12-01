@@ -22,7 +22,7 @@ describe('J5: three balanced difficulties (relaxed / standard / hard)', () => {
   it('keeps standard baseline identical to VITALS, orders relaxed < standard < hard, and coerces legacy ids safely', () => {
     expect(vitalsRules('standard')).toBe(VITALS);
     expect([...DIFFICULTIES]).toEqual(['relaxed', 'standard', 'hard']);
-    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].supply)).toEqual([1.35, 1, 0.7]);
+    expect(DIFFICULTIES.map((d) => DIFFICULTY[d].supply)).toEqual([1.35, 1, 0.72]);
     expect(DIFFICULTIES.map((d) => DIFFICULTY[d].name.zh)).toEqual(['轻松公路', '标准公路', '荒野挑战']);
     expect(difficultyOf('leisure')).toBe('relaxed');
     expect(difficultyOf('easy')).toBe('relaxed');

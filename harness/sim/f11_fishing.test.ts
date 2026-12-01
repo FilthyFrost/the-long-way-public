@@ -49,11 +49,11 @@ describe('F11: where the rod and the baits come from', () => {
     expect(rolls('coolbox', 200_000, 'camp').some((id) => id.startsWith('bait_'))).toBe(false);
   });
 
-  it('the baits are the fishing set\'s, kept back until one has a rod; each is a thing there is', () => {
+  it('the baits are unlocked world-wide across real containers (M3 §6.6, no longer held by fishing kit); each is a thing there is', () => {
     const kit = KITS.find((k) => k.id === 'fishing')!;
     expect((kit.main as { item?: string }).item).toBe('rod_willow');
-    for (const id of ['bait_worm', 'bait_spoon', 'bait_shrimp', 'bait_squid_strip']) {
-      expect(kit.held, id).toContain(id);
+    expect(kit.held).toBeUndefined();
+    for (const id of ['bait_worm', 'bait_bread', 'bait_spoon', 'bait_shrimp', 'bait_squid_strip']) {
       expect(hasItem(id), id).toBe(true);
       expect(baitOfItem(id), id).toBeGreaterThanOrEqual(0);
     }
@@ -65,10 +65,10 @@ describe('F11: where the rod and the baits come from', () => {
     const made = RECIPES.filter((r) => 'item' in r.makes && rodOfItem(r.makes.item) >= 0);
     expect(made.map((r) => r.id).sort()).toEqual(['rod_heron', 'rod_pro', 'rod_sea', 'rod_swift']);
     expect(made.map((r) => [r.id, r.chapter]).sort()).toEqual([
-      ['rod_heron', 8],
-      ['rod_pro', 7],
-      ['rod_sea', 8],
-      ['rod_swift', 6],
+      ['rod_heron', 6],
+      ['rod_pro', 5],
+      ['rod_sea', 6],
+      ['rod_swift', 4],
     ]);
     // (the cane is found, never made)
     expect(RODS.map((r) => r.id).filter((id) => !made.some((m) => 'item' in m.makes && m.makes.item === id))).toEqual(['rod_willow']);
@@ -79,7 +79,7 @@ describe('F11: where the rod and the baits come from', () => {
     expect(road).toContain('rod_pro');
     expect(road).toContain('rod_sea');
     expect(road).not.toContain('rod_heron');
-    expect(nextBlueprint(8, new Set(road))).toBeNull();
+    expect(nextBlueprint(6, new Set(road))).toBeNull();
     // (… and the sheet is a thing there is: the third water's lord has it)
     expect(hasItem(blueprintOf('rod_heron'))).toBe(true);
   });

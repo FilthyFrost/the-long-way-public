@@ -141,8 +141,8 @@ export function placeModelOf(o: SiteObject, site: Site): PlaceModel | null {
     case 'bench':
       return { name: (Math.round(o.x * 3) ^ Math.round(o.z * 3)) & 1 ? 'bench' : 'bench_plain', repeat: 0 };
     case 'workbench':
-      // (a roadside garage's bench is the workshop's working one: ModGame.makeRoadWorkshop)
-      return site.kind === 'garage' ? null : { name: o.w >= 2.4 ? 'workbench_old' : 'workbench_old_s', repeat: 0 };
+      // (a roadside garage's or v9 outdoor workshop's bench is the workshop's working one: ModGame.makeRoadWorkshop)
+      return site.kind === 'garage' || site.hasWorkshop ? null : { name: o.w >= 2.4 ? 'workbench_old' : 'workbench_old_s', repeat: 0 };
     case 'fence':
       return { name: 'fence', repeat: 2.0, alt: 'fence_b', end: 'fence_post' };
     case 'rail':

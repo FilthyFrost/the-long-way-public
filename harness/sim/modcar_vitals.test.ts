@@ -91,14 +91,14 @@ describe('ModCar vitals', () => {
     expect(healthOf(c)).toBe(70);
   });
 
-  it('out in the cold, what one wears decides how fast one cools; under 32 °C one is frozen, slower, and it takes acute cap progressively', () => {
+  it('out in the cold, what one wears decides how fast one cools; under 32.5 °C one is frozen, slower, and it takes acute cap progressively (M3 §9.2)', () => {
     const cold = { ambientC: -20 };
     const bare = newVitals();
     const dressed = newVitals();
     run(bare, 30, { ...cold, warmth: 0 });
     run(dressed, 30, { ...cold, warmth: 37 });
-    // bare cools faster (capped at 0.22 °C/s) while winter-dressed stays warm
-    expect(bare.temp).toBeCloseTo(37.5 - 0.22 * 30, 1);
+    // bare cools faster (capped at maxCool = 0.10 °C/s) while winter-dressed stays warm
+    expect(bare.temp).toBeCloseTo(37.5 - 0.10 * 30, 1);
     expect(dressed.temp).toBeGreaterThan(37.0);
     const v = newVitals();
     v.temp = 31.9;
@@ -106,65 +106,65 @@ describe('ModCar vitals', () => {
     expect(has(v, 'hypo')).toBe(true);
     expect(feels(v)).toBe('frozen');
     expect(r.hurt).toBe(0);
-    expect(r.sapped).toBeGreaterThan(1.5);
-    expect(healthOf(v)).toBeLessThan(98.5);
+    expect(r.sapped).toBeGreaterThan(0.6);
+    expect(healthOf(v)).toBeLessThan(99.4);
     expect(v.hp).toBeCloseTo(healthOf(v), 5);
     expect(v.capWhy).toBe('cold');
     expect(speedFactor(v)).toBeCloseTo(0.75, 5);
-    // warm again: climbs at 0.20 °C/s, frost lingers 8 s (hypoLinger) after crossing 32 °C
+    // warm again: climbs at 0.20 °C/s, frost clears immediately upon crossing 32.5 °C (hypoLinger = 0)
     run(v, 25, { ambientC: 25 });
-    expect(v.temp).toBeGreaterThan(32);
-    run(v, 9, { ambientC: 25 });
+    expect(v.temp).toBeGreaterThan(32.5);
     expect(has(v, 'hypo')).toBe(false);
-    // drunk: no cold immunity — alcohol accelerates cold loss in freezing air (P2-4)
+    // drunk: no cold immunity — alcohol accelerates cold loss in freezing air (P2-4, checked in unsaturated regime)
     const sober = newVitals();
     const d = newVitals();
     drink(d, 'alcohol', 0.1);
-    run(sober, 20, { ...cold, warmth: 0 });
-    run(d, 20, { ...cold, warmth: 0 });
+    run(sober, 20, { ambientC: 10, warmth: 0 });
+    run(d, 20, { ambientC: 10, warmth: 0 });
     expect(has(d, 'drunk')).toBe(true);
     expect(d.temp).toBeLessThan(sober.temp);
   });
 
-  it('the heat: smoothstep clothing heat line protects AC cabs, desert sun heats fast, continuous thirst 1-3x, progressive cap drain', () => {
-    expect(airLines(4, false)).toEqual({ cold: 14, hot: 33.5 - 0.35 * 4 });
-    expect(airLines(40, false, VITALS, 40).hot).toBeCloseTo(19.5, 9);
+  it('the heat: smoothstep clothing heat line protects AC cabs, 2-tier M3 §9.2 thresholds (38.5 warn / 40.5 danger), continuous thirst 1-3x, progressive cap drain', () => {
+    expect(airLines(4, false)).toEqual({ cold: 14, hot: 33.5 - 0.25 * 4 });
+    expect(airLines(40, false, VITALS, 40).hot).toBeCloseTo(23.5, 9);
     // smoothstep protects thick winter coat inside 22 °C AC cab
     expect(airLines(35, false, VITALS, 22).hot).toBeCloseTo(33.5, 9);
-    // wet chill scales smoothly with ambient cold (effC undefined defaults to 12 °C cold gap; 19 °C light rain stays safe)
-    expect(airLines(4, true)).toEqual({ cold: 26, hot: 33.5 - 0.35 * 4 });
+    // wet chill uses wetColdBase = 16 and wetShiftCap = 8 (effC undefined defaults to 12 °C gap -> 8 °C shift; 19 °C rain safe)
+    expect(airLines(4, true)).toEqual({ cold: 22, hot: 33.5 - 0.25 * 4 });
     expect(airLines(0, true, VITALS, 19).cold).toBeLessThanOrEqual(19);
     const desert = { ambientC: 32, sunLoadC: 8 }; // effC = 40 °C desert sun
     const bare = newVitals();
     const coat = newVitals();
     let sBare = 0;
-    while (!has(bare, 'heat') && sBare < 120) {
+    while (!has(bare, 'heat') && sBare < 200) {
       bare.food = bare.water = 100;
       stepVitals(bare, { ...AIR, ...desert, warmth: 0, dt: 0.5 });
       sBare += 0.5;
     }
     let sCoat = 0;
-    while (!has(coat, 'heat') && sCoat < 120) {
+    while (!has(coat, 'heat') && sCoat < 200) {
       coat.food = coat.water = 100;
       stepVitals(coat, { ...AIR, ...desert, warmth: 35, dt: 0.5 });
       sCoat += 0.5;
     }
-    // bare ~56 s, winter coat ~20 s under calibrated heatLine 33.5 °C
-    expect(sBare).toBeGreaterThan(50);
-    expect(sBare).toBeLessThan(62);
-    expect(sCoat).toBeGreaterThan(17);
-    expect(sCoat).toBeLessThan(23);
-    // heat-struck: progressive acute cap drain, slower on one's feet
+    // M3 §9.2: heatAbove 40.5, heatGain 0.0032, maxHeat 0.04, heatPerWarmth 0.25 -> bare ~144 s, winter coat ~75 s
+    expect(sBare).toBeGreaterThan(135);
+    expect(sBare).toBeLessThan(155);
+    expect(sCoat).toBeGreaterThan(68);
+    expect(sCoat).toBeLessThan(82);
+    // heat-struck: progressive acute cap drain (0.06 + 0.24*sev), slower on one's feet
     const r = run(bare, 10, { ...desert, warmth: 0 });
-    expect(r.sapped).toBeGreaterThan(1.5);
+    expect(r.sapped).toBeGreaterThan(0.6);
     expect(bare.capWhy).toBe('heat');
     expect(speedFactor(bare)).toBeCloseTo(0.85, 5);
-    // continuous thirst multiplier in 40 °C bare (Δhot = 6.5 -> 1.52x)
+    // continuous thirst multiplier in 40 °C bare (Δhot = 6.5 -> ~1.52x, plus +15% Tier-1 warm penalty)
     const a = newVitals();
     const b = newVitals();
     run(a, 100, { ambientC: 22, warmth: 0 });
     run(b, 100, { ...desert, warmth: 0 });
-    expect((100 - b.water) / (100 - a.water)).toBeCloseTo(1.52, 1);
+    expect((100 - b.water) / (100 - a.water)).toBeGreaterThan(1.45);
+    expect((100 - b.water) / (100 - a.water)).toBeLessThan(1.9);
     // out of it (shade / AC cab): cools cleanly back to 37.5 °C; water drunk cools too
     const hot = newVitals();
     hot.temp = 39.6;

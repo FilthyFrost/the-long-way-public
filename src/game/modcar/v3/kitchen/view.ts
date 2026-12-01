@@ -11,9 +11,10 @@ import * as THREE from 'three';
 import { itemDef, itemPaint, newItem } from '../../../../core/modcar/items';
 import { WAYS, type Way } from '../../../../core/v3/kitchen/dishes';
 import { GAS, WAY_OF, type Portion } from '../../../../core/v3/kitchen/items';
-import { asksStir, bandsOf, electric, fireOf, gasOf, GAS_LOW, hasCanister, kitOf, phaseOf, potOf, underOf, vesselOf } from '../../../../core/v3/kitchen/kit';
+import { asksStir, bandsOf, electric, fireOf, gasOf, GAS_LOW, hasCanister, kitOf, phaseOf, potOf, POT_WATER_MAX, potWaterOf, shouldAutoPrep, SOUP_WATER_L, underOf, vesselOf } from '../../../../core/v3/kitchen/kit';
 import { FOOD_LOOK } from '../../../../core/v3/kitchen/looks';
 import { FOOD } from '../../../../core/v3/kitchen/pantry';
+import { classOf } from '../../../../core/v3/kitchen/standins';
 import { applyGhost } from '../../../render/carMaterials';
 import { globals } from '../../../render/shaderlib';
 import { cloneModel, itemGlb } from '../../assets';
@@ -245,15 +246,16 @@ function slotOf(k: number, n: number, r: number, out: THREE.Vector3): THREE.Vect
   return out.set(Math.cos(a) * r, 0, Math.sin(a) * r);
 }
 
-/** the model and the two colours of a portion as it lies in a pot or on a board */
-function portionLook(p: Portion): { model: string; paint: number; paint2: number } {
+/** the model and the two colours of a portion as it lies in a pot (Milestone 3 context-aware auto-prep) */
+function portionLook(p: Portion, way: Way, allIds: readonly string[]): { model: string; paint: number; paint2: number } {
   const look = FOOD_LOOK[p.id];
   if (!look) {
     const d = itemDef(p.id);
     return { model: d.model, paint: d.paint, paint2: d.paint2 };
   }
-  // cut, or never cut at all (poured, cracked): its prepared shape; whole otherwise (a shrimp has none: it is itself)
-  if (look.prep && (p.cut || !look.chop)) return { model: `prep_${look.prep}`, paint: look.flesh, paint2: look.skin };
+  if (look.prep && (!look.chop || p.cut || shouldAutoPrep(way, allIds, p.id, classOf))) {
+    return { model: `prep_${look.prep}`, paint: look.flesh, paint2: look.skin };
+  }
   return { model: `food_${p.id}`, paint: look.paint, paint2: look.paint2 };
 }
 
@@ -438,31 +440,35 @@ class Contents {
     this.group.add(this.bubblesGroup);
   }
 
-  /** sync slot models & smooth per-frame Maillard/searing colours (zero merge rebuild, zero heap alloc on steady frames) */
-  set(way: Way | null, items: readonly Portion[] | null, done: number, bands: readonly number[], lit: boolean, t: number): void {
+  /** sync slot models, smooth per-frame Maillard/searing colours & live kit_pot water surface (zero merge rebuild) */
+  set(way: Way | null, items: readonly Portion[] | null, done: number, bands: readonly number[], lit: boolean, t: number, waterL = 0, waterSpent = false): void {
     const room = way ? ROOM[way] : null;
-    if (!way || !room || !items || !items.length || room.cell === 0) {
-      if (this.activeCount > 0 || this.way !== null) this.clear();
+    const n = items ? Math.min(MAX_FOOD_SLOTS, items.length) : 0;
+    const dispWater = way === 'boil' ? (waterSpent ? Math.max(waterL, SOUP_WATER_L) : waterL) : 0;
+    const showLiq = !!room && room.liquid > 0 && dispWater > 0.004;
+    if (!way || !room || room.cell === 0 || (n === 0 && !showLiq)) {
+      if (this.activeCount > 0 || this.way !== null || this.liquidMesh.visible) this.clear();
       return;
     }
     this.way = way;
-    const n = Math.min(MAX_FOOD_SLOTS, items.length);
     this.activeCount = n;
     let sum = 0;
     let liquidHex = 0xd9c9a0;
     const over = bands[2] ?? 1.15;
     const burnt = bands[3] ?? 1.4;
+    const allIds = n > 0 ? items!.slice(0, n).map((x) => x.id) : [];
     for (let k = 0; k < MAX_FOOD_SLOTS; k++) {
       const s = this.slots[k];
       if (k >= n) {
         if (s.active) this.clearSlot(s);
         continue;
       }
-      const p = items[k];
-      const look = portionLook(p);
-      const key = `${way}|${p.id}${p.cut ? '*' : ''}|${n}`;
+      const p = items![k];
+      const look = portionLook(p, way, allIds);
+      const key = `${way}|${p.id}|${look.model}|${n}`;
       slotOf(k, n, room.r, this.posBuf);
-      s.basePos.set(this.posBuf.x, room.lift, this.posBuf.z);
+      const itemLift = way === 'boil' && showLiq ? Math.min(room.lift, 0.008 + clamp01(dispWater / POT_WATER_MAX) * 0.068) : room.lift;
+      s.basePos.set(this.posBuf.x, itemLift, this.posBuf.z);
       s.id = p.id;
       s.basePaint = look.paint;
       s.basePaint2 = look.paint2;
@@ -516,18 +522,20 @@ class Contents {
       this.oilMat.uniforms.uHeat.value = lit ? 1 : 0.3;
     }
 
-    // soup broth surface & simmering bubbles in boiling pot
-    const showLiq = room.liquid > 0 && n > 0;
+    // live water / soup broth surface & simmering bubbles in boiling pot (rises/falls smoothly 0..1.0 L)
     this.liquidMesh.visible = showLiq;
+    const liquidY = 0.006 + clamp01(dispWater / POT_WATER_MAX) * 0.1;
     if (showLiq) {
-      this.liquidMesh.position.y = room.liquid;
+      this.liquidMesh.position.y = liquidY;
       this.liquidMesh.scale.setScalar(room.liquidR);
-      this.tmpCol.setHex(cooked(liquidHex, '', way, done * 0.35, over, burnt));
+      const cleanWaterHex = 0x5f9fbe;
+      const brothHex = n > 0 ? mix(cleanWaterHex, cooked(liquidHex, '', way, done * 0.35, over, burnt), clamp01(0.28 + done * 0.72)) : cleanWaterHex;
+      this.tmpCol.setHex(brothHex);
       this.liquidMat.uniforms.uColor.value.copy(this.tmpCol);
       this.liquidMat.uniforms.uTime.value = t;
       this.liquidMat.uniforms.uBoil.value = lit ? clamp01(0.35 + done * 0.7) : 0;
     }
-    const showBubbles = showLiq && lit && done > 0.05;
+    const showBubbles = showLiq && lit && (done > 0.05 || (n > 0 && dispWater >= SOUP_WATER_L - 1e-4));
     this.bubblesGroup.visible = showBubbles;
     if (showBubbles) {
       const rate = 1.2 + 1.4 * clamp01(done);
@@ -536,7 +544,7 @@ class Contents {
         const age = ((t * rate * (0.75 + 0.08 * (i % 4)) + i * 0.37) % 1 + 1) % 1;
         const a = i * 2.39996 + Math.floor(t * rate + i) * 0.7;
         const rr = room.liquidR * 0.72 * Math.sqrt(((i * 0.618 + 0.13) % 1));
-        b.position.set(Math.cos(a) * rr, room.liquid + 0.002 + age * 0.006, Math.sin(a) * rr);
+        b.position.set(Math.cos(a) * rr, liquidY + 0.002 + age * 0.006, Math.sin(a) * rr);
         const sc = 0.005 + 0.013 * Math.sin(age * Math.PI);
         b.scale.setScalar(sc);
         b.visible = age < 0.92;
@@ -1380,8 +1388,6 @@ class UnitView {
   private knob: THREE.Object3D | null = null;
   private knobDot: KnobDot | null = null;
   private ownLid: THREE.Object3D | null = null;
-  private knife: THREE.Object3D | null = null;
-  private readonly knifeRest = new THREE.Vector3();
   private readonly lidRest = new THREE.Vector3();
   private lidR = 0.1;
   private vesselLidR = 0.1;
@@ -1413,8 +1419,6 @@ class UnitView {
   private vapAmt = 0;
   private vapDark = 0;
   private vapSteam = 1;
-  private boardFood: Model | null = null;
-  private boardKey = '';
   // movements
   private swapT = -1;
   private swapOld = false;
@@ -1425,9 +1429,7 @@ class UnitView {
   private touchT = 9;
   private stirT = 9;
   private addT = 9;
-  private chopT = 9;
-  private knifeAt = 0;
-  private seen = { chopped: 0, stirred: 0, added: 0 };
+  private seen = { stirred: 0, added: 0 };
   private said = 0;
   private readonly tossPose: TossPose = { dx: 0, dy: 0, rz: 0 };
 
@@ -1440,7 +1442,6 @@ class UnitView {
     this.holder.add(this.panPivot);
     this.contents = new Contents(view.mats, `kitchen:${unit.key}:pot`);
     this.panPivot.add(this.contents.group);
-    this.seen.chopped = unit.chopped;
     this.seen.stirred = unit.stirred;
     this.seen.added = unit.added;
   }
@@ -1473,12 +1474,10 @@ class UnitView {
       this.knob.parent?.add(this.knobDot.group);
     }
     this.ownLid = obj.getObjectByName('LID') ?? null;
-    this.knife = obj.getObjectByName('P_knife') ?? null;
     if (this.ownLid) {
       this.lidRest.copy(this.ownLid.position);
       this.lidR = lidRadius(this.ownLid);
     }
-    if (this.knife) this.knifeRest.copy(this.knife.position);
     const at = (name: string, into: THREE.Vector3): void => {
       const n = obj.getObjectByName(name);
       if (n) into.copy(n.position);
@@ -1499,10 +1498,6 @@ class UnitView {
     this.group.visible = !l.shut;
     this.resolve();
     // what just happened
-    if (u.chopped !== this.seen.chopped) {
-      this.seen.chopped = u.chopped;
-      this.chopT = 0;
-    }
     if (u.stirred !== this.seen.stirred) {
       this.seen.stirred = u.stirred;
       this.stirT = 0;
@@ -1517,10 +1512,8 @@ class UnitView {
     this.touchT += dt;
     this.stirT += dt;
     this.addT += dt;
-    this.chopT += dt;
 
     if (u.kind === 'stove') this.stove(dt, t, gain);
-    if (u.kind === 'board') this.board(dt);
 
     // the vessel: a stove's is a model set on its burner; a vessel by itself is the thing
     const v = vesselOf(it);
@@ -1587,7 +1580,7 @@ class UnitView {
       const lit = u.kind === 'stove' && fireOf(it) > 0;
       const baseY = u.kind === 'stove' ? (this.vessel?.node('M_food')?.position.y ?? 0.008) : this.mFood.y;
       this.contents.group.position.y = baseY;
-      this.contents.set(way, pot?.items ?? null, done, bands, lit, t);
+      this.contents.set(way, pot?.items ?? null, done, bands, lit, t, potWaterOf(it), !!pot?.waterSpent);
       this.contents.animate(way, lit, this.stirT, this.addT, t, this.seen.stirred, this.tossPose);
 
       // apply 4-phase big wok-toss motion to the pan (stove vessel pivot)
@@ -1620,8 +1613,9 @@ class UnitView {
       this.wokFlare?.update(dt, gain);
       this.tossFx?.update(dt, gain);
 
-      // the lid lifted while one looks in, or puts something in
-      const open = !!lid && !!way && (marked || ghosted || this.touchT < 1.4);
+      // the lid lifted while one looks in, puts something in, or pours/draws water
+      const waterActive = this.view.sysTime - u.waterPourAt < 0.25;
+      const open = !!lid && !!way && (marked || ghosted || this.touchT < 1.4 || waterActive);
       this.lidUp = approach(this.lidUp, open ? 1 : 0, dt, 9);
       if (lid) {
         const a = 1.05 * this.lidUp;
@@ -1784,36 +1778,6 @@ class UnitView {
     }
   }
 
-  private board(dt: number): void {
-    const u = this.unit;
-    const f = kitOf(u.item).food;
-    const key = f ? `${f.id}${f.cut ? '*' : ''}` : '';
-    if (key !== this.boardKey) {
-      this.boardKey = key;
-      this.boardFood?.dispose();
-      this.boardFood = null;
-      if (f) {
-        const pl = portionLook(f);
-        this.boardFood = new Model(this.view.mats, `kitchen:${u.key}:food`, pl.model, { paint: pl.paint, paint2: pl.paint2, matte: FOOD_GLOSS });
-        this.group.add(this.boardFood.obj);
-      }
-    }
-    const stroke = this.chopT < 0.26 ? Math.sin((this.chopT / 0.26) * Math.PI) : 0;
-    if (this.boardFood) {
-      this.boardFood.obj.position.copy(this.mFood);
-      this.boardFood.obj.scale.set(1 + 0.08 * stroke, 1 - 0.14 * stroke, 1 + 0.08 * stroke);
-      this.boardFood.frame();
-    }
-    const work = !!f && !f.cut;
-    this.knifeAt = approach(this.knifeAt, work || this.chopT < 0.4 ? 1 : 0, dt, 11);
-    if (this.knife) {
-      const k = this.knifeAt;
-      const r = this.knifeRest;
-      this.knife.position.set(r.x + (this.mFood.x + 0.03 - r.x) * k, r.y + (0.021 + 0.075 - 0.07 * stroke) * k, r.z + (this.mFood.z - r.z) * k);
-      this.knife.rotation.x = (Math.PI / 2) * k;
-    }
-  }
-
   /** where the thing in the hands would go on this, in this thing's own frame */
   place(slot: GhostAt['slot'], obj: THREE.Object3D, item: string): void {
     const u = this.unit;
@@ -1825,8 +1789,7 @@ class UnitView {
     } else if (slot === 'pot') {
       obj.position.copy(this.mPot);
       obj.rotation.y = ON_STOVE_YAW[item] ?? 0;
-    } else if (u.kind === 'board') obj.position.copy(this.mFood);
-    else {
+    } else {
       const v = vesselOf(u.item);
       const room = v ? ROOM[WAY_OF[v]] : ROOM.fry;
       const c = this.contents.group;
@@ -1844,15 +1807,10 @@ class UnitView {
       this.ownLid.position.copy(this.lidRest);
       this.ownLid.rotation.z = 0;
     }
-    if (this.knife) {
-      this.knife.position.copy(this.knifeRest);
-      this.knife.rotation.x = 0;
-    }
     this.knobDot?.dispose();
     this.can?.dispose();
     this.vessel?.dispose();
     this.base?.dispose();
-    this.boardFood?.dispose();
     this.contents.dispose();
     this.gauge?.dispose();
     this.wokFlare?.dispose();
@@ -1954,14 +1912,19 @@ export class KitchenView {
     this.heldContents();
   }
 
-  /** a vessel with food in it in the hands: its food with it, where it sits in the vessel (its M_food) */
+  get sysTime(): number {
+    return this.sys.time;
+  }
+
+  /** a vessel with food or water in it in the hands: its contents with it, where it sits in the vessel (its M_food) */
   private heldContents(): void {
     const ctx = this.ctx;
     const h = ctx.seated ? null : ctx.player.held;
     const v = h?.kind === 'item' ? vesselOf(h.item) : null;
     const pot = v && h?.kind === 'item' ? potOf(h.item) : undefined;
+    const w = v && h?.kind === 'item' && WAY_OF[v] === 'boil' ? potWaterOf(h.item) : 0;
     const model = ctx.heldThing.model;
-    if (h?.kind === 'item' && v && pot && pot.items.length && model) {
+    if (h?.kind === 'item' && v && ((pot && pot.items.length > 0) || w > 0.004) && model) {
       const c = (this.heldPot ??= new Contents(this.mats, 'kitchen:held:pot'));
       if (!this.heldHung || c.group.parent !== model) {
         const at = model.getObjectByName('M_food');
@@ -1969,7 +1932,7 @@ export class KitchenView {
         ctx.heldThing.hang(c.group);
         this.heldHung = true;
       }
-      c.set(WAY_OF[v], pot.items, pot.done ?? 0, bandsOf(h.item), false, this.t);
+      c.set(WAY_OF[v], pot?.items ?? null, pot?.done ?? 0, bandsOf(h.item), false, this.t, w, !!pot?.waterSpent);
       c.animate(WAY_OF[v], false, 9, 9, this.t, 0, this.heldPose);
       c.frame();
     } else if (this.heldHung && this.heldPot) {

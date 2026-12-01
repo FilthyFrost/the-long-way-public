@@ -1,30 +1,24 @@
 /**
- * How the kitchen's things work (docs/V3/plan/cooking.md §4, §5): a cassette stove that burns a canister of gas, the
- * vessel standing on it and what is in the vessel, a board one cuts on, a pinch of seasoning, and a plate the pot is
- * dished up onto. Everything here is the things' own state (items.ts ItemState.kit), read and changed in place: the
+ * How the kitchen's things work (Milestone 3 Zelda-lite cooking, §6.1 & §6.2): a cassette stove / two-burner stove
+ * burning canisters of gas (or an electric induction hob), the vessel standing on it and what is in the vessel,
+ * context-aware auto-prep on ingredient add, bidirectional soup-pot water pouring/drawback, and a plate/bowl the pot
+ * is dished up onto. Everything here is the things' own state (items.ts ItemState.kit), read and changed in place: the
  * game's module only says when (a key was pressed, a frame went by) and draws what it finds.
- *
- * A pot's doneness goes from 0 (raw) through 1 (just right) on: a vessel has its seconds on a high flame from raw to
- * right (COOK_S); a low flame takes twice as long and burns half the gas; what was cut cooks a quarter faster. A pan, a
- * pot and a grill ask to be stirred or turned half way: done then, the band of "just right" is wider (the steamer, the
- * oven and the kettle sit under their lids and are as forgiving without). A bowl has no heat: it is tossed.
  *
  * Pure: no clock but the dt it is handed, no randomness.
  */
+import { isBroken } from '../../modcar/durability';
 import { newItem, type ItemInstance } from '../../modcar/items';
-import { cook, DONE_BURNT, DONE_RIGHT, DONE_UNDER, POT_MAX, type ClassOf, type Outcome } from './cook';
+import { CATALYST_GARNISHES, cook, DONE_BURNT, DONE_RIGHT, DONE_UNDER, isSingleWholeProtein, POT_MAX, type ClassOf, type Outcome } from './cook';
 import { WAYS, type Way } from './dishes';
-import { BOARD, BOWL, dishItem, GAS, GAS_FULL, HOB, PLATE, SPICE, STOVE, STOVE2, VESSEL, WAY_OF, type KitState, type Portion, type PotState } from './items';
+import { BOWL, dishItem, GAS, GAS_FULL, HOB, PLATE, STOVE, STOVE2, VESSEL, WAY_OF, type KitState, type Portion, type PotState } from './items';
 import { FOOD_LOOK } from './looks';
-import { FOOD, SEASONINGS } from './pantry';
 
 // ------------------------------------------------------------------ numbers
 
-/** strokes of the knife that cut what lies on the board */
-export const CHOPS = 3;
 /** tosses that mix a bowl */
 export const TOSSES = 3;
-/** seconds on a high flame from raw to just right, for one thing put in whole (cut, cracked or poured: a quarter faster) */
+/** seconds on a high flame from raw to just right */
 export const COOK_S: Readonly<Record<Way, number>> = { fry: 14, boil: 20, mix: 0 };
 /** the ways one stirs or turns half way */
 export const STIRRED: Readonly<Record<Way, boolean>> = { fry: true, boil: true, mix: false };
@@ -32,28 +26,74 @@ export const STIRRED: Readonly<Record<Way, boolean>> = { fry: true, boil: true, 
 export const STIR_AT: readonly [number, number] = [0.38, 0.72];
 /** stirred, or under a lid: how much of a step in doneness counts (the band of "just right" is that much wider) */
 const WIDE = 0.72;
-/** what was cut cooks this much faster; each portion more slows the pot this much */
-const CUT_BOOST = 0.25;
+/** each extra portion slows the pot slightly */
 const CROWD = 0.05;
 /** gas burnt a second: a high flame 1, a low one half */
 const BURN: readonly number[] = [0, 0.5, 1];
 /** under this many seconds of gas the flame gutters */
 export const GAS_LOW = 45;
-/** v8: boiling soup in kit_pot requires & consumes 0.25 L of water (max pot holds 1.0 L) */
+/** boiling soup in kit_pot requires & consumes 0.25 L of water (max pot holds 1.0 L) */
 export const SOUP_WATER_L = 0.25;
 export const POT_WATER_MAX = 1.0;
+/** continuous pour-in and clean-water drawback rate on kit_pot (L/s; §6.2) */
+export const POT_POUR_RATE = 0.35;
 
 export function potWaterOf(inst: ItemInstance): number {
   return kitOf(inst).water ?? 0;
 }
 
+/** True when `kit_pot` currently holds any ingredients, in-progress cooking, or cooked soup/broth. */
+export function potHasFoodOrBroth(inst: ItemInstance): boolean {
+  const pot = potOf(inst) as (Readonly<PotState> & { cooked?: boolean }) | undefined;
+  if (!pot) return false;
+  return pot.items.length > 0 || (pot.done ?? 0) > 0 || !!pot.out || !!pot.waterSpent || !!pot.cooked;
+}
+
+export type DrawPotWaterLack = 'notpot' | 'has_food' | 'empty';
+
+/**
+ * Strict safety gate for starting a clean-water drawback from `kit_pot` (§6.2):
+ * ONLY allowed when `potWater > 0.01 && pot.items.length === 0 && !pot.cooked` (no food/broth).
+ */
+export function canDrawPotWater(inst: ItemInstance): DrawPotWaterLack | null {
+  if (wayOf(inst) !== 'boil') return 'notpot';
+  if (potHasFoodOrBroth(inst)) return 'has_food';
+  if (potWaterOf(inst) <= 0.01) return 'empty';
+  return null;
+}
+
 export function addPotWater(inst: ItemInstance, litres: number): number {
-  if (wayOf(inst) !== 'boil' || litres <= 0) return 0;
+  if (wayOf(inst) !== 'boil' || !Number.isFinite(litres) || litres <= 0) return 0;
   const s = kitState(inst);
   const cur = s.water ?? 0;
-  const add = Math.max(0, Math.min(litres, POT_WATER_MAX - cur));
-  if (add > 0) s.water = Math.round((cur + add) * 1000) / 1000;
-  return add;
+  const room = Math.max(0, POT_WATER_MAX - cur);
+  const want = Math.min(litres, room);
+  if (want <= 0) return 0;
+  const next = cur + want >= POT_WATER_MAX - 1e-4 ? POT_WATER_MAX : Math.round((cur + want) * 10000) / 10000;
+  const actual = Math.max(0, Math.round((next - cur) * 10000) / 10000);
+  if (actual <= 0) return 0;
+  s.water = next;
+  return actual;
+}
+
+/** Draw clean water back out of `kit_pot` (strictly forbidden if any food or broth is present). Returns exact L removed. */
+export function takePotWater(inst: ItemInstance, litres: number): number {
+  if (wayOf(inst) !== 'boil' || potHasFoodOrBroth(inst) || !Number.isFinite(litres) || litres <= 0) return 0;
+  const s = inst.state?.kit;
+  const cur = s?.water ?? 0;
+  if (!s || cur <= 1e-4) return 0;
+  const take = Math.min(cur, litres);
+  const rem = cur - take;
+  if (rem <= 1e-4) {
+    delete s.water;
+    tidy(inst);
+    return Math.round(cur * 10000) / 10000;
+  }
+  const next = Math.round(rem * 10000) / 10000;
+  const actual = Math.max(0, Math.round((cur - next) * 10000) / 10000);
+  if (actual <= 0) return 0;
+  s.water = next;
+  return actual;
 }
 
 export function spendPotWater(inst: ItemInstance, litres = SOUP_WATER_L): boolean {
@@ -61,22 +101,20 @@ export function spendPotWater(inst: ItemInstance, litres = SOUP_WATER_L): boolea
   if (!s || (s.water ?? 0) < litres - 1e-6) return false;
   const next = Math.max(0, (s.water ?? 0) - litres);
   if (next <= 1e-4) delete s.water;
-  else s.water = Math.round(next * 1000) / 1000;
+  else s.water = Math.round(next * 10000) / 10000;
   tidy(inst);
   return true;
 }
 
 // ------------------------------------------------------------------ what a thing is
 
-export type KitKind = 'stove' | 'vessel' | 'board' | 'gas' | 'ware' | 'spice';
+export type KitKind = 'stove' | 'vessel' | 'gas' | 'ware';
 
 /** what kind of kitchen thing an item is (null: none) */
 export function kitKind(item: string): KitKind | null {
   if (item === STOVE || item === HOB) return 'stove';
-  if (item === BOARD) return 'board';
   if (item === GAS) return 'gas';
   if (item === PLATE || item === BOWL) return 'ware';
-  if (item === SPICE) return 'spice';
   return WAY_OF[item] ? 'vessel' : null;
 }
 
@@ -196,12 +234,12 @@ export function takeCanister(stove: ItemInstance): ItemInstance | null {
 
 // ------------------------------------------------------------------ the flame
 
-/** what keeps a stove from lighting: no canister, an empty one; a hob: not where there is power (out of a vehicle), its batteries flat */
-export type FireLack = 'nocan' | 'empty' | 'nopower' | 'flat';
+/** what keeps a stove from lighting: no canister, an empty one; a hob: broken down, not powered, or battery flat */
+export type FireLack = 'nocan' | 'empty' | 'nopower' | 'flat' | 'broken';
 
 /**
- * The knob turned: 0 off, 1 low, 2 high. What stops it lighting, or null: it is as asked. A hob is lit only with power
- * there to draw on (`power`: 'on', or 'flat' — the vehicle's batteries empty; absent: none, not in a vehicle).
+ * The knob turned: 0 off, 1 low, 2 high. What stops it lighting, or null: it is as asked. A hob is lit only when not
+ * broken down and with power there to draw on (`power`: 'on', or 'flat' — the vehicle's batteries at starter-keep).
  */
 export function setFire(stove: ItemInstance, level: 0 | 1 | 2, power?: 'on' | 'flat' | null): FireLack | null {
   if (level === 0) {
@@ -211,6 +249,7 @@ export function setFire(stove: ItemInstance, level: 0 | 1 | 2, power?: 'on' | 'f
     return null;
   }
   if (electric(stove)) {
+    if (isBroken(stove)) return 'broken';
     if (power !== 'on') return power === 'flat' ? 'flat' : 'nopower';
     kitState(stove).fire = level;
     return null;
@@ -317,31 +356,70 @@ export function addLack(inst: ItemInstance): AddLack | null {
 }
 
 /**
- * A portion into the vessel. What goes into a pot already cooking cools it: its doneness is shared out over one
- * portion more. False: it would not go (addLack).
+ * Milestone 3 §6.1 context-aware auto-prep rule:
+ *   - Pan-frying a single `WHOLE_PROTEINS` main item (+ optional `CATALYST_GARNISHES`): keep the main protein whole
+ *     (`false`), while garnishes auto-prep around it (`true`).
+ *   - All other cases (`boil`, `mix`, or `fry` with veggies/mushrooms/multiple main proteins): auto-prep any item that
+ *     has a `prep_*` 3D model (`true`).
  */
-export function addPortion(inst: ItemInstance, p: Portion): boolean {
+export function shouldAutoPrep(way: Way, items: readonly string[], id: string, classOf?: ClassOf): boolean {
+  const look = FOOD_LOOK[id];
+  if (!look?.prep) return false;
+  if (!look.chop) return true;
+  if (way === 'fry' && isSingleWholeProtein(items, classOf) && !CATALYST_GARNISHES.has(id)) return false;
+  return true;
+}
+
+/** Sync `cut` flags on all portions in `pot` according to context-aware auto-prep; returns true if any choppable item morphed to `cut`. */
+export function syncAutoPrep(way: Way, pot: PotState, classOf?: ClassOf): boolean {
+  const ids = pot.items.map((x) => x.id);
+  let morphed = false;
+  for (let i = 0; i < pot.items.length; i++) {
+    const item = pot.items[i];
+    const look = FOOD_LOOK[item.id];
+    const wantCut = !!look?.chop && shouldAutoPrep(way, ids, item.id, classOf);
+    if (wantCut) {
+      if (!item.cut) morphed = true;
+      item.cut = 1;
+    } else if (item.cut) {
+      delete item.cut;
+    }
+  }
+  return morphed;
+}
+
+/**
+ * A portion into the vessel. Context-aware auto-prep morphs ingredients immediately where appropriate (§6.1).
+ * What goes into a pot already cooking cools it: its doneness is shared out over one portion more.
+ * False: it would not go (addLack).
+ */
+export function addPortion(inst: ItemInstance, p: Portion, classOf?: ClassOf): boolean {
   if (addLack(inst)) return false;
+  const way = wayOf(inst)!;
   const s = kitState(inst);
   const pot = (s.pot ??= { items: [] });
   const n = pot.items.length;
-  pot.items.push({ id: p.id, ...(p.cut ? { cut: 1 as const } : {}), ...(p.food !== undefined ? { food: p.food } : {}) });
+  pot.items.push({ id: p.id, ...(p.food !== undefined ? { food: p.food } : {}) });
+  syncAutoPrep(way, pot, classOf);
   if (pot.done) pot.done = (pot.done * n) / (n + 1);
   if (pot.toss) pot.toss = (pot.toss * n) / (n + 1);
   return true;
 }
 
 /** the last portion out again, while the pot is still raw and nothing was dished up (null: not now) */
-export function removePortion(inst: ItemInstance): Portion | null {
+export function removePortion(inst: ItemInstance, classOf?: ClassOf): Portion | null {
   const s = kitState(inst);
   const pot = s.pot;
+  const way = wayOf(inst);
   if (!pot || !pot.items.length || pot.out || (pot.done ?? 0) > 0.2) {
     tidy(inst);
     return null;
   }
   const p = pot.items.pop()!;
+  if (way && pot.items.length) syncAutoPrep(way, pot, classOf);
   tidy(inst);
-  return p;
+  // Return as whole ingredient (kit_board is retired; avoids spawning legacy cut_* items on pull-back)
+  return { id: p.id, ...(p.food !== undefined ? { food: p.food } : {}) };
 }
 
 /** everything in the vessel thrown out */
@@ -349,30 +427,6 @@ export function emptyPot(inst: ItemInstance): void {
   const s = kitState(inst);
   delete s.pot;
   tidy(inst);
-}
-
-/** how much of what could be cut was (1 when nothing in the pot is cut at all) */
-export function cutShare(pot: Readonly<PotState>): number {
-  let can = 0;
-  let cut = 0;
-  for (const p of pot.items) {
-    if (!FOOD[p.id] || !FOOD_LOOK[p.id]?.chop) continue;
-    can++;
-    if (p.cut) cut++;
-  }
-  return can ? cut / can : 1;
-}
-
-/** a pinch of a seasoning over the pot: false when there is nothing to season, it is no seasoning, or it went in already */
-export function seasonPot(inst: ItemInstance, id: string): boolean {
-  const pot = kitState(inst).pot;
-  if (!pot || !pot.items.length || pot.out || !SEASONINGS.some((s) => s.id === id)) {
-    tidy(inst);
-    return false;
-  }
-  if (pot.season?.includes(id)) return false;
-  (pot.season ??= []).push(id);
-  return true;
 }
 
 // ------------------------------------------------------------------ doneness
@@ -466,7 +520,8 @@ export function outcomeOf(inst: ItemInstance, classOf?: ClassOf): Outcome {
   if (!way || !pot) return cook({ way: way ?? 'fry', items: [] });
   const itemFoods = pot.items.some((p) => p.food !== undefined) ? pot.items.map((p) => p.food) : undefined;
   const waterL = way === 'boil' ? (pot.waterSpent ? SOUP_WATER_L : Math.min(SOUP_WATER_L, kitOf(inst).water ?? 0)) : undefined;
-  return cook({ way, items: pot.items.map((p) => p.id), itemFoods, done: effective(way, pot), cut: cutShare(pot), seasoned: !!pot.season?.length, waterL }, classOf);
+  const stirred = WAYS[way].heats ? (pot.stirs ?? 0) > 0 : (pot.toss ?? 0) >= 1;
+  return cook({ way, items: pot.items.map((p) => p.id), itemFoods, done: effective(way, pot), stirred, waterL }, classOf);
 }
 
 /** servings still in the pot */
@@ -486,14 +541,14 @@ export interface Served {
   readonly items: readonly string[];
   readonly way: Way;
   /**
-   * A dish that came out but not perfect: what kept it from it — 'cut' (less than half of what could be cut was),
-   * 'season' (no pinch over it), 'under' or 'over' (taken off before or after the band of just right). Empty for a
-   * perfect dish and for a failure.
+   * A dish that came out but not perfect: what kept it from it — 'stir' (not tossed/stirred), 'variety' (needs 2+
+   * unique ingredients for mix/boil/non-protein fry), 'under' or 'over' (taken off before or after the right heat band).
+   * Empty for a perfect dish and for a failure.
    */
   readonly missed: readonly Missed[];
 }
 
-export type Missed = 'cut' | 'season' | 'under' | 'over';
+export type Missed = 'stir' | 'variety' | 'under' | 'over';
 
 /**
  * A serving out of the vessel onto a plate or into a bowl (`ware`: its kind, which the serving gives back when it is
@@ -506,13 +561,15 @@ export function dishUp(inst: ItemInstance, ware: string, classOf?: ClassOf): Ser
   const pot = s.pot!;
   const outcome = outcomeOf(inst, classOf);
   if (outcome.fail === 'empty') return null;
+  const items = pot.items.map((p) => p.id);
   const missed: Missed[] = [];
   if (outcome.dish && !outcome.perfect) {
-    if (cutShare(pot) < 0.5) missed.push('cut');
-    if (!pot.season?.length) missed.push('season');
     const ph = WAYS[way].heats ? phaseOf(inst) : 'right';
     if (ph === 'raw' || ph === 'cooking') missed.push('under');
     else if (ph === 'over') missed.push('over');
+    if (WAYS[way].heats && (pot.stirs ?? 0) <= 0) missed.push('stir');
+    const uniqueCount = new Set(items).size;
+    if (uniqueCount < 2 && !(way === 'fry' && isSingleWholeProtein(items, classOf))) missed.push('variety');
   }
   const id = outcome.dish ? dishItem(outcome.dish.id) : dishItem(outcome.fail as 'mess' | 'burnt' | 'raw');
   const mealState = {
@@ -525,7 +582,6 @@ export function dishUp(inst: ItemInstance, ware: string, classOf?: ClassOf): Ser
     ...(outcome.buffs.length ? { buffs: outcome.buffs } : {}),
   };
   const item = newItem(id, { state: { meal: mealState } });
-  const items = pot.items.map((p) => p.id);
   if (way === 'boil' && !pot.waterSpent && (s.water ?? 0) >= SOUP_WATER_L - 1e-6) {
     spendPotWater(inst, SOUP_WATER_L);
     pot.waterSpent = 1;
@@ -561,6 +617,11 @@ export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick, needB
   const k = stove.state?.kit;
   const fire = k?.fire ?? 0;
   if (!k || !fire || dt <= 0) return out;
+  if (electric(stove) && isBroken(stove)) {
+    delete k.fire;
+    tidy(stove);
+    return out;
+  }
   let lit = dt;
   if (!electric(stove)) {
     // (from its own canister, or the other burner's: gasFeed)
@@ -583,11 +644,11 @@ export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick, needB
   const way = k.on ? WAY_OF[k.on] : null;
   const pot = k.pot;
   if (!way || !pot || !pot.items.length || !WAYS[way].heats) return out;
-  // v8: boiling soup in kit_pot requires 0.25 L of water
+  // boiling soup in kit_pot requires 0.25 L of water
   if (needBoilWater && way === 'boil' && !pot.waterSpent && (k.water ?? 0) < SOUP_WATER_L - 1e-6) return out;
   out.before = phaseOf(stove);
   const asking = asksStir(stove);
-  const rate = (BURN[fire] * (1 + CUT_BOOST * cutShare(pot)) * Math.max(0.5, 1 - CROWD * (pot.items.length - 1))) / COOK_S[way];
+  const rate = (BURN[fire] * Math.max(0.5, 1 - CROWD * (pot.items.length - 1))) / COOK_S[way];
   pot.done = (pot.done ?? 0) + rate * lit;
   if (needBoilWater && way === 'boil' && !pot.waterSpent && pot.done >= DONE_RIGHT[0]) {
     spendPotWater(stove, SOUP_WATER_L);
@@ -596,61 +657,4 @@ export function stoveStep(stove: ItemInstance, dt: number, out: StoveTick, needB
   out.after = phaseOf(stove);
   out.asked = !asking && asksStir(stove);
   return out;
-}
-
-// ------------------------------------------------------------------ the board
-
-export type BoardLack = 'busy' | 'nocut' | 'cutalready';
-
-/** can this portion go on the board: what stops it, or null (only choppable ingredients; seed saving removed) */
-export function boardLack(board: ItemInstance, p: Portion): BoardLack | null {
-  if (kitOf(board).food) return 'busy';
-  if (!FOOD[p.id] || !FOOD_LOOK[p.id]?.chop) return 'nocut';
-  if (p.cut) return 'cutalready';
-  return null;
-}
-
-export function boardPut(board: ItemInstance, p: Portion): boolean {
-  if (board.item !== BOARD || boardLack(board, p)) return false;
-  kitState(board).food = { id: p.id };
-  return true;
-}
-
-/** a stroke of the knife: how many it has had (0: nothing on the board to cut); at CHOPS it is cut */
-export function chop(board: ItemInstance): number {
-  const f = kitState(board).food;
-  if (!f || f.cut) {
-    tidy(board);
-    return 0;
-  }
-  f.chops = (f.chops ?? 0) + 1;
-  if (f.chops >= CHOPS) {
-    f.cut = 1;
-    delete f.chops;
-    return CHOPS;
-  }
-  return f.chops;
-}
-
-/** what lies on the board taken off it (null: nothing) */
-export function boardTake(board: ItemInstance): Portion | null {
-  const s = kitState(board);
-  const f = s.food;
-  if (!f) {
-    tidy(board);
-    return null;
-  }
-  delete s.food;
-  tidy(board);
-  return f.cut ? { id: f.id, cut: 1 } : { id: f.id };
-}
-
-// ------------------------------------------------------------------ the seasonings
-
-/** the seasoning that goes over the pot next: the first of the six not in it yet (null: nothing to season, or all six are in) */
-export function nextSeasoning(inst: ItemInstance): { id: string; zh: string; en: string } | null {
-  const pot = potOf(inst);
-  if (!pot || !pot.items.length || pot.out) return null;
-  for (const s of SEASONINGS) if (!pot.season?.includes(s.id)) return s;
-  return null;
 }

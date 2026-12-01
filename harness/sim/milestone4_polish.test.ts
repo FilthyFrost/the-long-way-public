@@ -899,9 +899,10 @@ describe('Milestone 4 · P4-2: HUD Declutter, 6 Lying Texts, Scraper Tiers & F1/
     expect(c2.take[2]).toBeGreaterThan(c1.take[2]);
     expect(c3.take[2]).toBeGreaterThan(c2.take[2]);
 
-    // Verify retireTool preserves all 3 scraper tiers while retiring sponge/brush
-    expect(retireTool(newTool('scraper', { tier: 2 }))).toBe(false);
-    expect(retireTool(newTool('scraper', { tier: 3 }))).toBe(false);
+    // Milestone 3: retireTool downgrades retired tier-2/3 scrapers and sponge/brush to tier-1 plastic scraper
+    expect(retireTool(newTool('scraper', { tier: 1 }))).toBe(false);
+    expect(retireTool(newTool('scraper', { tier: 2 }))).toBe(true);
+    expect(retireTool(newTool('scraper', { tier: 3 }))).toBe(true);
     expect(retireTool(newTool('sponge'))).toBe(true);
     expect(retireTool(newTool('brush'))).toBe(true);
 

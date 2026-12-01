@@ -31,11 +31,12 @@ export type BindActionId =
   | 'wipers'
   | 'cabinLight'
   | 'horn'
-  // Shared interaction & items (4)
+  // Shared interaction & items (5)
   | 'useSecondary'
   | 'dropExit'
   | 'place'
   | 'emptyLiquid'
+  | 'headlamp'
   // Camera & UI (6, pauseMenu locked)
   | 'cameraView'
   | 'inventoryTab'
@@ -81,6 +82,7 @@ export const BIND_SPECS: readonly BindSpec[] = [
   { id: 'dropExit', ctx: 'shared', def: 'KeyQ', zh: '投掷 / 下车', en: 'Drop / Exit', pad: 'Y' },
   { id: 'place', ctx: 'shared', def: 'KeyR', zh: '摆放物品', en: 'Place Mode', pad: 'B' },
   { id: 'emptyLiquid', ctx: 'shared', def: 'KeyF', zh: '倒空容器液体', en: 'Empty Liquid', pad: 'LT' },
+  { id: 'headlamp', ctx: 'shared', def: 'KeyL', zh: '开关头灯', en: 'Toggle headlamp', pad: 'L3' },
 
   // Camera & UI
   { id: 'cameraView', ctx: 'ui', def: 'KeyV', zh: '切换视角', en: 'Toggle Camera', pad: 'RB' },
@@ -100,7 +102,7 @@ const STORAGE_KEY = 'modcar.keybinds';
 /**
  * Conflict-free fallback keys used when a displaced action cannot move onto the rebound action's
  * previous key (e.g., an on-foot/driving twin still occupies `oldCode`).
- * Length (31) > non-locked BIND_SPECS (26) so a free key is always guaranteed.
+ * Length (30) > non-locked BIND_SPECS (27) so a free key is always guaranteed.
  */
 const SAFE_FALLBACK_CODES: readonly string[] = [
   'KeyG',
@@ -111,7 +113,6 @@ const SAFE_FALLBACK_CODES: readonly string[] = [
   'KeyM',
   'KeyP',
   'KeyO',
-  'KeyL',
   'Semicolon',
   'BracketLeft',
   'BracketRight',
@@ -231,6 +232,7 @@ const TOKEN_FOOT_MAP: Readonly<Record<string, BindActionId>> = {
   Q: 'dropExit',
   R: 'place',
   F: 'emptyLiquid',
+  L: 'headlamp',
   V: 'cameraView',
   Tab: 'inventoryTab',
   J: 'recipeBook',

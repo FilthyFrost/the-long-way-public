@@ -58,7 +58,7 @@ export const PATTERNS: Record<Pattern, PatternDef> = {
 /** The game's wearable items (core/modcar/items.ts) and the pattern each is made in. */
 export const ITEM_PATTERN: Record<string, Pattern> = {
   wear_cap: 'cap', wear_beanie: 'beanie', wear_trapper: 'trapper',
-  wear_jacket_torn: 'jacket', wear_sweater_torn: 'sweater', wear_jacket: 'jacket', wear_padded: 'padded', wear_down: 'down',
+  wear_jacket_torn: 'jacket', wear_sweater_torn: 'sweater', wear_jacket: 'jacket', wear_raincoat: 'jacket', wear_padded: 'padded', wear_down: 'down',
   wear_pants_torn: 'pants', wear_pants: 'pants', wear_pants_lined: 'pants', wear_pants_snow: 'pants_snow',
   wear_shoes_torn: 'shoes', wear_shoes: 'boots',
   wear_gloves_torn: 'gloves_fingerless', wear_gloves: 'gloves', wear_gloves_wool: 'gloves', wear_gloves_ski: 'gloves_ski',

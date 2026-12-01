@@ -13,7 +13,7 @@
 import { describe, expect, it } from 'vitest';
 import { cleanItem, freshNow, itemDef, newItem, putInside, settleItem, stampFresh } from '../../src/core/modcar/items';
 import { cleanBook, firstTip, newBook } from '../../src/core/v3/kitchen/book';
-import { COOLER, COOLER_DECAY, cutItem, dishItem, ingItem, keepHours, PLATE, BOWL, SPOILED, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
+import { COOLER, COOLER_DECAY, cutItem, dishItem, GAS_FULL, ingItem, keepHours, PLATE, BOWL, SPOILED, STOVE, VESSEL } from '../../src/core/v3/kitchen/items';
 import { addPortion, addPotWater, asksStir, dishUp, phaseOf, potOf, putVessel, setFire, SOUP_WATER_L, stir, stoveStep, takeVessel, vesselOf, wayOf, type StoveTick } from '../../src/core/v3/kitchen/kit';
 import { portionOfItem } from '../../src/core/v3/kitchen/standins';
 import { kitchen } from '../../src/game/modcar/v3/kitchen/index';
@@ -26,7 +26,7 @@ const tick = (): StoveTick => ({ burning: false, ranOut: false, before: null, af
 
 /** a stove with a full canister and nothing on its burner */
 function bareStove() {
-  const s = newItem(STOVE, { state: { kit: { gas: 2400 } } });
+  const s = newItem(STOVE, { state: { kit: { gas: GAS_FULL } } });
   return s;
 }
 
@@ -145,43 +145,28 @@ describe('the guidance', () => {
     expect(rig.game.said.filter((s) => s === TIPS.start).length).toBe(1);
     rig.frames(30);
     expect(rig.game.said.filter((s) => s === TIPS.start).length).toBe(1);
-    // a potato into the hot pan whole: the board, once
-    const stove = rig.unit(STOVE);
-    rig.empty();
-    rig.aim(stove, 'knob');
-    rig.pressE();
-    rig.give(newItem(ingItem('potato'), { n: 2 }));
-    rig.aim(stove, 'top');
-    rig.pressE();
-    rig.frames(2);
-    expect(rig.game.said.filter((s) => s === TIPS.cut).length).toBe(1);
-    rig.aim(stove, 'top');
-    rig.pressE();
-    rig.frames(2);
-    expect(rig.game.said.filter((s) => s === TIPS.cut).length).toBe(1);
-    expect(kitchen.book.tips).toEqual(['start', 'cut']);
+    expect(kitchen.book.tips).toEqual(['start']);
     // in the save
     const save = rig.game.saved();
     kitchen.book = newBook();
     await kitchenRig({ save });
-    expect(kitchen.book.tips).toEqual(['start', 'cut']);
+    expect(kitchen.book.tips).toEqual(['start']);
   });
 
-  it('a dish that is not perfect says what it missed; a failed one eaten says so', async () => {
-    // (the rules: uncut, unseasoned, taken off just right)
+  it('a dish that is not perfect says what it missed (Zelda-lite stir/variety/over); a failed one eaten says so', async () => {
+    // (the rules: single veg fried and stirred right -> misses 'variety' only, never 'cut'/'season')
     const stove = bareStove();
     putVessel(stove, newItem(VESSEL.fry));
     addPortion(stove, { id: 'potato' });
     cookRight(stove);
     const served = dishUp(stove, PLATE)!;
     expect(served.outcome.perfect).toBe(false);
-    expect(served.missed).toEqual(['cut', 'season']);
-    // (cut and seasoned, but left on till it was a little over)
+    expect(served.missed).toEqual(['variety']);
+    // (two ingredients stirred, but left on till it was a little over)
     const s2 = bareStove();
     putVessel(s2, newItem(VESSEL.fry));
-    addPortion(s2, { id: 'potato', cut: 1 });
-    const k = s2.state!.kit!;
-    k.pot!.season = ['salt'];
+    addPortion(s2, { id: 'potato' });
+    addPortion(s2, { id: 'egg' });
     cookRight(s2);
     const t = tick();
     for (let i = 0; i < 400 && phaseOf(s2) !== 'over'; i++) stoveStep(s2, 0.05, t);
@@ -209,7 +194,7 @@ describe('the guidance', () => {
     rig.give(newItem(PLATE));
     rig.aim(st, 'top');
     rig.pressE();
-    expect(rig.game.said.at(-1)).toContain('差一点：切一切、撒点调料');
+    expect(rig.game.said.at(-1)).toContain('差一点：多搭一样食材');
     rig.empty();
     rig.game.events.emit('body:ate', { item: newItem(dishItem('burnt'), { state: { meal: { food: 0, ware: PLATE } } }) });
     expect(rig.game.said.at(-1)).toBe('焦味……');

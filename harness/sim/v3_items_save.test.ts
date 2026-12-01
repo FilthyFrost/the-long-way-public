@@ -63,7 +63,7 @@ function oldSave(): SaveV1 {
       at({ part: newInstance('bat_std', { charge: 0.85 }) }),
       at({ item: newItem('drink_water', { litres: 1.25, opened: true }) }, -2),
       at({ tool: newTool('jerrycan', { fuel: 'diesel', litres: 7.5 }) }, 3),
-      riding({ item: newItem('hammer_2', { uses: 4 }) }, 1),
+      riding({ item: newItem('crate_supps') }, 1),
       riding({ item: newItem('crate_parts') }, 1),
     ],
     player: { x: -4.6, z: -0.4, heading: 0.15 },

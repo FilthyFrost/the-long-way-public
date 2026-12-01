@@ -26,6 +26,9 @@ export function tyreStage(tread: number): 0 | 1 | 2 | 3 {
 /** sliding wears a tyre this many times as fast as rolling the same distance */
 export const SLIDE_WEAR = 6;
 
+/** maximum overload tyre/suspension wear multiplier (softened from 1.6x to 1.3x in Milestone 3 §8.1) */
+export const OVERLOAD_WEAR_CAP = 1.3;
+
 /** is a ground rough on tyres (gravel, dirt, sand): the off-road tyres' own */
 function rough(surface: number): boolean {
   return surface === Surface.Gravel || surface === Surface.Dirt || surface === Surface.Sand;

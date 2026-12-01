@@ -9,7 +9,7 @@
  * (ready, and to cook), to drink and to burn against what one uses on the way, how much scrap and how many components
  * the junk would give.
  */
-import { CHAPTER_KM, chapterAt, partSalvage, toolSalvage } from '../../src/core/modcar/crafting';
+import { CHAPTER_KM, CHAPTER_KM_V8, chapterAt, partSalvage, toolSalvage } from '../../src/core/modcar/crafting';
 import { DIFFICULTY, type Difficulty } from '../../src/core/modcar/difficulty';
 import { hasItem, itemDef, newItem, salvageOf } from '../../src/core/modcar/items';
 import { kitBegun, kitHeld, kitOf, kitPicked, KITS, kitsPassed, thingKey, type KitsState, type PlacesAhead } from '../../src/core/modcar/kits';
@@ -476,7 +476,7 @@ import { FOODS } from '../../src/core/v3/kitchen/pantry';
 for (const f of FOODS) PORTION.set(`ing_${f.id}`, f.food);
 
 /** the chapter a kilometre is of, and each chapter's kilometres (re-exported for the tests' tables) */
-export { CHAPTER_KM, chapterAt };
+export { CHAPTER_KM, CHAPTER_KM_V8, chapterAt };
 
 /** convenience wrapper for World v8 robot traveller */
 export function travel8(seed: number, km = 300, stopsAt: (site: Site) => boolean = EVERY, needs = true, opts?: Omit<TravelOpts, 'worldVersion'>): Journey7 {

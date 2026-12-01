@@ -89,8 +89,8 @@ describe('ModCar workshop', () => {
     expect(spend(s, scraper)).toBe(true);
     expect(s).toEqual({ scrap: 10, components: 5 });
     // (a thing that asks for components: short of those says so)
-    const torch = recipeDef('flashlight').cost;
-    expect(shortOf({ scrap: 100, components: 1 }, torch)).toEqual({ mat: 'components', n: 1 });
+    const battery = recipeDef('battery').cost;
+    expect(shortOf({ scrap: 100, components: 1 }, battery)).toEqual({ mat: 'components', n: 1 });
   });
 
   it('the generator: the garage one runs 50 minutes on 3 L of diesel, a roadside one 10 minutes; it stops when dry', () => {

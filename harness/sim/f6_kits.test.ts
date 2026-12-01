@@ -5,11 +5,11 @@
  * then, and comes again when it is driven past.
  */
 import { describe, expect, it } from 'vitest';
-import { CHAPTER_KM, chapterAt } from '../../src/core/modcar/crafting';
+import { CHAPTER_KM, CHAPTER_KM_V8, chapterAt, chapterRange } from '../../src/core/modcar/crafting';
 import { hasItem } from '../../src/core/modcar/items';
 import { KIT_AFTER_KM, KIT_MISSED_M, kitBegun, kitDef, kitHeld, kitOf, kitPicked, KITS, kitsPassed, kitWanting, thingKey, type KitsState } from '../../src/core/modcar/kits';
 import { hasPart } from '../../src/core/modcar/parts';
-import { fitToPlaces, NOVELTY_GAP_KM, placesPlan, plan, SCHEDULE, SCHEDULE_V7, scheduleOf, SitePlanner, type PlannedFind, type PlanPlace } from '../../src/core/modcar/schedule';
+import { fitToPlaces, NOVELTY_GAP_KM, NOVELTY_GAP_KM_V9, placesPlan, plan, SCHEDULE, SCHEDULE_V7, SCHEDULE_V9, scheduleOf, SitePlanner, type PlannedFind, type PlanPlace } from '../../src/core/modcar/schedule';
 import { planPlaces } from '../../src/game/modcar/places';
 import { modcarWorld } from '../../src/game/modcar/seamless';
 // (the modules' own things — the kitchen's, the fishing's — registered as the game installs them)
@@ -49,7 +49,7 @@ describe('F6: the sets', () => {
     // another machine picked up changes nothing
     expect(kitPicked(st, 'nd_coffee_machine', 33_000, 7)).toEqual([]);
     const beans = kitPicked(st, 'coffee_pot', 35_500, 7);
-    expect(beans.map((f) => thingKey(f.thing))).toEqual(['nd_coffee_pack']);
+    expect(beans.map((f) => thingKey(f.thing))).toEqual(['nd_coffee_pack', 'nd_mug']);
     expect(beans[0].s).toBeGreaterThanOrEqual(37_500);
     expect(beans[0].s).toBeLessThanOrEqual(40_500);
     expect(kitPicked(st, 'nd_coffee_pack', 39_000, 7)).toEqual([]);
@@ -62,28 +62,27 @@ describe('F6: the sets', () => {
     expect(kitPicked(other, 'nd_coffee_machine', 32_000, 8)[0].s).not.toBe(pot[0].s);
   });
 
-  it('a step that belongs to a later chapter waits for it: the soup pot and the board not before the 50th km, the polisher not before the 105th', () => {
+  it('a step that belongs to a later chapter waits for it: the soup pot and bowl not before the 40th km; refit goes straight to polisher', () => {
     const st: KitsState = {};
-    kitPicked(st, 'kit_stove', 40_000, 7);
-    kitPicked(st, 'kit_gas', 43_000, 7);
-    // (the pan and the seasonings come together: either picked up is the step taken)
-    const next = kitPicked(st, 'kit_spice', 44_000, 7);
-    expect(next.map((f) => thingKey(f.thing)).sort()).toEqual(['kit_board', 'kit_bowl', 'kit_pot']);
-    expect(next[0].s).toBeGreaterThanOrEqual(50_000);
-    expect(kitPicked(st, 'kit_pan', 44_100, 7)).toEqual([]);
+    kitPicked(st, 'kit_stove', 25_000, 7);
+    kitPicked(st, 'kit_gas', 28_000, 7);
+    // (the pan and plate come together: either picked up is the step taken)
+    const next = kitPicked(st, 'kit_pan', 30_000, 7);
+    expect(next.map((f) => thingKey(f.thing)).sort()).toEqual(['kit_bowl', 'kit_pot']);
+    expect(next[0].s).toBeGreaterThanOrEqual(40_000);
+    expect(kitPicked(st, 'kit_plate', 30_100, 7)).toEqual([]);
     const refit: KitsState = {};
-    kitPicked(refit, 'nd_grinder', 68_000, 7);
-    const pol = kitPicked(refit, 'nd_battery', 70_000, 7);
+    const pol = kitPicked(refit, 'nd_grinder', 18_000, 7);
     expect(thingKey(pol[0].thing)).toBe('nd_polisher');
-    expect(pol[0].s).toBeGreaterThanOrEqual(105_000);
-    expect(kitDef('refit').steps[1].fromKm).toBe(105);
+    expect(pol[0].s).toBeGreaterThanOrEqual(20_000);
+    expect(kitDef('cooking').steps[2].fromKm).toBe(40);
   });
 
-  it('kept back until the set has come that far — but never what one has other uses for', () => {
+  it('kept back until the set has come that far — while seeds, baits, batteries and buckets are unlocked world-wide', () => {
     const st: KitsState = {};
-    for (const key of ['coffee_pot', 'nd_coffee_pack', 'kit_gas', 'kit_pan', 'kit_plate', 'nd_seeds_tomato', 'nd_seeds_apple', 'fishing_creel', 'bait_worm', 'nd_film_pack', 'nd_tape_01', 'nd_polisher', 'nd_key_1']) expect(kitHeld(st, key), key).toBe(true);
-    // (a battery, a shovel, a bucket: the torch wants the one, a chest in the ground the other)
-    for (const key of ['nd_battery', 'nd_shovel', 'nd_bucket']) expect(kitHeld(st, key), key).toBe(false);
+    for (const key of ['coffee_pot', 'nd_coffee_pack', 'nd_mug', 'kit_gas', 'kit_pan', 'kit_plate', 'fishing_creel', 'nd_film_pack', 'nd_tape_01', 'nd_polisher', 'nd_shovel', 'nd_key_1']) expect(kitHeld(st, key), key).toBe(true);
+    // (seeds, baits, batteries and buckets are never held back by kits under M3 §4.3/§6.6)
+    for (const key of ['nd_battery', 'nd_bucket', 'nd_seeds_tomato', 'nd_seeds_apple', 'bait_worm']) expect(kitHeld(st, key), key).toBe(false);
     // the main things themselves, and what is of no set
     for (const key of ['nd_coffee_machine', 'kit_stove', 'rod_willow', 'part:radio_tape', 'nd_crowbar', 'drink_water']) expect(kitHeld(st, key), key).toBe(false);
     kitPicked(st, 'nd_coffee_machine', 32_000, 7);
@@ -94,9 +93,12 @@ describe('F6: the sets', () => {
     expect(kitHeld(st, 'nd_coffee_pack')).toBe(false);
     // (another set's still kept back)
     expect(kitHeld(st, 'kit_gas')).toBe(true);
-    // what it uses up, from when its main thing is one's own
-    kitPicked(st, 'rod_willow', 78_000, 7);
-    expect(kitHeld(st, 'bait_worm')).toBe(false);
+    // treasure: shovel and key unlock in sequence once detector is picked up
+    kitPicked(st, 'nd_metal_detector', 92_000, 7);
+    expect(kitHeld(st, 'nd_shovel')).toBe(false);
+    expect(kitHeld(st, 'nd_key_1')).toBe(true);
+    kitPicked(st, 'nd_shovel', 95_000, 7);
+    expect(kitHeld(st, 'nd_key_1')).toBe(false);
   });
 
   it('a set begun: another of its main thing down the road is one too many', () => {
@@ -111,19 +113,19 @@ describe('F6: the sets', () => {
 
   it('a step driven past comes again further on', () => {
     const st: KitsState = {};
-    const first = kitPicked(st, 'nd_plant_pot', 52_000, 7)[0];
+    const first = kitPicked(st, 'nd_metal_detector', 92_000, 7)[0];
     // (not yet: within three kilometres past where it was due one may still be about)
     expect(kitsPassed(st, first.s + KIT_MISSED_M - 1, 7)).toEqual([]);
     const again = kitsPassed(st, first.s + KIT_MISSED_M + 10, 7);
-    expect(again.map((f) => thingKey(f.thing))).toEqual(['nd_seeds_tomato']);
+    expect(again.map((f) => thingKey(f.thing))).toEqual(['nd_shovel']);
     expect(again[0].s).toBeGreaterThanOrEqual(first.s + KIT_MISSED_M + 10 + 2000);
-    expect(st.garden.out).toMatchObject({ step: 1, n: 1, s: again[0].s });
+    expect(st.treasure.out).toMatchObject({ step: 1, n: 1, s: again[0].s });
     // (and once more, if that one is driven past as well)
     expect(kitsPassed(st, again[0].s + KIT_MISSED_M + 10, 7).length).toBe(1);
-    expect(st.garden.out?.n).toBe(2);
-    // picked up at last: the next step, and nothing more is "passed"
-    expect(kitPicked(st, 'nd_seeds_tomato', 70_000, 7).length).toBe(1);
-    expect(kitsPassed(st, 70_500, 7)).toEqual([]);
+    expect(st.treasure.out?.n).toBe(2);
+    // picked up at last: the next step (key), and nothing more is "passed"
+    expect(kitPicked(st, 'nd_shovel', 110_000, 7).map((f) => thingKey(f.thing))).toEqual(['nd_key_1']);
+    expect(kitsPassed(st, 110_500, 7)).toEqual([]);
   });
 
   it('driven past is by where the place that took it is: none yet (a long stretch without one) is not missed', () => {
@@ -168,11 +170,12 @@ describe('F6: the sets', () => {
     expect(blind.s).toBeLessThanOrEqual(37_000);
     expect(blind.themes).toBeDefined();
     // a step of a later chapter: its kilometres counted from where the chapter begins
-    const refit: KitsState = {};
-    kitPicked(refit, 'nd_grinder', 68_000, 7);
-    const far = [{ s: 104_000, kind: 'garage' as const }, { s: 106_500, kind: 'garage' as const }, { s: 109_000, kind: 'works' as const }];
-    const [pol] = kitPicked(refit, 'nd_battery', 70_000, 7, (from, to) => far.filter((p) => p.s >= from && p.s <= to));
-    expect(pol.s).toBe(106_500 - 0.5);
+    const cook: KitsState = {};
+    kitPicked(cook, 'kit_stove', 25_000, 7);
+    kitPicked(cook, 'kit_gas', 28_000, 7);
+    const far = [{ s: 39_000, kind: 'house' as const }, { s: 41_500, kind: 'house' as const }, { s: 44_000, kind: 'camp' as const }];
+    const [potStep] = kitPicked(cook, 'kit_pan', 30_000, 7, (from, to) => far.filter((p) => p.s >= from && p.s <= to));
+    expect(potStep.s).toBe(41_500 - 0.5);
   });
 
   it('a set is whole within fifteen kilometres of its main thing, however bare the road: a step sooner, or at whatever place there is', () => {
@@ -209,20 +212,27 @@ describe('F6: the sets', () => {
   it('what is still wanting of a set, for the card of any of its things', () => {
     const none = (): boolean => false;
     expect(kitWanting('nd_crowbar', none)).toBeNull();
-    expect(kitWanting('nd_coffee_machine', none)?.wanting).toEqual(['nd_coffee_machine', 'coffee_pot', 'nd_coffee_pack']);
-    expect(kitWanting('coffee_pot', (k) => k === 'nd_coffee_machine')?.wanting).toEqual(['coffee_pot', 'nd_coffee_pack']);
+    expect(kitWanting('nd_coffee_machine', none)?.wanting).toEqual(['nd_coffee_machine', 'coffee_pot', 'nd_coffee_pack', 'nd_mug']);
+    expect(kitWanting('coffee_pot', (k) => k === 'nd_coffee_machine')?.wanting).toEqual(['coffee_pot', 'nd_coffee_pack', 'nd_mug']);
     expect(kitWanting('nd_coffee_pack', () => true)?.wanting).toEqual([]);
     expect(kitWanting('part:radio_tape', (k) => k === 'part:radio_tape')).toMatchObject({ kit: { id: 'music' }, wanting: ['nd_tape_01'] });
   });
 });
 
-describe('F6: the plan of a world of version 7', () => {
+const chapterAtV8 = (km: number): number => {
+  let c = 1;
+  for (let i = 2; i < CHAPTER_KM_V8.length; i++) if (km >= CHAPTER_KM_V8[i]) c = i;
+  return c;
+};
+
+describe('F6: the plan of a world of version 7 (and v9)', () => {
   const SEEDS = [7, 11, 1000, 8919, 31337, 424242, 2000, 9919, 17838, 25757];
 
-  it('the plan before it for every world made before, this one from version 7 on', () => {
+  it('the plan before it for every world made before, this one from version 7 on, and SCHEDULE_V9 from version 9', () => {
     expect(scheduleOf(5)).toBe(SCHEDULE);
     expect(scheduleOf(6)).toBe(SCHEDULE);
     expect(scheduleOf(7)).toBe(SCHEDULE_V7);
+    expect(scheduleOf(9)).toBe(SCHEDULE_V9);
     // (the plan before it is as it was: its entries, their order)
     expect(SCHEDULE.map((e) => e.id).slice(0, 5)).toEqual(['crowbar', 'torch', 'engine_kit', 'charger', 'bandage']);
   });
@@ -233,11 +243,22 @@ describe('F6: the plan of a world of version 7', () => {
       if ('part' in e.thing) expect(hasPart(e.thing.part), e.id).toBe(true);
       for (const w of e.with ?? []) if ('item' in w.thing) expect(hasItem(w.thing.item), e.id).toBe(true);
       if (e.kit) expect(thingKey(kitDef(e.kit).main)).toBe(thingKey(e.thing));
-      // (a new thing's first band lies within one chapter)
-      if (e.novelty) expect(chapterAt(e.firstKm[0]), e.id).toBe(chapterAt(e.firstKm[1] - 1e-6));
+      // (a new thing's first band lies within one chapter on the frozen v7/v8 scale)
+      if (e.novelty) expect(chapterAtV8(e.firstKm[0]), e.id).toBe(chapterAtV8(e.firstKm[1] - 1e-6));
+    }
+    for (const e of SCHEDULE_V9) {
+      if ('item' in e.thing) expect(hasItem(e.thing.item), `v9:${e.id}`).toBe(true);
+      if ('part' in e.thing) expect(hasPart(e.thing.part), `v9:${e.id}`).toBe(true);
+      for (const w of e.with ?? []) if ('item' in w.thing) expect(hasItem(w.thing.item), `v9:${e.id}`).toBe(true);
+      if (e.kit) expect(thingKey(kitDef(e.kit).main)).toBe(thingKey(e.thing));
+      if (e.novelty && e.chapter !== undefined) {
+        expect(chapterAt(e.firstKm[0]), `v9:${e.id}`).toBe(e.chapter);
+        expect(chapterAt(e.firstKm[1] - 1e-6), `v9:${e.id}`).toBe(e.chapter);
+      }
     }
     // every set has its entry
     expect(SCHEDULE_V7.filter((e) => e.kit).map((e) => e.kit).sort()).toEqual(KITS.map((k) => k.id).sort());
+    expect(SCHEDULE_V9.filter((e) => e.kit).map((e) => e.kit).sort()).toEqual(KITS.map((k) => k.id).sort());
   });
 
   it('each chapter\'s new things first turn up within its kilometres, never two within the pace\'s gap', () => {
@@ -249,11 +270,24 @@ describe('F6: the plan of a world of version 7', () => {
       for (const [id, c] of Object.entries(chapter)) {
         const km = firsts.get(id);
         expect(km, `seed ${seed}: ${id}`).toBeDefined();
-        expect(km!, `seed ${seed}: ${id}`).toBeGreaterThanOrEqual(CHAPTER_KM[c]);
-        expect(km!, `seed ${seed}: ${id}`).toBeLessThan(CHAPTER_KM[c + 1] ?? Infinity);
+        expect(km!, `seed ${seed}: ${id}`).toBeGreaterThanOrEqual(CHAPTER_KM_V8[c]);
+        expect(km!, `seed ${seed}: ${id}`).toBeLessThan(CHAPTER_KM_V8[c + 1] ?? Infinity);
       }
       const late = [...firsts.entries()].filter(([id]) => (SCHEDULE_V7.find((e) => e.id === id)!.firstKm[1] ?? 0) > 3).map(([, km]) => km).sort((a, b) => a - b);
       for (let i = 1; i < late.length; i++) expect(late[i] - late[i - 1], `seed ${seed}`).toBeGreaterThanOrEqual(NOVELTY_GAP_KM - 1e-6);
+
+      // Also verify v9 zero cross-chapter spills with NOVELTY_GAP_KM_V9 = 1.5 km
+      const p9 = plan(seed, 160, 'standard', SCHEDULE_V9);
+      const firsts9 = new Map<string, number>();
+      for (const f of p9) if (f.novelty && !firsts9.has(f.entry)) firsts9.set(f.entry, f.s / 1000);
+      for (const e of SCHEDULE_V9) {
+        if (!e.novelty || e.chapter === undefined) continue;
+        const km = firsts9.get(e.id)!;
+        const [a, b] = chapterRange(e.chapter);
+        expect(km, `v9 seed ${seed}: ${e.id}`).toBeGreaterThanOrEqual(a);
+        expect(km, `v9 seed ${seed}: ${e.id}`).toBeLessThan(b);
+      }
+      expect(NOVELTY_GAP_KM_V9).toBe(1.5);
     }
   });
 

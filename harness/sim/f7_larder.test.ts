@@ -151,17 +151,14 @@ describe('F7: where the ingredients come from', () => {
 });
 
 describe('F7: the garden\'s seeds', () => {
-  it('every packet is of the garden\'s set: kept back until the pot is one\'s own, the tomato\'s and the potato\'s its steps', async () => {
+  it('all 11 golden seeds are unlocked from garden kit (M3 §4.3 Option B) so players hoard seeds before finding a pot', async () => {
     const { CROP_IDS, ND_SEEDS } = await import('../../src/core/v3/nd/items');
-    const { kitHeld, kitOf, kitPicked } = await import('../../src/core/modcar/kits');
+    const { kitHeld, kitOf } = await import('../../src/core/modcar/kits');
     const st = {};
     for (const id of CROP_IDS) {
-      expect(kitOf(ND_SEEDS[id])?.kit.id, id).toBe('garden');
-      expect(kitHeld(st, ND_SEEDS[id]), id).toBe(true);
+      expect(kitOf(ND_SEEDS[id]), id).toBeNull();
+      expect(kitHeld(st, ND_SEEDS[id]), id).toBe(false);
     }
-    kitPicked(st, 'nd_plant_pot', 52_000, 7);
-    // (the pot one's own: every packet may be found — but the potato's, the set's third step, after the tomato's)
-    for (const id of CROP_IDS) expect(kitHeld(st, ND_SEEDS[id]), id).toBe(id === 'potato');
   });
 
   it('a packet now and then in a kitchen\'s cupboard and a desk\'s drawer from 0 km on (Round 4 #1 consumable seeds) — one thing more, not one of its picks; the plainer ones first', async () => {

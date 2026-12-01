@@ -34,12 +34,14 @@
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import { blueprintOf } from '../../../../core/modcar/crafting';
+import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
+import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken, rodCatchWearFraction } from '../../../../core/modcar/durability';
 import { countOf, itemDef, itemModelOf, newItem, putInside, takeInside, type ItemInstance } from '../../../../core/modcar/items';
 import type { WeatherState } from '../../../../core/env/weather';
 import { againstOf, GOLD_AT, holdOf, LAND_AT, pullOf, RED_AT } from '../../../../core/v3/fishing/lite/fight';
 import { FISH, FISH_INDEX, kgOf } from '../../../../core/v3/fishing/lite/fish';
 import { BAITS, RODS } from '../../../../core/v3/fishing/lite/gear';
-import { BAIT_MAX_USES, baitOfItem, baitUsesLeft, canGoLive, CRATE, fishItem, fishOfItem, JUNK_ITEM, PANTRY_BAIT, rodOfItem, BOTTLE, SPOON_MAX_USES, TIER_STARS, wearBait, wearSpoonLure, type LiveBait } from '../../../../core/v3/fishing/lite/items';
+import { BAIT_MAX_USES, baitOfItem, baitUsesLeft, canGoLive, CRATE, fishItem, fishOfItem, JUNK_ITEM, PANTRY_BAIT, ROD_CAT, rodOfItem, BOTTLE, SPOON_MAX_USES, TIER_STARS, wearBait, wearSpoonLure, type LiveBait } from '../../../../core/v3/fishing/lite/items';
 import { bottleNote, crateContents, found, newLog, rigOf, settle, type FishLog, type Hook } from '../../../../core/v3/fishing/lite/log';
 import { Pond, PondShape } from '../../../../core/v3/fishing/lite/pond';
 import { fullMoon, skyMoment } from '../../../../core/v3/fishing/lite/progress';
@@ -51,6 +53,7 @@ import { skyUniforms } from '../../../env/sky';
 import { FISH_HUSH } from '../../../scene/fishView';
 import { cloneModel, itemGlb } from '../../assets';
 import type { Action } from '../../hudItems';
+import { registerItemCardLines } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import type { GameContext } from '../../kernel/context';
 import type { Gauges, HeldButtons, HeldLook, HeldUse } from '../../kernel/heldUse';
@@ -116,31 +119,50 @@ const STRAIN_BANDS = [
   { from: onDial(RED_AT), to: 1, colour: RING_RED },
 ] as const;
 
-/** how near water a shovel turns up worms (m), and how often a stroke there does */
-const WORM_REACH = 7;
-const WORM_ODDS = 0.65;
-/** v8 worm-digging anti-exploit: 6 m x 6 m cell cap (max 2 digs per cell, 10 min refresh, 8 stamina per dig) */
-export const WORM_CELL_M = 6;
-export const WORM_CELL_MAX = 2;
-export const WORM_CELL_CD_S = 600;
-export const WORM_STAMINA = 8;
+/** Max fish rarity tier (0 common .. 5 celestial) handled without the 1.8x over-tier wear penalty (§3.3B). */
+const ROD_MAX_TIER: Readonly<Record<string, number>> = {
+  rod_willow: 1, // over-tier at rarity >= 2 (rare+)
+  rod_swift: 2, // over-tier at rarity >= 3 (epic+)
+  rod_pro: 3, // over-tier at rarity >= 4 (legendary/celestial)
+  rod_heron: 3, // over-tier at rarity >= 4 (legendary/celestial)
+  rod_sea: 5, // top-tier boat rod: no over-tier penalty
+};
 
-export interface WormCellState {
-  n: number;
-  resetAt: number;
+/** True when catching a fish of `rarity` (0 common .. 5 celestial) exceeds the rod's comfortable tier (1.8x wear). */
+export function rodOverTier(rodId: string, rarity: number): boolean {
+  return rarity > (ROD_MAX_TIER[rodId] ?? 1);
 }
 
-/** Try to dig a worm cell at (x, z); returns true if allowed (incrementing count), false if cell is depleted. */
-export function tryDigWormCell(cells: Map<string, WormCellState>, x: number, z: number, nowS: number): boolean {
-  const key = `${Math.floor(x / WORM_CELL_M)},${Math.floor(z / WORM_CELL_M)}`;
-  const cur = cells.get(key);
-  if (cur && nowS < cur.resetAt) {
-    if (cur.n >= WORM_CELL_MAX) return false;
-    cur.n++;
-    return true;
-  }
-  cells.set(key, { n: 1, resetAt: nowS + WORM_CELL_CD_S });
-  return true;
+function wearKOf(ctx: GameContext | null): number {
+  if (!ctx) return 1;
+  const liveDiff = (ctx as { difficulty?: unknown }).difficulty;
+  if (liveDiff !== undefined) return DIFFICULTY[difficultyOf(liveDiff)].wear;
+  const v0 = ctx.vehicles?.[0]?.sys?.wearK;
+  if (typeof v0 === 'number' && Number.isFinite(v0) && v0 > 0) return v0;
+  if (ctx.params?.difficulty !== undefined) return DIFFICULTY[difficultyOf(ctx.params.difficulty)].wear;
+  return 1;
+}
+
+registerItemCardLines({ cat: ROD_CAT.id }, (inst, card) => {
+  const spec = DURABILITY_SPECS[inst.item];
+  if (!spec) return;
+  const dur = durabilityOf(inst);
+  const approxFish = Math.ceil(dur * spec.maxUnits - 1e-6);
+  card.bars.push({
+    label: '耐久',
+    value: dur,
+    max: 1,
+    text: dur > 0 ? `${Math.round(dur * 100)}%（约 ${Math.max(0, approxFish)} 条）` : '已折断',
+    tone: dur > 0.45 ? 'good' : dur > 0.2 ? 'mid' : 'bad',
+  });
+});
+
+interface RodShard {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rot: THREE.Vector3;
+  age: number;
+  life: number;
 }
 /** the water whose lord has the Night Heron's sheet: the third (its index among the waters) */
 const HERON_LORD = 2;
@@ -392,8 +414,6 @@ export class Fishing implements System<GameContext> {
     ctx.core.scene.add(this.hold.group);
     // the journal: a page of the Tab screen
     this.journal = new JournalUi(ctx, () => this.log);
-    // worms where a shovel turns the ground over by a water
-    ctx.dug?.push(this.onDug);
     // her hands on the rod
     if (ctx.her) ctx.her.handsFor = (cam) => this.rodHands(cam);
   }
@@ -446,44 +466,8 @@ export class Fishing implements System<GameContext> {
   }
 
   journal: JournalUi | null = null;
-  /** worms dug so far (the first are said) */
-  private wormsDug = 0;
-  /** v8: 6 m x 6 m worm-digging cooldown cells */
-  private readonly wormCells = new Map<string, WormCellState>();
-
-  /**
-   * A shovel went into bare ground (GameContext.dug): within WORM_REACH of water or rain-soaked ground,
-   * up to WORM_CELL_MAX (2) digs per 6 m x 6 m cell every 10 min, costing WORM_STAMINA (8) stamina per dig.
-   */
-  private readonly onDug = (x: number, y: number, z: number): void => {
-    const ctx = this.ctx;
-    const world = ctx?.world;
-    // (the bank's own soil: not the bed of the water itself)
-    if (!ctx || !world || waterDepth(world, x, z) > 0.05) return;
-    let wet = (ctx.env.state.wetness ?? 0) > 0.35;
-    for (let k = 0; k < 36 && !wet; k++) {
-      const a = (k / 12) * Math.PI * 2;
-      const r = WORM_REACH * (k < 12 ? 0.35 : k < 24 ? 0.7 : 1);
-      if (waterDepth(world, x + Math.cos(a) * r, z + Math.sin(a) * r) > 0.05) wet = true;
-    }
-    if (!wet) return;
-    if (ctx.body.stamina < WORM_STAMINA) {
-      announce(ctx, '体力不够翻土找蚯蚓', 1.8);
-      return;
-    }
-    if (!tryDigWormCell(this.wormCells, x, z, this.time)) {
-      announce(ctx, '这片土刚翻过，换个地方或过会儿再挖', 2.0);
-      return;
-    }
-    ctx.body.stamina = Math.max(0, ctx.body.stamina - WORM_STAMINA);
-    if (Math.random() > WORM_ODDS) return;
-    const uses = Math.min(BAIT_MAX_USES.bait_worm, 3 + Math.floor(Math.random() * 4));
-    const l = ctx.loose.addItem(newItem('bait_worm', { state: { baitUses: uses } }), x, y + 0.08, z, Math.random() * Math.PI * 2);
-    ctx.loose.drop(l);
-    this.sounds.play('click');
-    if (this.wormsDug === 0) announce(ctx, '土里翻出了蚯蚓', 2.2);
-    this.wormsDug += uses;
-  };
+  private shardGeo: THREE.BoxGeometry | null = null;
+  private readonly rodShards: RodShard[] = [];
 
   step(dt: number, ctx: GameContext): void {
     this.time += dt;
@@ -583,6 +567,7 @@ export class Fishing implements System<GameContext> {
     this.drawFlops(dt);
     this.drawLive(ctx, dt);
     this.drawHold(ctx, dt);
+    this.stepRodShards(dt);
     this.signs.update(dt);
   }
 
@@ -604,13 +589,12 @@ export class Fishing implements System<GameContext> {
     FISH_HUSH.length = 0;
     this.journal?.dispose();
     this.journal = null;
-    const at = this.ctx?.dug?.indexOf(this.onDug) ?? -1;
-    if (at >= 0) this.ctx!.dug!.splice(at, 1);
     if (this.ctx?.her) this.ctx.her.handsFor = null;
     this.dropLive();
     this.hold?.dispose();
     this.rod?.group.removeFromParent();
     this.signs?.group.removeFromParent();
+    this.clearRodShards();
   }
 
   telemetry(): Record<string, unknown> {
@@ -954,6 +938,10 @@ export class Fishing implements System<GameContext> {
       if (!b.use && s.held) s.press(false);
       // (the mark on a thing lying about, a door: the hands' own use — a fish to pick up)
       if (b.aimed || !b.useEdge) return 0;
+      if (isBroken(it) || durabilityOf(it) <= 0) {
+        this.ctx?.player.flashWhy('鱼竿已折断');
+        return 1;
+      }
       if (s.held) s.press(false);
       // (a bare rod takes up a bait carried by itself; none carried at all: said so)
       if (!this.hookOf(it) && !this.autoBait(it)) {
@@ -995,7 +983,8 @@ export class Fishing implements System<GameContext> {
     switch (s.phase) {
       case 'idle':
         // (a bare rod takes up a bait carried as it is cast)
-        if (this.hookOf(it) || this.baitCarried()) out.push({ keys: E, hold: true, text: '抛竿' });
+        if (isBroken(it) || durabilityOf(it) <= 0) out.push({ keys: E, hold: true, text: '抛竿', off: true, why: '鱼竿已折断' });
+        else if (this.hookOf(it) || this.baitCarried()) out.push({ keys: E, hold: true, text: '抛竿' });
         else out.push({ keys: E, hold: true, text: '抛竿', off: true, why: '竿上没饵' });
         break;
       case 'charge':
@@ -1516,6 +1505,37 @@ export class Fishing implements System<GameContext> {
     const p = this.renderOf(ctx, st, s.float.x, s.float.z, this.floatV);
     this.signs?.splash(p.x, p.y, p.z, Math.min(1.4, 0.6 + l.cm / 100), 0);
     this.signs?.crown(p.x, p.y, p.z, this.onScreen(ctx, p, Math.min(3, 1.3 + l.cm / 60), 0.3), 10, 0.9);
+    // Drain fishing rod durability per landed fish (§3.3B: (1 / baseLife) * (1 + 0.35 * rarity) * overTier(1.8x) * wearK)
+    const rod = this.rodById(ctx) ?? this.findRodByUid(ctx, this.rodUid);
+    if (rod) {
+      const wearFrac = rodCatchWearFraction(rod.item, def.tier, rodOverTier(rod.item, def.tier));
+      const drain = drainDurability(rod, wearFrac, wearKOf(ctx));
+      if (drain.depletedNow || drain.left <= 0) {
+        // 1. Finish awarding the caught fish first (creel/hand, else swung onto jetty/bank at feet)
+        const left = ctx.player.receive({ kind: 'item', item });
+        if (left > 0) this.throwDown(ctx, item, from, 0.55, false);
+        else ctx.sound('pickup', 0.3);
+        // 2. Cleanly exit the fishing session
+        this.holding = null;
+        this.hold?.end();
+        s.done();
+        // 3. Verify the rod's exact slot index before clearing it
+        const pl = ctx.player;
+        let rodSlotIdx = pl.slots[pl.sel]?.kind === 'item' && (pl.slots[pl.sel] as { kind: 'item'; item: ItemInstance }).item === rod ? pl.sel : -1;
+        if (rodSlotIdx < 0) rodSlotIdx = pl.slots.findIndex((sl) => sl?.kind === 'item' && sl.item.uid === rod.uid);
+        if (rodSlotIdx >= 0) pl.slots[rodSlotIdx] = null;
+        this.rodUid = '';
+        if (this.heldRodUid === rod.uid) this.heldRodUid = '';
+        // 4. Rod-snap animation + 3D splinters + SFX + toast
+        this.rod?.snap();
+        this.shake.kick(1.8, 0, 1);
+        this.sounds.play('snap', 1.0);
+        ctx.sound('tool_worn', 0.9);
+        this.spawnRodSnapShards(ctx, itemDef(rod.item).paint);
+        announce(ctx, '鱼竿咔嚓折断了！', 3.2);
+        return;
+      }
+    }
     // up out of the water and into the hands, held up before the eye (in its colour, as it came up)
     this.holding = { item, fish: l.fish, g: 0 };
     if (this.hold) {
@@ -1525,6 +1545,75 @@ export class Fishing implements System<GameContext> {
       const style = fam === 'eel' ? 's' : fam === 'squid' || fam === 'octopus' || fam === 'crayfish' || fam === 'frog' || fam === 'turtle' || fam === 'cube' ? 'stiff' : 'c';
       this.hold.start(rawFish(l.fish, got.state.v as Variant), l.cm / 100, from, q, style);
     }
+  }
+
+  private findRodByUid(ctx: GameContext, uid: string): ItemInstance | null {
+    if (!uid) return null;
+    for (const sl of ctx.player.slots) {
+      if (sl?.kind === 'item' && sl.item.uid === uid && rodOfItem(sl.item.item) >= 0) return sl.item;
+    }
+    return null;
+  }
+
+  private spawnRodSnapShards(ctx: GameContext, blankColor: number): void {
+    const o = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
+    const pl = ctx.player;
+    const rx = pl.eye.x - o.x + pl.dir.x * 0.7;
+    const ry = pl.eye.y - o.y + pl.dir.y * 0.7 - 0.1;
+    const rz = pl.eye.z - o.z + pl.dir.z * 0.7;
+    ctx.emitSparks?.(rx + o.x, ry + o.y, rz + o.z, 0, 1.3, 0, 2.6, 16, 'flake');
+    const scene = ctx.core?.scene;
+    if (!scene) return;
+    this.shardGeo ??= new THREE.BoxGeometry(0.018, 0.014, 0.12);
+    for (let i = 0; i < 8; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? 0xc39b64 : blankColor, transparent: true, opacity: 0.95 });
+      const mesh = new THREE.Mesh(this.shardGeo, mat);
+      mesh.name = 'fishing:rodShard';
+      mesh.position.set(rx, ry, rz);
+      mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      scene.add(mesh);
+      const a = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const spd = 1.3 + Math.random() * 1.9;
+      this.rodShards.push({
+        mesh,
+        vel: new THREE.Vector3(Math.cos(a) * spd, 1.2 + Math.random() * 1.6, Math.sin(a) * spd),
+        rot: new THREE.Vector3((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16),
+        age: 0,
+        life: 0.6 + Math.random() * 0.25,
+      });
+    }
+  }
+
+  private stepRodShards(dt: number): void {
+    if (!this.rodShards.length || dt <= 0) return;
+    for (let i = this.rodShards.length - 1; i >= 0; i--) {
+      const s = this.rodShards[i];
+      s.age += dt;
+      if (s.age >= s.life) {
+        s.mesh.removeFromParent();
+        (s.mesh.material as THREE.Material).dispose();
+        this.rodShards.splice(i, 1);
+        continue;
+      }
+      s.vel.y -= 9.5 * dt;
+      s.mesh.position.addScaledVector(s.vel, dt);
+      s.mesh.rotation.x += s.rot.x * dt;
+      s.mesh.rotation.y += s.rot.y * dt;
+      s.mesh.rotation.z += s.rot.z * dt;
+      const k = 1 - s.age / s.life;
+      s.mesh.scale.setScalar(Math.max(0.15, k));
+      (s.mesh.material as THREE.MeshBasicMaterial).opacity = k;
+    }
+  }
+
+  private clearRodShards(): void {
+    for (const s of this.rodShards) {
+      s.mesh.removeFromParent();
+      (s.mesh.material as THREE.Material).dispose();
+    }
+    this.rodShards.length = 0;
+    this.shardGeo?.dispose();
+    this.shardGeo = null;
   }
 
   /** a thing swung (or dropped) from `from` (render space) down beside one's feet, where it lies (a fish flopping) */

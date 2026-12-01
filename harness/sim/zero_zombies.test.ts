@@ -12,7 +12,7 @@ import.meta.glob('../../src/game/modcar/v3/*/index.ts', { eager: true });
 import { BASE_ITEMS, ITEMS, itemCatalogueProblems, itemDef } from '../../src/core/modcar/items';
 import { RECIPES as CRAFT_RECIPES, blueprintOf } from '../../src/core/modcar/crafting';
 import { junkOf, larder } from '../../src/core/modcar/loot';
-import { SCHEDULE, SCHEDULE_V7 } from '../../src/core/modcar/schedule';
+import { SCHEDULE, SCHEDULE_V7, SCHEDULE_V9 } from '../../src/core/modcar/schedule';
 import { FLORA, floraTableOf } from '../../src/core/world/floraTables';
 import { PLANTS } from '../../src/core/world/plants';
 import { FORAGE_KINDS, forageItemId } from '../../src/core/v3/forage/kinds';
@@ -66,7 +66,7 @@ describe('Zero-Zombie-Items invariant across the entire game', () => {
     for (const d of BASE_ITEMS) obtainable.add(d.id);
 
     // 2. Road schedules, junk pools, registered larder
-    for (const s of [...SCHEDULE, ...SCHEDULE_V7]) {
+    for (const s of [...SCHEDULE, ...SCHEDULE_V7, ...SCHEDULE_V9]) {
       if ('item' in s.thing) obtainable.add(s.thing.item);
     }
     for (const site of ['house', 'garage', 'shop', 'station', 'motel', 'camp', 'other']) {

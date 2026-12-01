@@ -178,7 +178,7 @@ export interface Recipe {
   readonly id: string;
   /** what it makes, in a word (its blueprint is called by it) */
   readonly name: Text;
-  /** the chapter of the journey its blueprint is first found in (docs/V3/plan/finish.md §二 1, §六 2); 0: known from the start */
+  /** the chapter of the journey its blueprint is first found in (Milestone 3 6-chapter scale); 0: known from the start */
   readonly chapter: number;
   readonly makes: Makes;
   readonly cost: Cost;
@@ -186,74 +186,86 @@ export interface Recipe {
   readonly open?: boolean;
   /** its blueprint is not among those found down the road (a lake's master has it) */
   readonly rare?: boolean;
+  /** minimum road kilometre before this blueprint can be dealt by sheetAt() / nextBlueprint() */
+  readonly minKm?: number;
 }
 
-/** where each chapter of the journey begins (km: docs/V3/plan/finish.md §二 1) — chapter 1 the first 12 km, 2 to 30, 3 to 50, 4 to 75, 5 to 105, 6 to 140, 7 to 190, 8 from there */
-export const CHAPTER_KM: readonly number[] = [0, 0, 12, 30, 50, 75, 105, 140, 190];
+/** where each of the 6 Milestone 3 chapters begins (km): Ch.1 0-14, Ch.2 14-35, Ch.3 35-60, Ch.4 60-90, Ch.5 90-125, Ch.6 125-150+ */
+export const CHAPTER_KM: readonly number[] = [0, 0, 14, 35, 60, 90, 125];
+/** Frozen legacy v7/v8 8-chapter km boundaries (for backward-compatible v7/v8 schedules & saves). */
+export const CHAPTER_KM_V8: readonly number[] = [0, 0, 12, 30, 50, 75, 105, 140, 190];
+/** end of the 6-chapter main progression arc (km); 150 km+ enters endless Ch.6 expedition */
+export const CHAPTER_END_KM = 150;
 
-/** the chapter one is in so far down the road (1 … 8) */
+/** inclusive/exclusive kilometre bounds [startKm, endKm] of chapter 1..6 */
+export function chapterRange(chapter: number): readonly [number, number] {
+  const c = Math.max(1, Math.min(6, Math.floor(chapter)));
+  return [CHAPTER_KM[c] ?? 0, CHAPTER_KM[c + 1] ?? CHAPTER_END_KM];
+}
+
+/** the chapter one is in so far down the road (1 … 6, capped at 6 for 150 km+ endless) */
 export function chapterAt(km: number): number {
   let c = 1;
   for (let i = 2; i < CHAPTER_KM.length; i++) if (km >= CHAPTER_KM[i]) c = i;
-  return c;
+  return Math.min(6, c);
 }
 
-const R = (id: string, zh: string, en: string, chapter: number, makes: Makes, cost: Cost, o: { open?: boolean; rare?: boolean } = {}): Recipe => ({ id, name: { zh, en }, chapter, makes, cost, ...o });
+const R = (id: string, zh: string, en: string, chapter: number, makes: Makes, cost: Cost, o: { open?: boolean; rare?: boolean; minKm?: number } = {}): Recipe => ({ id, name: { zh, en }, chapter, makes, cost, ...o });
 const item = (id: string): Makes => ({ kind: 'item', item: id });
 const part = (id: string): Makes => ({ kind: 'part', part: id });
 
 /**
- * Every recipe, in the order their blueprints come down the road (docs/V3/plan/finish.md §六 2's table; the amounts
- * are where it starts from). What the table names that the game has not got yet (the planter, the rain barrel, the
- * grill, the pegboard and the cupboard, the bench for a vehicle, the two-burner stove) comes in with the thing itself.
+ * All 39 Milestone 3 recipes (§4.1): 1 Ch.0 open + 37 road blueprints (Ch.1-6 = 3/6/8/9/8/3) + 1 rare lake-lord rod_heron.
+ * Total first-craft cost: 3,310 scrap, 184 components; every recipe satisfies salvage < 0.55 * cost (zero arbitrage).
  */
 export const RECIPES: readonly Recipe[] = [
-  // known from the start (Ch.0)
+  // Ch.0 open (1)
   R('scraper_1', '塑料铲', 'Plastic scraper', 0, { kind: 'tool', tool: 'scraper', tier: 1 }, { scrap: 50 }, { open: true }),
-  // 1 — first steps on the road, 0–12 km: exploration trio (no early survival shortcut)
+  // Ch.1 — 0–14 km (3 road)
   R('crowbar', '撬棍', 'Crowbar', 1, item('nd_crowbar'), { scrap: 40 }),
   R('jerrycan', '油桶', 'Jerrycan', 1, { kind: 'tool', tool: 'jerrycan', fuel: 'petrol' }, { scrap: 60 }),
-  R('flashlight', '手电筒', 'Flashlight', 1, item('nd_flashlight'), { scrap: 30, components: 2 }),
-  // 2 — refit & overhaul, 12–30 km: grinder/polisher moved forward to serve car restoration
+  R('battery', '干电池', 'Battery cell', 1, item('nd_battery'), { scrap: 20, components: 2 }),
+  // Ch.2 — 14–35 km (6 road)
   R('roof_rack', '车顶行李架', 'Roof rack', 2, part('roof_rack'), { scrap: 70 }),
+  R('ladder', '梯子', 'Ladder', 2, part('ladder'), { scrap: 45 }),
   R('grinder', '打磨机', 'Grinder', 2, item('nd_grinder'), { scrap: 90, components: 8 }),
   R('polisher', '抛光机', 'Polisher', 2, item('nd_polisher'), { scrap: 90, components: 8 }),
-  R('ladder', '梯子', 'Ladder', 2, part('ladder'), { scrap: 45 }),
-  // 3 — camp & storage, 30–50 km
+  R('bat_std', '普通电瓶', 'Car battery', 2, part('bat_std'), { scrap: 40, components: 2 }),
+  R('rad_std', '普通水箱', 'Radiator', 2, part('rad_std'), { scrap: 60 }),
+  // Ch.3 — 35–60 km (8 road)
   R('cot', '折叠床', 'Folding cot', 3, item('nd_cot'), { scrap: 70 }),
-  R('battery', '电池', 'Battery cell', 3, item('nd_battery'), { scrap: 20, components: 2 }),
   R('wall_shelf', '壁挂置物架', 'Wall shelf', 3, item('nd_wall_shelf'), { scrap: 40 }),
   R('pegboard', '工具挂板', 'Tool board', 3, item('nd_pegboard'), { scrap: 40 }),
-  R('moto_rack', '摩托车架', 'Motorcycle rack', 3, part('moto_rack'), { scrap: 80 }),
-  // 4 — first survival relay, 50–75 km: tyre repair + rain catching + shovel
-  R('tire_kit', '轮胎修理包', 'Tyre repair kit', 4, item('nd_tire_kit'), { scrap: 35 }),
-  R('rain_bucket', '接雨桶', 'Rain bucket', 4, item('nd_bucket'), { scrap: 50, components: 2 }),
-  R('hitch_ball', '挂钩', 'Tow hitch', 4, part('hitch_ball'), { scrap: 40 }),
-  R('shovel', '铁锹', 'Shovel', 4, item('nd_shovel'), { scrap: 50 }),
-  // 5 — second survival relay & fishing, 75–105 km: engine repair + spare wheel + fishing tackle
-  R('engine_kit', '引擎修理包', 'Engine repair kit', 5, item('nd_engine_kit'), { scrap: 60, components: 3 }),
+  R('tire_kit', '轮胎修理包', 'Tyre repair kit', 3, item('nd_tire_kit'), { scrap: 35 }),
+  R('rain_bucket', '接雨桶', 'Rain bucket', 3, item('nd_bucket'), { scrap: 50, components: 2 }),
+  R('coffee_machine', '咖啡机', 'Coffee machine', 3, item('nd_coffee_machine'), { scrap: 70, components: 6 }),
+  R('moto_rack', '摩托车架', 'Motorcycle rack', 3, part('moto_rack'), { scrap: 80 }, { minKm: 45 }),
+  R('van_bench', '车载工作台', 'Van workbench', 3, item('nd_workbench'), { scrap: 150, components: 10 }, { minKm: 50 }),
+  // Ch.4 — 60–90 km (9 road)
+  R('engine_kit', '引擎修理包', 'Engine repair kit', 4, item('nd_engine_kit'), { scrap: 60, components: 3 }),
+  R('rad_big', '加大水箱', 'Big radiator', 4, part('rad_big'), { scrap: 95, components: 4 }),
+  R('creel', '鱼篓', 'Creel', 4, item('fishing_creel'), { scrap: 30 }),
+  R('spoon', '亮片鱼饵', 'Spoon lure', 4, item('bait_spoon'), { scrap: 15 }, { minKm: 63 }),
+  R('fridge', '圆顶冰箱', 'Round-top fridge', 4, item('nd_fridge'), { scrap: 100, components: 12 }, { minKm: 65 }),
+  R('bat_house', '深循环大电瓶', 'Deep-cycle battery', 4, part('bat_house'), { scrap: 80, components: 10 }, { minKm: 68 }),
+  R('hitch_ball', '挂钩', 'Tow hitch', 4, part('hitch_ball'), { scrap: 40 }, { minKm: 68 }),
+  R('rod_swift', '「飞燕」碳素竿', 'Swift carbon rod', 4, item('rod_swift'), { scrap: 120, components: 6 }, { minKm: 76 }),
+  R('planter', '三槽种植箱', 'Planter box', 4, item('nd_planter'), { scrap: 60 }, { minKm: 78 }),
+  // Ch.5 — 90–125 km (8 road)
+  R('charger', '电瓶充电器', 'Battery charger', 5, item('nd_charger'), { scrap: 40, components: 4 }),
   R('wheel_road', '普通车轮', 'Plain wheel', 5, { kind: 'part', part: 'rim_steel13', tire: 'tire_road' }, { scrap: 80 }),
-  R('creel', '鱼篓', 'Creel', 5, item('fishing_creel'), { scrap: 30 }),
-  R('spoon', '亮片', 'Spoon lure', 5, item('bait_spoon'), { scrap: 15 }),
-  R('rod_rack', '鱼竿架', 'Rod rack', 5, item('nd_rod_rack'), { scrap: 30 }),
-  // 6 — mobile home, 105–140 km: van workbench + 2.4 kWh deep-cycle battery + fallback fridge blueprint
-  R('van_bench', '车载工作台', 'Van workbench', 6, item('nd_workbench'), { scrap: 150, components: 10 }),
-  R('bat_house', '深循环大电瓶', 'Deep-cycle battery', 6, part('bat_house'), { scrap: 80, components: 10 }),
-  R('fridge', '圆顶冰箱', 'Round-top fridge', 6, item('nd_fridge'), { scrap: 100, components: 12 }),
-  R('charger', '电瓶充电器', 'Battery charger', 6, item('nd_charger'), { scrap: 40, components: 4 }),
-  R('bat_std', '电瓶', 'Car battery', 6, part('bat_std'), { scrap: 40 }),
-  R('rad_std', '水箱', 'Radiator', 6, part('rad_std'), { scrap: 60 }),
-  R('locker', '储物柜', 'Cupboard', 6, item('nd_cabinet'), { scrap: 90 }),
-  R('rod_swift', '「飞燕」碳素竿', 'Swift carbon rod', 6, item('rod_swift'), { scrap: 120, components: 6 }),
-  // 7 — solar endgame & electric cooking, 140–190 km: solar roof + fallback induction hob blueprint + detector
-  R('roof_solar', '太阳能板', 'Solar panel', 7, part('roof_solar'), { scrap: 120, components: 15 }),
-  R('hob', '车载电磁炉', 'Induction hob', 7, item('kit_hob'), { scrap: 80, components: 8 }),
-  R('metal_detector', '金属探测器', 'Metal detector', 7, item('nd_metal_detector'), { scrap: 110, components: 12 }),
-  R('rod_pro', '「镜心」专业竿', 'Mirrorheart pro rod', 7, item('rod_pro'), { scrap: 220, components: 14 }),
-  // 8 — far horizon, from 190 km
-  R('rod_sea', '「镇海」海竿', 'Sea Anchor boat rod', 8, item('rod_sea'), { scrap: 350, components: 24 }),
-  // (the night rod's sheet is in the chest the third lake's master gives up)
-  R('rod_heron', '「夜鹭」夜钓竿', 'Night Heron rod', 8, item('rod_heron'), { scrap: 280, components: 20 }, { rare: true }),
+  R('van_recycler', '车载迷你回收机', 'Mini van recycler', 5, item('nd_recycler'), { scrap: 160, components: 14 }, { minKm: 92 }),
+  R('roof_solar', '车顶太阳能板', 'Solar panel', 5, part('roof_solar'), { scrap: 120, components: 15 }, { minKm: 95 }),
+  R('hob', '车载电磁炉', 'Induction hob', 5, item('kit_hob'), { scrap: 80, components: 8 }, { minKm: 98 }),
+  R('shovel', '铁锹', 'Shovel', 5, item('nd_shovel'), { scrap: 50 }, { minKm: 100 }),
+  R('rod_rack', '鱼竿架', 'Rod rack', 5, item('nd_rod_rack'), { scrap: 30 }, { minKm: 104 }),
+  R('rod_pro', '「镜心」专业竿', 'Mirrorheart pro rod', 5, item('rod_pro'), { scrap: 220, components: 14 }, { minKm: 110 }),
+  // Ch.6 — 125–150+ km (3 road)
+  R('metal_detector', '金属探测器', 'Metal detector', 6, item('nd_metal_detector'), { scrap: 110, components: 12 }, { minKm: 125 }),
+  R('locker', '双门储物柜', 'Cupboard', 6, item('nd_cabinet'), { scrap: 90 }, { minKm: 128 }),
+  R('rod_sea', '「镇海」海竿', 'Sea Anchor boat rod', 6, item('rod_sea'), { scrap: 350, components: 24 }, { minKm: 132 }),
+  // Rare — 3rd lake lord chest (1)
+  R('rod_heron', '「夜鹭」夜钓竿', 'Night Heron rod', 6, item('rod_heron'), { scrap: 280, components: 20 }, { rare: true }),
 ];
 
 const RECIPE_BY_ID = new Map(RECIPES.map((r) => [r.id, r]));
@@ -286,26 +298,27 @@ export const BLUEPRINT_RECIPES: readonly Recipe[] = RECIPES.filter((r) => !r.ope
 
 /**
  * The sheet a place has for one who has come so far: the first, in the order they come, of a chapter not beyond
- * `chapter` that is not learnt yet and that `taken` does not rule out (one in the hands, one lying at a place just
- * passed) — so that what is found is always new, and a sheet missed comes again. Null: nothing left to learn so far.
+ * `chapter` (and whose `minKm`, when set, is <= `km`) that is not learnt yet and that `taken` does not rule out —
+ * so that what is found is always new, and a sheet missed comes again. Null: nothing left to learn so far.
  */
-export function nextBlueprint(chapter: number, learned: ReadonlySet<string>, taken: (recipe: string) => boolean = () => false): Recipe | null {
+export function nextBlueprint(chapter: number, learned: ReadonlySet<string>, taken: (recipe: string) => boolean = () => false, km?: number): Recipe | null {
   for (const r of BLUEPRINT_RECIPES) {
     if (r.rare || r.chapter > chapter || learned.has(r.id) || taken(r.id)) continue;
+    if (km !== undefined && r.minKm !== undefined && km < r.minKm) continue;
     return r;
   }
   return null;
 }
 
-/** how far from a place a sheet it was found to have is not given at another (m): it may still be gone back for */
-export const SHEET_KEPT_M = 15000;
+/** how far from a place a sheet it was found to have is not given at another (m): compressed to 6 km in Milestone 3 so Ch.1 tolerance slots work cleanly */
+export const SHEET_KEPT_M = 6_000;
 
 /**
  * The sheet one of the plan's blueprint places has for one who comes to it now (docs/V3/plan/finish.md §六 2). `kept`
  * is what each place was found to have (its key → the recipe and how far down the road the place is, m): a place keeps
- * its sheet while that is still to be learnt; else it has the next not learnt, of chapter `chapter` or one before —
- * not one `carried` (in the hands), nor one a place within SHEET_KEPT_M of it was found to have; further on than
- * that, a sheet missed comes again. Null: nothing left to learn so far (the place has something else). `kept` is
+ * its sheet while that is still to be learnt; else it has the next not learnt, of chapter `chapter` or one before
+ * (respecting `minKm` at `s / 1000`) — not one `carried` (in the hands), nor one a place within SHEET_KEPT_M of it
+ * was found to have; further on than that, a sheet missed comes again. Null: nothing left to learn so far. `kept` is
  * brought up to date.
  */
 export function sheetAt(slot: string, chapter: number, s: number, learned: ReadonlySet<string>, kept: Map<string, { r: string; s: number }>, carried: (recipe: string) => boolean = () => false): Recipe | null {
@@ -316,7 +329,7 @@ export function sheetAt(slot: string, chapter: number, s: number, learned: Reado
     for (const [k, v] of kept) if (k !== slot && v.r === r && Math.abs(s - v.s) < SHEET_KEPT_M) return true;
     return false;
   };
-  const next = nextBlueprint(chapter, learned, taken);
+  const next = nextBlueprint(chapter, learned, taken, s / 1000);
   if (!next) {
     kept.delete(slot);
     return null;

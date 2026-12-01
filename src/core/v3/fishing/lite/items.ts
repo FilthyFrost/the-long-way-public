@@ -277,6 +277,9 @@ const ROD_STARS: Readonly<Record<string, number>> = { rod_willow: 1, rod_swift: 
 /** what each weighs with its reel (kg): the carbon the lightest, the sea rod the heaviest */
 const ROD_KG: Readonly<Record<string, number>> = { rod_willow: 0.45, rod_swift: 0.3, rod_pro: 0.5, rod_sea: 1.2, rod_heron: 0.55 };
 
+/** extra component salvage on rods with heavy mechanical/electric reels (rod_sea: 8C < 0.55 * 24C) */
+const ROD_SALVAGE_COMPONENTS: Readonly<Record<string, number>> = { rod_sea: 8 };
+
 const ROD_ITEMS: readonly ItemRow[] = RODS.map((r): ItemRow => ({
   id: r.id,
   cat: ROD_CAT.id,
@@ -285,7 +288,10 @@ const ROD_ITEMS: readonly ItemRow[] = RODS.map((r): ItemRow => ({
   blurb: r.note,
   mass: ROD_KG[r.id] ?? 0.5,
   carry: 'small',
-  salvage: { scrap: 2 + (ROD_STARS[r.id] ?? 1) },
+  salvage: {
+    scrap: 2 + (ROD_STARS[r.id] ?? 1),
+    ...(ROD_SALVAGE_COMPONENTS[r.id] ? { components: ROD_SALVAGE_COMPONENTS[r.id] } : {}),
+  },
   model: ROD_SHAPE[r.id] ?? 'rod_glass',
   paint: ROD_PAINT[r.id]?.[0] ?? 0x3a6a8a,
   paint2: ROD_PAINT[r.id]?.[1] ?? 0xd8c29a,
@@ -356,7 +362,7 @@ const OTHER_ITEMS: readonly ItemRow[] = [
     blurb: '柳条编的鱼篓，斜挎着走。捡起来的鱼直接进篓，放在里面坏得慢一半。',
     mass: 0.8,
     carry: 'small',
-    salvage: {},
+    salvage: { scrap: 8 },
     model: 'fishing_creel',
     paint: 0xc8a05a,
     paint2: 0x5a3a2a,

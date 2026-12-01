@@ -12,7 +12,7 @@ import { itemDef, newItem, putInside, type ItemInstance } from '../../../../core
 import { fillBook, newBook, tally } from '../../../../core/v3/kitchen/book';
 import { cook } from '../../../../core/v3/kitchen/cook';
 import { DISHES, WAYS, type Way } from '../../../../core/v3/kitchen/dishes';
-import { BOARD, BOWL, COOKWARE_ITEMS, COOLER, dishItem, GAS, ingItem, PLATE, SPICE, STOVE, VESSEL } from '../../../../core/v3/kitchen/items';
+import { BOWL, COOKWARE_ITEMS, COOLER, dishItem, GAS, ingItem, PLATE, STOVE, VESSEL } from '../../../../core/v3/kitchen/items';
 import { canister, kitState, loadCanister, putVessel } from '../../../../core/v3/kitchen/kit';
 import { FOODS, type Group } from '../../../../core/v3/kitchen/pantry';
 import { itemNow } from '../../itemTime';
@@ -74,8 +74,6 @@ export function layKitchen(ctx: GameContext): number {
   loadCanister(stove, newItem(GAS));
   putVessel(stove, newItem(VESSEL.fry));
   put(stove, 1.2, 0);
-  put(newItem(BOARD), 1.1, -0.52);
-  put(newItem(SPICE), 1.42, 0.45);
   put(newItem(PLATE), 0.85, 0.42);
   put(newItem(BOWL), 0.85, 0.68);
   put(newItem(VESSEL.boil), 1.68, -0.5);
@@ -123,9 +121,7 @@ export async function layKitchenInHome(ctx: GameContext, v: ModVehicle): Promise
   const room = -Math.PI / 2;
   // (on a piece of furniture: how far along it from its middle, the vehicle's x, and across)
   const onStand: readonly [ItemInstance, number, number, number][] = [
-    [newItem(BOARD), -0.4, 0.05, room],
     [stove, 0.0, 0.05, room],
-    [newItem(SPICE), 0.4, 0.05, room],
   ];
   const onTable: readonly [ItemInstance, number, number, number][] = [
     [newItem(PLATE), -0.2, 0.17, 0],
@@ -178,7 +174,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
     title: '厨房',
     order: 45,
     sub: '做饭（烹饪系统）',
-    hint: '拿着东西看哪里能放，哪里就有它的投影：点左键放下 / 下锅 / 装盘，对着锅和案板点左键操作，按住 E 端起锅或拿回食材。',
+    hint: '拿着东西看哪里能放，哪里就有它的投影：点左键放下 / 下锅 / 装盘，对着锅点左键翻炒或拌匀，按住 E 端起锅或拿回食材。',
     build(pane) {
       const say = pane.message();
       const ctx0 = (): GameContext | null => {
@@ -187,7 +183,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
         return ctx;
       };
       pane.heading('一套厨房');
-      pane.note('在面前的地上摆好：卡式炉（满罐燃气 + 平底锅）、案板、汤锅、搅拌碗、盘子和碗各四个、调料盒、备用燃气、满载食材的保温箱，以及牛肉/黄油/番茄/鸡蛋/土豆/辣椒/蜂蜜。');
+      pane.note('在面前的地上摆好：卡式炉（满罐燃气 + 平底锅）、汤锅、搅拌碗、盘子和碗、备用燃气、满载食材的保温箱，以及牛肉/黄油/番茄/鸡蛋/土豆/辣椒/蜂蜜。');
       pane.buttons(
         [
           {
@@ -201,7 +197,7 @@ export function kitchenTab(sys: Kitchen, game: () => GameContext | null): DevTab
           },
           {
             label: '摆进房车',
-            tip: '站在房车里或旁边：车厢是空的，先放一个橱柜和一张方餐桌；案板、卡式炉、调料盒摆上橱柜，盘子、碗和几样食材放到餐桌上，汤锅、搅拌碗、备用燃气和保温箱放在车门边的地上',
+            tip: '站在房车里或旁边：车厢是空的，先放一个橱柜和一张方餐桌；卡式炉摆上橱柜，盘子、碗和几样食材放到餐桌上，汤锅、搅拌碗、备用燃气和保温箱放在车门边的地上',
             click: () => {
               const ctx = ctx0();
               const v = ctx ? homeOf(ctx) : null;

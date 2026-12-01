@@ -46,15 +46,15 @@ function start(r: ReturnType<typeof rig>): void {
 }
 
 describe('J7: the car wears', () => {
-  it('the engine: v8 hybrid wear (0.08/h idling + distance), elevated wear multiplier faster; oil burn scales with wear (0.08 -> 1.0 L/h)', () => {
+  it('the engine: v9 hybrid wear (0.10/h idling + distance), elevated wear multiplier faster; oil burn scales with wear (0.08 -> 1.0 L/h)', () => {
     const r = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const eng = r.sys.build.parts.engine;
     eng.cond = 1;
     start(r);
     const oil0 = eng.fluids.oilL!;
     run(r, 600);
-    // (ten minutes idling: 0.08/6 = 0.0133; a sound engine burns ~0.08 L/h)
-    expect(1 - eng.cond).toBeCloseTo(0.08 / 6, 3);
+    // (ten minutes idling: 0.10/6 = 0.0167; a sound engine burns ~0.08 L/h)
+    expect(1 - eng.cond).toBeCloseTo(0.10 / 6, 3);
     expect(oil0 - eng.fluids.oilL!).toBeCloseTo(0.08 / 6, 2);
     // a worn one: up to a litre an hour (x wearK)
     const w = rig(decodeBuild('stock:sedan', { fuel: 1 }));
@@ -64,7 +64,7 @@ describe('J7: the car wears', () => {
     start(w);
     const o1 = we.fluids.oilL!;
     run(w, 600);
-    expect(0.45 - we.cond).toBeCloseTo((0.08 / 6) * 1.3, 3);
+    expect(0.45 - we.cond).toBeCloseTo((0.10 / 6) * 1.3, 3);
     const burnt = o1 - we.fluids.oilL!;
     expect(burnt * 6).toBeGreaterThan(0.55 * 1.3 * 0.95);
     expect(burnt * 6).toBeLessThan(0.65 * 1.3 * 1.05);

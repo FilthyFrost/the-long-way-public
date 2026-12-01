@@ -12,7 +12,7 @@
  */
 import { hash2, Rng } from '../math/rng';
 import type { PlaceSort, SiteKind } from '../world/sites';
-import { BLUEPRINT_RECIPES, CHAPTER_KM } from './crafting';
+import { BLUEPRINT_RECIPES, CHAPTER_END_KM, CHAPTER_KM, CHAPTER_KM_V8, chapterRange } from './crafting';
 import { DIFFICULTY, type Difficulty } from './difficulty';
 import { frameDef } from './frames';
 import { roadParts } from './startKit';
@@ -29,7 +29,7 @@ export type ScheduledThing =
    * `food`: it is something to eat that keeps one going (the supply of tins) — further down the road of a world of
    * version 7 it is as often something to cook instead, as the places' own are (loot.ts foundScheduled, LootRules.ready)
    */
-  | { item: string; food?: true; litres?: number }
+  | { item: string; food?: true; litres?: number; firstDetector?: true }
   | { tool: 'jerrycan' | 'bottle' | 'oilcan' | 'spray'; coolant?: boolean; fuel?: FuelType; litres?: number }
   | { part: string; shapeOf?: string }
   | { blueprint: number };
@@ -44,6 +44,8 @@ export interface ScheduleEntry {
   firstKm: readonly [number, number];
   /** then again every so many kilometres (absent: once) */
   everyKm?: readonly [number, number];
+  /** piecewise distance-dependent [km, minEveryKm, maxEveryKm] schedule interval (v9 gas cadence) */
+  everyKmCurve?: readonly (readonly [number, number, number])[];
   /** the sorts of place it is found at (absent: any) */
   themes?: readonly PlaceSort[];
   /** what may come in the same box, and how likely */
@@ -63,6 +65,8 @@ export interface ScheduleEntry {
    * kilometres whatever the road is like there (PlannedFind.within, fitToPlaces)
    */
   chapter?: number;
+  /** v9 first metal detector special durability band (55-75%) applied only to the first occurrence */
+  firstDetector?: true;
 }
 
 const I = (item: string): ScheduledThing => ({ item });
@@ -91,19 +95,59 @@ const BLUEPRINT_PLACES: readonly PlaceSort[] = [...WORKSHOP, 'station', 'shop', 
  */
 function blueprintSlots(): ScheduleEntry[] {
   const out: ScheduleEntry[] = [];
-  for (let c = 1; c <= 7; c++) {
+  for (let c = 1; c <= 6; c++) {
     const count = BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length;
     if (count <= 0) continue;
+    const [chStart, chEnd] = chapterRange(c);
     const n = c === 1 ? count : count + 1;
-    const a = c === 1 ? 3.0 : CHAPTER_KM[c] + 0.5;
-    const b = c === 1 ? 10.5 : CHAPTER_KM[c + 1] - 0.5;
+    const a = c === 1 ? 3.0 : chStart + 0.5;
+    const b = c === 1 ? Math.min(10.5, chEnd - 0.5) : chEnd - 0.5;
     const w = (b - a) / n;
     for (let k = 0; k < n; k++) out.push({ id: `bp${c}_${k}`, thing: { blueprint: c }, novelty: false, firstKm: [a + k * w, a + (k + 0.8) * w], themes: BLUEPRINT_PLACES });
   }
-  out.push({ id: 'bp8', thing: { blueprint: 8 }, novelty: false, firstKm: [191, 198], everyKm: [12, 16], themes: BLUEPRINT_PLACES });
+  out.push({ id: 'bp8', thing: { blueprint: 6 }, novelty: false, firstKm: [CHAPTER_END_KM + 1, CHAPTER_END_KM + 8], everyKm: [12, 16], themes: BLUEPRINT_PLACES });
   return out;
 }
 const BLUEPRINT_SLOTS = blueprintSlots();
+
+/**
+ * World v9 (Milestone 3 §4.1) blueprint slots across the 6 chapters (0 -> 150 km):
+ * each chapter c = 1..6 allocates count(c) + 1 slots (4 + 7 + 9 + 10 + 9 + 4 = 43 finite slots,
+ * providing 1 recovery tolerance slot per chapter including Ch.1), plus endless 150 km+ recovery
+ * slots every 12-16 km.
+ */
+function blueprintSlotsV9(): ScheduleEntry[] {
+  const out: ScheduleEntry[] = [];
+  for (let c = 1; c <= 6; c++) {
+    const count = BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length;
+    if (count <= 0) continue;
+    const [chStart, chEnd] = chapterRange(c);
+    const n = count + 1;
+    const a = c === 1 ? 1.5 : chStart + 0.5;
+    const b = chEnd - 0.5;
+    const w = (b - a) / n;
+    for (let k = 0; k < n; k++) {
+      out.push({
+        id: `bp${c}_${k}`,
+        thing: { blueprint: c },
+        novelty: false,
+        chapter: c,
+        firstKm: [a + k * w, a + (k + 0.8) * w],
+        themes: BLUEPRINT_PLACES,
+      });
+    }
+  }
+  out.push({
+    id: 'bp_endless',
+    thing: { blueprint: 6 },
+    novelty: false,
+    firstKm: [CHAPTER_END_KM + 1, CHAPTER_END_KM + 8],
+    everyKm: [12, 16],
+    themes: BLUEPRINT_PLACES,
+  });
+  return out;
+}
+const BLUEPRINT_SLOTS_V9 = blueprintSlotsV9();
 
 /**
  * The new things (§六 3's table) and the supplies (§六 4, 6). Where the plan names a thing the game has two of, the
@@ -261,9 +305,106 @@ export const SCHEDULE_V8: readonly ScheduleEntry[] = [
   { id: 'gas', thing: I('kit_gas'), novelty: false, firstKm: [38, 43], everyKm: [27, 33], themes: [...CAMP, 'shop', 'house'] },
 ];
 
-/** the plan of a world by its version: v8 chapters + gas cadence, v7 chapters, or legacy schedule */
+/** World v9 piecewise cooking gas cadence (§3.1): generous through Ch.2-3, tightening strongly in Ch.5-6 to push electric hob. */
+export const V9_GAS_EVERY_KM: readonly (readonly [number, number, number])[] = [
+  [24, 12, 16],
+  [35, 14, 18],
+  [50, 16, 22],
+  [60, 18, 25],
+  [90, 24, 34],
+  [125, 30, 42],
+  [150, 34, 48],
+];
+
+/**
+ * World v9 (Milestone 3 · 0 -> 150 km) 6-chapter progression schedule (§2.2, §3.1, §4.1, §4.3, §6.6, §9.3).
+ * Every entry's firstKm stays strictly inside its chapter bounds; paceGap = 1.5 km prevents cross-chapter spills.
+ */
+export const SCHEDULE_V9: readonly ScheduleEntry[] = [
+  // ---- Ch.1 (0-14 km): repair starter car, crowbar, permanent torch, tape deck, old pack, compass, camera, rainwear guarantee, first aid
+  { id: 'crowbar', thing: I('nd_crowbar'), novelty: true, chapter: 1, firstKm: [0.5, 3], everyKm: [25, 40], themes: WORKSHOP },
+  { id: 'torch', thing: I('nd_flashlight'), novelty: true, chapter: 1, firstKm: [1, 4], everyKm: [25, 40], themes: [...WORKSHOP, 'station', ...MOTEL], after: [{ thing: I('nd_battery'), km: [2, 5] }] },
+  { id: 'radio', thing: { part: 'radio_tape' }, novelty: true, chapter: 1, firstKm: [2, 6], everyKm: [22, 30], kit: 'music', themes: [...WORKSHOP, ...HOME] },
+  { id: 'pack_old', thing: I('pack_old'), novelty: true, chapter: 1, firstKm: [2, 8], everyKm: [35, 55], themes: [...HOME, ...CAMP, ...MOTEL] },
+  { id: 'camera', thing: I('nd_camera'), novelty: true, chapter: 1, firstKm: [6, 10], everyKm: [22, 30], kit: 'photo', themes: [...HOME, 'lookout', 'lighthouse', ...MOTEL] },
+  { id: 'compass', thing: I('nd_compass'), novelty: true, chapter: 1, firstKm: [5, 12], everyKm: [35, 55], themes: [...HOME, ...CAMP, 'lookout', ...MOTEL] },
+  // 0-14 km cross-slot rainwear guarantee (§9.3) + scarce Ch.1 guaranteed first-aid kit (§3.1)
+  { id: 'rain_top', thing: I('wear_raincoat'), novelty: false, chapter: 1, firstKm: [3, 9], themes: [...HOME, ...SHOP, ...MOTEL, ...CAMP] },
+  { id: 'rain_bottom', thing: I('wear_pants'), novelty: false, chapter: 1, firstKm: [5, 12], with: [{ thing: I('wear_shoes'), chance: 0.5 }], themes: [...HOME, ...SHOP, ...MOTEL, ...CAMP] },
+  { id: 'first_aid', thing: I('nd_first_aid'), novelty: false, chapter: 1, firstKm: [9, 13], themes: [...HOME, 'shop', ...MOTEL] },
+
+  // ---- Ch.2 (14-35 km): water can, grinder/refit, canvas pack, spray paint, early bobblehead/plate, chair, stove+pan+plate(+gas), old headlamp
+  { id: 'plate', thing: I('nd_plate'), novelty: false, chapter: 2, firstKm: [15, 25], everyKm: [28, 42], themes: [...WORKSHOP, 'station', ...HOME, ...MOTEL] },
+  { id: 'water_can', thing: I('nd_water_can'), novelty: true, chapter: 2, firstKm: [16, 24], everyKm: [35, 55], themes: [...HOME, ...CAMP, 'works', 'station'] },
+  { id: 'grinder', thing: I('nd_grinder'), novelty: true, chapter: 2, firstKm: [16, 26], everyKm: [22, 30], kit: 'refit', themes: WORKSHOP },
+  { id: 'pack', thing: I('pack_std'), novelty: true, chapter: 2, firstKm: [18, 26], everyKm: [40, 60], themes: [...HOME, ...CAMP, ...MOTEL] },
+  { id: 'spray', thing: { tool: 'spray' }, novelty: true, chapter: 2, firstKm: [18, 28], everyKm: [8, 13], themes: [...WORKSHOP, 'station'] },
+  { id: 'bobble', thing: I('nd_bobble_1'), novelty: false, chapter: 2, firstKm: [20, 28], everyKm: [20, 35], themes: [...HOME, 'shop', ...MOTEL] },
+  { id: 'furniture', thing: I('nd_chair'), novelty: true, chapter: 2, firstKm: [20, 30], everyKm: [12, 18], themes: HOME, with: [{ thing: I('nd_table'), chance: 0.5 }] },
+  {
+    id: 'stove',
+    thing: I('kit_stove'),
+    novelty: true,
+    chapter: 2,
+    firstKm: [24, 30],
+    everyKm: [22, 30],
+    kit: 'cooking',
+    themes: [...HOME, ...CAMP],
+    with: [
+      { thing: I('kit_pan'), chance: 1 },
+      { thing: I('kit_plate'), chance: 0.75 },
+    ],
+    after: [{ thing: I('kit_gas'), km: [2, 4] }],
+  },
+  { id: 'lamp_old', thing: I('lamp_old'), novelty: true, chapter: 2, firstKm: [24, 33], everyKm: [40, 60], themes: [...HOME, ...CAMP, 'station', ...MOTEL] },
+
+  // ---- Ch.3 (35-60 km): coffee machine (alone, staggered kit), forage basket, cooler, cot, plant pot, shelves, soup pot+dish, bowl, non-lake willow rod
+  { id: 'coffee', thing: I('nd_coffee_machine'), novelty: true, chapter: 3, firstKm: [35, 42], everyKm: [22, 30], kit: 'coffee', themes: HOME },
+  { id: 'forage', thing: I('forage_basket'), novelty: true, chapter: 3, firstKm: [36, 42], everyKm: [40, 60], themes: [...HOME, ...CAMP] },
+  { id: 'cooler', thing: I('kit_cooler'), novelty: true, chapter: 3, firstKm: [36, 42], everyKm: [40, 60], themes: [...HOME, ...CAMP, 'shop'] },
+  { id: 'cot', thing: I('nd_cot'), novelty: true, chapter: 3, firstKm: [36, 46], everyKm: [35, 55], themes: [...HOME, ...CAMP] },
+  { id: 'pot', thing: I('nd_plant_pot'), novelty: true, chapter: 3, firstKm: [38, 44], everyKm: [22, 30], kit: 'garden', themes: HOME },
+  { id: 'shelves', thing: I('nd_wall_shelf'), novelty: true, chapter: 3, firstKm: [38, 50], everyKm: [18, 28], themes: HOME },
+  { id: 'cook_pot', thing: I('kit_pot'), novelty: true, chapter: 3, firstKm: [40, 48], everyKm: [35, 55], themes: [...HOME, ...CAMP], with: [{ thing: I('kit_dish'), chance: 1 }] },
+  { id: 'cook_bowl', thing: I('kit_bowl'), novelty: true, chapter: 3, firstKm: [45, 54], everyKm: [35, 55], themes: [...HOME, ...CAMP] },
+  // Strict spatial decoupling (§4.3 & §6.6): bamboo rod found ONLY at non-lake house/camp (never jetty tacklebox)
+  { id: 'rod', thing: I('rod_willow'), novelty: true, chapter: 3, firstKm: [50, 56], everyKm: [22, 30], kit: 'fishing', themes: ['house', 'camp'] },
+
+  // ---- Ch.4 (60-90 km): hiking pack (own novelty -> unbound from HELD_KIN), spoon lure, fridge, kitchen counter, std headlamp, 2-burner stove, 3-slot planter
+  { id: 'pack_hike', thing: I('pack_hike'), novelty: true, chapter: 4, firstKm: [60, 70], everyKm: [45, 65], themes: [...HOME, ...CAMP, ...MOTEL] },
+  { id: 'spoon', thing: I('bait_spoon'), novelty: false, chapter: 4, firstKm: [60, 66], everyKm: [15, 25], themes: ['jetty', 'camp', 'shop'] },
+  { id: 'fridge', thing: I('nd_fridge'), novelty: true, chapter: 4, firstKm: [62, 74], everyKm: [50, 75], themes: HOME },
+  { id: 'kitchen2', thing: I('nd_kitchen_stand'), novelty: true, chapter: 4, firstKm: [64, 78], everyKm: [40, 60], themes: HOME, with: [{ thing: I('kit_plate'), chance: 0.6 }] },
+  { id: 'lamp_std', thing: I('lamp_std'), novelty: true, chapter: 4, firstKm: [65, 80], everyKm: [45, 65], themes: [...HOME, ...CAMP, 'station', ...MOTEL] },
+  { id: 'stove2', thing: I('kit_stove2'), novelty: true, chapter: 4, firstKm: [70, 82], everyKm: [45, 65], themes: [...HOME, ...CAMP] },
+  { id: 'planter', thing: I('nd_planter'), novelty: true, chapter: 4, firstKm: [78, 88], everyKm: [45, 65], themes: HOME },
+
+  // ---- Ch.5 (90-125 km): first metal detector (55-75% durability -> bridges to 125 km blueprint), electric hob, RV upper cabinet
+  { id: 'detector', thing: I('nd_metal_detector'), novelty: true, chapter: 5, firstKm: [90, 98], everyKm: [22, 30], kit: 'treasure', firstDetector: true, themes: [...WORKSHOP, 'house'] },
+  { id: 'hob', thing: I('kit_hob'), novelty: true, chapter: 5, firstKm: [92, 110], everyKm: [40, 60], themes: HOME },
+  { id: 'oven', thing: I('nd_top_cabinet'), novelty: true, chapter: 5, firstKm: [94, 110], everyKm: [40, 60], themes: HOME },
+
+  // ---- Supplies (§3.1: tightened engine_kit [2,5]/[7,11], piecewise gas schedule)
+  { id: 'engine_kit', thing: I('nd_engine_kit'), novelty: false, firstKm: [2, 5], everyKm: [7, 11], themes: WORKSHOP },
+  { id: 'charger', thing: I('nd_charger'), novelty: false, firstKm: [3, 8], everyKm: [14, 22], themes: [...WORKSHOP, 'station'] },
+  { id: 'bandage', thing: I('med_bandage'), novelty: false, firstKm: [3, 8], everyKm: [12, 20], themes: [...HOME, 'shop', ...MOTEL] },
+  { id: 'fuel', thing: { tool: 'jerrycan' }, novelty: false, firstKm: [1, 3], everyKm: [2.5, 4], litres: [0.8, 1.8] },
+  { id: 'tyre_kit', thing: I('nd_tire_kit'), novelty: false, firstKm: [2, 4], everyKm: [2, 3], themes: [...WORKSHOP, 'station', 'roadside'] },
+  { id: 'coolant', thing: { tool: 'bottle', coolant: true }, novelty: false, firstKm: [3, 6], everyKm: [50, 80], themes: [...STATION, ...WORKSHOP], litres: [1, 2.5] },
+  { id: 'oil', thing: { tool: 'oilcan' }, novelty: false, firstKm: [4, 8], everyKm: [60, 100], themes: [...STATION, ...WORKSHOP], litres: [1.5, 3] },
+  { id: 'painkillers', thing: I('med_pain_2'), novelty: false, firstKm: [1, 3], everyKm: [5, 9], themes: [...HOME, ...SHOP, ...MOTEL] },
+  { id: 'stomach', thing: I('nd_pills'), novelty: false, firstKm: [4, 9], everyKm: [8, 14], themes: [...HOME, ...SHOP, ...MOTEL] },
+  { id: 'water', thing: I('drink_water'), novelty: false, firstKm: [0.5, 2], everyKm: [12, 20], themes: [...SHOP, ...HOME, ...CAMP, ...MOTEL] },
+  { id: 'food', thing: { item: 'nd_baked_beans', food: true }, novelty: false, firstKm: [0.5, 2], everyKm: [3, 5], themes: [...SHOP, ...HOME, ...CAMP, ...MOTEL] },
+  { id: 'gas', thing: I('kit_gas'), novelty: false, firstKm: [24, 30], everyKmCurve: V9_GAS_EVERY_KM, themes: [...CAMP, 'shop', 'house'] },
+
+  // ---- 43 road blueprint slots (3/6/8/9/8/3 + 1 tolerance per chapter) + 150 km+ endless recovery
+  ...BLUEPRINT_SLOTS_V9,
+];
+
+/** the plan of a world by its version: v9 Milestone 3 6-chapter plan, v8 chapters + gas cadence, v7 chapters, or legacy schedule */
 export function scheduleOf(worldVersion: number): readonly ScheduleEntry[] {
-  return worldVersion >= 8 ? SCHEDULE_V8 : worldVersion >= 7 ? SCHEDULE_V7 : SCHEDULE;
+  return worldVersion >= 9 ? SCHEDULE_V9 : worldVersion >= 8 ? SCHEDULE_V8 : worldVersion >= 7 ? SCHEDULE_V7 : SCHEDULE;
 }
 
 /** a vehicle to find: of which sort, the tier of the parts beside it, its own roll's seed (core/modcar/wrecks.ts rollFound) */
@@ -294,16 +435,88 @@ const LATER_FROM_KM = 100;
 const LATER_FIRST: readonly string[] = ['rhino', 'snail', 'elephant', 'camel'];
 const LATER_ALL: readonly string[] = ['van', 'pickup', 'moto', 'buffalo', 'wagon', 'goat', 'fox', 'rv', 'rhino', 'snail', 'turtle', 'elephant', 'camel'];
 
+/** World v9 monotonic main progression ladder (T1a -> T5, strict space expansion, §2.3) */
+export const VEHICLE_STEPS_V9: readonly { km: readonly [number, number]; frames: readonly string[]; tier: number }[] = [
+  { km: [14, 20], frames: ['pickup'], tier: 2 },
+  { km: [24, 30], frames: ['van'], tier: 2 },
+  { km: [38, 46], frames: ['snail'], tier: 2 },
+  { km: [50, 58], frames: ['rhino'], tier: 3 },
+  { km: [64, 76], frames: ['turtle'], tier: 3 },
+  { km: [95, 110], frames: ['rv'], tier: 3 },
+];
+
+/** World v9 independent side-flavor vehicle pool (never consumes a main expansion slot, §2.3) */
+export const SIDE_VEHICLES: readonly string[] = ['wagon', 'fox', 'buffalo', 'goat'];
+const SIDE_VEHICLE_PLACES: readonly PlaceSort[] = ['station', 'motel', 'camp'];
+const ENDLESS_ALL_V9: readonly string[] = ['pickup', 'van', 'moto', 'buffalo', 'wagon', 'goat', 'fox', 'snail', 'rhino', 'turtle', 'trailer', 'rv', 'elephant', 'camel'];
+
 /** two vehicles to find at least so far apart (km) */
 const VEHICLE_GAP_KM = 5;
 
+function vehiclePlanV9(seed: number, toKm: number): VehiclePlanned[] {
+  const out: VehiclePlanned[] = [];
+  let seq = 0;
+  const add = (km: number, frame: string, tier: number, themes: readonly PlaceSort[], salt: number): void => {
+    out.push({ entry: `vehicle:${frame}`, thing: { item: 'vehicle' }, s: km * 1000, themes, novelty: true, frame, tier, seed: hash2(seed | 0, seq++, salt) });
+  };
+
+  // 1. Strictly monotonic main progression (T1a pickup -> T4 rv -> T5 elephant/camel)
+  const rMain = new Rng(hash2(seed | 0, 0x7e41c, 9));
+  let lastMain = -Infinity;
+  for (const st of VEHICLE_STEPS_V9) {
+    const km = Math.max(st.km[0] + (st.km[1] - st.km[0]) * rMain.next(), lastMain + 4);
+    lastMain = km;
+    if (km < toKm) add(km, st.frames[0], st.tier, VEHICLE_PLACES, 0x7e41d);
+  }
+  const t5First = rMain.next() < 0.5 ? 'elephant' : 'camel';
+  const t5Second = t5First === 'elephant' ? 'camel' : 'elephant';
+  // Schedule due point in 128-138 km so the ~4 km big-yard placement runway lands reliably inside 130-150 km (§2.3)
+  const t5aKm = 128 + 10 * rMain.next();
+  if (t5aKm < toKm) add(t5aKm, t5First, 3, VEHICLE_PLACES, 0x7e41d);
+  const t5bKm = Math.max(155 + 20 * rMain.next(), t5aKm + 15);
+  if (t5bKm < toKm) add(t5bKm, t5Second, 3, VEHICLE_PLACES, 0x7e41d);
+
+  // 2. Independent companion vehicles (moto 45-55 km, trailer 70-85 km)
+  const rComp = new Rng(hash2(seed | 0, 0x7e42c, 9));
+  const motoKm = 45 + 10 * rComp.next();
+  if (motoKm < toKm) add(motoKm, 'moto', 2, VEHICLE_PLACES, 0x7e42d);
+  const trailerKm = 70 + 15 * rComp.next();
+  if (trailerKm < toKm) add(trailerKm, 'trailer', 2, VEHICLE_PLACES, 0x7e42d);
+
+  // 3. Independent side-flavor vehicles every 28-42 km at station/motel/camp (< 175 km)
+  const rSide = new Rng(hash2(seed | 0, 0x7e43c, 9));
+  const sideBag = [...SIDE_VEHICLES];
+  for (let i = sideBag.length - 1; i > 0; i--) {
+    const j = rSide.int(i + 1);
+    [sideBag[i], sideBag[j]] = [sideBag[j], sideBag[i]];
+  }
+  const sideLimit = Math.min(toKm, 175);
+  for (let idx = 0, km = 28 + 14 * rSide.next(); km < sideLimit; idx++, km += 28 + 14 * rSide.next()) {
+    const frame = sideBag[idx % sideBag.length];
+    add(km, frame, km >= 60 ? 3 : 2, SIDE_VEHICLE_PLACES, 0x7e43d);
+  }
+
+  // 4. Endless rotation (175 km+): every 22-30 km across all 14 non-starter frames, no immediate repeat
+  const rEnd = new Rng(hash2(seed | 0, 0x7e44c, 9));
+  let prev = t5Second;
+  for (let km = Math.max(175, t5bKm + 15) + 8 * rEnd.next(); km < toKm; km += 22 + 8 * rEnd.next()) {
+    let frame = ENDLESS_ALL_V9[rEnd.int(ENDLESS_ALL_V9.length)];
+    if (frame === prev) frame = ENDLESS_ALL_V9[(ENDLESS_ALL_V9.indexOf(frame) + 1 + rEnd.int(ENDLESS_ALL_V9.length - 1)) % ENDLESS_ALL_V9.length];
+    prev = frame;
+    add(km, frame, 3, VEHICLE_PLACES, 0x7e44d);
+  }
+
+  out.sort((a, b) => a.s - b.s);
+  return out;
+}
+
 /**
- * The vehicles to find down a world's road (§六 2): the table's four before the 100th kilometre, then one every 15–20
- * km, never the same sort twice running — each at the first big place soon after it is due (wrecks.ts VehicleFinds: a
- * bare frame standing on its ground, a set of parts beside it); one gets in and makes it one's own. The wrecks by the
- * road are for their parts.
+ * The vehicles to find down a world's road (§六 2 / v9 §2.3): legacy table for worlds < 9 (default for compatibility),
+ * or Milestone 3 strictly monotonic T1->T5 progression + independent moto/trailer + SIDE_VEHICLES + 175 km+ endless
+ * rotation for worldVersion >= 9.
  */
-export function vehiclePlan(seed: number, toKm: number): VehiclePlanned[] {
+export function vehiclePlan(seed: number, toKm: number, worldVersion = 8): VehiclePlanned[] {
+  if (worldVersion >= 9) return vehiclePlanV9(seed, toKm);
   const r = new Rng(hash2(seed | 0, 0x7e41c, 2));
   const out: VehiclePlanned[] = [];
   const add = (km: number, frame: string, tier: number): void => {
@@ -333,9 +546,9 @@ export function vehiclePlan(seed: number, toKm: number): VehiclePlanned[] {
  * motorcycle rack's blueprint 2–5 km after the motorcycle (§六 2: 摩托车架跟着摩托车出现, J9e), at the big places a
  * blueprint is found at
  */
-export function vehicleExtras(seed: number, toKm: number): PlannedFind[] {
+export function vehicleExtras(seed: number, toKm: number, worldVersion = 8): PlannedFind[] {
   const out: PlannedFind[] = [];
-  for (const v of vehiclePlan(seed, toKm)) {
+  for (const v of vehiclePlan(seed, toKm, worldVersion)) {
     const r = new Rng(hash2(v.seed, 0x7e41e, 3));
     if (frameDef(v.frame).towed) out.push({ entry: 'vehicle+', thing: { part: 'hitch_ball' }, s: Math.max(1000, v.s - (3 + 5 * r.next()) * 1000), themes: ['garage', 'works', 'station'], novelty: false });
     // (its own draw: the panels' after it keep theirs)
@@ -369,7 +582,7 @@ export function startExtras(seed: number): PlannedFind[] {
     const j = r.int(i + 1);
     [rest[i], rest[j]] = [rest[j], rest[i]];
   }
-  const chapter = [0, CHAPTER_KM[2] * 1000] as const;
+  const chapter = [0, CHAPTER_KM_V8[2] * 1000] as const;
   const find = (p: (typeof parts)[number], km: number, themes: readonly SiteKind[], within: readonly [number, number] = chapter): PlannedFind => ({ entry: `start:${p.mount}`, thing: { part: p.part, ...(p.shapeOf ? { shapeOf: p.shapeOf } : {}) }, s: km * 1000, themes, novelty: false, within });
   const out: PlannedFind[] = [];
   // (the driver's door: within the first three kilometres whatever the road is like — a cab with no door is cold)
@@ -385,7 +598,12 @@ export function startExtras(seed: number): PlannedFind[] {
  * each is due — and, by version 7's table, the rest of the car one starts with (startExtras)
  */
 export function placesPlan(seed: number, toKm: number, difficulty: Difficulty = 'standard', table: readonly ScheduleEntry[] = SCHEDULE): PlannedFind[] {
-  return [...plan(seed, toKm, difficulty, table), ...vehicleExtras(seed, toKm), ...(table === SCHEDULE_V7 || table === SCHEDULE_V8 ? startExtras(seed) : [])].sort((a, b) => a.s - b.s);
+  const worldVersion = table === SCHEDULE_V9 ? 9 : 8;
+  return [
+    ...plan(seed, toKm, difficulty, table),
+    ...vehicleExtras(seed, toKm, worldVersion),
+    ...(table === SCHEDULE_V7 || table === SCHEDULE_V8 || table === SCHEDULE_V9 ? startExtras(seed) : []),
+  ].sort((a, b) => a.s - b.s);
 }
 
 /**
@@ -458,16 +676,43 @@ export interface PlannedFind {
  * play, the stops at the places with it: about three and a half kilometres of road)
  */
 export const NOVELTY_GAP_KM = 3.5;
+/** World v9 novelty spacing (km): tightened from 3.5 km to 1.5 km to prevent cross-chapter spills on the 0-150 km scale. */
+export const NOVELTY_GAP_KM_V9 = 1.5;
+
+/** Piecewise linear interpolation of `[km, minEvery, maxEvery]` intervals (clamped at endpoints). */
+function everyKmAt(curve: readonly (readonly [number, number, number])[], km: number): readonly [number, number] {
+  if (km <= curve[0][0]) return [curve[0][1], curve[0][2]];
+  for (let i = 1; i < curve.length; i++) {
+    if (km <= curve[i][0]) {
+      const [x0, a0, b0] = curve[i - 1];
+      const [x1, a1, b1] = curve[i];
+      const t = (km - x0) / (x1 - x0);
+      return [a0 + (a1 - a0) * t, b0 + (b1 - b0) * t];
+    }
+  }
+  const last = curve[curve.length - 1];
+  return [last[1], last[2]];
+}
 
 /**
  * The plan of what turns up down a world's road as far as `toKm`: each entry's finds (its first in its band, then
  * again at its spacing, the spacing of the supplies by the difficulty's), the novelties spaced at least NOVELTY_GAP_KM
- * apart (a later one pushed on), what comes after one guaranteed within its kilometres, and what comes with one in the
- * same box rolled now. Sorted by where each is due.
+ * (or NOVELTY_GAP_KM_V9 for v9) apart (a later one pushed on), what comes after one guaranteed within its kilometres,
+ * and what comes with one in the same box rolled now. Sorted by where each is due.
  */
 export function plan(seed: number, toKm: number, difficulty: Difficulty = 'standard', table: readonly ScheduleEntry[] = SCHEDULE): PlannedFind[] {
   const out: PlannedFind[] = [];
   const supply = DIFFICULTY[difficulty].supply;
+  const isV9 = table === SCHEDULE_V9;
+  const paceGap = isV9 ? NOVELTY_GAP_KM_V9 : NOVELTY_GAP_KM;
+  const withinOf = (e: ScheduleEntry): readonly [number, number] | null => {
+    if (e.chapter === undefined) return null;
+    if (isV9 && e.chapter >= 1 && e.chapter <= 6) {
+      const [a, b] = chapterRange(e.chapter);
+      return [a * 1000, b * 1000] as const;
+    }
+    return CHAPTER_KM_V8[e.chapter + 1] !== undefined ? ([CHAPTER_KM_V8[e.chapter] * 1000, CHAPTER_KM_V8[e.chapter + 1] * 1000] as const) : null;
+  };
   const firsts: { e: ScheduleEntry; km: number }[] = [];
   table.forEach((e, i) => {
     const r = new Rng(hash2(seed | 0, 0x5c4ed, i));
@@ -475,11 +720,18 @@ export function plan(seed: number, toKm: number, difficulty: Difficulty = 'stand
     firsts.push({ e, km });
     if (!e.novelty) {
       // (supplies: their spacing by the difficulty's supply — more of them on the comfortable one)
+      let n = 0;
       while (km < toKm) {
-        const thing = e.litres && 'tool' in e.thing ? { ...e.thing, litres: Math.round((e.litres[0] + (e.litres[1] - e.litres[0]) * r.next()) * 10) / 10 } : e.thing;
-        out.push({ entry: e.id, thing, s: km * 1000, themes: e.themes, novelty: false });
-        if (!e.everyKm) break;
-        km += (e.everyKm[0] + (e.everyKm[1] - e.everyKm[0]) * r.next()) / supply;
+        const baseThing = e.litres && 'tool' in e.thing ? { ...e.thing, litres: Math.round((e.litres[0] + (e.litres[1] - e.litres[0]) * r.next()) * 10) / 10 } : e.thing;
+        const thing = n === 0 && e.firstDetector && 'item' in baseThing ? { ...baseThing, firstDetector: true as const } : baseThing;
+        const w: ScheduledThing[] = [];
+        for (const c of e.with ?? []) if (r.next() < c.chance) w.push(c.thing);
+        const within = n === 0 ? withinOf(e) : null;
+        out.push({ entry: e.id, thing, s: km * 1000, themes: e.themes, novelty: false, ...(w.length ? { with: w } : {}), ...(within ? { within } : {}) });
+        n++;
+        const step = e.everyKmCurve ? everyKmAt(e.everyKmCurve, km) : e.everyKm;
+        if (!step) break;
+        km += (step[0] + (step[1] - step[0]) * r.next()) / supply;
       }
     }
   });
@@ -487,10 +739,16 @@ export function plan(seed: number, toKm: number, difficulty: Difficulty = 'stand
   const novel = firsts.filter((f) => f.e.novelty).sort((a, b) => a.km - b.km);
   let last = -Infinity;
   for (const f of novel) {
-    if (f.km < last + NOVELTY_GAP_KM) f.km = last + NOVELTY_GAP_KM;
+    if (f.km < last + paceGap) f.km = last + paceGap;
     // (the first three, the ones of the first kilometres, come together: a crowbar and a torch at the first station)
     if (f.e.firstKm[1] <= 3) f.km = Math.min(f.km, f.e.firstKm[1]);
-    else last = f.km;
+    else {
+      if (isV9 && f.e.chapter !== undefined && f.e.chapter >= 1 && f.e.chapter <= 6) {
+        const [, chEnd] = chapterRange(f.e.chapter);
+        if (f.km > chEnd - 0.5) f.km = chEnd - 0.5;
+      }
+      last = f.km;
+    }
   }
   table.forEach((e, i) => {
     if (!e.novelty) return;
@@ -501,8 +759,9 @@ export function plan(seed: number, toKm: number, difficulty: Difficulty = 'stand
     while (km < toKm) {
       const w: ScheduledThing[] = [];
       for (const c of e.with ?? []) if (r.next() < c.chance) w.push(c.thing);
-      const within = n === 0 && e.chapter !== undefined && CHAPTER_KM[e.chapter + 1] !== undefined ? ([CHAPTER_KM[e.chapter] * 1000, CHAPTER_KM[e.chapter + 1] * 1000] as const) : null;
-      out.push({ entry: e.id, thing: e.thing, s: km * 1000, themes: e.themes, novelty: true, ...(w.length ? { with: w } : {}), ...(e.kit ? { kit: e.kit } : {}), ...(within ? { within } : {}) });
+      const within = n === 0 ? withinOf(e) : null;
+      const thing = n === 0 && e.firstDetector && 'item' in e.thing ? { ...e.thing, firstDetector: true as const } : e.thing;
+      out.push({ entry: e.id, thing, s: km * 1000, themes: e.themes, novelty: true, ...(w.length ? { with: w } : {}), ...(e.kit ? { kit: e.kit } : {}), ...(within ? { within } : {}) });
       // what goes after the first one, within its kilometres
       if (n === 0) for (const a of e.after ?? []) out.push({ entry: `${e.id}+`, thing: a.thing, s: (km + a.km[0] + (a.km[1] - a.km[0]) * r.next()) * 1000, novelty: false });
       n++;

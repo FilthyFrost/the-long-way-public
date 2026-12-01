@@ -18,14 +18,18 @@
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
-import { itemDef, type ItemInstance } from '../../../../core/modcar/items';
+import { isFoodOrConsumableDef, itemDef, MATERIAL_IDS, MATERIALS, newItem, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
-import { ND_BOOKSHELF, ND_CABINET, ND_CHAIR, ND_CHAIR_FOLD, ND_COT, ND_DINNER_CHAIR, ND_DINNER_TABLE, ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_PEGBOARD, ND_ROD_RACK, ND_SOFA, ND_SOFA_2, ND_STOOL, ND_TABLE, ND_TOP_CABINET, ND_WALL_SHELF, ND_WC, ND_WORKBENCH } from '../../../../core/v3/nd/items';
+import { ND_BOOKSHELF, ND_CABINET, ND_CHAIR, ND_CHAIR_FOLD, ND_COT, ND_DINNER_CHAIR, ND_DINNER_TABLE, ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_PEGBOARD, ND_RECYCLER, ND_ROD_RACK, ND_SOFA, ND_SOFA_2, ND_STOOL, ND_TABLE, ND_TOP_CABINET, ND_WALL_SHELF, ND_WC, ND_WORKBENCH } from '../../../../core/v3/nd/items';
 import { fitSub, newInstance } from '../../../../core/modcar/build';
-import { RECIPES, recipeOpen, shortOf, spend, type Makes, type Recipe, type Stock } from '../../../../core/modcar/crafting';
-import { MATERIAL_IDS, MATERIALS, newItem } from '../../../../core/modcar/items';
+import { addTo, itemSalvage, partSalvage, RECIPES, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../../../core/modcar/crafting';
+import { durabilitySpec, recyclerOutput } from '../../../../core/modcar/durability';
+import { partDef } from '../../../../core/modcar/parts';
+import { alternatorWattsOf, STARTER_KEEP } from '../../../../core/modcar/systems';
 import { newTool } from '../../../../core/modcar/tools';
+import { tapeOf } from '../../../../core/v3/nd/tapes';
 import { initCraftedVessel } from '../../../../core/v3/nd/water';
+import { surfaceMaterial } from '../../../render/materials';
 import { intoHands, type ListSource } from '../../listSources';
 import type { GarageDevice } from '../../garageStub';
 import type { BedPose, GameContext } from '../../kernel/context';
@@ -34,9 +38,10 @@ import { itemCardKept, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import { openList } from '../../listSources';
 import type { BoardAim, Loose } from '../../loose';
-import { heldOf, type Held } from '../../player';
-import { boxHit, FaceTheHand, meshHit, modelOf, type PartBox } from '../../nd/kit';
+import { heldName, heldOf, type Held } from '../../player';
+import { boxHit, extraOf, FaceTheHand, meshHit, modelOf, type PartBox } from '../../nd/kit';
 import { massOf } from '../../cargo';
+import type { ModVehicle } from '../../vehicle';
 import type { PartInstance } from '../../../../core/modcar/types';
 import type { Tool } from '../../../../core/modcar/tools';
 import { boardsOf } from '../../../../core/v3/nd/store';
@@ -46,14 +51,189 @@ import { SEATS, SIT_WORD, Sitting } from './sit';
 
 /**
  * What a making gives, as a thing in the hands (the workshop's heldOfMakes: written out here, for the workshop's own
- * file brings the whole of its bench — its models, its smoke, its page — into every module that reads this one)
+ * file brings the whole of its bench — its models, its smoke, its page — into every module that reads this one).
+ * Crafted vessels are explicitly settled empty (`initCraftedVessel`), and durable items spawn at 100% (`durability = 1`).
  */
-function heldOfMakes(m: Makes): NonNullable<Held> {
+export function heldOfMakes(m: Makes): NonNullable<Held> {
   if (m.kind === 'tool') return { kind: 'tool', tool: newTool(m.tool, { ...(m.tier ? { tier: m.tier } : {}), ...(m.fuel ? { fuel: m.fuel, litres: 0 } : {}), ...(m.colour !== undefined ? { colour: m.colour } : {}) }) };
-  if (m.kind === 'item') return { kind: 'item', item: initCraftedVessel(newItem(m.item)) };
+  if (m.kind === 'item') {
+    const item = initCraftedVessel(newItem(m.item));
+    if (durabilitySpec(item.item)) {
+      const st = (item.state ??= {});
+      st.durability = 1;
+      if (st.broken) delete st.broken;
+    } else if (item.state?.broken) {
+      delete item.state.broken;
+    }
+    return { kind: 'item', item };
+  }
   const inst = newInstance(m.part, { charge: 1 });
   if (m.tire) fitSub(inst, 'tire', newInstance(m.tire));
   return { kind: 'part', inst };
+}
+
+/** Mobile workbench tiered energy draw (kWh): small crafts 0.005 kWh, large crafts 0.025 kWh (0 kWh when engine runs). */
+export const BENCH_SMALL_KWH = 0.005;
+export const BENCH_LARGE_KWH = 0.025;
+/** ModSystems.drawAppliances(kw, dt) drains (kw * GAME(5) * dt) / 3600 kWh, so dt = 720 drains exact `kw` kWh. */
+const BENCH_DRAW_DT = 720;
+
+/** Tiered energy cost (kWh) for crafting `r` on the mobile van workbench (M3 §6.5). */
+export function benchKwhOf(r: Recipe): number {
+  const scrap = r.cost.scrap ?? 0;
+  const comp = r.cost.components ?? 0;
+  if (scrap <= 50 && !(comp > 4)) return BENCH_SMALL_KWH;
+  let carry: 'small' | 'medium' | 'large' | null = null;
+  if (r.makes.kind === 'item') carry = itemDef(r.makes.item).carry;
+  else if (r.makes.kind === 'part') carry = partDef(r.makes.part).carry;
+  else if (r.makes.kind === 'tool') carry = r.makes.tool === 'jerrycan' ? 'medium' : 'small';
+  return carry === 'small' ? BENCH_SMALL_KWH : BENCH_LARGE_KWH;
+}
+
+/** Mobile mini-recycler (`nd_recycler`) electrical power (W) and per-item processing duration (s) (M3 §6.5). */
+export const RECYCLER_W = 350;
+export const RECYCLER_S = 4.0;
+/** Compact 0.60 × 0.70 m footprint × 0.84 m height bounding box for `nd_recycler`. */
+const RECYCLER_BOX: PartBox = { min: [-0.3, 0, -0.35], max: [0.3, 0.84, 0.35] };
+
+/** Full 100% salvage of any held part, tool, or item (mirrors workshop.ts salvageOfHeld without importing workshop.ts). */
+function salvageOfHeld(h: NonNullable<Held>): Cost {
+  return h.kind === 'part' ? partSalvage(h.inst) : h.kind === 'tool' ? toolSalvage(h.tool) : itemSalvage(h.item);
+}
+
+/** Material grind sound category for a recycled thing. */
+function grindOfHeld(h: NonNullable<Held>): 'metal' | 'plastic' | 'organic' | 'cloth' | 'wood' {
+  if (h.kind === 'item') {
+    const d = itemDef(h.item.item);
+    if (d.cat === 'wear' || d.cat === 'pack') return 'cloth';
+    if (d.model.includes('chair') || d.model.includes('stool')) return 'wood';
+    return d.salvage.scrap ? 'metal' : 'plastic';
+  }
+  if (h.kind === 'tool') return h.tool.kind === 'sponge' ? 'organic' : h.tool.kind === 'scraper' && h.tool.tier === 1 ? 'plastic' : 'metal';
+  return 'metal';
+}
+
+/** True when a held container, piece of furniture, or appliance still holds nested items that must be emptied first. */
+export function hasNonEmptyContents(h: NonNullable<Held>): boolean {
+  if (h.kind !== 'item') return false;
+  if (h.item.inside && h.item.inside.length > 0) return true;
+  const st = h.item.state as { carried?: unknown[]; ndCoffee?: { cup?: unknown }; app?: { vinyl?: unknown }; stove?: { on?: unknown[] } } | undefined;
+  if (st?.carried && st.carried.length > 0) return true;
+  if (st?.ndCoffee?.cup) return true;
+  if (st?.app?.vinyl) return true;
+  if (st?.stove?.on && st.stove.on.some(Boolean)) return true;
+  return false;
+}
+
+export interface RecyclerCompareLines {
+  readonly mini: { readonly scrap: number; readonly components: number };
+  readonly full: { readonly scrap: number; readonly components: number };
+  readonly losesAllComponents: boolean;
+  readonly line1Zh: string;
+  readonly line2Zh: string;
+  readonly promptWord: Text;
+}
+
+/** Build the dual-line 60% vs 100% salvage comparison prompt & card lines for `nd_recycler` (M3 §6.5). */
+export function formatRecyclerCompare(fullCost: Cost): RecyclerCompareLines {
+  const s = typeof fullCost.scrap === 'number' && Number.isFinite(fullCost.scrap) && fullCost.scrap > 0 ? Math.floor(fullCost.scrap) : 0;
+  const c = typeof fullCost.components === 'number' && Number.isFinite(fullCost.components) && fullCost.components > 0 ? Math.floor(fullCost.components) : 0;
+  const mini = recyclerOutput({ scrap: s, components: c });
+  const losesAllComponents = c > 0 && mini.components === 0;
+  const line1Zh = `车载迷你回收机 (60%): +${mini.scrap} 废铁 / +${mini.components} 元件（4 秒 · 350W）`;
+  const line2Zh = `路边大回收机 (100%): +${s} 废铁 / +${c} 元件`;
+  const miniCompHtml = losesAllComponents ? `<b style="color:#ff8a6a">+0 元件</b>` : `+${mini.components} 元件`;
+  const fullCompHtml = losesAllComponents ? `<b>+${c} 元件</b>` : `+${c} 元件`;
+  const warnTag = losesAllComponents ? ` <b style="color:#ff8a6a">(元件归零)</b>` : '';
+  const zh = `<span style="display:inline-block;text-align:left;line-height:1.35">车载迷你回收机 (60%): +${mini.scrap} 废铁 / ${miniCompHtml}（4 秒 · 350W）${warnTag}<br><small style="color:#c9c6c0;font-weight:600">路边大回收机 (100%): +${s} 废铁 / ${fullCompHtml}</small></span>`;
+  const en = `<span style="display:inline-block;text-align:left;line-height:1.35">Mini Recycler (60%): +${mini.scrap} Scrap / +${mini.components} Comp (4s · 350W)<br><small style="color:#c9c6c0;font-weight:600">Roadside Recycler (100%): +${s} Scrap / +${c} Comp</small></span>`;
+  return {
+    mini,
+    full: { scrap: s, components: c },
+    losesAllComponents,
+    line1Zh,
+    line2Zh,
+    promptWord: { zh, en },
+  };
+}
+
+/** Available battery energy (kWh) strictly above `STARTER_KEEP` (20%), or `null` when vehicle build metadata is mocked away. */
+function vehicleBatteryAvailKwh(v: ModVehicle): number | null {
+  const frame = v.sys.derived?.frame ?? v.view?.frame;
+  if (!frame || !v.build?.parts) return null;
+  for (let i = 0; i < frame.mounts.length; i++) {
+    const m = frame.mounts[i];
+    if (m.cat !== 'battery') continue;
+    const bi = v.build.parts[m.id];
+    if (!bi) continue;
+    const cap = partDef(bi.part).battery?.kWh ?? 0;
+    const charge = bi.fluids.charge ?? 0;
+    return Math.max(0, charge - STARTER_KEEP) * cap;
+  }
+  return 0;
+}
+
+const MINI_REC_CSS = `
+.mc-mrec-bar { position: absolute; transform: translate(-50%, -100%); width: 156px; padding: 6px 10px 7px; border-radius: 10px; background: rgba(20,19,18,0.9); border: 2px solid #efe6d3; box-shadow: 0 0 0 2px #17120f, 0 4px 0 rgba(10,8,6,0.55); pointer-events: none; z-index: 4; color: #fff; font: 700 12.5px/1.25 "PingFang SC","Microsoft YaHei",sans-serif; text-align: center; }
+.mc-mrec-bar .tr { height: 7px; margin-top: 5px; border-radius: 999px; background: #4e4d4c; overflow: hidden; }
+.mc-mrec-bar .tr i { display: block; height: 100%; width: 0%; border-radius: 999px; background: #f0b43a; transition: width 0.08s linear; }
+`;
+
+interface RecyclerAssets {
+  bodyGeo: THREE.BoxGeometry;
+  bandGeo: THREE.BoxGeometry;
+  footGeo: THREE.BoxGeometry;
+  wallXGeo: THREE.BoxGeometry;
+  wallZGeo: THREE.BoxGeometry;
+  throatGeo: THREE.BoxGeometry;
+  rotorGeo: THREE.CylinderGeometry;
+  ledGeo: THREE.SphereGeometry;
+  bodyMat: THREE.Material;
+  trimMat: THREE.Material;
+  darkMat: THREE.Material;
+  steelMat: THREE.Material;
+  ledOffMat: THREE.MeshBasicMaterial;
+  ledReadyMat: THREE.MeshBasicMaterial;
+  ledBusyMat: THREE.MeshBasicMaterial;
+}
+
+let recyclerAssets: RecyclerAssets | null = null;
+function getRecyclerAssets(): RecyclerAssets {
+  if (recyclerAssets) return recyclerAssets;
+  const rotorGeo = new THREE.CylinderGeometry(0.062, 0.062, 0.48, 8);
+  rotorGeo.rotateX(Math.PI / 2);
+  recyclerAssets = {
+    bodyGeo: new THREE.BoxGeometry(0.56, 0.54, 0.66),
+    bandGeo: new THREE.BoxGeometry(0.58, 0.09, 0.68),
+    footGeo: new THREE.BoxGeometry(0.08, 0.04, 0.08),
+    wallXGeo: new THREE.BoxGeometry(0.035, 0.22, 0.56),
+    wallZGeo: new THREE.BoxGeometry(0.46, 0.22, 0.035),
+    throatGeo: new THREE.BoxGeometry(0.42, 0.04, 0.49),
+    rotorGeo,
+    ledGeo: new THREE.SphereGeometry(0.022, 8, 6),
+    bodyMat: surfaceMaterial({ color: 0x3b6e5c, spec: 0.24, cabinLift: true }),
+    trimMat: surfaceMaterial({ color: 0xd99b2e, spec: 0.2, cabinLift: true }),
+    darkMat: surfaceMaterial({ color: 0x26292e, spec: 0.14, cabinLift: true }),
+    steelMat: surfaceMaterial({ color: 0x8b939b, spec: 0.45, cabinLift: true }),
+    ledOffMat: new THREE.MeshBasicMaterial({ color: 0xff3838 }),
+    ledReadyMat: new THREE.MeshBasicMaterial({ color: 0x34eb64 }),
+    ledBusyMat: new THREE.MeshBasicMaterial({ color: 0xffc83d }),
+  };
+  return recyclerAssets;
+}
+
+interface RecyclerJob {
+  readonly held: NonNullable<Held>;
+  readonly vehicle: ModVehicle;
+  readonly posX: number;
+  readonly posY: number;
+  readonly posZ: number;
+  t: number;
+  readonly full: Cost;
+  readonly payout: { readonly scrap: number; readonly components: number };
+  barEl: HTMLDivElement | null;
+  barFill: HTMLElement | null;
+  barText: HTMLSpanElement | null;
 }
 
 /** the stow of a thing hung on a tool board or lying across a rod rack (Loose.stow): on a wall, by its piece */
@@ -88,12 +268,9 @@ export const CARRY_WITH_KG = 12;
 
 const T = (zh: string, en: string): Text => ({ zh, en });
 
-const FURNITURE = new Set([ND_TABLE, ND_CHAIR, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_COT, ND_NIGHTSTAND, ND_CHAIR_FOLD, ND_DINNER_TABLE, ND_DINNER_CHAIR, ND_STOOL, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH]);
-/** the van workbench: what a thing made on it draws on the vehicle's power (kW for so many seconds) */
-const BENCH_KW = 0.5;
-const BENCH_S = 180;
+const FURNITURE = new Set([ND_TABLE, ND_CHAIR, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_COT, ND_NIGHTSTAND, ND_CHAIR_FOLD, ND_DINNER_TABLE, ND_DINNER_CHAIR, ND_STOOL, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH, ND_RECYCLER]);
 /** the big pieces: taken from where they stand in a vehicle with E held this long (Nomad Drive: on a placement surface, 0.5 s) */
-const BIG = new Set([ND_TABLE, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_COT, ND_NIGHTSTAND, ND_DINNER_TABLE, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH]);
+const BIG = new Set([ND_TABLE, ND_SOFA, ND_BOOKSHELF, ND_FRIDGE, ND_KITCHEN_STAND, ND_TOP_CABINET, ND_COT, ND_NIGHTSTAND, ND_DINNER_TABLE, ND_SOFA_2, ND_WC, ND_WALL_SHELF, ND_CABINET, ND_PEGBOARD, ND_ROD_RACK, ND_WORKBENCH, ND_RECYCLER]);
 const TAKE_HOLD_S = 0.5;
 /** a door swings this far (rad), a drawer comes out this much of its depth; how quickly (s) */
 const DOOR_OPEN = 1.85;
@@ -124,6 +301,7 @@ const SURFACES: Readonly<Record<string, readonly number[]>> = {
   [ND_WALL_SHELF]: [0.04, 0.32],
   [ND_CABINET]: [0.39, 0.72],
   [ND_WORKBENCH]: [0.197, 0.75],
+  [ND_RECYCLER]: [0.82],
 };
 
 interface Mover {
@@ -206,7 +384,7 @@ class Piece {
       },
       ...(l.item!.item === ND_COT ? { grab: () => self.sys.pickUp(self) } : {}),
       hit: (ray, reach) => {
-        const b = self.box ?? self.sys.boxOf(l);
+        const b = l.item!.item === ND_RECYCLER ? RECYCLER_BOX : (self.box ?? self.sys.boxOf(l));
         if (!b) return null;
         self.box = b;
         const d = boxHit(l.obj, ray, b, reach);
@@ -252,6 +430,16 @@ class Piece {
   }
   /** a van workbench's top: the left button opens what one has learnt to make (null: it is no workbench) */
   bench: GarageDevice | null = null;
+  /** a mobile mini-recycler's intake device (null: not a mini-recycler) */
+  recycler: GarageDevice | null = null;
+  /** active 4.0 s recycling cycle on this mini-recycler (null: idle) */
+  job: RecyclerJob | null = null;
+  /** procedural shredder rotors & status LED for `nd_recycler` */
+  rotors: [THREE.Mesh, THREE.Mesh] | null = null;
+  rotorA = 0;
+  led: THREE.Mesh | null = null;
+  ledState: 'off' | 'ready' | 'busy' = 'off';
+  recyclerBuilt = false;
   /** things stand in it (rooms inside it, or a container's boards: core/v3/nd/store.ts): the mark goes into it */
   readonly inner: boolean;
 }
@@ -268,6 +456,8 @@ export class NdHome implements System<GameContext>, InteractSource {
   private readonly facing = new FaceTheHand();
   private readonly b3 = new THREE.Box3();
   private readonly inv = new THREE.Matrix4();
+  private readonly vRec = new THREE.Vector3();
+  private activeRecyclers = 0;
   /** sitting on a chair or a sofa (sit.ts) */
   sit: Sitting | null = null;
   /** Minecraft-style sleep & daytime rapid-heal on nd_cot and building beds (bedRest.ts) */
@@ -369,7 +559,8 @@ export class NdHome implements System<GameContext>, InteractSource {
     }
     for (const [l, p] of [...this.pieces]) {
       if (seen.has(l)) continue;
-      if (p.movers.length) ctx.loose.keepApart(l.uid, false);
+      if (p.job) this.abortRecycle(p, '回收机已移走，物品已退回');
+      if (p.movers.length || p.item.item === ND_RECYCLER) ctx.loose.keepApart(l.uid, false);
       this.pieces.delete(l);
     }
   }
@@ -378,6 +569,10 @@ export class NdHome implements System<GameContext>, InteractSource {
   private dress(p: Piece, model: THREE.Object3D): void {
     p.dressedFor = model;
     p.movers = [];
+    if (p.item.item === ND_RECYCLER) {
+      this.dressRecycler(p, model);
+      return;
+    }
     const open = new Set(p.item.state?.open ?? []);
     model.updateWorldMatrix(true, true);
     this.inv.copy(model.matrixWorld).invert();
@@ -545,6 +740,10 @@ export class NdHome implements System<GameContext>, InteractSource {
     const ctx = this.ctx!;
     if (this.sit?.on || this.bedRest?.active) {
       ctx.player.flashWhy('先起身');
+      return true;
+    }
+    if (p.job) {
+      this.abortRecycle(p, '已中止回收并退回物品');
       return true;
     }
     // what stands in it goes with it — when that is light enough to carry in it (preserving any deferred closed-door carried loot)
@@ -782,10 +981,11 @@ export class NdHome implements System<GameContext>, InteractSource {
 
   // ------------------------------------------------------------------ the van workbench
 
-  /** can the workbench work: riding in a vehicle with something to draw on (null), or why not */
+  /** can the workbench work: riding in a vehicle with engine running (alternator direct supply) or battery above 20% (null), or why not */
   private benchWhy(p: Piece): Text | null {
     const v = this.ctx?.vehicles.find((x) => (x as unknown) === p.l.riding?.on);
     if (!v) return T('放进有电的车里才能用', 'It works in a vehicle with power');
+    if (v.sys.running) return null;
     return (v.sys.applianceLevel() ?? 0) > 0 ? null : T('没电', 'No power');
   }
 
@@ -821,13 +1021,26 @@ export class NdHome implements System<GameContext>, InteractSource {
           return false;
         }
         const v = ctx.vehicles.find((x) => (x as unknown) === p.l.riding?.on);
-        if (!v || !v.sys.drawAppliances(BENCH_KW, BENCH_S)) {
-          ctx.ui.say('没电', 2);
+        if (!v) {
+          ctx.ui.say('放进有电的车里才能用', 2);
           return false;
         }
+        const needKwh = benchKwhOf(r);
+        const engineSupplies = !!v.sys.running;
+        if (!engineSupplies) {
+          const avail = vehicleBatteryAvailKwh(v);
+          const hasPower = avail !== null ? avail + 1e-9 >= needKwh : (v.sys.applianceLevel() ?? 0) > 0;
+          if (!hasPower) {
+            ctx.ui.say('没电', 2);
+            return false;
+          }
+        }
         const made = heldOfMakes(r.makes);
-        // (into the hands: with no hand free nothing is made and nothing spent)
+        // Transactional order (M3 §6.5): validate intoHands() BEFORE spending stock or deducting battery power
         if (intoHands(ctx as never, made) > 0) return false;
+        if (!engineSupplies) {
+          v.sys.drawAppliances(needKwh, BENCH_DRAW_DT);
+        }
         spend(stock as Stock, r.cost);
         const delta: Partial<Record<(typeof MATERIAL_IDS)[number], number>> = {};
         for (const mm of MATERIAL_IDS) if (r.cost[mm]) delta[mm] = -(r.cost[mm] ?? 0);
@@ -836,6 +1049,443 @@ export class NdHome implements System<GameContext>, InteractSource {
         return true;
       },
     };
+  }
+
+  // ------------------------------------------------------------------ the mobile mini-recycler (nd_recycler)
+
+  /** Build the compact 0.60 × 0.70 m industrial mini-recycler mesh in `extraOf(p.l)` and suppress cupboard doors. */
+  private dressRecycler(p: Piece, model: THREE.Object3D | null): void {
+    if (model) model.visible = false;
+    this.ctx?.loose.keepApart(p.l.uid, true);
+    p.box = RECYCLER_BOX;
+    if (p.recyclerBuilt) return;
+    p.recyclerBuilt = true;
+    const a = getRecyclerAssets();
+    const g = extraOf(p.l);
+    const root = new THREE.Group();
+    root.name = 'nd-home:mini-recycler';
+    // Four rubber feet
+    for (const fx of [-0.22, 0.22]) {
+      for (const fz of [-0.27, 0.27]) {
+        const foot = new THREE.Mesh(a.footGeo, a.darkMat);
+        foot.position.set(fx, 0.02, fz);
+        root.add(foot);
+      }
+    }
+    // Main compact industrial cabinet body
+    const body = new THREE.Mesh(a.bodyGeo, a.bodyMat);
+    body.position.set(0, 0.31, 0);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    root.add(body);
+    // Safety-amber collar band
+    const band = new THREE.Mesh(a.bandGeo, a.trimMat);
+    band.position.set(0, 0.57, 0);
+    root.add(band);
+    // Top intake hopper walls (0.50 × 0.56 m opening)
+    for (const sx of [-0.23, 0.23]) {
+      const w = new THREE.Mesh(a.wallXGeo, a.darkMat);
+      w.position.set(sx, 0.72, 0);
+      root.add(w);
+    }
+    for (const sz of [-0.265, 0.265]) {
+      const w = new THREE.Mesh(a.wallZGeo, a.darkMat);
+      w.position.set(0, 0.72, sz);
+      root.add(w);
+    }
+    const throat = new THREE.Mesh(a.throatGeo, a.darkMat);
+    throat.position.set(0, 0.61, 0);
+    root.add(throat);
+    // Twin counter-rotating steel shredder rotors
+    const rotorA = new THREE.Mesh(a.rotorGeo, a.steelMat);
+    rotorA.position.set(-0.085, 0.68, 0);
+    const rotorB = new THREE.Mesh(a.rotorGeo, a.steelMat);
+    rotorB.position.set(0.085, 0.68, 0);
+    root.add(rotorA, rotorB);
+    p.rotors = [rotorA, rotorB];
+    // Status LED on front bezel
+    const led = new THREE.Mesh(a.ledGeo, a.ledOffMat);
+    led.position.set(0.295, 0.57, 0.22);
+    root.add(led);
+    p.led = led;
+    p.ledState = 'off';
+    g.add(root);
+  }
+
+  private recyclerVehicle(p: Piece): ModVehicle | null {
+    const on = p.l.riding?.on;
+    const ctx = this.ctx;
+    if (!on || !ctx) return null;
+    for (let i = 0; i < ctx.vehicles.length; i++) {
+      const v = ctx.vehicles[i];
+      if ((v as unknown) === on) return v;
+    }
+    return null;
+  }
+
+  /** Net alternator + solar surplus (W) while engine is running; -Infinity when engine is off. */
+  private vehicleAltSurplusW(v: ModVehicle): number {
+    if (!v.sys.running) return -Infinity;
+    const alt = v.sys.altW > 0 ? v.sys.altW : v.sys.derived ? alternatorWattsOf(v.sys.derived.peakKw) : alternatorWattsOf(60);
+    return alt + (v.sys.solarW ?? 0) - (v.sys.carLoadW ?? 0) - (v.sys.applianceW ?? 0);
+  }
+
+  /** True when vehicle `v` can supply `RECYCLER_W` (350 W) via running alternator or battery headroom above STARTER_KEEP (20%). */
+  private recyclerHasPower(v: ModVehicle, ctx: GameContext): boolean {
+    if (v.sys.running && this.vehicleAltSurplusW(v) >= RECYCLER_W) return true;
+    const avail = vehicleBatteryAvailKwh(v);
+    if (avail !== null && avail <= 1e-6) return false;
+    const pEnv = ctx.powerEnvOf?.(v);
+    if (typeof v.sys.canPowerAppliance === 'function') {
+      return v.sys.canPowerAppliance((v.sys.applianceW ?? 0) + RECYCLER_W, pEnv);
+    }
+    return (v.sys.applianceLevel?.() ?? 0) > 0;
+  }
+
+  private recyclerWhy(p: Piece): Text | null {
+    if (p.job) return T('正在回收中', 'Recycling in progress');
+    const v = this.recyclerVehicle(p);
+    if (!v) return T('放进有电的车里才能用', 'It works in a vehicle with power');
+    if (!this.ctx || !this.recyclerHasPower(v, this.ctx)) return T('没电（保留 20% 启车保护）', 'No power (20% starter reserve)');
+    return T('拿着东西来回收', 'Hold an item to recycle');
+  }
+
+  private recyclerCard(p: Piece): ItemCard {
+    const ctx = this.ctx;
+    const v = this.recyclerVehicle(p);
+    const hasPower = !!(v && ctx && this.recyclerHasPower(v, ctx));
+    const stock = ctx?.stock;
+    const held = ctx?.player.held ?? null;
+    const job = p.job;
+    const sScrap = stock?.scrap ?? 0;
+    const sComp = stock?.components ?? 0;
+    const powerLabel = !v ? '未装车' : v.sys.running && this.vehicleAltSurplusW(v) >= RECYCLER_W ? '引擎直供' : hasPower ? '电瓶供电' : '电量不足 (20%保护)';
+    const card: ItemCard = {
+      key: `nd-recycler:${p.l.uid}:${job ? Math.floor(job.t * 10) : -1}:${powerLabel}:${sScrap}:${sComp}:${held ? heldName(held) : ''}`,
+      icon: 'device',
+      cat: '车载设备',
+      name: '车载迷你回收机',
+      stars: 4,
+      badges: [{ text: '60% 向下取整 · 350W · 4秒', tone: 'note' }],
+      blurb: '紧凑型车载迷你回收机：受 20% 启车电量保护，每 4 秒拆解一件物品并按 60% 向下取整返还材料（1 元件电子小件建议留给路边 100% 大回收机）。',
+      rows: [
+        { value: powerLabel, label: '电源', tone: hasPower ? 'good' : 'bad' },
+        { value: String(sScrap), label: MATERIALS.scrap.name.zh },
+        { value: String(sComp), label: MATERIALS.components.name.zh },
+      ],
+      bars: [],
+      notes: [],
+      foot: { mass: itemDef(ND_RECYCLER).mass },
+    };
+    if (job) {
+      const pct = Math.min(100, Math.round((job.t / RECYCLER_S) * 100));
+      card.rows.push({ value: heldName(job.held), label: '正在拆解' });
+      card.bars.push({
+        label: '回收进度',
+        value: Math.min(RECYCLER_S, job.t),
+        max: RECYCLER_S,
+        text: `${pct}% · ${Math.min(RECYCLER_S, job.t).toFixed(1)} / ${RECYCLER_S.toFixed(1)} s`,
+        tone: 'mid',
+      });
+    }
+    if (!v) {
+      card.notes.push({ text: '放进有电的车里才能使用', tone: 'warn' });
+    } else if (!hasPower) {
+      card.notes.push({ text: '电瓶留有 20% 启车保护，请启动引擎或晒太阳充电', tone: 'warn' });
+    }
+    if (held && !job) {
+      if (held.kind === 'item' && isFoodOrConsumableDef(itemDef(held.item.item))) {
+        card.notes.push({ text: '食物和食材不能回收', tone: 'warn' });
+      } else if (hasNonEmptyContents(held)) {
+        card.notes.push({ text: '请先清空里面物品', tone: 'warn' });
+      } else {
+        const full = salvageOfHeld(held);
+        if ((full.scrap ?? 0) > 0 || (full.components ?? 0) > 0) {
+          const cmp = formatRecyclerCompare(full);
+          card.notes.push({ text: cmp.line1Zh, tone: cmp.losesAllComponents ? 'warn' : 'ok' });
+          card.notes.push({ text: cmp.line2Zh, tone: 'info' });
+          if (cmp.losesAllComponents) {
+            card.notes.push({ text: '提示：仅含 1 个元件的物品在迷你机上返还 0 元件，建议留给路边大回收机！', tone: 'warn' });
+          }
+        } else {
+          card.notes.push({ text: '当前手持物品无法回收', tone: 'warn' });
+        }
+      }
+    }
+    return card;
+  }
+
+  /** Mobile mini-recycler intake device: LMB with recyclable item feeds the 4.0 s cycle; Hold LMB empty-handed picks it up. */
+  private recyclerDevice(p: Piece): GarageDevice {
+    const l = p.l;
+    const self = this;
+    return {
+      id: `nd-home:${l.uid}:recycler`,
+      get x() {
+        return l.x;
+      },
+      get y() {
+        return l.y + 0.68;
+      },
+      get z() {
+        return l.z;
+      },
+      radius: 0.42,
+      get loose() {
+        return l;
+      },
+      get word(): Text {
+        return p.job ? T('正在回收中', 'Recycling') : T('回收', 'Recycle');
+      },
+      get why(): Text | null {
+        return self.recyclerWhy(p);
+      },
+      get card(): ItemCard {
+        return self.recyclerCard(p);
+      },
+      alt: null,
+      grabbable: () => heldOf(l),
+      grab: () => self.pickUp(p),
+      take: (h) => {
+        if (h.kind === 'item' && isFoodOrConsumableDef(itemDef(h.item.item))) {
+          return { ok: false, word: T('食物和食材不能回收', 'Food cannot be recycled') };
+        }
+        if (hasNonEmptyContents(h)) {
+          return { ok: false, word: T('请先清空里面物品', 'Empty items inside first') };
+        }
+        const full = salvageOfHeld(h);
+        if ((full.scrap ?? 0) <= 0 && (full.components ?? 0) <= 0) {
+          return { ok: false, word: T('无法回收', 'Cannot be recycled') };
+        }
+        if (p.job) {
+          return { ok: false, word: T('正在回收中', 'Recycling in progress') };
+        }
+        const v = self.recyclerVehicle(p);
+        if (!v) {
+          return { ok: false, word: T('放进有电的车里才能用', 'It works in a vehicle with power') };
+        }
+        if (!self.ctx || !self.recyclerHasPower(v, self.ctx)) {
+          return { ok: false, word: T('没电（保留 20% 启车保护）', 'No power (20% starter reserve)') };
+        }
+        return { ok: true, word: formatRecyclerCompare(full).promptWord };
+      },
+      useWith: (h) => void self.startRecycle(p, h),
+      use: () => {
+        const v = self.recyclerVehicle(p);
+        if (!v || !self.ctx || !self.recyclerHasPower(v, self.ctx)) self.ctx?.sound('no_power', 0.7);
+      },
+      hit: (ray, reach) => boxHit(l.obj, ray, RECYCLER_BOX, reach),
+    };
+  }
+
+  /** Safely return `h` to player hands if room exists, else spawn beside `p` (riding its vehicle when applicable) so nothing is ever lost. */
+  private returnHeldSafe(ctx: GameContext, p: Piece, h: NonNullable<Held>): void {
+    const left = ctx.player.receive(h);
+    if (left <= 0) {
+      const at = ctx.player.slots.indexOf(h);
+      if (at >= 0) ctx.player.sel = at;
+      return;
+    }
+    const x = p.l.x;
+    const y = p.l.y + 0.86;
+    const z = p.l.z;
+    const dropped =
+      h.kind === 'part'
+        ? ctx.loose.addPart(h.inst, x, y, z, p.l.yaw)
+        : h.kind === 'tool'
+          ? ctx.loose.addTool(h.tool, x, y, z, p.l.yaw)
+          : ctx.loose.addItem(h.item, x, y, z, p.l.yaw);
+    const on = p.l.riding?.on;
+    if (on && ctx.vehicles.some((v) => (v as unknown) === on)) {
+      this.settle(p, dropped);
+    } else {
+      ctx.loose.rest(dropped);
+      dropped.touched = true;
+    }
+  }
+
+  private makeRecyclerBar(ctx: GameContext): { barEl: HTMLDivElement | null; barFill: HTMLElement | null; barText: HTMLSpanElement | null } {
+    if (typeof document === 'undefined' || !ctx.ui?.root) return { barEl: null, barFill: null, barText: null };
+    if (!document.getElementById('mc-mrec-css')) {
+      const st = document.createElement('style');
+      st.id = 'mc-mrec-css';
+      st.textContent = MINI_REC_CSS;
+      document.head.appendChild(st);
+    }
+    const barEl = document.createElement('div');
+    barEl.className = 'mc-mrec-bar';
+    const barText = document.createElement('span');
+    barText.textContent = `回收中 0% · 0.0 / ${RECYCLER_S.toFixed(1)}s`;
+    const tr = document.createElement('div');
+    tr.className = 'tr';
+    const barFill = document.createElement('i');
+    tr.appendChild(barFill);
+    barEl.append(barText, tr);
+    ctx.ui.root.appendChild(barEl);
+    return { barEl, barFill, barText };
+  }
+
+  /** Begin a 4.0 s, 350 W recycling cycle on `p` without destroying `h` until completion. */
+  startRecycle(p: Piece, h: NonNullable<Held>): boolean {
+    const ctx = this.ctx;
+    if (!ctx) return false;
+    const reject = (msg: string): false => {
+      this.returnHeldSafe(ctx, p, h);
+      ctx.player.flashWhy(msg);
+      return false;
+    };
+    if (h.kind === 'item' && isFoodOrConsumableDef(itemDef(h.item.item))) return reject('食物和食材不能回收');
+    if (hasNonEmptyContents(h)) return reject('请先清空里面物品');
+    const full = salvageOfHeld(h);
+    if ((full.scrap ?? 0) <= 0 && (full.components ?? 0) <= 0) return reject('无法回收');
+    if (p.job) return reject('正在回收中');
+    const v = this.recyclerVehicle(p);
+    if (!v || !p.l.riding) return reject('放进有电的车里才能用');
+    if (!this.recyclerHasPower(v, ctx)) {
+      ctx.sound('no_power', 0.7);
+      return reject('没电（保留 20% 启车保护）');
+    }
+    const payout = recyclerOutput(full);
+    const { barEl, barFill, barText } = this.makeRecyclerBar(ctx);
+    p.job = {
+      held: h,
+      vehicle: v,
+      posX: p.l.riding.pos.x,
+      posY: p.l.riding.pos.y,
+      posZ: p.l.riding.pos.z,
+      t: 0,
+      full,
+      payout,
+      barEl,
+      barFill,
+      barText,
+    };
+    this.activeRecyclers++;
+    ctx.sound('putdown', 0.8);
+    ctx.sound(`shred_${grindOfHeld(h)}`, 0.7);
+    return true;
+  }
+
+  /** Abort an in-flight mini-recycler job cleanly WITHOUT destroying the input item. */
+  private abortRecycle(p: Piece, reason: string): void {
+    const job = p.job;
+    const ctx = this.ctx;
+    if (!job || !ctx) return;
+    job.barEl?.remove();
+    p.job = null;
+    this.activeRecyclers = Math.max(0, this.activeRecyclers - 1);
+    this.returnHeldSafe(ctx, p, job.held);
+    ctx.sound('power_off', 0.6);
+    ctx.ui.say(reason, 2.8);
+  }
+
+  /** Complete a 4.0 s mini-recycler cycle and credit strict floor-60% salvage to `ctx.stock`. */
+  private finishRecycle(p: Piece): void {
+    const job = p.job;
+    const ctx = this.ctx;
+    if (!job || !ctx) return;
+    job.barEl?.remove();
+    p.job = null;
+    this.activeRecyclers = Math.max(0, this.activeRecyclers - 1);
+    // Never silently destroy a physical cassette inside a detached tape deck
+    if (job.held.kind === 'part' && job.held.inst.tape) {
+      const tape = job.held.inst.tape;
+      delete job.held.inst.tape;
+      delete job.held.inst.tapeAt;
+      this.returnHeldSafe(ctx, p, { kind: 'item', item: tape });
+      ctx.ui.say(`已先取出机内磁带《${tapeOf(tape.item)?.title ?? '磁带'}》`, 2.6);
+    }
+    const delta: Cost = {};
+    if (job.payout.scrap > 0) delta.scrap = job.payout.scrap;
+    if (job.payout.components > 0) delta.components = job.payout.components;
+    if (ctx.stock) addTo(ctx.stock as Stock, delta);
+    if (job.payout.scrap > 0 || job.payout.components > 0) ctx.stockChanged?.(delta);
+    ctx.sound('tally', 0.75);
+    ctx.sound('craft_done', 0.45);
+    ctx.ui.say(`车载回收 (60%): +${job.payout.scrap} 废铁 / +${job.payout.components} 元件`, 2.6);
+  }
+
+  step(dt: number, ctx: GameContext): void {
+    if (this.activeRecyclers <= 0 || dt <= 0) return;
+    for (const p of this.pieces.values()) {
+      const job = p.job;
+      if (!job) continue;
+      // Abort cleanly if machine was removed, detached from vehicle, or shifted mid-cycle
+      const riding = p.l.riding;
+      if (
+        !ctx.loose.list.includes(p.l) ||
+        !riding ||
+        (riding.on as unknown) !== job.vehicle ||
+        !ctx.vehicles.includes(job.vehicle) ||
+        Math.abs(riding.pos.x - job.posX) + Math.abs(riding.pos.y - job.posY) + Math.abs(riding.pos.z - job.posZ) > 0.05
+      ) {
+        this.abortRecycle(p, '回收机被移动，回收已中止，物品已退回');
+        continue;
+      }
+      // Continuous 350 W power draw respecting STARTER_KEEP = 20% (alternator covers directly while engine runs)
+      const slice = Math.min(dt, Math.max(0, RECYCLER_S - job.t));
+      const v = job.vehicle;
+      let powered = false;
+      if (v.sys.running && this.vehicleAltSurplusW(v) >= RECYCLER_W) {
+        const avail = vehicleBatteryAvailKwh(v);
+        if (slice > 0 && (avail === null || avail > 1e-6)) {
+          v.sys.drawAppliances(RECYCLER_W / 1000, slice);
+        }
+        powered = true;
+      } else {
+        powered = slice <= 0 || v.sys.drawAppliances(RECYCLER_W / 1000, slice);
+      }
+      if (!powered) {
+        this.abortRecycle(p, '电量触及 20% 启车保护，回收已中止，物品已退回');
+        continue;
+      }
+      job.t += slice;
+      // Spatial recycler audio loop
+      const w = ctx.player.walker;
+      const d = Math.hypot(p.l.x - w.x, p.l.z - w.z);
+      const gain = 1 / (1 + Math.max(0, d - 1.5) ** 2 / 9);
+      if (gain > 0.03) {
+        ctx.loop('recycler_run', gain * 0.7);
+        ctx.loop('recycler_grind', gain * 0.8);
+      }
+      if (job.t >= RECYCLER_S - 1e-6) {
+        this.finishRecycle(p);
+      }
+    }
+  }
+
+  /** Update LED status, spinning rotors, and 3D-projected floating progress bar for a mini-recycler (zero per-frame alloc). */
+  private syncRecyclerVisuals(p: Piece, dt: number, ctx: GameContext): void {
+    const a = getRecyclerAssets();
+    const v = this.recyclerVehicle(p);
+    const wantLed: 'off' | 'ready' | 'busy' = p.job ? 'busy' : v && this.recyclerHasPower(v, ctx) ? 'ready' : 'off';
+    if (p.led && p.ledState !== wantLed) {
+      p.ledState = wantLed;
+      p.led.material = wantLed === 'busy' ? a.ledBusyMat : wantLed === 'ready' ? a.ledReadyMat : a.ledOffMat;
+    }
+    const job = p.job;
+    if (job) {
+      if (p.rotors) {
+        p.rotorA += dt * 9.5;
+        p.rotors[0].rotation.z = p.rotorA;
+        p.rotors[1].rotation.z = -p.rotorA * 1.07;
+      }
+      if (job.barEl && job.barFill && job.barText && ctx.core?.camera && typeof window !== 'undefined') {
+        const pct = Math.max(0, Math.min(100, Math.round((job.t / RECYCLER_S) * 100)));
+        job.barFill.style.width = `${pct}%`;
+        job.barText.textContent = `回收中 ${pct}% · ${Math.min(RECYCLER_S, job.t).toFixed(1)} / ${RECYCLER_S.toFixed(1)}s`;
+        const o = ctx.core.origin;
+        this.vRec.set(p.l.x - o.x, p.l.y + 1.04 - o.y, p.l.z - o.z).project(ctx.core.camera);
+        if (this.vRec.z > 1) {
+          job.barEl.style.display = 'none';
+        } else {
+          const s = ctx.ui.hudScale || 1;
+          job.barEl.style.display = '';
+          job.barEl.style.left = `${(((this.vRec.x + 1) / 2) * window.innerWidth) / s}px`;
+          job.barEl.style.top = `${(((1 - this.vRec.y) / 2) * window.innerHeight) / s}px`;
+        }
+      }
+    }
   }
 
   private pieceOfTarget(t: unknown): Piece | null {
@@ -857,7 +1507,7 @@ export class NdHome implements System<GameContext>, InteractSource {
   /** Indices of open non-top interior rooms of `p` (optionally scoped to a specific aimed mover). */
   private openRoomsOf(p: Piece, mover: string | null = null): number[] {
     if (mover) {
-      if (mover.startsWith('P_drawer') || mover.startsWith('seat:') || mover === 'bench') return [];
+      if (mover.startsWith('P_drawer') || mover.startsWith('seat:') || mover === 'bench' || mover === 'recycler') return [];
       if (mover.startsWith('P_door') && !(p.item.state?.open ?? []).includes(mover)) return [];
     }
     const rooms = roomsOf(p.item.item);
@@ -876,7 +1526,7 @@ export class NdHome implements System<GameContext>, InteractSource {
   /** Zero-allocation check for whether `p` currently has any open non-top interior room. */
   private hasOpenRoom(p: Piece, mover: string | null): boolean {
     if (mover) {
-      if (mover.startsWith('P_drawer') || mover.startsWith('seat:') || mover === 'bench') return false;
+      if (mover.startsWith('P_drawer') || mover.startsWith('seat:') || mover === 'bench' || mover === 'recycler') return false;
       if (mover.startsWith('P_door') && !(p.item.state?.open ?? []).includes(mover)) return false;
     }
     const rooms = roomsOf(p.item.item);
@@ -1205,6 +1855,13 @@ export class NdHome implements System<GameContext>, InteractSource {
   }
 
   dispose(): void {
+    for (const p of this.pieces.values()) {
+      if (p.job) {
+        p.job.barEl?.remove();
+        p.job = null;
+      }
+    }
+    this.activeRecyclers = 0;
     this.sit?.dispose();
     this.bedRest?.dispose();
     const ctx = this.ctx;
@@ -1225,6 +1882,8 @@ export class NdHome implements System<GameContext>, InteractSource {
     for (const p of this.pieces.values()) {
       const model = modelOf(p.l);
       if (model && p.dressedFor !== model) this.dress(p, model);
+      else if (p.item.item === ND_RECYCLER && !p.recyclerBuilt) this.dressRecycler(p, model);
+      if (p.item.item === ND_RECYCLER) this.syncRecyclerVisuals(p, dt, ctx);
       // (put down again with what it carried: its things stand in it once it stands — and once it is drawn where it
       // stands: a thing just made stands at the world's middle until the things lying about are next placed;
       // site-owned untouched closed-door cupboards defer unstash until opened so driving past leaks 0 loose items)
@@ -1263,6 +1922,7 @@ export class NdHome implements System<GameContext>, InteractSource {
       for (const mv of p.movers) out.push(mv.device);
       for (const s of p.seats) out.push(s);
       if (p.item.item === ND_WORKBENCH) out.push((p.bench ??= this.benchDevice(p)));
+      if (p.item.item === ND_RECYCLER) out.push((p.recycler ??= this.recyclerDevice(p)));
       out.push(p.body);
     }
   }
@@ -1273,6 +1933,7 @@ export class NdHome implements System<GameContext>, InteractSource {
       pieces: [...this.pieces.values()].map((p) => ({ item: p.item.item, movers: p.movers.map((m) => `${m.name}:${m.t.toFixed(2)}`) })),
       sitting: on ? { item: on.l.item?.item, seat: on.i } : null,
       resting: this.bedRest?.telemetry() ?? null,
+      recycling: this.activeRecyclers,
     };
   }
 
@@ -1280,6 +1941,26 @@ export class NdHome implements System<GameContext>, InteractSource {
     /** the pieces lying about: uid, kind, their doors and drawers */
     pieces: (): { uid: string; item: string; x: number; y: number; z: number; movers: string[] }[] =>
       [...this.pieces.values()].map((p) => ({ uid: p.l.uid, item: p.item.item, x: p.l.x, y: p.l.y, z: p.l.z, movers: p.movers.map((m) => m.name) })),
+    /** open a van workbench's ListSource directly by loose uid (for testing) */
+    benchList: (uid: string): ListSource | null => {
+      const p = [...this.pieces.values()].find((x) => x.l.uid === uid && x.item.item === ND_WORKBENCH);
+      return p ? this.benchList(p) : null;
+    },
+    /** check why a van workbench cannot run right now (null = ready) */
+    benchWhy: (uid: string): Text | null => {
+      const p = [...this.pieces.values()].find((x) => x.l.uid === uid && x.item.item === ND_WORKBENCH);
+      return p ? this.benchWhy(p) : T('未找到工作台', 'Workbench not found');
+    },
+    /** get a mini-recycler's GarageDevice by loose uid (for testing) */
+    recyclerDevice: (uid: string): GarageDevice | null => {
+      const p = [...this.pieces.values()].find((x) => x.l.uid === uid && x.item.item === ND_RECYCLER);
+      return p ? (p.recycler ??= this.recyclerDevice(p)) : null;
+    },
+    /** inspect an active mini-recycler job's progress & payout */
+    recyclerJob: (uid: string): { t: number; payout: { scrap: number; components: number } } | null => {
+      const p = [...this.pieces.values()].find((x) => x.l.uid === uid && x.item.item === ND_RECYCLER);
+      return p?.job ? { t: p.job.t, payout: { ...p.job.payout } } : null;
+    },
     /** sit down on a piece's seat (as E on it), stand up again (as Q held); where one sits */
     sit: (uid: string, i = 0): boolean => {
       const p = [...this.pieces.values()].find((x) => x.l.uid === uid);
