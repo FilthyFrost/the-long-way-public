@@ -134,6 +134,7 @@ float garageUniformShadow(vec3 pos, vec3 n, vec3 t1, vec3 t2) {
 /*RT_SHADOW_BOUNDS_END*/
 `;
 const ANCHOR = '    float s = garageSoft(pos, n, t1, t2, 0.035);';
+const ANCHOR_ZERO = '    /*RT_GARAGE_ZERO_S*/ s = garageSoft(pos, n, t1, t2, 0.035);';
 const BRANCH = `    /*RT_SHADOW_BOUNDS_BRANCH*/
     float constantShadow = garageUniformShadow(pos, n, t1, t2);
     if (constantShadow >= 0.0) return constantShadow * rtCloudShade(pos);
@@ -141,8 +142,11 @@ const BRANCH = `    /*RT_SHADOW_BOUNDS_BRANCH*/
 export function garageBoundsShader(shader: string, enabled = SHADOW_BOUNDS_ENABLED): string {
   if (!enabled || shader.includes('RT_SHADOW_BOUNDS_DECL')) return shader;
   const declaration = '  uniform float uExposure;';
-  if (shader.split(ANCHOR).length !== 2 || shader.split(declaration).length !== 2 || !shader.includes('float garageSun(')) return shader;
-  return shader.replace(declaration, DECL + declaration).replace(ANCHOR, BRANCH + ANCHOR);
+  const hasPlain = shader.split(ANCHOR).length === 2;
+  const hasZero = shader.split(ANCHOR_ZERO).length === 2;
+  if (hasPlain === hasZero || shader.split(declaration).length !== 2 || !shader.includes('float garageSun(')) return shader;
+  const anchor = hasPlain ? ANCHOR : ANCHOR_ZERO;
+  return shader.replace(declaration, DECL + declaration).replace(anchor, BRANCH + anchor);
 }
 /** Exact original text for native same-material comparison, not just a uniform-off approximation. */
 export function originalGarageBoundsShader(shader: string): string {

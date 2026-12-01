@@ -29,7 +29,7 @@ class Cascade {
   constructor(
     readonly size: number,
     public radius: number,
-    readonly depth: number,
+    public depth: number,
     layer: number,
   ) {
     this.target = new THREE.WebGLRenderTarget(size, size, { depthBuffer: true, stencilBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
@@ -57,6 +57,7 @@ export class ShadowPass {
   private readonly depthMat: THREE.ShaderMaterial;
   private readonly floraDepthMat: THREE.ShaderMaterial;
   enabled = true;
+  skipFlora = false;
   readonly bounds = SHADOW_BOUNDS_ENABLED ? new ShadowBounds() : null;
 
   /** the depth buffer is reversed (render/core.ts): the cascades' cameras are made for it from the start */
@@ -64,7 +65,7 @@ export class ShadowPass {
 
   constructor(size: number, reversed = false) {
     this.size = size;
-    this.near = new Cascade(size, 5.5, 60, LAYER_SHADOW_NEAR);
+    this.near = new Cascade(size, 8.5, 60, LAYER_SHADOW_NEAR);
     this.far = new Cascade(size, 92, 320, LAYER_SHADOW_FAR);
     this.bias = reversed ? BIAS_REV : BIAS;
     if (reversed) {
@@ -178,7 +179,7 @@ export class ShadowPass {
       camera.matrixAutoUpdate=false;camera.layers.set(LAYER_SHADOW_FLORA);
       passes.push({owner:'shadow-flora',layer:LAYER_SHADOW_FLORA,material:this.floraDepthMat,camera,target:this.far.target});
     }
-    return shadowProgramDescriptors(scene,passes);
+    return shadowProgramDescriptors(scene,passes,{includeHidden:true,includeAllowOverrideFalse:true});
   }
 
   private place(c: Cascade, focus: THREE.Vector3, dir: THREE.Vector3): void {
@@ -212,11 +213,23 @@ export class ShadowPass {
     this.farFixedReach = focus ? reach : 92;
     const c = this.far;
     const r = focus ? reach : 92;
-    if (c.radius === r) return;
+    const d = focus ? 80 : 320;
+    if (c.radius === r && c.depth === d) return;
     c.radius = r;
+    c.depth = d;
     c.camera.left = c.camera.bottom = -r;
     c.camera.right = c.camera.top = r;
+    c.camera.far = d * 2;
     c.camera.updateProjectionMatrix();
+  }
+
+  /** Shift cached render-space fixed focus when RenderCore rebases the origin. */
+  rebase(dx: number, dy: number, dz: number): void {
+    if (this.farFixed) {
+      this.farFixed.x -= dx;
+      this.farFixed.y -= dy;
+      this.farFixed.z -= dz;
+    }
   }
 
   /** current fixed wide-map focus & reach so live shadow-quality rebuilds preserve garage shadows */
@@ -263,7 +276,7 @@ export class ShadowPass {
       renderer.clear();
       renderer.render(scene, c.camera);
     }
-    if (floraUniforms.tPlants.value) {
+    if (!this.skipFlora && floraUniforms.tPlants.value) {
       // the plants of a world of version 2, into the wide map on top of what is there
       const auto = renderer.autoClear;
       renderer.autoClear = false;

@@ -16,6 +16,26 @@ import { surfaceMaterial } from '../../../render/materials';
 import type { Family, FishDef, Variant } from '../../../../core/v3/fishing/lite/types';
 import { detailTexture, hashStr, hsl2rgb, mixC, mixN, paintSkin, rgbOf, rng, scaleC, SKIN_H, SKIN_W, smooth, type RGB, type SkinEye, type SkinFin, type SkinShape } from './fishSkin';
 
+/** Materials used lazily when fish are caught or inspected, for startup PSO precompilation. */
+export function fishWarmMaterials(): THREE.Material[] {
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  dummyTex.needsUpdate = true;
+  const wetLook = { detailMap: dummyTex, skySheen: 0.5, soft: true, bellyTint: BELLY_TINT };
+  return [
+    glowMaterial(0xffffff),
+    finMaterial('soft'),
+    partMaterial(0.4),
+    eyeMaterial(true),
+    eyeMaterial(false),
+    corneaMaterial(),
+    surfaceMaterial({ map: dummyTex, ink: true, inkBase: true, spec: 0.45, rim: 1, glint: 0.8, emissive: 0xffffff, emissiveIntensity: 0.12, cabinLift: true, ...wetLook }),
+    surfaceMaterial({ color: 0x88aa88, ink: true, spec: 0.45, rim: 1, glint: 0.8, cabinLift: true, ...wetLook }),
+    new THREE.MeshBasicMaterial({ color: 0x1c2430, side: THREE.DoubleSide }),
+    new THREE.MeshLambertMaterial({ map: dummyTex, vertexColors: false, side: THREE.DoubleSide }),
+    new THREE.MeshLambertMaterial({ map: null, vertexColors: true, side: THREE.DoubleSide }),
+  ];
+}
+
 export interface FishModel {
   group: THREE.Group;
   /** the tail fin's pivot (wag it about y) */

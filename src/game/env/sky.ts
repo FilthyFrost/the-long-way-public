@@ -114,15 +114,22 @@ export const GLSL_SKY_MIRROR = /* glsl */ `
 export function skyDomeMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
-    depthTest: false,
+    depthTest: true,
     depthWrite: false,
+    // Three.js r187 ReversedDepthFuncs maps LessEqualDepth -> gl.GEQUAL when reversedDepthBuffer is true
+    // (and -> gl.LEQUAL when false). Using GreaterEqualDepth would invert the hardware depth test!
+    depthFunc: THREE.LessEqualDepth,
     uniforms: { ...globals, ...skyUniforms },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
         vDir = position;
         vec4 p = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0);
-        gl_Position = p.xyww;
+        #ifdef USE_REVERSED_DEPTH_BUFFER
+          gl_Position = vec4(p.xy, 0.0, p.w);
+        #else
+          gl_Position = p.xyww;
+        #endif
       }`,
     fragmentShader: /* glsl */ `
       ${GLSL_COMMON}
@@ -452,14 +459,17 @@ export function skyDomeMaterial(): THREE.ShaderMaterial {
             vec2 q = vec2(dot(P, wdir), dot(P, wper));
             float patchC = texture2D(tNoise, P / 60000.0 + vec2(5.0, uTime * 0.0004)).a * 0.7 + texture2D(tNoise, P / 14000.0 + 2.0).r * 0.3;
             // (a patch or two, a third of the sky at most: how much of it there is thickens them, it does not spread them)
-            float cover = smoothstep(0.6, 0.78, patchC + 0.1 * (uHigh.y - 0.5));
+            float elevFade = smoothstep(0.03, 0.16, d.y);
+            float cover = smoothstep(0.6, 0.78, patchC + 0.1 * (uHigh.y - 0.5)) * smoothstep(0.02, 0.12, d.y);
             vec2 wq = q + (texture2D(tNoise, P / 5200.0).rg - 0.5) * 900.0 + (texture2D(tNoise, P / 1700.0 + 0.4).rg - 0.5) * 260.0;
             // (the rows' spacing its own from one part of a patch to the next; the rows broken into grains, the grains uneven)
             float wide = 0.75 + 0.6 * texture2D(tNoise, P / 21000.0 + 7.0).g;
-            float rows = 0.5 + 0.5 * sin(wq.x / (62.0 * wide));
-            float grain = 0.5 + 0.5 * sin(wq.y / (95.0 * wide) + sin(wq.x / 310.0) * 2.0);
-            float sharp = 1.0 - smoothstep(60.0, 240.0, mpp);
-            float g = smoothstep(0.42, 0.85, rows * (0.4 + 0.6 * grain) + (texture2D(tNoise, wq / 900.0).g - 0.5) * 0.7);
+            vec2 cloudUV = wq / (62.0 * wide);
+            float fw = length(fwidth(cloudUV));
+            float sharp = min(1.0 - smoothstep(35.0, 140.0, mpp), 1.0 - smoothstep(0.65, 1.85, fw)) * elevFade;
+            float rows = 0.5 + 0.5 * sin(cloudUV.x) * sharp;
+            float grain = 0.5 + 0.5 * sin(wq.y / (95.0 * wide) + sin(wq.x / 310.0) * 2.0) * sharp;
+            float g = smoothstep(0.42, 0.85, rows * (0.4 + 0.6 * grain) + (texture2D(tNoise, wq / 900.0).g - 0.5) * 0.7 * sharp);
             float amount = mix(0.34, g, sharp) * cover * low * (0.55 + 0.45 * uHigh.y);
             col = mix(col, mix(uLayerShade, uHighLit, 0.82), amount * 0.6);
           }

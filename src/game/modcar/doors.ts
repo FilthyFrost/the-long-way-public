@@ -62,6 +62,7 @@ const Q = new THREE.Quaternion();
 const ONE = new THREE.Vector3(1, 1, 1);
 
 export class Doors {
+  readonly group = new THREE.Group();
   readonly solids = new DoorSolids();
   /** the doors' devices there now (the game's devices take them in) */
   devices: GarageDevice[] = [];
@@ -80,6 +81,8 @@ export class Doors {
     private readonly host: DoorHost,
     saved?: Record<string, 0 | 1>,
   ) {
+    this.group.name = 'doors';
+    host.core.scene.add(this.group);
     for (const [id, v] of Object.entries(saved ?? {})) this.state.set(id, v);
   }
 
@@ -108,7 +111,7 @@ export class Doors {
           const leaf = cloneModel(model);
           applyMaterials(leaf, look);
           pivot.add(leaf);
-          this.host.core.scene.add(pivot);
+          this.group.add(pivot);
           return { l, pivot };
         });
         // the shut leaves' solid: the opening's width, thin, the door's height

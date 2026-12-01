@@ -72,7 +72,7 @@ const GLOW_NAMES: readonly string[] = ['bulb', 'led', 'dial', 'fire', 'lamp_out'
  * frame's): a patch of sun on the floor reads as light on concrete, not a sheet of white paper; a lamp's
  * shade seen from under it is cream, not burnt out. The lights themselves (bulbs, the fire) are exempt.
  */
-const GLSL_GARAGE_SUN = garageRingExitShader(garageBoundsShader(garageShadowZeroShader(/* glsl */ `
+const GLSL_GARAGE_SUN = garageRingExitShader(garageShadowZeroShader(garageBoundsShader(/* glsl */ `
   uniform float uExposure;
   const vec3 GARAGE_WARM = vec3(0.92, 0.77, 0.59);
   // one look into the shadow maps, no filter (for the wide ring below: it only has to say "in or out")
@@ -80,13 +80,50 @@ const GLSL_GARAGE_SUN = garageRingExitShader(garageBoundsShader(garageShadowZero
     if (uShadowParams.x < 0.5) return 1.0;
     if (dot(n, uSunDir) <= 0.0) return 1.0;
     vec4 c0 = uShadowMat0 * vec4(pos + n * uShadowParams.y * 2.0, 1.0);
-    if (all(greaterThan(c0.xyz, vec3(0.03))) && all(lessThan(c0.xyz, vec3(0.97)))) return step(c0.z - 0.0012, texture2D(uShadowMap0, c0.xy).r);
+    if (all(greaterThan(c0.xyz, vec3(0.03))) && all(lessThan(c0.xyz, vec3(0.97)))) {
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+      return step(texture2D(uShadowMap0, c0.xy).r, c0.z + 0.0012);
+      #else
+      return step(c0.z - 0.0012, texture2D(uShadowMap0, c0.xy).r);
+      #endif
+    }
     vec4 c1 = uShadowMat1 * vec4(pos + n * uShadowParams.z * 1.6, 1.0);
-    if (all(greaterThan(c1.xyz, vec3(0.0))) && all(lessThan(c1.xyz, vec3(1.0)))) return step(c1.z - 0.0009, texture2D(uShadowMap1, c1.xy).r);
+    if (all(greaterThan(c1.xyz, vec3(0.0))) && all(lessThan(c1.xyz, vec3(1.0)))) {
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+      return step(texture2D(uShadowMap1, c1.xy).r, c1.z + 0.0009);
+      #else
+      return step(c1.z - 0.0009, texture2D(uShadowMap1, c1.xy).r);
+      #endif
+    }
     return 1.0;
   }
+  // Cascade-union single-tap shadow for soft penumbra offsets (preserves garageShadow1 verbatim for garageRingExit)
+  float garageShadow1Union(vec3 pos, vec3 n) {
+    if (uShadowParams.x < 0.5 || dot(n, uSunDir) <= 0.0) return 1.0;
+    float s = 1.0;
+    vec4 c0 = uShadowMat0 * vec4(pos + n * uShadowParams.y * 1.35, 1.0);
+    if (all(greaterThan(c0.xyz, vec3(0.01))) && all(lessThan(c0.xyz, vec3(0.99)))) {
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+      s = step(texture2D(uShadowMap0, c0.xy).r, c0.z + 0.00085);
+      #else
+      s = step(c0.z - 0.00085, texture2D(uShadowMap0, c0.xy).r);
+      #endif
+      if (s < 0.5) return 0.0;
+    }
+    vec4 c1 = uShadowMat1 * vec4(pos + n * uShadowParams.z * 1.6, 1.0);
+    if (all(greaterThan(c1.xyz, vec3(0.0))) && all(lessThan(c1.xyz, vec3(1.0)))) {
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+      s = min(s, step(texture2D(uShadowMap1, c1.xy).r, c1.z + 0.0009));
+      #else
+      s = min(s, step(c1.z - 0.0009, texture2D(uShadowMap1, c1.xy).r));
+      #endif
+    }
+    return s;
+  }
   float garageSoft(vec3 q, vec3 n, vec3 t1, vec3 t2, float r) {
-    return 0.25 * (rtShadowMap(q + (t1 + t2) * r, n) + rtShadowMap(q + (t1 - t2) * r, n) + rtShadowMap(q - (t1 + t2) * r, n) + rtShadowMap(q - (t1 - t2) * r, n));
+    float sC = rtShadowMap(q, n);
+    float s4 = garageShadow1Union(q + (t1 + t2) * r, n) + garageShadow1Union(q + (t1 - t2) * r, n) + garageShadow1Union(q - (t1 + t2) * r, n) + garageShadow1Union(q - (t1 - t2) * r, n);
+    return sC * 0.2 + s4 * 0.2;
   }
   float garageSun(vec3 pos, vec3 n, out vec3 sunCol) {
     float inside = rtInRoom(pos);
@@ -124,7 +161,7 @@ const GLSL_GARAGE_SUN = garageRingExitShader(garageBoundsShader(garageShadowZero
     float seen = dot(col, vec3(0.2126, 0.7152, 0.0722)) * uExposure;
     if (seen > 0.55) col *= (0.55 + 0.2 * (1.0 - exp(-(seen - 0.55) / 0.2))) / seen;
     return col;
-  }`, GARAGE_SHADOW_ZERO_ENABLED)));
+  }`), GARAGE_SHADOW_ZERO_ENABLED));
 
 const VERTEX = /* glsl */ `
   ${GLSL_VERTEX_PARS}

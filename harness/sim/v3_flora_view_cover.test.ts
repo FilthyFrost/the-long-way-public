@@ -321,6 +321,8 @@ describe('the land of a world of version 2', () => {
     const leaf = buildTerrain(w, 1, Math.floor(x / size), Math.floor(z / size));
     const pos = leaf.geometry.getAttribute('position');
     const gd = leaf.geometry.getAttribute('aGround');
+    const aLift = leaf.geometry.getAttribute('aLift');
+    expect(aLift).toBeDefined();
     const V = TERRAIN_N + 1;
     let lifted = 0;
     for (let k = 0; k < V * V; k++) {
@@ -328,12 +330,14 @@ describe('the land of a world of version 2', () => {
       const pz = leaf.wz + pos.getZ(k);
       w.shape(px, pz, tp);
       const over = pos.getY(k) + leaf.wy - tp.bed;
+      if (Math.abs(tp.d) > 60) expect(Math.abs(over)).toBeLessThan(1e-3);
+      const lift = aLift.getX(k);
       if (gd.getZ(k) > 0.5 && tp.wl <= tp.bed - 1 && Math.abs(tp.d) > 60) {
-        expect(over).toBeGreaterThan(3);
-        expect(over).toBeLessThan(14);
+        expect(lift).toBeGreaterThan(3);
+        expect(lift).toBeLessThan(14);
         lifted++;
       }
-      if (gd.getZ(k) === 0 && Math.abs(tp.d) > 60) expect(Math.abs(over)).toBeLessThan(1e-3);
+      if (gd.getZ(k) === 0 && Math.abs(tp.d) > 60) expect(Math.abs(lift)).toBeLessThan(1e-3);
     }
     expect(lifted).toBeGreaterThan(200);
     leaf.geometry.dispose();

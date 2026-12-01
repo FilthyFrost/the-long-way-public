@@ -21,9 +21,31 @@ const FAMILIES=['RT_PAINT','RT_METAL','RT_MATTE','RT_GAUGE','RT_EMIT'];
 const CAR=new Set([...FAMILIES,'RT_CABIN','RT_WEAR','RT_MASK','RT_VPAINT','RT_VWEAR','RT_VPART']);
 const STATE=['vertexShader','fragmentShader','side','vertexColors','depthFunc','depthTest','depthWrite','colorWrite','polygonOffset','polygonOffsetFactor','polygonOffsetUnits','precision','glslVersion','index0AttributeName','fog','lights','clipping','blendSrc','blendDst','blendEquation','blendSrcAlpha','blendDstAlpha','blendEquationAlpha','premultipliedAlpha','forceSinglePass'] as const;
 type RecordEntry={depth:THREE.ShaderMaterial;version:number;state:unknown[];defines:Record<string,unknown>;extensions:Record<string,unknown>;release:()=>void};
-const sameRecord=(a:Record<string,unknown>,b:Record<string,unknown>):boolean=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&Object.is(a[k],b[k]));
+function sameRecord(a:Record<string,unknown>,b:Record<string,unknown>):boolean {
+  let na=0;
+  for(const k in a){if(!Object.hasOwn(a,k))continue;na++;if(!Object.hasOwn(b,k)||!Object.is(a[k],b[k]))return false;}
+  let nb=0;
+  for(const k in b)if(Object.hasOwn(b,k))nb++;
+  return na===nb;
+}
 function knownDefines(m:THREE.ShaderMaterial,allowed:ReadonlySet<string>):boolean {
-  return Object.getPrototypeOf(m.defines)===Object.prototype&&Object.keys(m.defines).every(k=>allowed.has(k)&&(m.defines[k]===''||(k==='RT_MASON'&&typeof m.defines[k]==='string'&&['1','2','3'].includes(m.defines[k] as string))));
+  if(Object.getPrototypeOf(m.defines)!==Object.prototype)return false;
+  for(const k in m.defines){
+    if(!Object.hasOwn(m.defines,k))continue;
+    if(!allowed.has(k))return false;
+    const v=m.defines[k];
+    if(v!==''&&!(k==='RT_MASON'&&typeof v==='string'&&(v==='1'||v==='2'||v==='3')))return false;
+  }
+  return true;
+}
+function hasNoExtensions(ext:Record<string,unknown>):boolean {
+  if(Object.getPrototypeOf(ext)!==Object.prototype)return false;
+  for(const k in ext)if(Object.hasOwn(ext,k)&&ext[k])return false;
+  return true;
+}
+function hasNoMorphs(morph:Record<string,unknown>):boolean {
+  for(const k in morph)if(Object.hasOwn(morph,k))return false;
+  return true;
 }
 
 /** Optional same-target depth-only pass. Every unknown source keeps the original main draw. */
@@ -60,10 +82,10 @@ export class ExactDepthPrepass {
   accepts(object:THREE.Object3D):object is THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>{
     const o=object as THREE.Mesh,m=o.material as THREE.ShaderMaterial;
     if(!o.isMesh||(o as THREE.InstancedMesh).isInstancedMesh||(o as THREE.SkinnedMesh).isSkinnedMesh||(o as THREE.BatchedMesh).isBatchedMesh||Array.isArray(m)||!m?.isShaderMaterial)return false;
-    if((o.geometry as THREE.InstancedBufferGeometry).isInstancedBufferGeometry||Object.keys(o.geometry.morphAttributes).length)return false;
+    if((o.geometry as THREE.InstancedBufferGeometry).isInstancedBufferGeometry||!hasNoMorphs(o.geometry.morphAttributes))return false;
     if(o.onBeforeRender!==THREE.Object3D.prototype.onBeforeRender||o.onAfterRender!==THREE.Object3D.prototype.onAfterRender||m.onBeforeRender!==THREE.Material.prototype.onBeforeRender||m.onBeforeCompile!==THREE.Material.prototype.onBeforeCompile||m.customProgramCacheKey!==THREE.Material.prototype.customProgramCacheKey)return false;
     if(!m.visible||m.transparent||!m.colorWrite||!m.depthTest||!m.depthWrite||m.depthFunc!==THREE.LessEqualDepth||(m.blending!==THREE.NormalBlending&&m.blending!==THREE.NoBlending)||m.alphaTest||m.alphaHash||m.alphaToCoverage||m.stencilWrite||m.clippingPlanes?.length||m.uniformsGroups.length||m.wireframe)return false;
-    if(Object.getPrototypeOf(m.extensions)!==Object.prototype||Object.values(m.extensions).some(Boolean))return false;
+    if(!hasNoExtensions(m.extensions as Record<string,unknown>))return false;
     return this.family(m)>=0;
   }
 
@@ -85,7 +107,7 @@ export class ExactDepthPrepass {
   }
 
   /** Compile current certified siblings during loading, without drawing or updating world matrices. */
-  async prepare(renderer:THREE.WebGLRenderer,source:THREE.Scene,camera:THREE.Camera,target:THREE.WebGLRenderTarget):Promise<DepthPreparationReceipt>{
+  async prepare(renderer:THREE.WebGLRenderer,source:THREE.Scene,camera:THREE.Camera,target:THREE.WebGLRenderTarget,extraSources?:readonly THREE.Object3D[]):Promise<DepthPreparationReceipt>{
     const start=performance.now();
     const receipt:DepthPreparationReceipt={status:'pending',objects:0,materials:0,retained:0,programsBefore:renderer.info.programs?.length??0,programsAfter:0,submitMs:0,elapsedMs:0,reason:undefined};
     this.preparation=receipt;
@@ -93,14 +115,16 @@ export class ExactDepthPrepass {
     const captured=new Map<THREE.ShaderMaterial,{version:number;depth:THREE.ShaderMaterial}>();
     try{
       if(this.disposed||!this.enabled||!renderer.capabilities.reversedDepthBuffer||!target.depthBuffer||source.overrideMaterial||source.background||source.onBeforeRender!==THREE.Scene.prototype.onBeforeRender||renderer.xr.enabled||renderer.clippingPlanes.length){receipt.status='skipped';return receipt;}
-      source.traverseVisible(object=>{
+      const visit=(object:THREE.Object3D)=>{
         if(!object.layers.test(camera.layers)||!this.accepts(object))return;
         const depth=this.depthMaterial(object.material);if(!depth)return;
         // Actual geometry preserves program-key fields such as color attribute width.
         // No parent, transform, visibility, uniforms or game time on the original scene is changed.
         const proxy=new THREE.Mesh(object.geometry,depth);proxy.matrixAutoUpdate=false;proxy.matrixWorldAutoUpdate=false;proxy.layers.mask=object.layers.mask;
         detached.add(proxy);receipt.objects++;captured.set(object.material,{version:object.material.version,depth});
-      });
+      };
+      source.traverse(visit);
+      if(extraSources)for(const extra of extraSources)extra.traverse(visit);
       receipt.materials=captured.size;this.stats.materials=this.records.size;
       if(!receipt.objects){receipt.status='skipped';return receipt;}
       this.scene.fog=source.fog;
@@ -157,5 +181,32 @@ export class ExactDepthPrepass {
     if(this.disposed)return;this.disposed=true;this.enabled=false;
     for(const record of Array.from(this.records.values()))record.release();
     for(const reference of this.references)reference.dispose();this.carLook?.dispose();this.scene.clear();this.pool.length=0;
+  }
+
+  /** Descriptors for 4x4 FBO warm-drawing all prepared depth-prepass clones using the 0-light depth scene. */
+  warmDrawDescriptors(source:THREE.Scene,camera:THREE.Camera,extraSources?:readonly THREE.Object3D[]):Array<{owner:string;object:THREE.Object3D;camera:THREE.Camera;scene:THREE.Scene}>{
+    if(this.disposed||!this.enabled)return [];
+    const out:Array<{owner:string;object:THREE.Object3D;camera:THREE.Camera;scene:THREE.Scene}>=[];
+    const seen=new Set<string>();
+    const visit=(object:THREE.Object3D)=>{
+      if(!this.accepts(object))return;
+      const depth=this.depthMaterial(object.material);
+      if(!depth)return;
+      const col=object.geometry.getAttribute('color');
+      const key=`${depth.id}:${col?.itemSize??0}`;
+      if(seen.has(key))return;
+      seen.add(key);
+      const tri=new THREE.BufferGeometry();
+      tri.setAttribute('position',new THREE.Float32BufferAttribute([-1,-1,-2,3,-1,-2,-1,3,-2],3));
+      tri.setAttribute('normal',new THREE.Float32BufferAttribute([0,0,1,0,0,1,0,0,1],3));
+      const uv=object.geometry.getAttribute('uv');if(uv)tri.setAttribute('uv',new THREE.Float32BufferAttribute([0,0,1,0,0,1],2));
+      if(col)tri.setAttribute('color',new THREE.Float32BufferAttribute(new Float32Array(3*col.itemSize).fill(1),col.itemSize));
+      const aMaskUv=object.geometry.getAttribute('aMaskUv');if(aMaskUv)tri.setAttribute('aMaskUv',new THREE.Float32BufferAttribute([0,0,1,0,0,1],2));
+      const proxy=new THREE.Mesh(tri,depth);proxy.frustumCulled=false;
+      out.push({owner:'depth-prepass',object:proxy,camera,scene:this.scene});
+    };
+    source.traverse(visit);
+    if(extraSources)for(const extra of extraSources)extra.traverse(visit);
+    return out;
   }
 }

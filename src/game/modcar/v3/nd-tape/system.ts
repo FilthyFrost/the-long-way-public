@@ -23,7 +23,8 @@ import type { ItemCard } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
 import type { Loose } from '../../loose';
 import type { PartUse } from '../../player';
-import { renderSong, songTitle, type Song } from '../../radio';
+import { songTitle, type Song } from '../../radio';
+import { renderSongAsync } from '../../songRenderClient';
 import { archiveUrl, soundArchive } from '../../soundArchive';
 import type { ModVehicle } from '../../vehicle';
 
@@ -69,10 +70,12 @@ class TapeVoice {
   private src: AudioBufferSourceNode | null = null;
   private srcT0 = 0;
   private srcDur = 0;
+  private gen = 0;
   /** what it plays: the tape's id ('' nothing) and the file ('' made up) */
   tape = '';
   file = '';
   private static readonly made = new Map<string, AudioBuffer>();
+  private static readonly pending = new Map<string, Promise<AudioBuffer>>();
 
   constructor(
     private readonly ctx: AudioContext,
@@ -148,27 +151,45 @@ class TapeVoice {
         });
       return;
     }
-    // made up: rendered once, looped
+    // made up: rendered off main thread once, looped
     const key = `${t.id}@${this.ctx.sampleRate}`;
-    let b = TapeVoice.made.get(key);
-    if (!b) {
-      const x = renderSong(madeUp(t), this.ctx.sampleRate);
-      b = this.ctx.createBuffer(1, x.length, this.ctx.sampleRate);
-      b.getChannelData(0).set(x);
-      TapeVoice.made.set(key, b);
+    const startWithBuffer = (b: AudioBuffer, elapsed: number): void => {
+      const src = this.ctx.createBufferSource();
+      src.buffer = b;
+      src.loop = true;
+      src.connect(this.out);
+      const off = b.duration > 0 ? (((at + elapsed) % b.duration) + b.duration) % b.duration : 0;
+      src.start(this.ctx.currentTime + 0.05, off);
+      this.src = src;
+      this.srcDur = b.duration;
+      this.srcT0 = this.ctx.currentTime + 0.05 - off;
+    };
+    const cached = TapeVoice.made.get(key);
+    if (cached) {
+      startWithBuffer(cached, 0);
+      return;
     }
-    const src = this.ctx.createBufferSource();
-    src.buffer = b;
-    src.loop = true;
-    src.connect(this.out);
-    const off = b.duration > 0 ? ((at % b.duration) + b.duration) % b.duration : 0;
-    src.start(this.ctx.currentTime + 0.05, off);
-    this.src = src;
-    this.srcDur = b.duration;
-    this.srcT0 = this.ctx.currentTime + 0.05 - off;
+    const gen = this.gen;
+    const askedAt = this.ctx.currentTime;
+    let p = TapeVoice.pending.get(key);
+    if (!p) {
+      p = renderSongAsync(madeUp(t), this.ctx.sampleRate).then((x) => {
+        const b = this.ctx.createBuffer(1, x.length, this.ctx.sampleRate);
+        b.getChannelData(0).set(x);
+        TapeVoice.made.set(key, b);
+        TapeVoice.pending.delete(key);
+        return b;
+      });
+      TapeVoice.pending.set(key, p);
+    }
+    void p.then((b) => {
+      if (this.gen !== gen || this.tape !== t.id || this.file !== file) return;
+      startWithBuffer(b, Math.max(0, this.ctx.currentTime - askedAt));
+    });
   }
 
   stop(): void {
+    this.gen++;
     this.el?.pause();
     this.src?.stop();
     this.src = null;

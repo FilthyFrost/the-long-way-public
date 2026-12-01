@@ -1205,8 +1205,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
   private matOf(q: DrinkLiquid): THREE.Material {
     let m = this.mats.get(q);
     if (!m) {
-      m = surfaceMaterial({ color: LIQUID[q].hex, spec: 0.12, cabinLift: true });
-      m.side = THREE.DoubleSide;
+      m = surfaceMaterial({ color: LIQUID[q].hex, spec: 0.12, side: THREE.DoubleSide, cabinLift: true });
       this.mats.set(q, m);
     }
     return m;

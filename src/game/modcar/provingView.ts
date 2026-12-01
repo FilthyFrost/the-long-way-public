@@ -41,7 +41,7 @@ import {
   type Slices,
 } from './provingLand';
 import { asphaltMaterial, glyphAtlas, hillMaterial, loopMaterial } from './provingPaint';
-import { PropKit, coneGeometry, logGeometry, type StartLights } from './provingStands';
+import { PropKit, coneGeometry, logGeometry, poolMaterial, type StartLights } from './provingStands';
 
 /** pieces are built when the eye comes this near them (m) */
 const BUILD_REACH = 2600;
@@ -68,7 +68,7 @@ interface Chunk {
 const boxDist = (b: Chunk['box'], x: number, z: number): number => Math.hypot(Math.max(b.x0 - x, 0, x - b.x1), Math.max(b.z0 - z, 0, z - b.z1));
 
 export class ProvingView {
-  private readonly root = new THREE.Group();
+  readonly root = new THREE.Group();
   private readonly paint: LandPaint;
   private readonly glyphs = glyphAtlas();
   private readonly asphaltMat: THREE.ShaderMaterial;
@@ -84,6 +84,11 @@ export class ProvingView {
   private eyeX = NaN;
   private eyeZ = NaN;
   private disposed = false;
+  private _inRange = true;
+  /** True when camera is within visible range of the proving ground (used by portal restore). */
+  get inRange(): boolean {
+    return this._inRange;
+  }
   /** the longest single step of a build so far (ms) and whose: a proxy for hitches */
   maxStepMs = 0;
   maxStepKey = '';
@@ -100,6 +105,7 @@ export class ProvingView {
   private readonly base = { x: 0, y: 0, z: 0 };
   /** the cones' mesh is placed here (world), its instances relative to it */
   private readonly coneAt = { x: (PG.x0 + PG.x1) / 2, z: (PG.z0 + PG.z1) / 2 };
+  private readonly offRebase: () => void;
 
   constructor(
     private readonly core: RenderCore,
@@ -108,13 +114,14 @@ export class ProvingView {
   ) {
     this.root.name = 'proving';
     core.scene.add(this.root);
-    core.onRebase(() => {
+    this.offRebase = core.onRebase?.(() => {
       if (this.disposed) return;
       for (const o of this.root.children) {
         const w = o.userData.w as [number, number, number] | undefined;
         if (w) core.place(o, w[0], w[1], w[2]);
       }
-    });
+      this.placeClamp();
+    }) ?? (() => {});
     this.paint = new LandPaint(ground.world);
     this.asphaltMat = asphaltMaterial(this.glyphs);
     this.loopMat = loopMaterial(this.glyphs);
@@ -340,6 +347,20 @@ export class ProvingView {
     if (this.disposed) return;
     this.eyeX = eyeX;
     this.eyeZ = eyeZ;
+    // Proving ground sits at PG = [-2510..-880, -300..300]; beyond 1250 m it is occluded behind hills/fog.
+    const pgDist = boxDist(PG, eyeX, eyeZ);
+    if (pgDist > 1250) {
+      if (this._inRange) {
+        this._inRange = false;
+        this.root.visible = false;
+        this.coneMesh.visible = false;
+      }
+      return;
+    }
+    if (!this._inRange) {
+      this._inRange = true;
+      this.root.visible = true;
+    }
     const t0 = performance.now();
     for (;;) {
       if (!this.current) {
@@ -436,6 +457,29 @@ export class ProvingView {
     return n;
   }
 
+  /** Materials owned by ProvingView (including lazy chunks) for startup PSO precompilation. */
+  warmMaterials(): {
+    asphalt: THREE.ShaderMaterial;
+    loop: THREE.ShaderMaterial;
+    hill: THREE.ShaderMaterial;
+    rock: THREE.ShaderMaterial;
+    grass: THREE.ShaderMaterial;
+    cone: THREE.ShaderMaterial;
+    propPaint: THREE.ShaderMaterial;
+    pool: THREE.ShaderMaterial;
+  } {
+    return {
+      asphalt: this.asphaltMat,
+      loop: this.loopMat,
+      hill: this.hillMat,
+      rock: this.rockMat,
+      grass: this.grassMat,
+      cone: this.coneMat,
+      propPaint: this.kit.paintMat,
+      pool: poolMaterial(),
+    };
+  }
+
   /** what is built (the probes): pieces, triangles by kind */
   stats(): { pieces: number; built: number; triangles: Record<string, number> } {
     const tri: Record<string, number> = {};
@@ -461,6 +505,7 @@ export class ProvingView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.offRebase();
     this.root.removeFromParent();
     for (const g of this.geos) g.dispose();
     this.coneGeo.dispose();

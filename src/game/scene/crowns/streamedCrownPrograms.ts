@@ -24,14 +24,15 @@ export function streamedCrownPrograms(renderer:THREE.WebGLRenderer,scene:THREE.S
   for(const [name,size] of [['aLook',4],['aTree',4],['aFade',3],['aPick',1]] as const)geometry.setAttribute(name,new THREE.InstancedBufferAttribute(new Float32Array(size),size));
   const add=(owner:string,material:THREE.ShaderMaterial,batching=false)=>{
     const mesh=new THREE.InstancedMesh(geometry,material,1);mesh.name='loading:'+owner;mesh.frustumCulled=false;mesh.matrixAutoUpdate=false;
-    if(batching)Object.assign(mesh,{isBatchedMesh:true,_multiDrawStarts:new Int32Array(1),_multiDrawCounts:new Int32Array(1),_multiDrawCount:1,_colorsTexture:null,_matricesTexture:null,_indirectTexture:null});
+    const drawCount=geometry.index?geometry.index.count:geometry.getAttribute('position').count;
+    if(batching)Object.assign(mesh,{isBatchedMesh:true,_multiDrawStarts:new Int32Array(1),_multiDrawCounts:new Int32Array([drawCount]),_multiDrawCount:1,_colorsTexture:null,_matricesTexture:null,_indirectTexture:null});
     meshes.push(mesh);descriptors.push({owner,object:mesh,camera,scene,target});receipt.contracts.push(owner);
   };
   const addMulti=(owner:string,material:THREE.ShaderMaterial)=>{
     if(!VARIANT_MULTI_ENABLED){receipt.skipped.push({owner,reason:'variant multi opt-out'});return;}
     if(!renderer.extensions.has('WEBGL_multi_draw')){receipt.skipped.push({owner,reason:'WEBGL_multi_draw unavailable'});return;}
     const texture=new THREE.DataTexture(new Float32Array(28),7,1,THREE.RGBAFormat,THREE.FloatType);
-    texture.minFilter=texture.magFilter=THREE.NearestFilter;texture.generateMipmaps=false;texture.colorSpace=THREE.NoColorSpace;
+    texture.minFilter=texture.magFilter=THREE.NearestFilter;texture.generateMipmaps=false;texture.colorSpace=THREE.NoColorSpace;texture.needsUpdate=true;
     const candidate=variantMultiMaterial(material,texture);
     if(!candidate){texture.dispose();receipt.unsupported.push({owner,reason:'actual variant source producer rejected'});return;}
     textures.push(texture);ownedMaterials.push(candidate);add(owner,candidate,true);

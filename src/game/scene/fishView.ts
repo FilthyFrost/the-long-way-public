@@ -72,6 +72,7 @@ interface School {
 
 /** the fish near the car (ModGame updates it every frame) */
 export class FishView {
+  readonly group = new THREE.Group();
   /** a school a cell, null where the cell holds none (asked once while it is near) */
   private readonly schools = new Map<string, School | null>();
   private readonly geo: THREE.InstancedBufferGeometry;
@@ -98,11 +99,13 @@ export class FishView {
     this.geo.setAttribute('aShape', this.aShape);
     this.geo.setAttribute('aTint', this.aTint);
     this.geo.instanceCount = 0;
+    this.group.name = 'biome:fish';
+    core.scene.add(this.group);
     this.mesh = new THREE.Mesh(this.geo, fishMaterial());
     this.mesh.name = 'water:fish';
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 6;
-    core.scene.add(this.mesh);
+    this.group.add(this.mesh);
   }
 
   /** the school of a cell, or null where there is no shallow open water over its middle */
@@ -283,7 +286,7 @@ export class FishView {
   }
 }
 
-function fishMaterial(): THREE.ShaderMaterial {
+export function fishMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...globals },
     transparent: true,

@@ -61,8 +61,15 @@ describe('the nearest trees each drawn as itself', () => {
       expect(pack).toHaveLength(1);
       expect(pack[0]).not.toBe(own);
       expect(pack[0].geometry.getAttribute('aPick').getX(0)).toBe(3);
-      const sizes = sizeOf(pack[0].geometry, VARIANTS);
+      CrownView.uniqueTrees = false;
+      camera.position.set(0, 4, 20);
+      view.update();
+      const nearPack = seen()[0];
+      expect(nearPack).not.toBe(own);
+      expect(nearPack.geometry.getAttribute('aPick').getX(0)).toBe(3);
+      const sizes = sizeOf(nearPack.geometry, VARIANTS);
       expect(sizeOf(own.geometry)[0] * sy).toBeCloseTo(sizes[6], 3);
+      CrownView.uniqueTrees = true;
       // at the edge of its reach (45 m): both, the one fading in as the other fades out
       camera.position.set(0, 4, 45);
       view.update();

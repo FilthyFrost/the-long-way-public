@@ -3,7 +3,7 @@
 // The cloth lives in render space (it is not under her root): when the game moves its origin, shift() moves it too.
 
 import * as THREE from 'three';
-import { Cloth, type Capsule, RopeSim } from '../../core/character/cloth';
+import { type Air, Cloth, type Capsule, RopeSim } from '../../core/character/cloth';
 import type { ClothSheet, GarmentMesh, Rope } from '../../core/character/dress';
 import { LAYER_SHADOW_NEAR } from '../render/shadow';
 import { clothMaterial } from './clothMaterial';
@@ -39,6 +39,13 @@ export class DressView {
   /** the skirt's home: each point's weights on the pelvis and the two thighs, and those bones' indices */
   private homeW = new Float32Array(0);
   private homeBones: number[] = [];
+  private readonly homeBoneMats: number[][];
+  private readonly pinBuf: [number, number, number] = [0, 0, 0];
+  private readonly airCb: Air = (_x, _y, _z, out) => {
+    out[0] = this.wind.x;
+    out[1] = this.wind.y;
+    out[2] = this.wind.z;
+  };
   /** she sits or crouches (the skirt may lie on her lap) */
   sitting = false;
   /** her middle (render space), for which way is out from her */
@@ -50,6 +57,7 @@ export class DressView {
   private readonly on = { top: true, skirt: true, under: true };
   /** the skirt was off: when it is put on again it is laid where it hangs, not swung there from where it was left */
   private skirtStale = false;
+  private tailsStale = false;
 
   constructor(readonly rig: HerRig, parts: Record<string, unknown>, meta: Record<string, unknown>, scene: THREE.Object3D) {
     // ---- skinned pieces
@@ -200,6 +208,7 @@ export class DressView {
     }
     for (let i = 0; i < this.stickDefs.length; i++) this.sticks.push({ a: [0, 0, 0], b: [0, 0, 0], r: this.stickDefs[i].r });
     this.boneMats = rig.skeleton.bones.map(() => new THREE.Matrix4());
+    this.homeBoneMats = this.homeBones.map((b) => this.boneMats[b]?.elements ?? []);
   }
 
   private skinPoint(rest: ArrayLike<number>, at: number, si: ArrayLike<number>, sw: ArrayLike<number>, k: number, out: THREE.Vector3): THREE.Vector3 {
@@ -220,6 +229,7 @@ export class DressView {
    */
   show(top: boolean, skirt: boolean, under: boolean): void {
     if (skirt && !this.on.skirt) this.skirtStale = true;
+    if (top && !this.on.top) this.tailsStale = true;
     this.on.top = top;
     this.on.skirt = skirt;
     this.on.under = under;
@@ -234,34 +244,53 @@ export class DressView {
   }
 
   /** After her bones are posed for the frame: hang the cloth from them and step it. */
-  update(dt: number): void {
+  private stepAccum = 0;
+  private hasStepped = false;
+  update(dt: number, lowRate = false): void {
+    if (!this.on.skirt && !this.on.top) return;
+    if (this.hasStepped && !this.skirtStale && !this.tailsStale) {
+      const interval = lowRate ? 1 / 15 : 1 / 60;
+      if (dt < interval) {
+        this.stepAccum += dt;
+        if (this.stepAccum < interval) return;
+        dt = Math.min(0.05, this.stepAccum);
+        this.stepAccum = 0;
+      } else {
+        this.stepAccum = 0;
+      }
+    } else {
+      this.stepAccum = 0;
+      this.hasStepped = true;
+    }
     const rig = this.rig;
     rig.root.updateMatrixWorld(true);
     const bones = rig.skeleton.bones;
     for (let i = 0; i < bones.length; i++) this.boneMats[i].multiplyMatrices(bones[i].matrixWorld, rig.skeleton.boneInverses[i]);
-    const sheet = this.cloth.sheet;
-    for (let i = 0; i < sheet.cols; i++) {
-      this.skinPoint(sheet.rest, i * 3, sheet.pinSkinIndex, sheet.pinSkinWeight, i, this.tmp);
-      this.pins[i * 3] = this.tmp.x; this.pins[i * 3 + 1] = this.tmp.y; this.pins[i * 3 + 2] = this.tmp.z;
-    }
-    this.stickDefs.forEach((d, i) => {
+    for (let i = 0; i < this.stickDefs.length; i++) {
+      const d = this.stickDefs[i];
+      const st = this.sticks[i];
       const a = this.tmp.copy(d.ao).applyMatrix4(rig.bones[d.a].matrixWorld);
-      this.sticks[i].a = [a.x, a.y, a.z];
+      st.a[0] = a.x; st.a[1] = a.y; st.a[2] = a.z;
       const b = this.tmp.copy(d.bo).applyMatrix4(rig.bones[d.b].matrixWorld);
-      this.sticks[i].b = [b.x, b.y, b.z];
-    });
-    this.center.setFromMatrixPosition(rig.bones.spine_02.matrixWorld);
-    // her body's down (the trunk's line, the pelvis below the chest): the skirt's swing is measured from it
-    {
-      const pel = this.tmp.setFromMatrixPosition(rig.bones.pelvis.matrixWorld);
-      const dx = pel.x - this.center.x, dy = pel.y - this.center.y, dz = pel.z - this.center.z;
-      const l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-      this.cloth.down[0] = dx / l; this.cloth.down[1] = dy / l; this.cloth.down[2] = dz / l;
+      st.b[0] = b.x; st.b[1] = b.y; st.b[2] = b.z;
     }
-    this.cloth.swingCos = this.sitting ? this.swingSit : this.swingStand;
-    // where the skirt would be if simply worn
+    this.center.setFromMatrixPosition(rig.bones.spine_02.matrixWorld);
     if (this.on.skirt) {
-      const home = this.cloth.home, rest = sheet.rest, W = this.homeW, B = this.homeBones.map((b) => this.boneMats[b].elements);
+      const sheet = this.cloth.sheet;
+      for (let i = 0; i < sheet.cols; i++) {
+        this.skinPoint(sheet.rest, i * 3, sheet.pinSkinIndex, sheet.pinSkinWeight, i, this.tmp);
+        this.pins[i * 3] = this.tmp.x; this.pins[i * 3 + 1] = this.tmp.y; this.pins[i * 3 + 2] = this.tmp.z;
+      }
+      // her body's down (the trunk's line, the pelvis below the chest): the skirt's swing is measured from it
+      {
+        const pel = this.tmp.setFromMatrixPosition(rig.bones.pelvis.matrixWorld);
+        const dx = pel.x - this.center.x, dy = pel.y - this.center.y, dz = pel.z - this.center.z;
+        const l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        this.cloth.down[0] = dx / l; this.cloth.down[1] = dy / l; this.cloth.down[2] = dz / l;
+      }
+      this.cloth.swingCos = this.sitting ? this.swingSit : this.swingStand;
+      // where the skirt would be if simply worn
+      const home = this.cloth.home, rest = sheet.rest, W = this.homeW, B = this.homeBoneMats;
       for (let k = 0; k < home.length / 3; k++) {
         const i = k * 3, x = rest[i], y = rest[i + 1], z = rest[i + 2];
         let hx = 0, hy = 0, hz = 0;
@@ -276,51 +305,72 @@ export class DressView {
         home[i] = hx; home[i + 1] = hy; home[i + 2] = hz;
       }
       // (put on again: laid where it hangs, still)
+      const wasStale = this.skirtStale;
       if (this.skirtStale) {
         this.cloth.p.set(home);
         this.cloth.prev.set(home);
+        this.cloth.computeNormals();
         this.skirtStale = false;
       }
-    }
-    const w = this.wind;
-    const air = (_x: number, _y: number, _z: number, out: number[]) => { out[0] = w.x; out[1] = w.y; out[2] = w.z; };
-    if (this.on.skirt) {
-      this.cloth.update(dt, this.pins, this.sticks, air, this.floor);
-      const pos = this.skirtGeo.attributes.position as THREE.BufferAttribute;
-      (pos.array as Float32Array).set(this.cloth.p);
-      pos.needsUpdate = true;
-      const nrm = this.skirtGeo.attributes.normal as THREE.BufferAttribute;
-      (nrm.array as Float32Array).set(this.cloth.normals);
-      nrm.needsUpdate = true;
-      (this.skirtGeo.attributes.aFold as THREE.BufferAttribute).needsUpdate = true;
+      if (this.cloth.update(dt, this.pins, this.sticks, this.airCb, this.floor) || wasStale) {
+        const pos = this.skirtGeo.attributes.position as THREE.BufferAttribute;
+        (pos.array as Float32Array).set(this.cloth.p);
+        pos.needsUpdate = true;
+        const nrm = this.skirtGeo.attributes.normal as THREE.BufferAttribute;
+        (nrm.array as Float32Array).set(this.cloth.normals);
+        nrm.needsUpdate = true;
+        (this.skirtGeo.attributes.aFold as THREE.BufferAttribute).needsUpdate = true;
+      }
     }
     // the tie's ends, from the bow
-    this.tails.forEach((rope, ti) => {
-      const r = rope.rope;
-      this.skinPoint(r.rest, 0, r.pinSkinIndex, r.pinSkinWeight, 0, this.tmp);
-      rope.update(dt, [this.tmp.x, this.tmp.y, this.tmp.z], this.sticks, air);
-      const geo = this.tailMeshes[ti].geometry;
-      const p = geo.attributes.position.array as Float32Array;
-      const nn = geo.attributes.normal.array as Float32Array;
-      for (let k = 0; k < rope.n; k++) {
-        const i = k * 3;
-        const k2 = Math.min(rope.n - 1, k + 1), k0 = Math.max(0, k - 1);
-        const tx = rope.p[k2 * 3] - rope.p[k0 * 3], ty = rope.p[k2 * 3 + 1] - rope.p[k0 * 3 + 1], tz = rope.p[k2 * 3 + 2] - rope.p[k0 * 3 + 2];
-        // the ribbon's width lies across the line out from her middle (sideways on her back), its face out from her
-        const ox = rope.p[i] - this.center.x, oz = rope.p[i + 2] - this.center.z;
-        let sx = -ty * oz, sz = ty * ox;
-        let sl = Math.hypot(sx, sz);
-        if (sl < 1e-6) { sx = 1; sz = 0; sl = 1; }
-        sx /= sl; sz /= sl;
-        const half = r.width / 2 * (1 - 0.3 * (k / rope.n));
-        p.set([rope.p[i] + sx * half, rope.p[i + 1], rope.p[i + 2] + sz * half, rope.p[i] - sx * half, rope.p[i + 1], rope.p[i + 2] - sz * half], k * 6);
-        const nx = sz * ty, ny = sz * tx - sx * tz, nz = -sx * ty;
-        const nl = Math.hypot(nx, ny, nz) || 1;
-        nn.set([nx / nl, ny / nl, nz / nl, nx / nl, ny / nl, nz / nl], k * 6);
+    if (this.on.top) {
+      if (this.tailsStale) {
+        for (const rope of this.tails) rope.started = false;
+        this.tailsStale = false;
       }
-      geo.attributes.position.needsUpdate = true;
-      geo.attributes.normal.needsUpdate = true;
-    });
+      for (let ti = 0; ti < this.tails.length; ti++) {
+        const rope = this.tails[ti];
+        const r = rope.rope;
+        this.skinPoint(r.rest, 0, r.pinSkinIndex, r.pinSkinWeight, 0, this.tmp);
+        this.pinBuf[0] = this.tmp.x;
+        this.pinBuf[1] = this.tmp.y;
+        this.pinBuf[2] = this.tmp.z;
+        if (!rope.update(dt, this.pinBuf, this.sticks, this.airCb)) continue;
+        const geo = this.tailMeshes[ti].geometry;
+        const p = geo.attributes.position.array as Float32Array;
+        const nn = geo.attributes.normal.array as Float32Array;
+        for (let k = 0; k < rope.n; k++) {
+          const i = k * 3;
+          const k2 = Math.min(rope.n - 1, k + 1), k0 = Math.max(0, k - 1);
+          const tx = rope.p[k2 * 3] - rope.p[k0 * 3], ty = rope.p[k2 * 3 + 1] - rope.p[k0 * 3 + 1], tz = rope.p[k2 * 3 + 2] - rope.p[k0 * 3 + 2];
+          // the ribbon's width lies across the line out from her middle (sideways on her back), its face out from her
+          const ox = rope.p[i] - this.center.x, oz = rope.p[i + 2] - this.center.z;
+          let sx = -ty * oz, sz = ty * ox;
+          let sl = Math.hypot(sx, sz);
+          if (sl < 1e-6) { sx = 1; sz = 0; sl = 1; }
+          sx /= sl; sz /= sl;
+          const half = r.width / 2 * (1 - 0.3 * (k / rope.n));
+          const b = k * 6;
+          p[b] = rope.p[i] + sx * half;
+          p[b + 1] = rope.p[i + 1];
+          p[b + 2] = rope.p[i + 2] + sz * half;
+          p[b + 3] = rope.p[i] - sx * half;
+          p[b + 4] = rope.p[i + 1];
+          p[b + 5] = rope.p[i + 2] - sz * half;
+          const nx = sz * ty, ny = sz * tx - sx * tz, nz = -sx * ty;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          const nxn = nx / nl, nyn = ny / nl, nzn = nz / nl;
+          nn[b] = nxn;
+          nn[b + 1] = nyn;
+          nn[b + 2] = nzn;
+          nn[b + 3] = nxn;
+          nn[b + 4] = nyn;
+          nn[b + 5] = nzn;
+        }
+        geo.attributes.position.needsUpdate = true;
+        geo.attributes.normal.needsUpdate = true;
+      }
+    }
   }
 
   /** The render origin moved by (dx, dy, dz): the cloth moves with the world. */

@@ -79,11 +79,14 @@ export const GLSL_PAINT = /* glsl */ `
   // crownLadder, the same numbers) — a plant with a colour of its own beside one in its region's woods, one ladder
   vec3 rtLadder(vec3 key, float tone) {
     float g = clamp((key.g - key.r) / max(key.g, 1e-3) * 2.0, 0.0, 1.0);
-    vec3 f0 = key * mix(vec3(0.3, 0.24, 0.45), vec3(0.14, 0.28, 0.83), g);
-    vec3 f1 = key * mix(vec3(0.55, 0.5, 0.7), vec3(0.35, 0.556, 1.0), g);
-    // (a shade is a deep teal at its bluest, never a blue: a spruce's key is half blue already)
-    f0.b = min(f0.b, f0.g * 1.02);
-    f1.b = min(f1.b, f1.g * 0.72);
+    // Yellow-green canopies (willow, olive, birch): preserve green chroma in deep shade instead of muting to grey
+    float yg = clamp((key.g - key.b) / max(key.g, 1e-3), 0.0, 1.0) * smoothstep(-0.08, 0.05, key.g - key.r);
+    float greenness = max(g, yg * 0.85);
+    vec3 f0 = key * mix(vec3(0.30, 0.24, 0.45), vec3(0.15, 0.34, 0.58), greenness);
+    vec3 f1 = key * mix(vec3(0.55, 0.50, 0.70), vec3(0.38, 0.62, 0.78), greenness);
+    // (a shade is a deep green/teal at its bluest, never grey or blue: a spruce's key is half blue already)
+    f0.b = min(f0.b, f0.g * 0.85);
+    f1.b = min(f1.b, f1.g * 0.68);
     vec3 f3 = key * mix(vec3(1.6, 1.5, 1.2), vec3(3.0, 1.56, 1.25), g);
     vec3 c = mix(f0, f1, smoothstep(0.26, 0.4, tone));
     c = mix(c, key, smoothstep(0.52, 0.66, tone));

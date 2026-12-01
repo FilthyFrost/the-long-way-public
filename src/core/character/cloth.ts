@@ -33,6 +33,7 @@ export class Cloth {
   private readonly soft: Float32Array;
   private left = 0;
   private time = 0;
+  private readonly wind: [number, number, number] = [0, 0, 0];
   started = false;
   /** how many iterations of the threads a step */
   iterations = 4;
@@ -96,7 +97,7 @@ export class Cloth {
   }
 
   /** Hang it afresh from where the pins are now (a teleport, a first frame). `offset` moves the rest shape there. */
-  hang(pins: Float32Array): void {
+  hang(pins: Float32Array): boolean {
     const { cols } = this.sheet;
     this.pins.set(pins);
     this.pinsBefore.set(pins);
@@ -113,29 +114,30 @@ export class Cloth {
     this.prev.set(this.p);
     this.started = true;
     this.computeNormals();
+    return true;
   }
 
   /**
    * Advance by dt. `pins`: where the first row is now; `sticks`: her body; `air(x, y, z, out)`: the wind (m/s);
-   * `floor`: the ground's height under her.
+   * `floor`: the ground's height under her. Returns true if the cloth snapped or stepped.
    */
-  update(dt: number, pins: Float32Array, sticks: Capsule[], air: Air, floor: number): void {
+  update(dt: number, pins: Float32Array, sticks: Capsule[], air: Air, floor: number): boolean {
     if (!this.started) return this.hang(pins);
     // a jump of more than a metre is a teleport
     if (Math.hypot(pins[0] - this.pins[0], pins[1] - this.pins[1], pins[2] - this.pins[2]) > 1) return this.hang(pins);
-    this.pinsBefore.set(this.pins);
-    this.pins.set(pins);
     this.left += Math.min(dt, 0.05);
     const steps = Math.min(6, Math.floor(this.left / STEP));
-    if (steps <= 0) return;
+    if (steps <= 0) return false;
+    this.pinsBefore.set(this.pins);
+    this.pins.set(pins);
     this.left -= steps * STEP;
     const { p, prev, normals, pinned } = this;
     const cols = this.sheet.cols;
-    const wind = [0, 0, 0];
+    const wind = this.wind;
+    wind[0] = wind[1] = wind[2] = 0;
     for (let s = 0; s < steps; s++) {
       const u = (s + 1) / steps;
       this.time += STEP;
-      this.computeNormals();
       // (one sample of the wind a step, at the waist: the skirt is half a metre across, the wind the same over it)
       air(pins[0], pins[1], pins[2], wind);
       // light cloth stops swinging about her quickly (the air in it, the rub on her legs): its speed beyond its pin's
@@ -185,6 +187,7 @@ export class Cloth {
     }
     this.computeNormals();
     this.computeFolds();
+    return true;
   }
 
   /** each stick a pass: its start, its run, 1/length², radius, and the box round it (11 numbers) */
@@ -322,6 +325,7 @@ export class RopeSim {
   readonly prev: Float32Array;
   private readonly rest: number[] = [];
   private left = 0;
+  private readonly wind: [number, number, number] = [0, 0, 0];
   started = false;
   constructor(readonly rope: Rope) {
     this.n = rope.rest.length / 3;
@@ -332,7 +336,7 @@ export class RopeSim {
       this.rest.push(Math.hypot(rope.rest[b] - rope.rest[a], rope.rest[b + 1] - rope.rest[a + 1], rope.rest[b + 2] - rope.rest[a + 2]));
     }
   }
-  update(dt: number, pin: number[], sticks: Capsule[], air: Air): void {
+  update(dt: number, pin: number[], sticks: Capsule[], air: Air): boolean {
     const { p, prev } = this;
     if (!this.started || Math.hypot(pin[0] - p[0], pin[1] - p[1], pin[2] - p[2]) > 1) {
       for (let k = 0; k < this.n; k++) {
@@ -342,12 +346,14 @@ export class RopeSim {
       }
       prev.set(p);
       this.started = true;
-      return;
+      return true;
     }
     this.left += Math.min(dt, 0.05);
     const steps = Math.min(6, Math.floor(this.left / STEP));
+    if (steps <= 0) return false;
     this.left -= steps * STEP;
-    const wind = [0, 0, 0];
+    const wind = this.wind;
+    wind[0] = wind[1] = wind[2] = 0;
     for (let s = 0; s < steps; s++) {
       for (let k = 1; k < this.n; k++) {
         const i = k * 3;
@@ -386,5 +392,6 @@ export class RopeSim {
         }
       }
     }
+    return true;
   }
 }

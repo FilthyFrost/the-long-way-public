@@ -122,6 +122,14 @@ export interface GarageScene {
   shadowFocus?(x: number, z: number, heading: number, out: { x: number; y: number; z: number }): void;
   /** a garage whose doors open: are they open (wide enough to drive out)? */
   doorsOpen?(): boolean;
+  /** actual door leaf opening progress (0..1) for portal culling */
+  doorLeafProgress?(): { left: number; right: number };
+  /** apply persistent indoor portal culling to garage outdoor props/trees/sign/yard/smoke/birds */
+  setOutdoorsCulled?(
+    culled: boolean,
+    portalNdc?: { minX: number; maxX: number; minY: number; maxY: number } | null,
+    camera?: THREE.Camera | null,
+  ): void;
   /** why the doors will not open yet (the start's car not yet able to drive, J5), or null: set by the game */
   doorLock?: (() => Text | null) | null;
   /** a garage with a radio set of its own: is it on, which station (radio.ts SONGS), where it stands (world) */

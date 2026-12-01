@@ -216,6 +216,12 @@ export class Splashes {
     scene.add(this.ground.mesh);
   }
 
+  /** Splash and height-pass materials for startup PSO precompilation + 4x4 warm-draw. */
+  warmMaterials(): { worldInstanced: THREE.ShaderMaterial[]; heightMat: THREE.ShaderMaterial } {
+    this.heightMat ??= heightMaterial();
+    return { worldInstanced: [this.mat, this.carMat], heightMat: this.heightMat };
+  }
+
   /**
    * @param rain     how hard it is raining (0…; above 1 a dial has made it harder)
    * @param wet      how wet the ground is (rings on the wet)

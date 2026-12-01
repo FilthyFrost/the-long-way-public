@@ -113,6 +113,11 @@ export class CargoBay {
     loose.weightChanged = (on) => this.weigh(on as ModVehicle);
   }
 
+  /** Offscreen height-grid shader for startup PSO precompilation + 4x4 warm-draw. */
+  warmMaterials(): THREE.ShaderMaterial[] {
+    return [this.mat];
+  }
+
   // ------------------------------------------------------------------ floors
 
   /** a vehicle's floors are drawn again (a part went on or came off: a seat, a bed liner) */

@@ -25,8 +25,8 @@ const PAN_ROWS = [5.5, 7, 9, 12, 17, 26, 42, 70, 120, 200, 330, 540, 860, 1300, 
 const PAN_EDGE_ROWS = [-25, 30, 110];
 /** … and how far apart its stations along the road are (m) */
 const PAN_STEP = 40;
-/** a caldera's sheet: this many cells across */
-const LAKE_CELLS = 76;
+/** a caldera's sheet: this many cells across (fine enough for smooth volcanic island & rim shorelines) */
+const LAKE_CELLS = 120;
 
 interface Build {
   wonder: Pan | Caldera;
@@ -47,6 +47,7 @@ interface Live {
 }
 
 export class WonderView {
+  readonly group = new THREE.Group();
   private readonly live = new Map<number, Live>();
   private readonly tp = new TerrainPoint();
   private readonly st = new SpineSample();
@@ -59,9 +60,16 @@ export class WonderView {
     private readonly core: RenderCore,
     private readonly world: World,
   ) {
+    this.group.name = 'biome:wonders';
+    core.scene.add(this.group);
     core.onRebase(() => {
       for (const l of this.live.values()) l.meshes.forEach((m, i) => core.place(m, l.anchors[i][0], l.anchors[i][1], l.anchors[i][2]));
     });
+  }
+
+  /** Wonder materials (caldera lake & salt pan mirror) for startup PSO precompilation. */
+  warmMaterials(): { lake: THREE.ShaderMaterial; pan: THREE.ShaderMaterial } {
+    return { lake: this.lakeMat, pan: panMaterial(0) };
   }
 
   /** the great forms of the places in reach (the harness asks) */
@@ -97,7 +105,7 @@ export class WonderView {
       for (const [k, l] of this.live) {
         if (keep.has(k)) continue;
         for (const m of l.meshes) {
-          this.core.scene.remove(m);
+          this.group.remove(m);
           m.geometry.dispose();
           if (m.material !== this.lakeMat) (m.material as THREE.Material).dispose();
         }
@@ -117,7 +125,7 @@ export class WonderView {
             l.meshes.push(mesh);
             l.anchors.push(b.anchor);
             this.core.place(mesh, b.anchor[0], b.anchor[1], b.anchor[2]);
-            this.core.scene.add(mesh);
+            this.group.add(mesh);
           }
         }
       }
@@ -207,7 +215,7 @@ export class WonderView {
         b.pos[k * 3] = x;
         b.pos[k * 3 + 1] = 0;
         b.pos[k * 3 + 2] = z;
-        b.att[k * 4] = tp.wl === w.lake ? w.lake - tp.bed : -5;
+        b.att[k * 4] = tp.wl === w.lake ? w.lake - tp.bed : Math.max(-3, Math.min(-0.05, w.lake - tp.bed));
       }
     }
     b.row = end;

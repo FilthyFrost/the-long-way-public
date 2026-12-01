@@ -9,7 +9,8 @@ import { sectionOf, type SectionId } from '../../core/modcar/proving/layout';
 import * as THREE from 'three';
 import { ghostWarmMaterials } from '../render/carMaterials';
 import { materialsOf, warmShaders } from '../render/warmup';
-import { prepareStartupPrograms, type StartupProgramReceipt } from '../render/programReady';
+import { prepareStartupPrograms, warmDrawStartupPrograms, type StartupProgramReceipt, type WarmDrawReceipt } from '../render/programReady';
+import { buildStartupManifest, compileManifestGroups } from '../render/startupManifest';
 import { prepareNonmainPrograms, type NonmainPreparationReceipt } from '../render/nonmainPrograms';
 import type { ShadowProxyReceipt } from '../render/shadowProgramProxies';
 import type { CrownProgramReceipt } from '../scene/crowns/streamedCrownPrograms';
@@ -29,7 +30,7 @@ import { Tune } from './devTune';
 import { automated, GO_ON_KEY, ModGame, NEW_DIFFICULTY_KEY, NEW_LOOK_KEY, NEW_NAME_KEY, NEW_SEED_KEY, readModParams, type ViewMode } from './ModGame';
 import { cleanLook } from '../character/looks';
 import { loadedFromBackup } from './save';
-import { loadSettings, renderQualityOf, saveSettings } from './settings';
+import { loadSettings } from './settings';
 import { dict } from './i18n';
 import { getActiveKeybinds } from '../keybinds';
 import { difficultyOf } from '../../core/modcar/difficulty';
@@ -75,7 +76,7 @@ function beginAgain(q: URLSearchParams): void {
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const base = readParams();
 // (the picture's quality: the address's, else the settings')
-if (!new URLSearchParams(location.search).has('quality')) base.quality = renderQualityOf(loadSettings().quality);
+if (!new URLSearchParams(location.search).has('quality')) base.quality = loadSettings().quality;
 const fresh = readModParams(base);
 // a game in progress goes on, unless the address asks for something of its own (the harness, a test drive)
 const q = new URLSearchParams(location.search);
@@ -201,21 +202,23 @@ function holdLeft(seconds: number) {
   return game.player.telemetry();
 }
 
-let programPreparation:StartupProgramReceipt|null=null;
+let programPreparation: StartupProgramReceipt | null = null;
+let warmDrawPreparation: WarmDrawReceipt | null = null;
 let framePreparation: unknown = null;
 let depthPreparation: unknown = null;
-let nonmainPreparation: NonmainPreparationReceipt|null=null;
-let nonmainProxyReceipt: ShadowProxyReceipt|null=null;
-let crownPreparation: NonmainPreparationReceipt|null=null;
-let crownContracts: CrownProgramReceipt|null=null;
+let nonmainPreparation: NonmainPreparationReceipt | null = null;
+let nonmainProxyReceipt: ShadowProxyReceipt | null = null;
+let crownPreparation: NonmainPreparationReceipt | null = null;
+let crownContracts: CrownProgramReceipt | null = null;
 const rt = {
-  get programPreparation(){return programPreparation;},
-  get framePreparation(){return framePreparation;},
-  get depthPreparation(){return depthPreparation;},
-  get nonmainPreparation(){return nonmainPreparation;},
-  get nonmainProxyReceipt(){return nonmainProxyReceipt;},
-  get crownPreparation(){return crownPreparation;},
-  get crownContracts(){return crownContracts;},
+  get programPreparation() { return programPreparation; },
+  get warmDrawPreparation() { return warmDrawPreparation; },
+  get framePreparation() { return framePreparation; },
+  get depthPreparation() { return depthPreparation; },
+  get nonmainPreparation() { return nonmainPreparation; },
+  get nonmainProxyReceipt() { return nonmainProxyReceipt; },
+  get crownPreparation() { return crownPreparation; },
+  get crownContracts() { return crownContracts; },
   ready: false,
   /** the last error a frame threw (the loop goes on past it) */
   lastError: '' as string,
@@ -319,7 +322,7 @@ const rt = {
       q.copy(c).addScaledVector(across, du);
       q.y += dv;
       ({ yaw: game.input.lookYaw, pitch: game.input.lookPitch } = w.lookAt(q.x, q.y, q.z));
-      game.simulate(0);
+      game.player.aimProbe(game.input.lookYaw, game.input.lookPitch);
       return onIt();
     };
     const M = 0.03;
@@ -750,10 +753,7 @@ const rt = {
     const v = game.seated;
     if (!v) return null;
     v.sim.setParkBrake(false);
-    game.scripted = { steer, throttle, brake, handbrake: 0 };
-    const dt = 1 / 60;
-    for (let t = 0; t < seconds; t += dt) game.step(dt, 1);
-    game.scripted = null;
+    game.runScriptedDrive(seconds, throttle, steer, brake);
     const u = game.seated ?? v;
     return { kmh: u.sim.kmh, place: game.place, rpm: u.sim.rpm, x: u.sim.px };
   },
@@ -971,34 +971,91 @@ void game.ready.then(async () => {
   if (programReady) {
     loadPhase = 'shaders';
     const d1 = dict(game.settings.lang);
-    game.ui.showLoading(Math.max(loadProgress, 0.8), d1.loadShaders);
-    framePreparation = await game.core.frame.preparePrograms(game.core.camera);
-    game.ui.showLoading(0.88, d1.loadShaders);
-    const depth = game.core.depthPrepass;
-    if (depth) depthPreparation = await depth.prepare(game.core.renderer, game.core.scene, game.core.camera, game.core.frame.rtScene);
-    if (q.get('nonmainprepare') === '1') {
+    game.ui.showLoading(Math.max(loadProgress, 0.78), d1.loadShaders);
+
+    // Kick off Frame, nonmain (clouds/shadows), crowns, centralized manifest, and ExactDepthPrepass concurrently
+    const framePromise = game.core.frame.preparePrograms(game.core.camera).then((r) => {
+      framePreparation = r;
+      return r;
+    });
+
+    let nonmainPromise: Promise<unknown> = Promise.resolve();
+    if (q.get('nonmainprepare') !== '0') {
       const shadows = game.core.shadows?.programDescriptors(game.core.scene);
       nonmainProxyReceipt = shadows?.receipt ?? null;
-      try {
-        nonmainPreparation = await prepareNonmainPrograms(game.core.renderer, [
-          ...(game.env.clouds?.programDescriptors() ?? []),
-          ...(shadows?.descriptors ?? []),
-        ]);
-        if (nonmainPreparation.status === 'ready' && nonmainProxyReceipt?.unsupported.length) nonmainPreparation.status = 'partial';
-      } finally {
-        shadows?.release();
-      }
+      nonmainPromise = prepareNonmainPrograms(game.core.renderer, [
+        ...(game.env.clouds?.programDescriptors() ?? []),
+        ...(shadows?.descriptors ?? []),
+      ])
+        .then((r) => {
+          nonmainPreparation = r;
+          if (nonmainPreparation.status === 'ready' && nonmainProxyReceipt?.unsupported.length) nonmainPreparation.status = 'partial';
+        })
+        .finally(() => {
+          shadows?.release();
+        });
     }
-    if (q.get('crownprepare') === '1') {
+
+    let crownPromise: Promise<unknown> = Promise.resolve();
+    if (q.get('crownprepare') !== '0') {
       const crowns = game.worldView?.crowns?.programDescriptors();
       if (crowns) {
         crownContracts = crowns.receipt;
-        crownPreparation = await prepareNonmainPrograms(game.core.renderer, crowns.descriptors);
-        if (crownPreparation.status === 'ready' && crownContracts.unsupported.length) crownPreparation.status = 'partial';
+        crownPromise = prepareNonmainPrograms(game.core.renderer, crowns.descriptors).then((r) => {
+          crownPreparation = r;
+          if (crownPreparation.status === 'ready' && crownContracts?.unsupported.length) crownPreparation.status = 'partial';
+        });
       }
     }
-    programPreparation = await prepareStartupPrograms(game.core.renderer, game.core.scene, game.core.camera, game.core.frame.rtScene, compilation);
-    game.ui.showLoading(1, d1.loadShaders);
+
+    const manifest = buildStartupManifest(game);
+    game.registerStartupRetention(() => manifest.disposeRetained());
+    try {
+      const depth = game.core.depthPrepass;
+      const depthPromise = depth
+        ? depth.prepare(game.core.renderer, game.core.scene, game.core.camera, game.core.frame.rtScene, manifest.depthWorldSources).then((r) => {
+            depthPreparation = r;
+            return r;
+          })
+        : Promise.resolve(null);
+      const manifestPromise = compileManifestGroups(game.core.renderer, game.core.frame.rtScene, manifest.compileGroups);
+      const concurrentAll = Promise.all([compilation, framePromise, depthPromise, nonmainPromise, crownPromise, manifestPromise]);
+      programPreparation = await prepareStartupPrograms(
+        game.core.renderer,
+        game.core.scene,
+        game.core.camera,
+        game.core.frame.rtScene,
+        concurrentAll,
+        30000,
+        (ready, total) => {
+          const frac = total > 0 ? ready / total : 1;
+          game.ui.showLoading(Math.max(loadProgress, 0.78 + frac * 0.1), dict(game.settings.lang).loadShaders);
+        },
+      );
+      const initTargets: THREE.WebGLRenderTarget[] = [];
+      if (game.core.shadows) initTargets.push(game.core.shadows.near.target, game.core.shadows.far.target);
+      warmDrawPreparation = await warmDrawStartupPrograms(
+        game.core.renderer,
+        game.core.frame.rtScene,
+        manifest.warmDescriptors,
+        {
+          initTargets,
+          onProgress: (done, total) => {
+            const frac = total > 0 ? done / total : 1;
+            game.ui.showLoading(0.88 + frac * 0.06, dict(game.settings.lang).loadShaders);
+          },
+        },
+      );
+    } finally {
+      manifest.dispose();
+    }
+    if (warmDrawPreparation && warmDrawPreparation.failed > 0) {
+      console.warn('[startup:warmDraw] failed shaders:', warmDrawPreparation.errors);
+    }
+    // Disable runtime shader error checks only AFTER introspection AND 4x4 FBO warm-draw complete cleanly.
+    if (programPreparation?.status === 'ready' && warmDrawPreparation && warmDrawPreparation.failed === 0) {
+      game.core.renderer.debug.checkShaderErrors = false;
+    }
   }
   if (params.shot) await warm;
   // back from making the world again (the panel's terrain tab, a new world): the panel open where it was
@@ -1013,13 +1070,17 @@ void game.ready.then(async () => {
     rt.ready = true;
     return;
   }
-  // Open Title Menu (or gameplay directly) and paint the first live 3D frame BEFORE fading `#mc-load` out,
-  // guaranteeing zero black flash between the loading screen and the sunlit 3D garage showcase!
+  // Open Title Menu (or gameplay directly) and complete sliced cloud cubemap + world barrier BEFORE fading `#mc-load` out,
+  // guaranteeing zero black flash and zero first-frame compile/bake stalls!
   if (!own && !q.has('new') && !dp && !begun && !(goOn && save) && q.get('menu') !== '0' && (q.get('menu') === '1' || !automated())) {
     game.openMenu('title');
   } else {
     game.play();
   }
+  await game.prepareInitialCloudsSliced((f) => {
+    game.ui.showLoading(0.94 + f * 0.05, dict(game.settings.lang).loadShaders);
+  });
+  game.ui.showLoading(1, dict(game.settings.lang).loadShaders);
   try {
     game.frame(0, 1 / 60);
   } catch {
@@ -1031,8 +1092,6 @@ void game.ready.then(async () => {
   let last = performance.now();
   const nonnegativeClock = q.get('startupclock') !== '0';
   let failed = '';
-  let trial: number[] | null = !game.settings.tried && !automated() && !own && !q.has('quality') ? [] : null;
-  let trialT = 0;
   const loop = (now: number): void => {
     // (the next frame is asked for first: a frame that throws must not stop the game for good)
     requestAnimationFrame(loop);
@@ -1043,18 +1102,6 @@ void game.ready.then(async () => {
     // A first rAF timestamp can precede setup's performance.now (the callback shares its frame's timestamp).
     const dt = Math.min(0.1, (nonnegativeClock ? Math.max(0, gap) : gap) / 1000);
     last = now;
-    if (trial && document.visibilityState === 'visible' && gap < 250) {
-      trialT += gap;
-      if (trialT > 500) trial.push(gap);
-      if (trialT > 2500 && trial.length >= 20) {
-        const mid = [...trial].sort((a, b) => a - b)[Math.floor(trial.length / 2)];
-        trial = null;
-        const now0 = game.settings.quality;
-        const want = mid > 1000 / 38 ? 'low' : mid > 1000 / 52 && now0 === 'high' ? 'med' : now0;
-        if (want !== now0 && game.menuOpen) game.applyQuality(want);
-        else saveSettings({ ...game.settings, tried: true });
-      }
-    }
     try {
       // While menu is open: simDt = 0 (world frozen), uiDt = dt (live 3D showcase, heroine animation, camera orbit)
       game.frame(game.menuOpen ? 0 : dt, dt);

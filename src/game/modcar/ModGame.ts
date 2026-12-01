@@ -94,6 +94,7 @@ import { ProvingSession, type SessionHost } from './provingSession';
 import { ProvingHud } from './provingHud';
 import { PlaceNames } from './placeNames';
 import { onPlot } from './garageOutdoors';
+import { boxVisibleThroughPortal, computeIndoorPortalState, cullGroupByPortal, portalRectsCoverFullScreen, sphereVisibleThroughPortal } from './garagePortal';
 import { SolidSet } from '../../core/world/solids';
 import { Grime, unitAt, unitName, type GrimeMask, type GrimeOwner, type Stroke, type UnitLeft } from './grime';
 import { FloorGround } from './floorGround';
@@ -809,6 +810,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   private hbIgnore = false;
   readonly ready: Promise<void>;
   startupResources: StartupResourceReceipt | null = null;
+  private readonly startupRetentions: Array<() => void> = [];
+  private batchSubstep = false;
+  private populated = false;
+  private cloudsPrepared = false;
+  private garagePortalCulled = false;
+  private garageOutdoorsDirty = false;
+  private garagePortalLayerCulled = false;
+  private portalCacheKey = '';
+  private readonly tmpVehicleCenter = new THREE.Vector3();
 
   /** the developer's dials (devTune.ts) and the world tools that apply them */
   readonly tune: Tune;
@@ -859,12 +869,24 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.tune = new Tune();
       this.tune.applyAll();
     }
-    // Honor explicit URL ?quality=low|med|high override in memory without clobbering saved localStorage settings
+    // Honor explicit URL ?quality=low|med|high|ultra override in memory without clobbering saved localStorage settings
     if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('quality')) {
       this.settings = applyPreset(this.settings, params.quality);
       if (params.shot) this.settings.renderScale = 1;
     }
-    this.core = new RenderCore(canvas, params.quality);
+    const st = this.settings;
+    const shadowSize = st.shadowQuality === 'high' ? 2048 : st.shadowQuality === 'med' ? 1024 : st.shadowQuality === 'low' ? 512 : 0;
+    const density = st.grassDensity === 0 ? 0 : st.grassDensity === 1 ? 0.45 : st.grassDensity === 2 ? 0.72 : 1.0;
+    this.core = new RenderCore(canvas, params.quality, {
+      renderScale: st.renderScale,
+      shadowSize,
+      paintRadius: st.paintStyle,
+      smaa: st.smaa,
+      viewScale: st.viewDistance,
+      density,
+      bloom: st.bloom,
+      waterMirror: st.waterMirror,
+    });
     this.menuCam.groundHeight = (x, z) => this.groundAt(x, z);
     this.core.usePost = params.post;
     this.viewMode = params.view === 'chase' ? 'chase' : params.view === 'orbit' ? 'orbit' : 'cockpit';
@@ -981,6 +1003,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const soundReferencesReady = this.prepareSoundReferences();
     this.applySettingsLive(this.settings);
     this.ready = Promise.all([this.populate(), soundReferencesReady, this.her.readyPromise.catch(() => undefined)]).then(async () => {
+      this.populated = true;
       this.applySettingsLive(this.settings);
       const resourceFlags = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
       if (typeof location !== 'undefined' && (resourceFlags.get('cloudprepare') !== '0' || resourceFlags.get('floraprepare') !== '0')) {
@@ -1003,6 +1026,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     window.addEventListener('resize', () => this.core.resize(window.innerWidth, window.innerHeight));
   }
 
+  registerStartupRetention(fn: () => void): void {
+    this.startupRetentions.push(fn);
+  }
+
   /**
    * The V3 systems taken down, the last set up first (a new game: the page is about to go). The rest of the
    * game has no teardown of its own: it ends with its page.
@@ -1012,11 +1039,25 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.cardShot?.dispose();
     this.thumbPreparationCancelled = true;
     this.icons?.dispose();
+    if (this.startupRetentions) {
+      for (const fn of this.startupRetentions) fn();
+      this.startupRetentions.length = 0;
+    }
+    this.worldView?.dispose();
     this.kernel.dispose();
   }
 
   get origin(): { x: number; y: number; z: number } {
     return this.core.origin;
+  }
+
+  /** Offscreen grime, coat, and cargo height-grid shaders for startup PSO precompilation. */
+  offscreenWarmMaterials(): THREE.ShaderMaterial[] {
+    return [
+      ...(this.grime?.warmMaterials() ?? []),
+      ...(this.coats?.warmMaterials() ?? []),
+      ...this.cargo.warmMaterials(),
+    ];
   }
 
   /** how far down the road one is (m; on the road) */
@@ -1668,7 +1709,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         await Promise.all([...this.vehicles.map((v) => v.view.settled()), this.loose.settled()]);
         await this.restoreGrime();
         await this.restoreCoats();
-        if (this.seamless) await this.buildWorldAround();
+        this.loose.update(0);
+        this.loose.flushMerge();
+        if (this.worldView || this.provingView) await this.buildWorldAround();
         if (this.seated) this.input.lookPitch = this.seatPitch(this.seated);
         // (gone on with as it was: nothing said, unless something was moved — docs/V3/plan/prompts.md §五)
         const moved = this.movedWords();
@@ -1713,7 +1756,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.player.walker.place(g.spawn.x, g.spawn.z, g.spawn.heading);
         this.input.lookYaw = g.spawn.heading;
         await Promise.all([...this.vehicles.map((v) => v.view.settled()), this.loose.settled()]);
-        if (this.seamless) await this.buildWorldAround();
+        this.loose.update(0);
+        this.loose.flushMerge();
+        if (this.worldView || this.provingView) await this.buildWorldAround();
         return;
       }
       // (one engine lies about, no more: several to choose from would only confuse - the tutorial's I4, or
@@ -1800,8 +1845,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.focus = v;
     }
     await Promise.all([...this.vehicles.map((v) => v.view.settled()), this.loose.settled()]);
+    this.loose.update(0);
+    this.loose.flushMerge();
     // (the world round the workshop built before the game shows: the country seen through its door, the road out)
-    if (this.seamless) await this.buildWorldAround();
+    if (this.worldView || this.provingView) await this.buildWorldAround();
     // (once the model is in: where its clocks are)
     if (this.seated) this.input.lookPitch = this.seatPitch(this.seated);
   }
@@ -1893,19 +1940,96 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return WORLD_CHANGED.zh;
   }
 
+  private focusWorldPos(): { x: number; y: number; z: number } {
+    const sv = this.seated;
+    if (sv) return { x: sv.sim.px, y: sv.sim.py, z: sv.sim.pz };
+    return { x: this.player.walker.x, y: this.player.walker.y, z: this.player.walker.z };
+  }
+
+  private syncCameraAndEnvForBarrier(): void {
+    const { x, y, z } = this.focusWorldPos();
+    this.core.maybeRebase(x, y, z);
+    const o = this.core.origin;
+    const cam = this.core.camera;
+    if (this.menuCam?.active) {
+      this.menuCam.apply(0, cam, o);
+    } else if (this.seated) {
+      this.rig.lookYaw = this.input.lookYaw;
+      this.rig.lookPitch = this.input.lookPitch;
+      this.rig.update(0, this.seated.sim, this.seated.view.pose);
+      cam.position.set(this.rig.x - o.x, this.rig.y - o.y, this.rig.z - o.z);
+      cam.quaternion.set(this.rig.qx, this.rig.qy, this.rig.qz, this.rig.qw).multiply(QFIX);
+    } else {
+      const w = this.player.walker;
+      const e = w.eye(this.eyeP);
+      cam.position.set(e.x - o.x, e.y - o.y, e.z - o.z);
+      this.qa.setFromAxisAngle(Y, -w.heading);
+      this.qb.setFromAxisAngle(Z, w.pitch);
+      cam.quaternion.copy(this.qa).multiply(this.qb).multiply(QFIX);
+    }
+    cam.updateMatrixWorld();
+    this.env.camX = cam.position.x + o.x;
+    this.env.camZ = cam.position.z + o.z;
+    if (this.world) {
+      this.world.spine.project(x, z, NaN, this.pr);
+      this.world.spine.biomeAt(this.pr.s, this.bl);
+      this.world.spine.skyAt(this.pr.s, this.blSky);
+    } else {
+      this.bl.a = this.bl.b = 0;
+      this.bl.t = 0;
+      this.blSky.a = this.blSky.b = 0;
+      this.blSky.t = 0;
+    }
+    this.env.update(0, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, 0, 0, 0);
+  }
+
   /** the world round where one is, built under the loading card (a few seconds at most) */
   private async buildWorldAround(): Promise<void> {
     const wv = this.worldView;
-    if (!wv) return;
-    const sv = this.seated;
-    const x = sv ? sv.sim.px : this.player.walker.x;
-    const z = sv ? sv.sim.pz : this.player.walker.z;
+    const pv = this.provingView;
+    if (!wv && !pv) return;
+    if (!this.params.shot) this.env.deferInitialClouds(true);
+    this.syncCameraAndEnvForBarrier();
+    const { x, z } = this.focusWorldPos();
+    const crowns = wv?.crowns ?? null;
     const t0 = performance.now();
-    wv.update(x, z, 40);
-    while (wv.pending > 0 && performance.now() - t0 < 15000) {
-      wv.update(x, z, 40);
-      await new Promise((r) => setTimeout(r, 0));
+    const yieldTick = (): Promise<void> =>
+      new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)));
+    for (;;) {
+      wv?.update(x, z, 40);
+      pv?.update(0, x, z, 40);
+      crowns?.update();
+      const pending = (wv?.pending ?? 0) + (pv?.pending ?? 0) + (crowns?.pendingBakes ?? 0);
+      if (pending === 0 || performance.now() - t0 >= 15000) break;
+      await yieldTick();
     }
+    crowns?.update();
+  }
+
+  /** Complete any post-menu world chunks + sliced initial cloud cubemap under #mc-load after shaders compile. */
+  async prepareInitialCloudsSliced(onProgress?: (frac: number) => void): Promise<void> {
+    this.syncCameraAndEnvForBarrier();
+    if (this.worldView || this.provingView) {
+      await this.buildWorldAround();
+    }
+    if (this.params.shot || !this.env.clouds) {
+      this.env.deferInitialClouds(false);
+      this.cloudsPrepared = true;
+      onProgress?.(1);
+      return;
+    }
+    this.env.deferInitialClouds(true);
+    const yieldTick = (): Promise<void> =>
+      new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)));
+    const t0 = performance.now();
+    for (;;) {
+      const res = this.env.stepInitialClouds(8, 10);
+      onProgress?.(res.progress);
+      if (res.done || performance.now() - t0 >= 8000) break;
+      await yieldTick();
+    }
+    this.env.deferInitialClouds(false);
+    this.cloudsPrepared = true;
   }
 
   private readonly pitchV = new THREE.Vector3();
@@ -3791,12 +3915,6 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     };
   }
 
-  /** First-visit auto quality benchmark: applies preset live without page reload. */
-  applyQuality(q: Settings['quality']): void {
-    const next = applyPreset({ ...this.settings, tried: true }, q);
-    this.applySettings(next, true);
-  }
-
   private effectiveLookScale(): number {
     return this.seated || this.eyeZoomT > 0.15 ? this.settings.lookDrive : this.settings.look;
   }
@@ -3842,13 +3960,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.env.clouds.setSteps(cloudSteps);
       this.env.cloudsNow = true;
     }
+    this.applyGaragePortalCulling();
   }
 
   /** Update active settings (optionally persisting to localStorage). */
   private applySettings(st: Settings, persist = true): void {
     this.settings = { ...st };
     if (persist) {
-      this.settings.tried = true;
       saveSettings(this.settings);
     }
     this.applySettingsLive(this.settings);
@@ -4120,6 +4238,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   // ------------------------------------------------------------------ the hotbar's pictures, the keys in the seat
 
   private icons: PartThumbs | null = null;
+  get thumbs(): PartThumbs {
+    return (this.icons ??= new PartThumbs());
+  }
   private thumbPreparationCancelled = false;
   private readonly iconUrl = new Map<string, string | null>();
   private readonly dockMouth = new THREE.Vector3();
@@ -8670,6 +8791,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         const lv = v.view.detail;
         v.view.setDetail(!v.view.isParked ? 0 : far > (lv === 2 ? 36 : 45) ? 2 : far > (lv >= 1 ? 20 : 24) ? 1 : 0);
       }
+      const exterior =
+        v === this.seated &&
+        this.viewMode === 'chase' &&
+        !v.view.frame.balance &&
+        !(v.view.anyDoorOpen?.() ?? false);
+      v.view.setExteriorView?.(exterior);
       v.view.update(dt, v.sim, v.sys.dash, core, v === this.seated ? alpha : 1);
     }
     const f = this.seated ?? this.focus;
@@ -9007,7 +9134,8 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       core.shadowFocus.z -= o.z;
       core.shadowFocus.y -= o.y;
     }
-    if (this.worldView) {
+    this.applyGaragePortalCulling();
+    if (!this.garagePortalCulled && this.worldView) {
       // after a teleport: the world round the new place built fast, behind the fade, until it is there
       if (this.devLoad > 0) {
         this.devLoad -= dt;
@@ -9017,8 +9145,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           this.devLoad = 0;
           this.ui.setFade(0);
         }
-      } else {
-        this.worldView.update(fx, fz, 3.5);
+      } else if (!this.batchSubstep) {
+        const vel = this.seated ? this.seated.sim : this.player.walker;
+        this.worldView.update(fx, fz, 3.5, vel.vx, vel.vz);
         this.provingView?.update(dt, fx, fz, 2);
       }
     }
@@ -9040,18 +9169,20 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       this.world.spine.project(fx, fz, NaN, this.pr);
       this.world.spine.biomeAt(this.pr.s, bl);
       this.world.spine.skyAt(this.pr.s, this.blSky);
-      this.landmarks?.update(this.pr.s, fx, fz);
-      this.geothermal?.update(this.pr.s);
-      this.spires?.update(this.pr.s);
-      this.wonders?.update(this.pr.s, this.core.camera.position.x + this.core.origin.x, this.core.camera.position.y + this.core.origin.y, this.core.camera.position.z + this.core.origin.z);
-      this.waterfalls?.update(this.pr.s);
-      this.heroPeaks?.update(this.pr.s);
-      this.glaciers?.update(this.pr.s);
-      {
-        const ws = this.env.state;
-        this.skyFlocks?.update(dt, this.pr.s, this.env.clock.hourAt(this.time), Math.min(1, Math.max(ws.rain * 1.6, ws.snow * 1.6, ws.fog, (ws.wind - 12) / 10)));
-        const here = this.world.earth?.pieces.find((q) => q.start <= this.pr.s && q.end > this.pr.s);
-        this.fish?.update(dt, here?.scene?.place.macro.tSea ?? 15);
+      if (!this.garagePortalCulled) {
+        this.landmarks?.update(this.pr.s, fx, fz);
+        this.geothermal?.update(this.pr.s);
+        this.spires?.update(this.pr.s);
+        this.wonders?.update(this.pr.s, this.core.camera.position.x + this.core.origin.x, this.core.camera.position.y + this.core.origin.y, this.core.camera.position.z + this.core.origin.z);
+        this.waterfalls?.update(this.pr.s);
+        this.heroPeaks?.update(this.pr.s);
+        this.glaciers?.update(this.pr.s);
+        {
+          const ws = this.env.state;
+          this.skyFlocks?.update(dt, this.pr.s, this.env.clock.hourAt(this.time), Math.min(1, Math.max(ws.rain * 1.6, ws.snow * 1.6, ws.fog, (ws.wind - 12) / 10)));
+          const here = this.world.earth?.pieces.find((q) => q.start <= this.pr.s && q.end > this.pr.s);
+          this.fish?.update(dt, here?.scene?.place.macro.tSea ?? 15);
+        }
       }
       const place = this.placeNames.update(this.world.journey, this.pr.s, this.time, dt);
       if (place) this.ui.showPlace(place.name, place.tag);
@@ -9068,7 +9199,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.pressGrass();
     this.devTools.beforeEnv(dt);
     if (this.core.frame?.grade) this.core.frame.grade.ink *= this.settings?.inkStrength ?? 1;
-    this.env.update(dt, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, sim?.vx ?? 0, sim?.vy ?? 0, sim?.vz ?? 0);
+    const prevSkipClouds = this.env.skipCloudsUpdate;
+    if (this.batchSubstep || this.garagePortalCulled) this.env.skipCloudsUpdate = true;
+    try {
+      this.env.update(dt, this.time, this.blSky.a, this.blSky.b, this.blSky.t, this.world, sim?.vx ?? 0, sim?.vy ?? 0, sim?.vz ?? 0);
+    } finally {
+      this.env.skipCloudsUpdate = prevSkipClouds;
+    }
     this.devTools.afterEnv();
     this.updateSplashes(dt);
     // indoors the eye opens up, then apply user live brightness multiplier
@@ -9077,8 +9214,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // the world's clock goes on to this frame's hour; then the V3 systems, the camera, the origin and the weather final
     this.kernel.tick(this.env.sky, this);
     this.systems.lateUpdate(dt, this);
-    this.ui.update(dt > 0 ? dt : this.lastUiDt);
-    this.updateHudBits();
+    if (!this.batchSubstep) {
+      this.ui.update(dt > 0 ? dt : this.lastUiDt);
+      this.updateHudBits();
+    }
     this.updateAudio(dt);
   }
 
@@ -9778,7 +9917,156 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     r.w = this.reachK * this.reachK * (3 - 2 * this.reachK);
   }
 
+  private get portalCullingReady(): boolean {
+    return this.populated && (this.cloudsPrepared || this.params.shot);
+  }
+
+  private isVehicleInsideGarageBounds(v: ModVehicle): boolean {
+    const body = v.sim.spec.body;
+    const rad = Math.hypot(body.halfLength, body.halfWidth);
+    const dx = Math.max(-7.06 - v.sim.px, 0, v.sim.px - 7.06);
+    const dz = Math.max(-5.06 - v.sim.pz, 0, v.sim.pz - 5.06);
+    return Math.hypot(dx, dz) <= rad;
+  }
+
+  private restoreOutdoorVisibility(): void {
+    this.garageOutdoorsDirty = false;
+    this.garagePortalLayerCulled = false;
+    this.portalCacheKey = '';
+    const cam = this.core.camera;
+    if (this.worldView) {
+      this.worldView.group.visible = true;
+      if (this.worldView.meadow) this.worldView.meadow.group.visible = this.settings.grassDensity > 0;
+      this.worldView.setPortalFilter(null, null);
+      cullGroupByPortal(this.worldView.group, null, cam, true);
+    }
+    if (this.provingView) {
+      this.provingView.root.visible = this.provingView.inRange;
+      cullGroupByPortal(this.provingView.root, null, cam, true);
+    }
+    for (const view of [this.landmarks, this.geothermal, this.spires, this.wonders, this.waterfalls, this.heroPeaks, this.glaciers, this.beacons, this.skyFlocks, this.fish]) {
+      if (!view) continue;
+      view.group.visible = true;
+      cullGroupByPortal(view.group, null, cam, true);
+    }
+    if (this.siteArt) {
+      this.siteArt.group.visible = true;
+      cullGroupByPortal(this.siteArt.group, null, cam, true);
+    }
+    if (this.doors) this.doors.group.visible = true;
+    if (this.glints) this.glints.group.visible = true;
+    for (const v of this.vehicles) v.view.root.visible = true;
+    this.garage?.setOutdoorsCulled?.(false, null, null);
+    if (this.core.shadows) this.core.shadows.skipFlora = false;
+  }
+
+  private applyGaragePortalCulling(): void {
+    if (!this.portalCullingReady) return;
+    if (this.place !== 'garage' || !this.garage) {
+      if (this.garageOutdoorsDirty || this.garagePortalCulled || this.garagePortalLayerCulled) {
+        this.restoreOutdoorVisibility();
+      }
+      this.garagePortalCulled = false;
+      return;
+    }
+    const g = this.garage;
+    const leafT = g.doorLeafProgress ? g.doorLeafProgress() : { left: 1, right: 1 };
+    const cam = this.core.camera;
+    const o = this.core.origin;
+    cam.updateMatrixWorld();
+    const ce = cam.matrixWorld.elements;
+    const wKids = this.worldView ? this.worldView.group.children.length : 0;
+    const tLeaves = this.worldView ? this.worldView.terrainLeafCount : 0;
+    const pKids = this.provingView ? this.provingView.root.children.length : 0;
+    const cacheKey = `${ce[0].toFixed(4)}|${ce[2].toFixed(4)}|${ce[5].toFixed(4)}|${ce[8].toFixed(4)}|${ce[10].toFixed(4)}|${ce[12].toFixed(3)}|${ce[13].toFixed(3)}|${ce[14].toFixed(3)}|${o.x}|${o.y}|${o.z}|${leafT.left.toFixed(3)}|${leafT.right.toFixed(3)}|${wKids}|${tLeaves}|${pKids}|${this.vehicles.length}|${this.settings.grassDensity}`;
+    if (cacheKey === this.portalCacheKey && !this.garageOutdoorsDirty) return;
+    this.portalCacheKey = cacheKey;
+    const gwX = g.root.position.x + o.x;
+    const gwY = g.root.position.y + o.y;
+    const gwZ = g.root.position.z + o.z;
+    const state = computeIndoorPortalState(cam, o, leafT, { x: gwX, y: gwY, z: gwZ });
+    const culled = state.indoorsCam && !state.portalVisible;
+    this.garagePortalCulled = culled;
+
+    if (culled) {
+      this.garageOutdoorsDirty = true;
+      this.garagePortalLayerCulled = false;
+      if (this.worldView) {
+        this.worldView.group.visible = false;
+        this.worldView.setPortalFilter(null, null);
+        if (this.worldView.meadow) this.worldView.meadow.group.visible = false;
+      }
+      if (this.provingView) this.provingView.root.visible = false;
+      if (this.landmarks) this.landmarks.group.visible = false;
+      if (this.geothermal) this.geothermal.group.visible = false;
+      if (this.spires) this.spires.group.visible = false;
+      if (this.wonders) this.wonders.group.visible = false;
+      if (this.waterfalls) this.waterfalls.group.visible = false;
+      if (this.heroPeaks) this.heroPeaks.group.visible = false;
+      if (this.glaciers) this.glaciers.group.visible = false;
+      if (this.beacons) this.beacons.group.visible = false;
+      if (this.skyFlocks) this.skyFlocks.group.visible = false;
+      if (this.fish) this.fish.group.visible = false;
+      if (this.siteArt) this.siteArt.group.visible = false;
+      if (this.doors) this.doors.group.visible = false;
+      if (this.glints) this.glints.group.visible = false;
+      for (const v of this.vehicles) {
+        v.view.root.visible = this.isVehicleInsideGarageBounds(v);
+      }
+      g.setOutdoorsCulled?.(true, null, null);
+      if (this.core.shadows) this.core.shadows.skipFlora = true;
+      this.core.mirror.plane = null;
+      return;
+    }
+
+    if (this.garageOutdoorsDirty) {
+      this.restoreOutdoorVisibility();
+      this.portalCacheKey = cacheKey;
+    } else if (this.core.shadows) {
+      this.core.shadows.skipFlora = false;
+    }
+
+    if (state.indoorsCam && state.portalVisible && state.portalRects.length > 0 && !portalRectsCoverFullScreen(state.portalRects)) {
+      this.garagePortalLayerCulled = true;
+      const rects = state.portalRects;
+      g.setOutdoorsCulled?.(false, state.portalNdc, cam);
+      if (this.worldView) {
+        cullGroupByPortal(this.worldView.group, rects, cam);
+        this.worldView.setPortalFilter(
+          (box) => boxVisibleThroughPortal(box, cam, rects),
+          { x0: gwX - 7.5, x1: gwX + 7.5, z0: gwZ - 5.5, z1: gwZ + 5.5 },
+        );
+      }
+      if (this.provingView && this.provingView.inRange) cullGroupByPortal(this.provingView.root, rects, cam);
+      if (this.landmarks) cullGroupByPortal(this.landmarks.group, rects, cam);
+      if (this.geothermal) cullGroupByPortal(this.geothermal.group, rects, cam);
+      if (this.spires) cullGroupByPortal(this.spires.group, rects, cam);
+      if (this.wonders) cullGroupByPortal(this.wonders.group, rects, cam);
+      if (this.waterfalls) cullGroupByPortal(this.waterfalls.group, rects, cam);
+      if (this.heroPeaks) cullGroupByPortal(this.heroPeaks.group, rects, cam);
+      if (this.glaciers) cullGroupByPortal(this.glaciers.group, rects, cam);
+      if (this.beacons) cullGroupByPortal(this.beacons.group, rects, cam);
+      if (this.siteArt) cullGroupByPortal(this.siteArt.group, rects, cam);
+      for (const v of this.vehicles) {
+        if (this.isVehicleInsideGarageBounds(v)) {
+          v.view.root.visible = true;
+        } else {
+          const body = v.sim.spec.body;
+          const rad = Math.hypot(body.halfLength, body.halfWidth) + 1.0;
+          this.tmpVehicleCenter.set(v.sim.px - o.x, v.sim.py - o.y + 0.8, v.sim.pz - o.z);
+          v.view.root.visible = sphereVisibleThroughPortal(this.tmpVehicleCenter, rad, cam, rects);
+        }
+      }
+    } else if (this.garagePortalLayerCulled) {
+      this.restoreOutdoorVisibility();
+      this.portalCacheKey = cacheKey;
+    } else {
+      g.setOutdoorsCulled?.(false, null, null);
+    }
+  }
+
   render(): void {
+    this.applyGaragePortalCulling();
     if (this.env.shotMode) this.env.prepareShot();
     this.core.render(this.time);
     // (the game was just kept: its place's card again, with this frame for its picture)
@@ -9802,8 +10090,35 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   simulate(seconds: number): void {
     const n = Math.max(1, Math.round(seconds * 60));
     const dt = seconds / n;
-    for (let i = 0; i < n; i++) this.step(dt, 1);
-    if (seconds === 0) this.step(0, 1);
+    const prev = this.batchSubstep;
+    try {
+      for (let i = 0; i < n; i++) {
+        this.batchSubstep = seconds === 0 ? true : i < n - 1;
+        this.step(dt, 1);
+      }
+      if (seconds === 0) {
+        this.batchSubstep = false;
+        this.step(0, 1);
+      }
+    } finally {
+      this.batchSubstep = prev;
+    }
+  }
+
+  /** Run a scripted drive burst, deferring slow view/UI/cloud rebuilds until the final sub-step. */
+  runScriptedDrive(seconds: number, throttle = 1, steer = 0, brake = 0): void {
+    const dt = 1 / 60;
+    this.scripted = { steer, throttle, brake, handbrake: 0 };
+    const prev = this.batchSubstep;
+    try {
+      for (let t = 0; t < seconds; t += dt) {
+        this.batchSubstep = t + dt < seconds;
+        this.step(dt, 1);
+      }
+    } finally {
+      this.batchSubstep = prev;
+      this.scripted = null;
+    }
   }
 
   /** is the project car's windscreen clean (its body has no crust or dirt left on it, or the unit is done) */

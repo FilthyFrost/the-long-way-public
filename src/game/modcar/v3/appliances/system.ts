@@ -27,7 +27,8 @@ import { chestDealers, modelOf } from '../../nd/kit';
 import { heldOf, type Held } from '../../player';
 import { roomOf } from '../../../../core/modcar/aboard';
 import type { ThingBox } from '../../../../core/modcar/cargo';
-import { renderSong, stationLabel, type Song } from '../../radio';
+import { stationLabel, type Song } from '../../radio';
+import { renderSongAsync } from '../../songRenderClient';
 import { archiveUrl, soundArchive } from '../../soundArchive';
 import type { ModVehicle } from '../../vehicle';
 import { CABIN_GLOW, glowOf, makeLook, type ApplianceLook, type LookNow } from './looks';
@@ -64,9 +65,11 @@ class VinylVoice {
   private src: AudioBufferSourceNode | null = null;
   private srcT0 = 0;
   private srcDur = 0;
+  private gen = 0;
   vinyl = '';
   file = '';
   private static readonly made = new Map<string, AudioBuffer>();
+  private static readonly pending = new Map<string, Promise<AudioBuffer>>();
 
   constructor(
     private readonly ctx: AudioContext,
@@ -135,25 +138,43 @@ class VinylVoice {
       return;
     }
     const key = `${v.id}@${this.ctx.sampleRate}`;
-    let b = VinylVoice.made.get(key);
-    if (!b) {
-      const x = renderSong(madeUpVinyl(v), this.ctx.sampleRate);
-      b = this.ctx.createBuffer(1, x.length, this.ctx.sampleRate);
-      b.getChannelData(0).set(x);
-      VinylVoice.made.set(key, b);
+    const startWithBuffer = (b: AudioBuffer, elapsed: number): void => {
+      const src = this.ctx.createBufferSource();
+      src.buffer = b;
+      src.loop = true;
+      src.connect(this.out);
+      const off = b.duration > 0 ? (((at + elapsed) % b.duration) + b.duration) % b.duration : 0;
+      src.start(this.ctx.currentTime + 0.05, off);
+      this.src = src;
+      this.srcDur = b.duration;
+      this.srcT0 = this.ctx.currentTime + 0.05 - off;
+    };
+    const cached = VinylVoice.made.get(key);
+    if (cached) {
+      startWithBuffer(cached, 0);
+      return;
     }
-    const src = this.ctx.createBufferSource();
-    src.buffer = b;
-    src.loop = true;
-    src.connect(this.out);
-    const off = b.duration > 0 ? ((at % b.duration) + b.duration) % b.duration : 0;
-    src.start(this.ctx.currentTime + 0.05, off);
-    this.src = src;
-    this.srcDur = b.duration;
-    this.srcT0 = this.ctx.currentTime + 0.05 - off;
+    const gen = this.gen;
+    const askedAt = this.ctx.currentTime;
+    let p = VinylVoice.pending.get(key);
+    if (!p) {
+      p = renderSongAsync(madeUpVinyl(v), this.ctx.sampleRate).then((x) => {
+        const b = this.ctx.createBuffer(1, x.length, this.ctx.sampleRate);
+        b.getChannelData(0).set(x);
+        VinylVoice.made.set(key, b);
+        VinylVoice.pending.delete(key);
+        return b;
+      });
+      VinylVoice.pending.set(key, p);
+    }
+    void p.then((b) => {
+      if (this.gen !== gen || this.vinyl !== v.id || this.file !== file) return;
+      startWithBuffer(b, Math.max(0, this.ctx.currentTime - askedAt));
+    });
   }
 
   stop(): void {
+    this.gen++;
     this.el?.pause();
     this.src?.stop();
     this.src = null;

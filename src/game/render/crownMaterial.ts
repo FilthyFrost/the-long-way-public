@@ -186,12 +186,39 @@ export function crownMaterial(): THREE.ShaderMaterial {
         }
         return c;
       }
+      float rtCrownShadow(vec3 pos, vec3 n, float dist) {
+        float sh = 1.0;
+        if (dist <= 60.0) {
+          sh = rtShadowMap(pos, n);
+        } else if (dist <= 190.0 && uShadowParams.x >= 0.5 && dot(n, uSunDir) > 0.0) {
+          vec4 c1 = uShadowMat1 * vec4(pos + n * uShadowParams.z * 1.6, 1.0);
+          if (all(greaterThan(c1.xyz, vec3(0.0))) && all(lessThan(c1.xyz, vec3(1.0)))) {
+            float d = texture2D(uShadowMap1, c1.xy).r;
+            #ifdef USE_REVERSED_DEPTH_BUFFER
+            float s = step(d, c1.z + 0.0009);
+            #else
+            float s = step(c1.z - 0.0009, d);
+            #endif
+            vec2 e = abs(c1.xy - 0.5) * 2.0;
+            sh = mix(s, 1.0, smoothstep(0.8, 1.0, max(e.x, e.y)));
+          }
+        }
+        return sh * rtCloudShade(pos);
+      }
+      float rtBayer4(vec2 p) {
+        vec2 m = mod(floor(p), 4.0);
+        vec2 b0 = mod(m, 2.0);
+        vec2 b1 = floor(m * 0.5);
+        float d0 = 2.0 * abs(b0.x - b0.y) + b0.y;
+        float d1 = 2.0 * abs(b1.x - b1.y) + b1.y;
+        return (d0 * 4.0 + d1 + 0.5) / 16.0;
+      }
       void main() {
         #ifdef CROWN_ATLAS
           #include <logdepthbuf_fragment>
         #endif
         if (vFade.x != 0.0) {
-          float rank = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+          float rank = rtBayer4(gl_FragCoord.xy);
           if ((rank < vFade.y) != (vFade.x > 0.0)) discard;
         }
         vec3 vPos = vGeomPos, n = normalize(vNormal);
@@ -233,7 +260,7 @@ export function crownMaterial(): THREE.ShaderMaterial {
           }
           if (vPart > 6.5) albedo = mix(vec3(0.61,0.55,0.31),vec3(0.98,0.96,0.82),tone);
           albedo = mix(albedo, rtSnowTone(tone), smoothstep(0.25, 0.8, n.y)*load*0.8);
-          col = albedo * (uSkyColor*0.86 + uBounceColor*0.38 + uSunColor*(0.17+0.25*tone)*rtShadow(vPos,n));
+          col = albedo * (uSkyColor*0.86 + uBounceColor*0.38 + uSunColor*(0.17+0.25*tone)*rtCrownShadow(vPos, n, dist));
           alpha = 1.0;
         } else if (vPart > 1.5) {
           // a spray: its picture, kept whole far off as it blurs (the cut falls with distance)
@@ -255,7 +282,7 @@ export function crownMaterial(): THREE.ShaderMaterial {
           if (cover < mix(0.5, 0.26, smoothstep(20.0, 120.0, dist))) discard;
           #endif
           RtPal p = rtPal(vBw);
-          float sh = rtShadow(vPos, n);
+          float sh = rtCrownShadow(vPos, n, dist);
           // lit as the ball it is part of; a shade of its own; the brush broader far off
           float fine = mix(1.0, 0.3, smoothstep(14.0, 110.0, dist));
           float tone = (dot(n, L) * 0.5 + 0.5) * mix(0.5, 1.0, vCrown.z);
@@ -278,7 +305,7 @@ export function crownMaterial(): THREE.ShaderMaterial {
           if (!gl_FrontFacing) n = -n;
           #endif
           RtPal p = rtPal(vBw);
-          float sh = rtShadow(vPos, n);
+          float sh = rtCrownShadow(vPos, n, dist);
           float grain = texture2D(tNoise, rtWorldXZ(vPos) * 0.9 / 64.0 + vPos.y * 0.0058).r;
           float tone = (dot(n, L) * 0.5 + 0.5) * mix(0.5, 1.0, vCrown.z) + (grain - 0.5) * 0.36 - 0.06 - (1.0 - sh) * 0.25;
           albedo = crownTone(p, min(tone, 0.7));
@@ -299,13 +326,14 @@ export function crownMaterial(): THREE.ShaderMaterial {
           float moss = smoothstep(0.45, 0.7, patchy * 0.6 + n.y * 0.5 - dot(n, uSunDir) * 0.2 + 0.25) * 0.75 * (1.0 - vBark * 0.7);
           albedo = mix(bark, vec3(0.06, 0.13, 0.035), moss * (1.0 - load));
           albedo = mix(albedo, rtSnowTone(0.65), load * smoothstep(0.18, 0.72, n.y));
-          float sh = rtShadow(vPos, n);
+          float sh = rtCrownShadow(vPos, n, dist);
           float sun = smoothstep(-0.15, 0.6, dot(n, uSunDir)) * sh;
           col = albedo * (uSunColor * sun * 0.62 + mix(uBounceColor * 2.0, uSkyColor, n.y * 0.5 + 0.5) * 0.85);
           alpha = 1.0;
         }
         col += rtHeadlight(albedo, n, vPos);
         col = rtFog(col, vPos, cameraPosition);
+        if (dist > 70.0) alpha = min(alpha, mix(0.85, 0.55, smoothstep(70.0, 80.0, dist)));
         gl_FragColor = vec4(col, alpha);
       }`,
   });

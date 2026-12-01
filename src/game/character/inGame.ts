@@ -441,9 +441,14 @@ export class HerInGame {
     // in a seat, from her own eyes: the view is from where her eyes are as she sits (leaning over a tank, looking round)
     if (!studio && seat && view === 'first') this.eyeToHers(seat, cam);
     // (on foot, from her own eyes: the view is where her eyes are by the look alone — FOOT_VIEW, the walker's)
-    this.swingHair(dt);
+    const speedSq = d.vel.x * d.vel.x + d.vel.y * d.vel.y + d.vel.z * d.vel.z;
+    const lowClothRate =
+      !studio &&
+      ((first && !seat && d.pitch > -0.32 && speedSq < 0.25) ||
+        (!!seat && !!seat.cab && view === 'outside'));
+    if (!first || this.rig.hair.visible) this.swingHair(dt);
     this.dress.sitting = !studio && (!!seat || d.crouch);
-    this.dress.update(dt);
+    this.dress.update(dt, lowClothRate);
     // in a closed cab she is lit as the cab's inside is
     const inCab = !studio && seat?.cab ? 1 : 0;
     this.wardrobe?.update(first, seatFirst, inCab);

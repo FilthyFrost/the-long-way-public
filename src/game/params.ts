@@ -13,7 +13,7 @@ export interface Params {
   weather: string;
   /** with a forced weather: where in its three acts it stands (0–1 build-up, 1–2 peak, 2–3 aftermath); NaN = peak */
   wstage: number;
-  quality: Quality;
+  quality: Quality | 'ultra';
   /** cockpit; chase; hood = the driver's eye with the truck hidden (style comparisons); orbit = round the vehicle */
   view: 'cockpit' | 'chase' | 'hood' | 'orbit';
   /** vehicle id or short name (truck, van, offroad, rv) */
@@ -72,7 +72,7 @@ export function readParams(search: string = window.location.search): Params {
     if (v === null) return d;
     return v !== '0' && v !== 'false';
   };
-  const quality = (q.get('quality') ?? 'high') as Quality;
+  const quality = (q.get('quality') ?? 'high') as Quality | 'ultra';
   const orbit = (q.get('orbit') ?? '').split(',').map(Number);
   const o4 = (i: number, d: number): number => (Number.isFinite(orbit[i]) && orbit[i] !== undefined && (q.get('orbit') ?? '') !== '' ? orbit[i] : d);
   const viewQ = q.get('view');
@@ -86,7 +86,7 @@ export function readParams(search: string = window.location.search): Params {
     time: num('time', NaN),
     weather: q.get('weather') ?? 'auto',
     wstage: num('wstage', NaN),
-    quality: quality === 'low' || quality === 'med' || quality === 'high' ? quality : 'high',
+    quality: quality === 'low' || quality === 'med' || quality === 'high' || quality === 'ultra' ? quality : 'high',
     view: viewQ === 'chase' || viewQ === 'hood' || viewQ === 'orbit' ? viewQ : 'cockpit',
     vehicle: q.get('vehicle') ?? 't0_truck',
     seat: q.get('seat') ?? '',

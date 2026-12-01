@@ -2148,6 +2148,7 @@ export function applyGhost(root: THREE.Object3D, kind: GhostKind, focused = fals
         gl_FragColor = vec4(0.0);
       }`,
     side: THREE.DoubleSide,
+    transparent: true,
     colorWrite: false,
   });
   const meshes: THREE.Mesh[] = [];

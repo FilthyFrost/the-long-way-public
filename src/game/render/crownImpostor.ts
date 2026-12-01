@@ -47,10 +47,19 @@ export const IMPOSTOR_FRAGMENT = /* glsl */ `
     normal = normalize(vec3(axis.x * n.x - axis.y * n.z, n.y * vAtlasFrame.z, axis.y * n.x + axis.x * n.z));
     crown = vec4(paint.a, 0.0, paint.g, 0.0);
     // Categorical channels must not interpolate between bark, berries and flowers.
-    vec2 pick = t < 0.5 ? a : b;
-    ivec3 pixel = ivec3(ivec2(pick * vec2(textureSize(tPaintAtlas, 0).xy)), int(vLayer + 0.5));
-    part = floor(texelFetch(tPaintAtlas, pixel, 0).b * (255.0 / 32.0) + 0.5);
-    if (texelFetch(tNormalAtlas, pixel, 0).a < 0.5) part = floor(paint.b * (255.0 / 32.0) + 0.5);
+    ivec2 atlasSz = textureSize(tPaintAtlas, 0).xy;
+    int layerIdx = int(vLayer + 0.5);
+    vec2 pickA = t < 0.5 ? a : b;
+    vec2 pickB = t < 0.5 ? b : a;
+    ivec3 pixA = ivec3(clamp(ivec2(pickA * vec2(atlasSz)), ivec2(0), atlasSz - 1), layerIdx);
+    ivec3 pixB = ivec3(clamp(ivec2(pickB * vec2(atlasSz)), ivec2(0), atlasSz - 1), layerIdx);
+    if (texelFetch(tNormalAtlas, pixA, 0).a >= 0.5) {
+      part = floor(texelFetch(tPaintAtlas, pixA, 0).b * (255.0 / 32.0) + 0.5);
+    } else if (texelFetch(tNormalAtlas, pixB, 0).a >= 0.5) {
+      part = floor(texelFetch(tPaintAtlas, pixB, 0).b * (255.0 / 32.0) + 0.5);
+    } else {
+      part = floor(paint.b * (255.0 / 32.0) + 0.5);
+    }
     pos += vDepthAxis * (2.0 * paint.r - 1.0);
   }
 #endif

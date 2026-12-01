@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { CAR_MATERIAL_NAMES, CarLook, type Variant } from './carMaterials';
 
-/** the variants the vehicles' meshes take (modcar/materials.ts applyMaterials) */
+/** the variants the vehicles' meshes take (modcar/materials.ts applyMaterials & grime.ts measure) */
 const VARIANTS: readonly Variant[] = [
   { ao: true, vpaint: false, vwear: false, vpart: false },
   { ao: false, vpaint: false, vwear: false, vpart: false },
@@ -19,6 +19,11 @@ const VARIANTS: readonly Variant[] = [
   // (merged: paint, wear and the part's id in the vertices)
   { ao: true, vpaint: true, vwear: true, vpart: true },
   { ao: false, vpaint: true, vwear: true, vpart: true },
+  // (grime measurement twins: unmerged + optional mask)
+  { ao: true, vpaint: false, vwear: false, vpart: false, measure: true },
+  { ao: false, vpaint: false, vwear: false, vpart: false, measure: true },
+  { ao: true, vpaint: false, vwear: false, vpart: false, vmask: true, measure: true },
+  { ao: false, vpaint: false, vwear: false, vpart: false, vmask: true, measure: true },
 ];
 
 /**
@@ -39,6 +44,7 @@ export async function warmShaders(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   geo.setAttribute('aWear', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4));
   geo.setAttribute('aPartId', new THREE.Float32BufferAttribute([1, 1, 1], 1));
   geo.setAttribute('aMaskUv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  geo.setAttribute('aLift', new THREE.Float32BufferAttribute([0, 0, 0], 1));
   // Merged AO has four components (carMerge), whereas unmerged glTF can use RGB.
   // Three includes color.itemSize === 4 in the program key as vertexAlphas,
   // independently of the custom merged attributes and material defines.

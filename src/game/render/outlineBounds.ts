@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OutlinePartBounds, OUTLINE_PARTS_ENABLED } from './outlinePartBounds';
 
-export const OUTLINE_BOUNDS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('outlinebounds') === '1';
+export const OUTLINE_BOUNDS_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('outlinebounds') !== '0';
 
 /** Rectangle enclosing every possible original silhouette sample.
  * It never changes outline geometry, target size, samples, clear, or draw order. */

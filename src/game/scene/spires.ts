@@ -173,7 +173,7 @@ function surfGeometry(world: World, stacks: readonly Spire[], ax: number, ay: nu
   return g;
 }
 
-function surfMaterial(): THREE.ShaderMaterial {
+export function surfMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...globals },
     transparent: true,
@@ -256,6 +256,7 @@ interface Live {
 
 /** the spires of the places near the road (ModGame updates it with the road's distance) */
 export class SpireView {
+  readonly group = new THREE.Group();
   private readonly live = new Map<number, Live>();
   private readonly surfMat = surfMaterial();
   // (the far woods' cards, but from near too: a pillar's top is seen from a few hundred metres)
@@ -272,6 +273,8 @@ export class SpireView {
     private readonly core: RenderCore,
     private readonly world: World,
   ) {
+    this.group.name = 'biome:spires';
+    core.scene.add(this.group);
     core.onRebase(() => {
       for (const l of this.live.values()) for (const m of l.meshes) core.place(m, l.anchor[0], l.anchor[1], l.anchor[2]);
     });
@@ -320,7 +323,7 @@ export class SpireView {
         }
         for (const m of meshes) {
           this.core.place(m, anchor[0], anchor[1], anchor[2]);
-          this.core.scene.add(m);
+          this.group.add(m);
         }
       }
       this.live.set(p.index, { meshes, anchor, spires });
@@ -328,7 +331,7 @@ export class SpireView {
     for (const [k, l] of this.live) {
       if (keep.has(k)) continue;
       for (const m of l.meshes) {
-        this.core.scene.remove(m);
+        this.group.remove(m);
         m.geometry.dispose();
         if (m.name === 'spires:rock') (m.material as THREE.Material).dispose();
       }

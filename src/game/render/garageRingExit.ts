@@ -1,5 +1,5 @@
 /** Optional exact decision short-circuit; shadow quality and sample order are unchanged. */
-export const GARAGE_RING_EXIT_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('garageringexit') === '1';
+export const GARAGE_RING_EXIT_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('garageringexit') !== '0';
 
 const MARKER = '/*RT_GARAGE_RING_EXACT_EXIT*/';
 // This function certifies that every accumulated value is exactly zero or one.
@@ -7,9 +7,21 @@ const BINARY_SHADOW = `  float garageShadow1(vec3 pos, vec3 n) {
     if (uShadowParams.x < 0.5) return 1.0;
     if (dot(n, uSunDir) <= 0.0) return 1.0;
     vec4 c0 = uShadowMat0 * vec4(pos + n * uShadowParams.y * 2.0, 1.0);
-    if (all(greaterThan(c0.xyz, vec3(0.03))) && all(lessThan(c0.xyz, vec3(0.97)))) return step(c0.z - 0.0012, texture2D(uShadowMap0, c0.xy).r);
+    if (all(greaterThan(c0.xyz, vec3(0.03))) && all(lessThan(c0.xyz, vec3(0.97)))) {
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+      return step(texture2D(uShadowMap0, c0.xy).r, c0.z + 0.0012);
+      #else
+      return step(c0.z - 0.0012, texture2D(uShadowMap0, c0.xy).r);
+      #endif
+    }
     vec4 c1 = uShadowMat1 * vec4(pos + n * uShadowParams.z * 1.6, 1.0);
-    if (all(greaterThan(c1.xyz, vec3(0.0))) && all(lessThan(c1.xyz, vec3(1.0)))) return step(c1.z - 0.0009, texture2D(uShadowMap1, c1.xy).r);
+    if (all(greaterThan(c1.xyz, vec3(0.0))) && all(lessThan(c1.xyz, vec3(1.0)))) {
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+      return step(texture2D(uShadowMap1, c1.xy).r, c1.z + 0.0009);
+      #else
+      return step(c1.z - 0.0009, texture2D(uShadowMap1, c1.xy).r);
+      #endif
+    }
     return 1.0;
   }`;
 const SAMPLE = '      ring += garageShadow1(pos + (t1 * cos(a) + t2 * sin(a)) * 0.1, n);';

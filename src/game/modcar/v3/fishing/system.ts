@@ -280,7 +280,6 @@ export class Fishing implements System<GameContext> {
 
   // ---------------------------------------------------------------- the views
   private rod: RodView | null = null;
-  private viewsWarm = false;
   /** the knocks the fish gives the view (shake.ts) */
   private readonly shake = new ViewShake();
   private signs: WaterSigns | null = null;
@@ -1365,9 +1364,8 @@ export class Fishing implements System<GameContext> {
         if (!e.junk && s.hooked) void itemGlb(`fish_${FISH[s.hooked.f].id}@0.${medalOf(s.hooked.q)}`);
         if (e.perfect) this.sounds.play('coin', 0.6);
         if (e.ratio > 1.3) this.tip('strong', '这条比竿还有劲', 2);
-        // (the fish itself, at the surface, fighting; and the hands' shaders made now, not on the frame it comes up)
+        // (the fish itself, at the surface, fighting)
         if (!e.junk && s.hooked) this.makeLive(s.hooked.uid, s.hooked.f, s.hooked.cm / 100);
-        this.hold?.warm(ctx.core.renderer, ctx.core.camera);
         this.steerKey = this.steerMouse = this.steer = 0;
         this.lastDist = s.fight?.dist ?? 0;
         // (it is worn down first and wound in as it tires: docs/V3/plan/fishing-feel.md §7)
@@ -1933,14 +1931,6 @@ export class Fishing implements System<GameContext> {
     // (the hands are on the catch while it is held up: the rod is down at one's side, out of the view)
     const show = !!rod && !ctx.seated && !this.holding && this.hold?.phase !== 'release';
     rv.group.visible = show;
-    // (the rod's, its hands' and the white water's shaders made the first time a rod is in the hands: not at the strike,
-    // when the first crown of spray goes up)
-    if (show && !this.viewsWarm) {
-      this.viewsWarm = true;
-      const r = ctx.core.renderer;
-      r.compile(rv.group, ctx.core.camera, ctx.core.scene);
-      if (this.signs) r.compile(this.signs.group, ctx.core.camera, ctx.core.scene);
-    }
     if (!show || !rod) {
       rv.showRing(null, this.time);
       return;
@@ -2486,7 +2476,6 @@ export class Fishing implements System<GameContext> {
     const f = FISH_INDEX.get(id);
     const rod = this.rodInHands(ctx);
     if (!s || !st || f === undefined || !rod || !this.hold) return false;
-    this.hold.warm(ctx.core.renderer, ctx.core.camera);
     if (this.holding) {
       this.holding = null;
       this.hold.end();

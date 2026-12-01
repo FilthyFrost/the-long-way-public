@@ -83,7 +83,7 @@ function apronGeometry(world: World, vents: readonly Vent[], ax: number, ay: num
   return g;
 }
 
-function apronMaterial(): THREE.ShaderMaterial {
+export function apronMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...globals },
     transparent: true,
@@ -307,6 +307,7 @@ interface Live {
 
 /** the geothermal places near the road drawn: their springs, vents and steam (ModGame updates it with the road's distance) */
 export class GeothermalView {
+  readonly group = new THREE.Group();
   private readonly live = new Map<number, Live>();
   private readonly apronMat = apronMaterial();
   private readonly steamMat = steamMaterial();
@@ -334,12 +335,14 @@ export class GeothermalView {
     this.steamGeo.setAttribute('aPuff', this.aPuff);
     this.steamGeo.setAttribute('aMore', this.aMore);
     this.steamGeo.instanceCount = 0;
+    this.group.name = 'biome:geothermal';
+    core.scene.add(this.group);
     this.steam = new THREE.Mesh(this.steamGeo, this.steamMat);
     this.steam.name = 'geothermal:steam';
     this.steam.frustumCulled = false;
     this.steam.renderOrder = 5;
     this.steam.visible = false;
-    core.scene.add(this.steam);
+    this.group.add(this.steam);
     core.onRebase(() => {
       for (const l of this.live.values()) if (l.apron) core.place(l.apron, l.anchor[0], l.anchor[1], l.anchor[2]);
       (this.steamMat.uniforms.uOrigin.value as THREE.Vector3).copy(core.origin);
@@ -364,7 +367,7 @@ export class GeothermalView {
         apron.name = 'geothermal:springs';
         apron.renderOrder = 4;
         this.core.place(apron, anchor[0], anchor[1], anchor[2]);
-        this.core.scene.add(apron);
+        this.group.add(apron);
       }
       this.live.set(p.index, { vents, apron, anchor });
     }
@@ -372,7 +375,7 @@ export class GeothermalView {
     for (const [k, l] of this.live) {
       if (keep.has(k)) continue;
       if (l.apron) {
-        this.core.scene.remove(l.apron);
+        this.group.remove(l.apron);
         l.apron.geometry.dispose();
       }
       this.live.delete(k);

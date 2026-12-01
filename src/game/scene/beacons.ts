@@ -59,6 +59,7 @@ function beamGeometry(): THREE.BufferGeometry {
 }
 
 export class BeaconView {
+  readonly group = new THREE.Group();
   private readonly lamps = new Map<string, Lamp>();
   private readonly beamGeo = beamGeometry();
   private readonly glowGeo = new THREE.SphereGeometry(0.75, 10, 8);
@@ -73,9 +74,16 @@ export class BeaconView {
     private readonly core: RenderCore,
     private readonly world: World,
   ) {
+    this.group.name = 'biome:beacons';
+    core.scene.add(this.group);
     core.onRebase(() => {
       for (const l of this.lamps.values()) core.place(l.group, l.w[0], l.w[1], l.w[2]);
     });
+  }
+
+  /** Beacon materials (rotating lighthouse beams + lamp glow) for startup PSO precompilation. */
+  warmMaterials(): { beam: THREE.MeshBasicMaterial; glow: THREE.MeshBasicMaterial } {
+    return { beam: this.beamMat, glow: this.glowMat };
   }
 
   /**
@@ -108,12 +116,12 @@ export class BeaconView {
         group.add(new THREE.Mesh(this.glowGeo, this.glowMat));
         const w: [number, number, number] = [o.x, o.y + lampHeight(o.h), o.z];
         this.core.place(group, w[0], w[1], w[2]);
-        this.core.scene.add(group);
+        this.group.add(group);
         this.lamps.set(site.id, { group, arm, w, phase: ((site.seed >>> 4) & 0xff) / 255 });
       }
       for (const [id, l] of this.lamps) {
         if (seen.has(id)) continue;
-        this.core.scene.remove(l.group);
+        this.group.remove(l.group);
         this.lamps.delete(id);
       }
     }

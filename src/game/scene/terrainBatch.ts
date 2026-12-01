@@ -19,6 +19,15 @@ export interface TerrainSlot {
   readonly wx: number;
   readonly wy: number;
   readonly wz: number;
+  /** local tight AABB bounds (computed once from leaf geometry for exact indoor portal culling) */
+  readonly minX: number;
+  readonly minY: number;
+  readonly minZ: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly maxZ: number;
+  /** authoritative streaming visibility (independent of indoor portal filtering) */
+  baseVisible: boolean;
 }
 
 export interface TerrainPage {
@@ -39,6 +48,8 @@ export interface TerrainPage {
 export class TerrainBatch {
   readonly pages: TerrainPage[] = [];
   private readonly m = new THREE.Matrix4();
+  private readonly tmpBox = new THREE.Box3();
+  private portalBoxFilter: ((box: THREE.Box3) => boolean) | null = null;
 
   /**
    * @param verts points in a leaf (all leaves have as many)
@@ -59,7 +70,15 @@ export class TerrainBatch {
    * A leaf into a slot of a batch drawn with `material`. The geometry's points are copied: the caller may dispose
    * of it at once. `keep`: the material is shared and lasts (its batches stay when empty).
    */
-  add(geometry: THREE.BufferGeometry, material: THREE.Material, wx: number, wy: number, wz: number, keep: boolean): TerrainSlot {
+  add(geometry: THREE.BufferGeometry, material: THREE.Material, wx: number, wy: number, wz: number, keep: boolean, visible = true): TerrainSlot {
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    const bb = geometry.boundingBox;
+    const minX = bb ? bb.min.x : -64;
+    const minY = bb ? bb.min.y : -16;
+    const minZ = bb ? bb.min.z : -64;
+    const maxX = bb ? bb.max.x : 64;
+    const maxY = bb ? bb.max.y : 16;
+    const maxZ = bb ? bb.max.z : 64;
     let page: TerrainPage | undefined;
     for (const p of this.pages) {
       if (p.material === material && (p.free.length > 0 || p.made < p.size)) {
@@ -69,21 +88,75 @@ export class TerrainBatch {
     }
     if (!page) page = this.newPage(material, keep);
     const mesh = page.mesh;
+    const drawVis = visible && this.passesPortal(wx + minX, wy + minY, wz + minZ, wx + maxX, wy + maxY, wz + maxZ);
     let i: number;
     if (page.free.length > 0) {
       i = page.free.pop()!;
       mesh.setGeometryAt(page.geo[i], geometry);
-      mesh.setVisibleAt(page.inst[i], true);
+      mesh.setVisibleAt(page.inst[i], drawVis);
     } else {
       i = page.made++;
       page.geo[i] = mesh.addGeometry(geometry, this.verts, this.indices);
       page.inst[i] = mesh.addInstance(page.geo[i]);
+      if (!drawVis) mesh.setVisibleAt(page.inst[i], false);
     }
-    const slot: TerrainSlot = { page, i, wx, wy, wz };
+    const slot: TerrainSlot = { page, i, wx, wy, wz, minX, minY, minZ, maxX, maxY, maxZ, baseVisible: visible };
     page.slots[i] = slot;
     page.used++;
     this.place(slot);
     return slot;
+  }
+
+  private passesPortal(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
+    if (!this.portalBoxFilter) return true;
+    const o = this.core.origin;
+    this.tmpBox.min.set(x0 - o.x, y0 - o.y, z0 - o.z);
+    this.tmpBox.max.set(x1 - o.x, y1 - o.y, z1 - o.z);
+    return this.portalBoxFilter(this.tmpBox);
+  }
+
+  /** Conservatively filter BatchedMesh leaf instances against indoor portal openings using exact AABBs (null restores all). */
+  setPortalBoxFilter(fn: ((box: THREE.Box3) => boolean) | null): void {
+    if (this.portalBoxFilter === null && fn === null) return;
+    this.portalBoxFilter = fn;
+    const o = this.core.origin;
+    for (const p of this.pages) {
+      let anyVis = false;
+      for (let i = 0; i < p.made; i++) {
+        const s = p.slots[i];
+        if (!s) continue;
+        let vis = s.baseVisible;
+        if (vis && fn) {
+          this.tmpBox.min.set(s.wx + s.minX - o.x, s.wy + s.minY - o.y, s.wz + s.minZ - o.z);
+          this.tmpBox.max.set(s.wx + s.maxX - o.x, s.wy + s.maxY - o.y, s.wz + s.maxZ - o.z);
+          vis = fn(this.tmpBox);
+        }
+        p.mesh.setVisibleAt(p.inst[i], vis);
+        if (vis) anyVis = true;
+      }
+      if (fn) {
+        if (anyVis) p.mesh.layers.enable(0);
+        else p.mesh.layers.disable(0);
+      } else {
+        p.mesh.layers.enable(0);
+      }
+    }
+  }
+
+  /** Toggle visibility of an already-allocated leaf slot (used for atomic 4-child staging commits). */
+  setVisible(slot: TerrainSlot, visible: boolean): void {
+    const p = slot.page;
+    if (p.slots[slot.i] !== slot) return;
+    slot.baseVisible = visible;
+    const drawVis = visible && this.passesPortal(
+      slot.wx + slot.minX,
+      slot.wy + slot.minY,
+      slot.wz + slot.minZ,
+      slot.wx + slot.maxX,
+      slot.wy + slot.maxY,
+      slot.wz + slot.maxZ,
+    );
+    p.mesh.setVisibleAt(p.inst[slot.i], drawVis);
   }
 
   /** a leaf out of its batch; a batch of a material of its own goes with its last leaf */

@@ -4,7 +4,9 @@ import {installSkyDepthMask,skyMaskSceneSafe,SKY_DEPTH_MASK_ENABLED} from '../..
 import {skyDomeMaterial} from '../../src/game/env/sky';
 import {Frame} from '../../src/game/render/frame';
 function fixture() {
-  const material=skyDomeMaterial(),geometry=new THREE.IcosahedronGeometry(1,1),sky=new THREE.Mesh(geometry,material),scene=new THREE.Scene(),camera=new THREE.Camera(),target=new THREE.WebGLRenderTarget(8,8,{samples:4,stencilBuffer:false});scene.add(sky);
+  const material=skyDomeMaterial();
+  material.depthTest=false;
+  const geometry=new THREE.IcosahedronGeometry(1,1),sky=new THREE.Mesh(geometry,material),scene=new THREE.Scene(),camera=new THREE.Camera(),target=new THREE.WebGLRenderTarget(8,8,{samples:4,stencilBuffer:false});scene.add(sky);
   const canvas=new EventTarget();let range=[0,1],clear=0,fail=false,active:THREE.WebGLRenderTarget|null=target;
   const draws:{range:number[];test:boolean;material:THREE.Material;scene:THREE.Scene}[]=[];const restored:boolean[]=[];
   const gl={canvas,DEPTH_RANGE:1,DEPTH_CLEAR_VALUE:2,getParameter:(p:number)=>p===1?new Float32Array(range):clear,depthRange:(n:number,f:number)=>{range=[n,f];},clearDepth:(v:number)=>{clear=v;}};
@@ -53,4 +55,16 @@ it.each(['before','after','material','compile','subclass','child','negative','Na
     if(kind==='fraction')empty.count=.5;
     expect(skyMaskSceneSafe(f.scene,f.camera)).toBe(false);
   }finally{empty.dispose();material.dispose();f.dispose();}
+});
+it('skyDomeMaterial configures Late-Z hardware depth testing with LessEqualDepth for Reversed-Z',()=>{
+  const mat=skyDomeMaterial();
+  try{
+    expect(mat.depthTest).toBe(true);
+    expect(mat.depthWrite).toBe(false);
+    expect(mat.depthFunc).toBe(THREE.LessEqualDepth);
+    expect(mat.transparent).toBe(false);
+    expect(mat.vertexShader).toContain('#ifdef USE_REVERSED_DEPTH_BUFFER');
+    expect(mat.vertexShader).toContain('gl_Position = vec4(p.xy, 0.0, p.w);');
+    expect(mat.vertexShader).toContain('gl_Position = p.xyww;');
+  }finally{mat.dispose();}
 });

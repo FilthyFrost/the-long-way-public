@@ -1,10 +1,11 @@
 /** Optional exact-zero work elimination.
  * Positive contribution arithmetic and accumulation order remain unchanged. */
 const NL = String.fromCharCode(10);
-const options = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
-export const HEADLIGHT_ZERO_ENABLED = options.get('headlightzero') === '1';
-export const ROOM_LAMP_ZERO_ENABLED = options.get('roomlampzero') === '1';
-export const GARAGE_SHADOW_ZERO_ENABLED = options.get('garagesunzero') === '1';
+const hasLocation = typeof location !== 'undefined';
+const options = hasLocation ? new URLSearchParams(location.search) : new URLSearchParams();
+export const HEADLIGHT_ZERO_ENABLED = hasLocation && options.get('headlightzero') !== '0';
+export const ROOM_LAMP_ZERO_ENABLED = hasLocation && options.get('roomlampzero') !== '0';
+export const GARAGE_SHADOW_ZERO_ENABLED = hasLocation && options.get('garagesunzero') !== '0';
 const headEnter = 'vec3 rtHeadlight(vec3 albedo, vec3 n, vec3 pos) {';
 const headGuard = NL + '  /*RT_HEADLIGHT_ZERO*/ if (all(equal(uHeadColor, vec3(0.0)))) return vec3(0.0);';
 const glintEnter = '    {' + NL + '      vec3 Lh = normalize(uHeadPos - vPos);';

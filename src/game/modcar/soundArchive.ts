@@ -24,13 +24,49 @@ export function archiveUrl(file: string): string {
 
 /** how many recordings are fetched at once */
 const AT_ONCE = 4;
+const AT_ONCE_WARM = 2;
+
+let procWorker: Worker | null = null;
+let procWorkerFailed = false;
+let procNextId = 1;
+const procInflight = new Map<number, (res: { mono: Float32Array | null; loud: Loudness | null } | null) => void>();
+
+function getProcWorker(): Worker | null {
+  if (procWorkerFailed || typeof Worker !== 'function') return null;
+  if (procWorker) return procWorker;
+  try {
+    procWorker = new Worker(new URL('./soundProcessWorker.ts', import.meta.url), { type: 'module' });
+    procWorker.onmessage = (e: MessageEvent<{ id: number; mono: Float32Array | null; loud: Loudness | null }>) => {
+      const cb = procInflight.get(e.data.id);
+      if (!cb) return;
+      procInflight.delete(e.data.id);
+      cb({ mono: e.data.mono, loud: e.data.loud });
+    };
+    const fail = (): void => {
+      procWorkerFailed = true;
+      procWorker?.terminate();
+      procWorker = null;
+      const cbs = [...procInflight.values()];
+      procInflight.clear();
+      for (const cb of cbs) cb(null);
+    };
+    procWorker.onerror = fail;
+    procWorker.onmessageerror = fail;
+    return procWorker;
+  } catch {
+    procWorkerFailed = true;
+    return null;
+  }
+}
 
 export class SoundArchive {
   table: CueTable | null = null;
   private probing: Promise<boolean> | null = null;
   private readonly done = new Map<string, Recording | null>();
   private readonly loading = new Map<string, Promise<Recording | null>>();
-  private readonly queue: Array<() => void> = [];
+  private readonly urgentQueue: Array<{ file: string; go: () => void }> = [];
+  private readonly warmQueue: Array<{ file: string; go: () => void }> = [];
+  private drainScheduled = false;
   private busy = 0;
   private readonly last = new Map<string, string>();
   private readonly louds = new Map<string, Promise<Loudness | null>>();
@@ -73,8 +109,89 @@ export class SoundArchive {
     return this.files(cue).length > 0;
   }
 
+  private schedulePump(): void {
+    if (this.drainScheduled) return;
+    this.drainScheduled = true;
+    const run = (): void => {
+      this.drainScheduled = false;
+      this.pump();
+    };
+    const ric = (globalThis as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
+    if (typeof ric === 'function') ric(run, { timeout: 50 });
+    else setTimeout(run, 8);
+  }
+
+  private pump(): void {
+    while (this.busy < AT_ONCE && this.urgentQueue.length > 0) {
+      this.urgentQueue.shift()!.go();
+    }
+    while (this.busy < AT_ONCE_WARM && this.warmQueue.length > 0) {
+      this.warmQueue.shift()!.go();
+    }
+  }
+
+  private processDecoded(file: string, buf: AudioBuffer, stereo: boolean): Promise<Recording> {
+    const preLoud = this.table?.loud?.[file] ?? null;
+    if (preLoud && (stereo || buf.numberOfChannels === 1)) {
+      return Promise.resolve({ file, buf, loud: preLoud });
+    }
+    const w = getProcWorker();
+    if (!w) {
+      const one = stereo || buf.numberOfChannels === 1 ? buf : this.mono(buf);
+      const x = one.getChannelData(0);
+      const loud: Loudness = preLoud ?? { rms: rmsOf(x), max: momentaryMax(x, one.sampleRate), dur: one.duration };
+      return Promise.resolve({ file, buf: one, loud });
+    }
+    const channels: Float32Array[] = [];
+    const transfers: Transferable[] = [];
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const copy = new Float32Array(buf.getChannelData(c));
+      channels.push(copy);
+      transfers.push(copy.buffer);
+    }
+    const id = procNextId++;
+    return new Promise<Recording>((resolve) => {
+      procInflight.set(id, (res) => {
+        if (!res) {
+          const one = stereo || buf.numberOfChannels === 1 ? buf : this.mono(buf);
+          const x = one.getChannelData(0);
+          const loud: Loudness = preLoud ?? { rms: rmsOf(x), max: momentaryMax(x, one.sampleRate), dur: one.duration };
+          resolve({ file, buf: one, loud });
+          return;
+        }
+        let one = buf;
+        if (res.mono) {
+          one = this.ctx.createBuffer(1, res.mono.length, buf.sampleRate);
+          one.getChannelData(0).set(res.mono);
+        }
+        const loud: Loudness = preLoud ?? res.loud ?? (() => {
+          const x = one.getChannelData(0);
+          return { rms: rmsOf(x), max: momentaryMax(x, one.sampleRate), dur: one.duration };
+        })();
+        resolve({ file, buf: one, loud });
+      });
+      try {
+        w.postMessage({ id, channels, sampleRate: buf.sampleRate, stereo, needLoud: !preLoud }, transfers);
+      } catch {
+        procInflight.delete(id);
+        const one = stereo || buf.numberOfChannels === 1 ? buf : this.mono(buf);
+        const x = one.getChannelData(0);
+        const loud: Loudness = preLoud ?? { rms: rmsOf(x), max: momentaryMax(x, one.sampleRate), dur: one.duration };
+        resolve({ file, buf: one, loud });
+      }
+    });
+  }
+
   /** a recording, decoded (to one channel, unless `stereo`) and measured: fetched once, a few at a time */
-  load(file: string, stereo = false): Promise<Recording | null> {
+  load(file: string, stereo = false, urgent = true): Promise<Recording | null> {
+    if (urgent) {
+      const wi = this.warmQueue.findIndex((q) => q.file === file);
+      if (wi >= 0) {
+        const [item] = this.warmQueue.splice(wi, 1);
+        this.urgentQueue.push(item);
+        if (this.busy < AT_ONCE) this.pump();
+      }
+    }
     let p = this.loading.get(file);
     if (!p) {
       p = new Promise<Recording | null>((resolve) => {
@@ -83,10 +200,8 @@ export class SoundArchive {
           fetch(archiveUrl(file))
             .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
             .then((b) => this.ctx.decodeAudioData(b))
-            .then((buf) => {
-              const one = stereo || buf.numberOfChannels === 1 ? buf : this.mono(buf);
-              const x = one.getChannelData(0);
-              const rec: Recording = { file, buf: one, loud: { rms: rmsOf(x), max: momentaryMax(x, one.sampleRate), dur: one.duration } };
+            .then((buf) => this.processDecoded(file, buf, stereo))
+            .then((rec) => {
               this.done.set(file, rec);
               resolve(rec);
             })
@@ -97,11 +212,16 @@ export class SoundArchive {
             })
             .finally(() => {
               this.busy--;
-              this.queue.shift()?.();
+              this.schedulePump();
             });
         };
-        if (this.busy < AT_ONCE) go();
-        else this.queue.push(go);
+        if (urgent) {
+          if (this.busy < AT_ONCE) go();
+          else this.urgentQueue.push({ file, go });
+        } else {
+          if (this.busy < AT_ONCE_WARM) go();
+          else this.warmQueue.push({ file, go });
+        }
       });
       this.loading.set(file, p);
     }
@@ -135,7 +255,7 @@ export class SoundArchive {
 
   /** start fetching every recording of a cue, ahead of its first play */
   warm(cue: string): void {
-    for (const f of this.files(cue)) void this.load(f.file);
+    for (const f of this.files(cue)) void this.load(f.file, false, false);
   }
 
   /**
@@ -149,7 +269,7 @@ export class SoundArchive {
     for (const f of files) {
       const r = this.done.get(f.file);
       if (r) got.push(r);
-      else if (r === undefined) void this.load(f.file);
+      else if (r === undefined) void this.load(f.file, false, true);
     }
     if (!got.length) return null;
     let i = Math.min(got.length - 1, Math.floor(rnd * got.length));

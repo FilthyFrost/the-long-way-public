@@ -31,7 +31,7 @@ export const PRECIP_DEFS: Record<PrecipKind, LayerDef> = {
   rain: { box: 22, count: 7000, width: 0.014, exposure: 0.03, minLen: 0.2, maxLen: 1.1, flutter: 0, alpha: 0.5, color: 0xcfe0ee, fall: 9.5, drift: 0.6 },
   snow: { box: 18, count: 6000, width: 0.036, exposure: 0.012, minLen: 0.036, maxLen: 0.3, flutter: 0.12, alpha: 0.9, color: 0xffffff, fall: 1.4, drift: 0.9 },
   hail: { box: 16, count: 1600, width: 0.03, exposure: 0.012, minLen: 0.05, maxLen: 0.3, flutter: 0, alpha: 0.95, color: 0xf4f8ff, fall: 17, drift: 0.3 },
-  dust: { box: 34, count: 3600, width: 0.75, exposure: 0.16, minLen: 1.4, maxLen: 6.0, flutter: 0.3, alpha: 0.16, color: 0xeec28a, fall: 0.15, drift: 1.0 },
+  dust: { box: 34, count: 3600, width: 0.42, exposure: 0.1, minLen: 0.55, maxLen: 2.2, flutter: 0.3, alpha: 0.11, color: 0xeec28a, fall: 0.15, drift: 1.0 },
   // the wind made visible: leaves and petals torn loose and carried across the road …
   leaf: { box: 30, count: 420, width: 0.075, exposure: 0.004, minLen: 0.07, maxLen: 0.16, flutter: 0.6, alpha: 0.95, color: 0xa9c46a, fall: 0.5, drift: 0.9 },
   // … and long pale lines where a gust runs through the air
@@ -52,6 +52,7 @@ class Layer {
     readonly def: LayerDef,
     density: number,
     readonly headroom: number,
+    radial = false,
   ) {
     const count = Math.max(200, Math.round(def.count * density * headroom));
     const geo = new THREE.InstancedBufferGeometry();
@@ -84,6 +85,8 @@ class Layer {
         uSize: { value: new THREE.Vector2(def.width, def.minLen) },
         uFlutter: { value: def.flutter },
         uAlpha: { value: def.alpha },
+        uRadial: { value: radial ? 1 : 0 },
+        uNearFade: { value: new THREE.Vector2(radial ? 2.0 : 0.35, radial ? 6.0 : 1.3) },
         uColor: { value: new THREE.Color(def.color) },
         uCabInv: { value: new THREE.Matrix4() },
         uCabMin: { value: new THREE.Vector3() },
@@ -102,6 +105,7 @@ class Layer {
         uniform vec2 uSize;
         uniform float uFlutter;
         uniform float uTime;
+        uniform vec2 uNearFade;
         uniform mat4 uCabInv;
         uniform vec3 uCabMin;
         uniform vec3 uCabMax;
@@ -134,7 +138,7 @@ class Layer {
           #include <logdepthbuf_vertex>
           vQ = position.xy * 2.0;
           vec3 a = abs(p) / (uBox * 0.5);
-          vFade = (1.0 - smoothstep(0.72, 1.0, max(a.x, max(a.y, a.z)))) * smoothstep(0.35, 1.3, length(p));
+          vFade = (1.0 - smoothstep(0.72, 1.0, max(a.x, max(a.y, a.z)))) * smoothstep(uNearFade.x, uNearFade.y, length(p));
           // caught in the headlights
           vec3 L = center - uHeadPos;
           float d = length(L);
@@ -147,12 +151,16 @@ class Layer {
         ${GLSL_COMMON}
         uniform vec3 uColor;
         uniform float uAlpha;
+        uniform float uRadial;
         varying vec2 vQ;
         varying float vFade;
         varying vec3 vLamp;
         void main() {
           #include <logdepthbuf_fragment>
-          float a = (1.0 - smoothstep(0.35, 1.0, abs(vQ.x))) * (1.0 - smoothstep(0.55, 1.0, abs(vQ.y))) * vFade * uAlpha;
+          float rectA = (1.0 - smoothstep(0.35, 1.0, abs(vQ.x))) * (1.0 - smoothstep(0.55, 1.0, abs(vQ.y)));
+          float r2 = dot(vQ, vQ);
+          float radialA = exp(-r2 * 2.6) * (1.0 - smoothstep(0.55, 1.0, sqrt(r2)));
+          float a = mix(rectA, radialA, uRadial) * vFade * uAlpha;
           vec3 col = uColor * (uSkyColor * 1.1 + uSunColor * 0.16 + uBounceColor * 0.5) + uColor * vLamp * 0.9;
           gl_FragColor = vec4(col, a);
         }`,
@@ -180,7 +188,7 @@ export class Precipitation {
       rain: new Layer(D.rain, density, HEADROOM.rain),
       snow: new Layer(D.snow, density, HEADROOM.snow),
       hail: new Layer(D.hail, density, HEADROOM.hail),
-      dust: new Layer(D.dust, density, HEADROOM.dust),
+      dust: new Layer(D.dust, density, HEADROOM.dust, true),
       leaf: new Layer(D.leaf, density, HEADROOM.leaf),
       gust: new Layer(D.gust, 1, HEADROOM.gust),
     };
@@ -195,7 +203,9 @@ export class Precipitation {
   update(dt: number, amounts: Record<PrecipKind, number>, wind: THREE.Vector3, camVel: THREE.Vector3): void {
     for (const kind of Object.keys(this.layers) as PrecipKind[]) {
       const l = this.layers[kind];
-      const amt = amounts[kind];
+      const rawAmt = amounts[kind];
+      // Clear-weather ambient dust (< 0.25) is suppressed so dry salt pans/deserts never spawn floating cards
+      const amt = kind === 'dust' ? (rawAmt < 0.25 ? 0 : (rawAmt - 0.25) / 0.75) : rawAmt;
       l.mesh.visible = amt > 0.004;
       const d = l.def;
       // particle velocity relative to the camera

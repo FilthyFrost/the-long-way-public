@@ -49,6 +49,7 @@ import type { ModVehicle } from '../vehicle';
 import type { SparkKind } from '../sparks';
 import type { DevTabs } from './devTabs';
 import type { InteractSources } from './interact';
+import type { PartThumbs } from '../thumbs';
 
 /** what feeds a thing lying about or riding in a vehicle (GameContext.powerAt; null: not in a vehicle, or no power module) */
 /** (the materials: core/modcar/crafting.ts) */
@@ -196,6 +197,8 @@ export interface GameContext {
   readonly cargo: CargoBay;
   /** the words on screen: the toast, the cards */
   readonly ui: ModUI;
+  /** shared prepared thumbnail renderer (absent in headless tests) */
+  readonly thumbs?: PartThumbs;
   /**
    * A sound of the game's own by its name ('pickup', 'putdown', 'bite' …: ModGame.sound; any of foley.ts FOLEY_SHOTS;
    * 'loot_reveal_1' … 'loot_reveal_5' the reveal by stars; a name only the sound archive has, its recording when the archive

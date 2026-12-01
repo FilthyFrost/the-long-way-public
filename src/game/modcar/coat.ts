@@ -243,6 +243,11 @@ export class Coats {
     return [...this.coats.keys()];
   }
 
+  /** Offscreen coat/paint shaders for startup PSO precompilation + 4x4 warm-draw. */
+  warmMaterials(): THREE.ShaderMaterial[] {
+    return [this.mSpray, this.mStrip, this.mSurface, this.mCopy, this.mShrink];
+  }
+
   get(key: string): Coat | undefined {
     return this.coats.get(key);
   }

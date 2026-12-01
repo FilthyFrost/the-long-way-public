@@ -103,7 +103,7 @@ function fallGeometry(falls: readonly Fall[], ax: number, ay: number, az: number
   return g;
 }
 
-function fallMaterial(): THREE.ShaderMaterial {
+export function fallMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...globals },
     transparent: true,
@@ -212,7 +212,7 @@ function poolGeometry(world: World, falls: readonly Fall[], ax: number, ay: numb
   return g;
 }
 
-function poolMaterial(): THREE.ShaderMaterial {
+export function poolMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...globals },
     transparent: true,
@@ -304,6 +304,7 @@ interface Live {
 
 /** the waterfalls of the places near the road (ModGame updates it with the road's distance) */
 export class WaterfallView {
+  readonly group = new THREE.Group();
   private readonly live = new Map<number, Live>();
   private readonly fallMat = fallMaterial();
   private readonly poolMat = poolMaterial();
@@ -332,12 +333,14 @@ export class WaterfallView {
     this.sprayGeo.setAttribute('aPuff', this.aPuff);
     this.sprayGeo.setAttribute('aMore', this.aMore);
     this.sprayGeo.instanceCount = 0;
+    this.group.name = 'biome:waterfalls';
+    core.scene.add(this.group);
     this.spray = new THREE.Mesh(this.sprayGeo, this.sprayMat);
     this.spray.name = 'waterfalls:spray';
     this.spray.frustumCulled = false;
     this.spray.renderOrder = 5;
     this.spray.visible = false;
-    core.scene.add(this.spray);
+    this.group.add(this.spray);
     core.onRebase(() => {
       for (const l of this.live.values()) for (const m of l.meshes) core.place(m, l.anchor[0], l.anchor[1], l.anchor[2]);
       (this.sprayMat.uniforms.uOrigin.value as THREE.Vector3).copy(core.origin);
@@ -374,7 +377,7 @@ export class WaterfallView {
         pools.renderOrder = 3;
         for (const m of [water, pools]) {
           this.core.place(m, anchor[0], anchor[1], anchor[2]);
-          this.core.scene.add(m);
+          this.group.add(m);
           meshes.push(m);
         }
       }
@@ -384,7 +387,7 @@ export class WaterfallView {
     for (const [k, l] of this.live) {
       if (keep.has(k)) continue;
       for (const m of l.meshes) {
-        this.core.scene.remove(m);
+        this.group.remove(m);
         m.geometry.dispose();
       }
       this.live.delete(k);

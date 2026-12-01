@@ -109,6 +109,12 @@ export interface Loose {
    * moved: it is one's own from there on, and saved (places.ts).
    */
   touched?: boolean;
+  /** last posed coordinates applied to obj/mats so resting static items skip redundant updates */
+  poseX?: number;
+  poseY?: number;
+  poseZ?: number;
+  poseYaw?: number;
+  poseLie?: 'x' | 'z';
 }
 
 /** where a dropped thing comes to rest: the highest surface at (x, z) not above `fromY` */
@@ -366,6 +372,7 @@ export class LooseThings {
   private merged: MergedCar | null = null;
   private mergedLook: CarLook | null = null;
   private mergeDirty = true;
+  private mergeFrameDirty = true;
   private readonly mergeJobs: PendingLooseMerge[] = [];
   readonly mergeStats = { queued: 0, completed: 0, cancelled: 0, removals: 0, snapshotMs: 0, snapshotMaxMs: 0, guardMs: 0, guardMaxMs: 0, buildMs: 0, buildMaxMs: 0, leaseReads: 0, leaseReadMs: 0, leaseReadMaxMs: 0, publishGuards: 0, publishGuardMs: 0, publishGuardMaxMs: 0, captureArrays: 0, captureBytes: 0, quietStarts: 0, quietFrames: 0 };
   private readonly leasesOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mergeleases') !== '0';
@@ -420,6 +427,10 @@ export class LooseThings {
   private readonly containOut = { x: 0, z: 0, vx: 0, vz: 0 };
   private readonly zoneHit: { cr: Carrier | null; zone: CargoZone | null } = { cr: null, zone: null };
   private readonly capSup: Support = { y: 0, on: null, under: null };
+  private rebased = false;
+  private lastOriginX = NaN;
+  private lastOriginY = NaN;
+  private lastOriginZ = NaN;
 
   /** Place a non-riding loose item's object at (x, y, z) with its upright yaw or static side-lie quaternion (zero alloc). */
   private poseStatic(l: Loose): void {
@@ -441,6 +452,9 @@ export class LooseThings {
   ) {
     this.root.name = 'modcar:loose';
     core.scene.add(this.root);
+    core.onRebase?.(() => {
+      this.rebased = true;
+    });
   }
 
   addPart(inst: PartInstance, x: number, y: number, z: number, yaw = 0): Loose {
@@ -474,6 +488,7 @@ export class LooseThings {
           wrap.rotation.x = Math.PI / 2;
           wrap.position.y = (def.rim?.width ?? 0.15) / 2;
           l.obj.add(wrap);
+          l.poseYaw = NaN;
           this.mergeDirty = true;
           this.measure(l);
         });
@@ -567,6 +582,7 @@ export class LooseThings {
     l.obj.name = `loose:${item.item}`;
     // (its box for packing is its model's)
     l.box = undefined;
+    l.poseYaw = NaN;
     this.unmerge();
     this.dressItem(l, item);
     this.rev++;
@@ -776,6 +792,35 @@ export class LooseThings {
     this.litId = -1;
   }
 
+  /**
+   * Synchronously finalize the static loose merge during loading barriers (after `settled()`),
+   * preventing post-load unmerged draw spikes and multi-second background snapshot churn.
+   */
+  flushMerge(): void {
+    if (this.loads.size) return;
+    if (this.list.some((l) => !l.resting)) return;
+    for (const l of this.list) {
+      if (l.fresh !== undefined && (l.seatHow === 'given' || l.seatHow === 'laid')) {
+        l.fresh = undefined;
+        this.shapeStamp?.forget(l.obj);
+      }
+    }
+    const prevJobs = this.jobsOn;
+    // Cancel any partial sliced job and build once synchronously during the loading screen.
+    if (this.mergeJobs.length) {
+      for (const job of this.mergeJobs) job.merged.dispose();
+      this.mergeJobs.length = 0;
+      this.mergeDirty = true;
+    }
+    if (!this.mergeDirty && (this.merged || this.matteMerges.size)) return;
+    (this as unknown as { jobsOn: boolean }).jobsOn = false;
+    try {
+      this.tryMerge();
+    } finally {
+      (this as unknown as { jobsOn: boolean }).jobsOn = prevJobs;
+    }
+  }
+
   /** merge what lies still, once every model is in and nothing is falling */
   private tryMerge(): void {
     if (this.mergeDirty && this.mergeJobs.length) this.unmerge();
@@ -867,6 +912,7 @@ export class LooseThings {
       const look = this.mats.look('merged', { paint: 0x8f3a2c, paint2: 0xd8d4c8 });
       applyMaterials(merged.group, look, true);
       look.setCarFrame(this.root.matrixWorld);
+      merged.castThroughHull(false);
       this.merged = merged;
       this.mergedLook = look;
     }
@@ -876,6 +922,7 @@ export class LooseThings {
       const look = this.mats.look(`merged:matte:${gloss}`, { paint: 0x8f3a2c, paint2: 0xd8d4c8, matte: gloss });
       applyMaterials(merged.group, look, true);
       look.setCarFrame(this.root.matrixWorld);
+      merged.castThroughHull(false);
       this.matteMerges.set(gloss, { merged, look, ids: new Map(lot.map((e) => [e.uid, e.id])), lit: -1 });
     }
   }
@@ -892,7 +939,7 @@ export class LooseThings {
     if (!valid) { this.unmerge(); return; }
     const buildAt = performance.now();
     let ready: boolean;
-    try { ready = job.merged.step(0.5); }
+    try { ready = job.merged.step(2.5); }
     catch (error) { if (error instanceof MergeLeaseInvalidated) { this.unmerge(); return; } throw error; }
     const buildMs = performance.now() - buildAt;
     this.mergeStats.buildMs += buildMs;
@@ -905,6 +952,7 @@ export class LooseThings {
     const look = this.mats.look(matte === undefined ? 'merged' : `merged:matte:${matte}`, { paint: 0x8f3a2c, paint2: 0xd8d4c8, ...(matte === undefined ? {} : { matte }) });
     applyMaterials(merged.group, look, true);
     look.setCarFrame(this.root.matrixWorld);
+    merged.castThroughHull(false);
     if (matte === undefined) {
       for (const e of entries) {
         this.mergeIds.set(e.uid, e.id);
@@ -1632,6 +1680,7 @@ export class LooseThings {
       // (its heading, for whoever puts it down again)
       const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
       l.yaw = -e.y;
+      l.poseYaw = NaN;
       l.obj.updateMatrixWorld();
       this.mats.setFrameOf(ownerOf(l), l.obj.matrixWorld);
     }
@@ -1640,6 +1689,16 @@ export class LooseThings {
   update(dt: number): void {
     // the root sits at the world's origin, the things at their world positions under it
     this.core.place(this.root, 0, 0, 0);
+    const o = this.core.origin;
+    const ox = o ? o.x : 0;
+    const oy = o ? o.y : 0;
+    const oz = o ? o.z : 0;
+    const rebased = this.rebased || ox !== this.lastOriginX || oy !== this.lastOriginY || oz !== this.lastOriginZ;
+    this.rebased = false;
+    this.lastOriginX = ox;
+    this.lastOriginY = oy;
+    this.lastOriginZ = oz;
+    if (rebased) this.root.updateMatrixWorld();
     for (const l of this.list) {
       // thrown, flying; let fall, falling (onto the surface under it, as drawn: docs/V3/plan/finish.md §十九 step 6)
       if (l.fly) this.flyStep(l, dt);
@@ -1656,16 +1715,28 @@ export class LooseThings {
           this.shapeStamp?.forget(l.obj);
         }
       }
+      let dirty = false;
       if (!l.riding) {
-        this.poseStatic(l);
+        dirty =
+          rebased ||
+          l.poseX !== l.x ||
+          l.poseY !== l.y ||
+          l.poseZ !== l.z ||
+          l.poseYaw !== l.yaw ||
+          l.poseLie !== l.lie;
+        if (dirty) {
+          this.poseStatic(l);
+          l.poseX = l.x;
+          l.poseY = l.y;
+          l.poseZ = l.z;
+          l.poseYaw = l.yaw;
+          l.poseLie = l.lie;
+        }
       }
       // a part's wear follows it (polishing, cleaning and repair kits work on things lying about too); its dirt rises from its base
       if (l.part) {
         const own = ownerOf(l);
         const look = partLook(l.part, this.lookBuf);
-        this.mats.set(own, look);
-        const tire = l.part.sub.tire;
-        if (tire) this.mats.set(`${own}+tire`, looseTireLook(tire, this.tireBuf));
         const id = this.mergeIds.get(l.uid);
         const was = id !== undefined ? this.mergedAs.get(id) : undefined;
         if (this.merged && id !== undefined && was) {
@@ -1688,6 +1759,7 @@ export class LooseThings {
             was.paint !== look.paint ||
             was.cleanable !== cleanable
           ) {
+            this.mats.set(own, look);
             const patch = this.mergePatch;
             patch.paint = look.paint;
             patch.dirt = dirt;
@@ -1704,9 +1776,13 @@ export class LooseThings {
             was.paint = look.paint;
             was.cleanable = cleanable;
           }
+        } else {
+          this.mats.set(own, look);
+          const tire = l.part.sub.tire;
+          if (tire) this.mats.set(`${own}+tire`, looseTireLook(tire, this.tireBuf));
         }
       }
-      if (!l.riding) {
+      if (!l.riding && dirty) {
         l.obj.updateMatrixWorld();
         this.mats.setFrameOf(ownerOf(l), l.obj.matrixWorld);
       }
@@ -1722,9 +1798,13 @@ export class LooseThings {
         if (l.madeAs !== undefined && l.madeAs !== it.item) this.redress(l);
       }
     }
+    const prevMerged = this.merged;
+    const prevMatteSize = this.matteMerges.size;
     this.tryMerge();
     if(this.jobsOn)this.stepMerge();
-    if (this.mergedLook || this.matteMerges.size) {
+    if (this.merged !== prevMerged || this.matteMerges.size !== prevMatteSize) this.mergeFrameDirty = true;
+    if ((rebased || this.mergeFrameDirty) && (this.mergedLook || this.matteMerges.size)) {
+      this.mergeFrameDirty = false;
       this.root.updateMatrixWorld();
       this.mergedLook?.setCarFrame(this.root.matrixWorld);
       for (const m of this.matteMerges.values()) m.look.setCarFrame(this.root.matrixWorld);

@@ -1432,6 +1432,21 @@ export class ModPlayer {
 
   // ------------------------------------------------------------------ every frame on foot
 
+  /** Lightweight aim probe for script target selection (rt.aim): updates gaze + pick() without stepping world/env/loose. */
+  aimProbe(lookYaw: number, lookPitch: number): void {
+    const w = this.walker;
+    w.heading = lookYaw;
+    w.pitch = lookPitch;
+    w.eye(this.eye);
+    w.look(this.dir);
+    this.target = this.aside || this.huBusy ? null : this.pick();
+    if (this.aside) {
+      this.scrubAim = null;
+      this.paintAim = null;
+    }
+    if (this.scrub) this.stepScrub(0);
+  }
+
   update(dt: number, lookYaw: number, lookPitch: number, keys: { run: boolean; jump: boolean; drop: boolean; take: boolean; rmb?: boolean; forward: number; right: number; crouch?: boolean }): void {
     const w = this.walker;
     this.clock += dt;

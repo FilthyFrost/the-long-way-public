@@ -14,6 +14,7 @@ import { OUTLINE_BOUNDS_ENABLED, OutlineBounds } from './outlineBounds';
 import { ExactDepthPrepass, DEPTH_PREPASS_ENABLED } from './exactDepthPrepass';
 import { installSkyDepthMask, type SkyDepthMask } from './skyDepthMask';
 import { PostOverwrite, POST_OVERWRITE_ENABLED } from './postOverwrite';
+import type { OcclusionQueryPass } from './occlusionQuery';
 
 const fullscreenVertex = /* glsl */ `
 varying vec2 vUv;
@@ -80,6 +81,7 @@ export interface OutlineTarget {
 export class Frame {
   readonly rtScene: THREE.WebGLRenderTarget;
   readonly depthPrepass: ExactDepthPrepass | null;
+  occlusion: OcclusionQueryPass | null = null;
   skyDepthMask: SkyDepthMask | null = null;
   private skyDepthMaskSource: {sky: THREE.Mesh; scene: THREE.Scene; camera: THREE.Camera} | null = null;
   connectSkyDepthMask(sky: THREE.Mesh, scene: THREE.Scene, camera: THREE.Camera): void {
@@ -293,8 +295,7 @@ export class Frame {
         else if (ib > 0.5 && ia < 0.5) lit = litBand(e);
         return lit > 0.5 ? vec2(0.0, d) : vec2(d, 0.0);
       }
-      vec2 inkAt(vec2 uv) {
-        float a = texture2D(tHdr, uv).a;
+      vec2 inkAt(vec2 uv, float a) {
         vec2 w = uPaintTexel * max(1.0, 1.0 / (uPaintTexel.y * 1080.0));
         vec2 dx = vec2(w.x, 0.0);
         vec2 dy = vec2(0.0, w.y);
@@ -302,6 +303,8 @@ export class Frame {
         float l = texture2D(tHdr, uv - dx).a;
         float u = texture2D(tHdr, uv + dy).a;
         float d = texture2D(tHdr, uv - dy).a;
+        // Bit-exact early-out: every inkPair() returns 0 whenever min(a, neighbor) >= 0.23
+        if (min(a, min(min(r, l), min(u, d))) >= 0.23) return vec2(0.0);
         float r2 = texture2D(tHdr, uv + 2.0 * dx).a;
         float l2 = texture2D(tHdr, uv - 2.0 * dx).a;
         float u2 = texture2D(tHdr, uv + 2.0 * dy).a;
@@ -311,8 +314,7 @@ export class Frame {
 
       // The frame as paint: round each point four overlapping patches; the calmest gives its colour,
       // softly weighted (a hard choice flickers). Edges stay; everything between goes flat.
-      vec3 painted(vec2 uv) {
-        vec4 c0 = texture2D(tHdr, uv);
+      vec3 painted(vec2 uv, vec4 c0) {
         if (c0.a < ${p.paint.skipAlphaBelow.toFixed(2)}) return c0.rgb;
         float d = texture2D(tDepth, uv).r;
         #ifdef USE_REVERSED_DEPTH_BUFFER
@@ -329,16 +331,29 @@ export class Frame {
         if (r <= 0) return c0.rgb;
         vec3 m0 = vec3(0.0); vec3 m1 = vec3(0.0); vec3 m2 = vec3(0.0); vec3 m3 = vec3(0.0);
         vec3 s0 = vec3(0.0); vec3 s1 = vec3(0.0); vec3 s2 = vec3(0.0); vec3 s3 = vec3(0.0);
-        for (int j = -2; j <= 2; j++) {
-          for (int i = -2; i <= 2; i++) {
-            if (i < -r || i > r || j < -r || j > r) continue;
-            vec3 c = texture2D(tHdr, uv + vec2(float(i), float(j)) * uPaintTexel).rgb;
-            c = c / (1.0 + c);
-            vec3 cc = c * c;
-            if (i <= 0 && j <= 0) { m0 += c; s0 += cc; }
-            if (i >= 0 && j <= 0) { m1 += c; s1 += cc; }
-            if (i <= 0 && j >= 0) { m2 += c; s2 += cc; }
-            if (i >= 0 && j >= 0) { m3 += c; s3 += cc; }
+        if (r == 1) {
+          for (int j = -1; j <= 1; j++) {
+            for (int i = -1; i <= 1; i++) {
+              vec3 c = (i == 0 && j == 0) ? c0.rgb : texture2D(tHdr, uv + vec2(float(i), float(j)) * uPaintTexel).rgb;
+              c = c / (1.0 + c);
+              vec3 cc = c * c;
+              if (i <= 0 && j <= 0) { m0 += c; s0 += cc; }
+              if (i >= 0 && j <= 0) { m1 += c; s1 += cc; }
+              if (i <= 0 && j >= 0) { m2 += c; s2 += cc; }
+              if (i >= 0 && j >= 0) { m3 += c; s3 += cc; }
+            }
+          }
+        } else {
+          for (int j = -2; j <= 2; j++) {
+            for (int i = -2; i <= 2; i++) {
+              vec3 c = (i == 0 && j == 0) ? c0.rgb : texture2D(tHdr, uv + vec2(float(i), float(j)) * uPaintTexel).rgb;
+              c = c / (1.0 + c);
+              vec3 cc = c * c;
+              if (i <= 0 && j <= 0) { m0 += c; s0 += cc; }
+              if (i >= 0 && j <= 0) { m1 += c; s1 += cc; }
+              if (i <= 0 && j >= 0) { m2 += c; s2 += cc; }
+              if (i >= 0 && j >= 0) { m3 += c; s3 += cc; }
+            }
           }
         }
         float n = float((r + 1) * (r + 1));
@@ -396,8 +411,9 @@ export class Frame {
         return mix(c, c * uInkColor, uInk * ink * max(face, uLayer.z));
       }
       void main() {
-        vec3 c = (uPaint > 0.5 ? painted(vUv) : texture2D(tHdr, vUv).rgb) + texture2D(tBloom, vUv).rgb * uBloom;
-        vec2 ink = inkAt(vUv);
+        vec4 hdr0 = texture2D(tHdr, vUv);
+        vec3 c = (uPaint > 0.5 ? painted(vUv, hdr0) : hdr0.rgb) + texture2D(tBloom, vUv).rgb * uBloom;
+        vec2 ink = inkAt(vUv, hdr0.a);
         c = mix(c, c * uInkColor, uInk * ink.x);
         // the outline of what is being looked at, in light, breathing (the same on screen at any exposure)
         c = mix(c, uLitLine / max(uExposure, 0.1), ink.y * (0.78 + 0.22 * sin(uTime * 3.0)));
@@ -405,13 +421,16 @@ export class Frame {
         // 0.25, nothing else does): where a tree or a pillar stands between, the walk comes up short — a shadow in the air
         if (uShaft.z > 0.002) {
           vec2 dir = uShaft.xy - vUv;
-          float acc = 0.0;
-          for (int i = 1; i <= 12; i++) {
-            vec4 s = texture2D(tHdr, vUv + dir * (float(i) / 12.0) * 0.92);
-            acc += step(abs(s.a - 0.25), 0.05) * min(dot(s.rgb, vec3(0.3333)), 3.0);
-          }
           vec2 q = dir * vec2(uAspect, 1.0);
-          c += uShaftColor * (acc / 12.0) * uShaft.z * exp(-dot(q, q) * 2.4);
+          float sf = uShaft.z * exp(-dot(q, q) * 2.4);
+          if (sf > 0.0005) {
+            float acc = 0.0;
+            for (int i = 1; i <= 12; i++) {
+              vec4 s = texture2D(tHdr, vUv + dir * (float(i) / 12.0) * 0.92);
+              acc += step(abs(s.a - 0.25), 0.05) * min(dot(s.rgb, vec3(0.3333)), 3.0);
+            }
+            c += uShaftColor * (acc / 12.0) * sf;
+          }
         }
         // the thing carried, laid over what is behind it
         if (uLayer.x > 0.0) c = overLayer(c);
@@ -420,7 +439,7 @@ export class Frame {
         c *= uExposure;
         // the night's eye: what is dim goes to a blue grey (the eye's rods), the lights and the painted sky keep their colours
         if (uNight > 0.01) {
-          float a0 = texture2D(tHdr, vUv).a;
+          float a0 = hdr0.a;
           float ln = dot(c, vec3(0.2126, 0.7152, 0.0722));
           float kn = uNight * (1.0 - smoothstep(0.06, 0.45, ln)) * (1.0 - step(abs(a0 - 0.25), 0.05) * (1.0 - layerCover)) * 0.7;
           c = mix(c, vec3(ln) * vec3(0.6, 0.82, 1.3), kn);
@@ -703,7 +722,12 @@ export class Frame {
     const receipt: FramePreparationReceipt = { status: 'failed', materials: 0, elapsedMs: 0 };
     const group = new THREE.Group();
     group.name = 'loading:frame-finish-programs';
+    const outlineGroup = new THREE.Group();
+    outlineGroup.name = 'loading:frame-outline-programs';
     const geometry = this.quad.geometry;
+    const partGeo = new THREE.BufferGeometry();
+    partGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+    partGeo.setAttribute('aPartId', new THREE.Float32BufferAttribute([1, 1, 1], 1));
     const materials: THREE.ShaderMaterial[] = [this.bloomFirst, this.bloomDown, this.bloomUp, this.finalMat];
     // SMAAPass keeps these materials private in the addon. Reading them here
     // avoids a render and leaves the addon itself unchanged; absent fields are
@@ -718,19 +742,79 @@ export class Frame {
       mesh.frustumCulled = false;
       group.add(mesh);
     }
-    receipt.materials = materials.length;
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    const w = Math.max(1, size.x);
+    const h = Math.max(1, size.y);
+    this.fit(w, h);
+    const rtLayer = this.layerTarget(w, h);
+    const rtOutline = this.ensureOutline(w, h);
+    if (this.outlineMat) {
+      const m = new THREE.Mesh(geometry, this.outlineMat);
+      m.frustumCulled = false;
+      outlineGroup.add(m);
+    }
+    if (this.outlinePartMat) {
+      const m = new THREE.Mesh(partGeo, this.outlinePartMat);
+      m.frustumCulled = false;
+      outlineGroup.add(m);
+    }
+    receipt.materials = materials.length + outlineGroup.children.length;
+    const r = this.renderer;
+    const prevTarget = r.getRenderTarget();
+    const prevFace = r.getActiveCubeFace();
+    const prevMip = r.getActiveMipmapLevel();
+    const prevViewport = r.getViewport(new THREE.Vector4());
+    const prevScissor = r.getScissor(new THREE.Vector4());
+    const prevScissorTest = r.getScissorTest();
     try {
-      const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-      this.fit(size.x, size.y);
-      await this.renderer.compileAsync(group, camera, this.scene);
+      if (typeof r.initRenderTarget === 'function') {
+        for (const rt of [this.rtScene, rtLayer, rtOutline, this.rtBackdrop, ...(this.rtFinal ? [this.rtFinal] : []), ...this.rtDown, ...this.rtUp]) {
+          r.initRenderTarget(rt);
+        }
+      }
+      r.setRenderTarget(this.rtFinal ?? null);
+      const pMain = r.compileAsync(group, camera, this.scene);
+      r.setRenderTarget(rtOutline);
+      const pOutline = outlineGroup.children.length ? r.compileAsync(outlineGroup, camera, this.outlineScene) : Promise.resolve();
+      r.setRenderTarget(prevTarget, prevFace, prevMip);
+      r.setViewport(prevViewport);
+      r.setScissor(prevScissor);
+      r.setScissorTest(prevScissorTest);
+      await Promise.all([pMain, pOutline]);
       receipt.status = 'ready';
     } catch (error) {
       receipt.reason = String(error);
     } finally {
+      r.setRenderTarget(prevTarget, prevFace, prevMip);
+      r.setViewport(prevViewport);
+      r.setScissor(prevScissor);
+      r.setScissorTest(prevScissorTest);
       group.clear();
+      outlineGroup.clear();
+      partGeo.dispose();
       receipt.elapsedMs = performance.now() - started;
     }
     return receipt;
+  }
+
+  /** Descriptors for warm-drawing Frame post-process and outline shaders against matching target formats. */
+  warmDrawDescriptors(camera: THREE.Camera): Array<{ owner: string; targetKind: 'hdrNonMsaa' | 'byte'; material: THREE.ShaderMaterial; hasPartId?: boolean; camera: THREE.Camera }> {
+    const out: Array<{ owner: string; targetKind: 'hdrNonMsaa' | 'byte'; material: THREE.ShaderMaterial; hasPartId?: boolean; camera: THREE.Camera }> = [
+      { owner: 'frame:bloomFirst', targetKind: 'hdrNonMsaa', material: this.bloomFirst, camera: this.camera },
+      { owner: 'frame:bloomDown', targetKind: 'hdrNonMsaa', material: this.bloomDown, camera: this.camera },
+      { owner: 'frame:bloomUp', targetKind: 'hdrNonMsaa', material: this.bloomUp, camera: this.camera },
+      { owner: 'frame:finalMat', targetKind: 'byte', material: this.finalMat, camera: this.camera },
+    ];
+    const smaa = this.smaaPass as unknown as Record<string, unknown> | null;
+    for (const key of ['_materialEdges', '_materialWeights', '_materialBlend']) {
+      const material = smaa?.[key];
+      if (material instanceof THREE.ShaderMaterial) {
+        out.push({ owner: `frame:smaa:${key}`, targetKind: 'byte', material, camera: this.camera });
+      }
+    }
+    if (this.outlineMat) out.push({ owner: 'frame:outlineMat', targetKind: 'byte', material: this.outlineMat, camera });
+    if (this.outlinePartMat) out.push({ owner: 'frame:outlinePartMat', targetKind: 'byte', material: this.outlinePartMat, hasPartId: true, camera });
+    return out;
   }
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number, studio = false): void {
@@ -749,10 +833,14 @@ export class Frame {
     r.setRenderTarget(this.rtScene);
     r.setClearColor(0x000000, 0);
     r.clear();
+    const occ = !studio ? this.occlusion : null;
+    occ?.applyVisibility(camera);
     try {
       if (!studio && this.depthPrepass) this.depthPrepass.renderMain(r, scene, camera, this.rtScene, this.skyDepthMask ?? undefined);
       else r.render(scene, camera);
+      occ?.issueQueries(r, camera);
     } finally {
+      occ?.restoreVisibility();
       if (lay) lay.root.visible = true;
     }
     this.rtSceneIsWorld = !studio;

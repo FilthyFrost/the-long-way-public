@@ -57,6 +57,8 @@ export const GROUND_PAINT = /* glsl */ `
   #endif
   // thin strokes following the contours of the land, a pixel or two wide at any distance
   float rtContour(vec3 pos, vec3 n, vec2 w, float dist) {
+    // Bit-exact early-out: smoothstep(25, 80, dist) == 0 for dist <= 25 and smoothstep(0.03, 0.16, 1 - n.y) == 0 for n.y >= 0.97
+    if (dist < 25.0 || n.y > 0.97) return 0.0;
     // (G6: further apart and no two the same way apart, most of each stroke left out — in even rows of short dashes they
     // were courses of brick up every slope)
     float x = rtWorldY(pos) / 4.4 + (rtNoiseAt(w, 96.0).g - 0.5) * 3.2 + (rtNoiseAt(w + 17.0, 23.0).b - 0.5) * 0.9;
@@ -185,7 +187,7 @@ export const GROUND_PAINT = /* glsl */ `
     }
 
     // ---- tone: slope to the sun, then brushwork that fades out with distance
-    float s6 = rtStrokeAt(w, 6.0) - 0.5;
+    float s6 = dist < 70.0 ? rtStrokeAt(w, 6.0) - 0.5 : 0.0;
     float s27 = rtStrokeAt(w + vec2(17.0, 5.0), 27.0) - 0.5;
     float s95 = rtStrokeAt(w + vec2(-41.0, 73.0), 95.0) - 0.5;
     float brush = (s6 * 0.6 * (1.0 - smoothstep(22.0, 55.0, dist))
@@ -583,6 +585,7 @@ export function terrainMaterial(cover = false): THREE.ShaderMaterial {
       ${GROUND_VARYINGS}
       attribute vec4 aBiomeW;
       attribute vec4 aGround;
+      attribute float aLift;
       #ifdef RT_COVER
       attribute vec2 aCover;
       #endif
@@ -608,6 +611,8 @@ export function terrainMaterial(cover = false): THREE.ShaderMaterial {
         #else
         vec4 rtWorld = modelMatrix * vec4(position, 1.0);
         #endif
+        float distFromEye = length(rtWorld.xyz - cameraPosition);
+        rtWorld.y += aLift * smoothstep(550.0, 1400.0, distFromEye);
         if (uClampBox.z > uClampBox.x && rtWorld.x > uClampBox.x && rtWorld.x < uClampBox.z && rtWorld.z > uClampBox.y && rtWorld.z < uClampBox.w) {
           rtWorld.y = min(rtWorld.y, uClampBase + texture2D(tClamp, (rtWorld.xz - uClampBox.xy) / (uClampBox.zw - uClampBox.xy)).r);
         }
@@ -731,12 +736,15 @@ export function roadStripMaterial(cover = false): THREE.ShaderMaterial {
         float aa = fwidth(vRoad.x) * 1.5 + 0.004;
         float sh = rtShadow(vPos, n);
 
-        // ---- open ground beside the road
-        vec3 groundAlb;
-        vec3 ground = rtPaintedGround(vPos, n, vBiomeW, vGround, dist, sh, groundAlb);
+        // ---- open ground beside the road (bit-exact skip on interior pavement where paved==1, shoulder==1, creep==0)
+        float lot = abs(vRoad.w);
+        vec3 groundAlb = vec3(0.0);
+        vec3 ground = vec3(0.0);
+        if (ad >= 2.15 || deck > 0.001 || lot > 0.003) {
+          ground = rtPaintedGround(vPos, n, vBiomeW, vGround, dist, sh, groundAlb);
+        }
         // ---- the ground of a place by the road: packed gravel worn bare by wheels, or an old forecourt
         // of concrete slabs; the grass is coming back from the edges and up through every crack
-        float lot = abs(vRoad.w);
         if (lot > 0.003) {
           vec4 ln = rtNoiseAt(w, 9.0);
           float edge = smoothstep(0.3, 0.62, lot + (ln.r - 0.5) * 0.42 + (rtNoiseAt(w, 2.3).g - 0.5) * 0.2);

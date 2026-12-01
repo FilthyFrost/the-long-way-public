@@ -139,8 +139,7 @@ export class MenuSettings {
       this.keys.resetAll(this.draft.lang);
       return;
     }
-    // Preserve `tried` and `lang`? Restoring true engine defaults while keeping `tried`
-    const next: Settings = { ...DEFAULT_SETTINGS, tried: this.draft.tried };
+    const next: Settings = { ...DEFAULT_SETTINGS };
     this.applyDraft(next, true);
   }
 

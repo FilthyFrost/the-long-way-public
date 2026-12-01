@@ -61,6 +61,7 @@ export class PartThumbs {
   private idleResolve: ((url: string | null) => void) | null = null;
   private warming = false;
   private readonly warmOwned = new Set<THREE.Material>();
+  private warmTex: THREE.DataTexture | null = null;
   readonly prepareStats = { models: 0, failed: 0, completed: false, totalMs: 0, waitMaxMs: 0, reason: '' };
   private readonly toon = new Map<string, THREE.MeshToonMaterial>();
   private readonly ramp: THREE.DataTexture;
@@ -177,10 +178,66 @@ export class PartThumbs {
         } catch { this.prepareStats.failed++; }
         finally { for (const child of [...this.scene.children]) if (!previousChildren.has(child)) this.scene.remove(child); }
       }
+      if (!this.disposed && !this.warmTex && typeof (renderer as { getContext?: unknown }).getContext === 'function') {
+        const ownLookReason = await this.warmOwnLook(renderer);
+        if (ownLookReason) { this.prepareStats.reason = ownLookReason; return; }
+      }
       this.prepareStats.completed = !this.disposed;
     } finally {
       this.prepareStats.totalMs = performance.now() - started;
       this.warming = false;
+    }
+  }
+
+  /** Warm & retain representative ownLook MeshToonMaterial variants (map, vertexColors, plain DoubleSide)
+   * on the thumbnail renderer until dispose() so onMaterialDispose does not evict their WebGLPrograms. */
+  private async warmOwnLook(renderer: THREE.WebGLRenderer): Promise<string> {
+    this.warmTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+    this.warmTex.colorSpace = THREE.SRGBColorSpace;
+    this.warmTex.needsUpdate = true;
+    const group = new THREE.Group();
+    const geos: THREE.BufferGeometry[] = [];
+    const addVariant = (withMap: boolean, withColor: boolean): void => {
+      const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+      if (withColor) {
+        const count = geo.getAttribute('position').count;
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3));
+      }
+      const mat = new THREE.MeshToonMaterial({
+        map: withMap ? this.warmTex : null,
+        vertexColors: !withMap && withColor,
+        color: 0xffffff,
+        gradientMap: this.ramp,
+        side: THREE.DoubleSide,
+      });
+      this.warmOwned.add(mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      const line = new THREE.Mesh(geo, this.ink);
+      line.matrixAutoUpdate = false;
+      mesh.add(line);
+      geos.push(geo);
+      group.add(mesh);
+    };
+    addVariant(true, false);
+    addVariant(false, true);
+    addVariant(false, false);
+
+    const previousChildren = new Set(this.scene.children);
+    const box = new THREE.Box3(new THREE.Vector3(-0.05, -0.05, -0.05), new THREE.Vector3(0.05, 0.05, 0.05));
+    try {
+      this.scene.add(group);
+      this.shoot(renderer, box, true);
+      const waitStarted = performance.now();
+      const reason = await this.waitSubmitted(renderer);
+      this.prepareStats.waitMaxMs = Math.max(this.prepareStats.waitMaxMs, performance.now() - waitStarted);
+      if (reason && reason !== 'no-fence') return reason;
+      return '';
+    } catch {
+      this.prepareStats.failed++;
+      return '';
+    } finally {
+      for (const child of [...this.scene.children]) if (!previousChildren.has(child)) this.scene.remove(child);
+      for (const g of geos) g.dispose();
     }
   }
 
@@ -218,6 +275,8 @@ export class PartThumbs {
     for (const material of this.toon.values()) material.dispose();
     for (const material of this.warmOwned) material.dispose();
     this.warmOwned.clear();
+    this.warmTex?.dispose();
+    this.warmTex = null;
     this.toon.clear(); this.ramp.dispose(); this.ink.dispose();
   }
 

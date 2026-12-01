@@ -234,19 +234,30 @@ float rtFbm(vec2 w, float metres) {
 
 // ---------------------------------------------------------------------------------------- shadows
 float rtShadowTap(sampler2D map, vec3 uvz, float bias) {
-  float s = 0.0;
-  for (int i = -1; i <= 1; i++) {
-    for (int j = -1; j <= 1; j++) {
-      float d = texture2D(map, uvz.xy + vec2(float(i), float(j)) * uShadowParams.w).r;
-      #ifdef USE_REVERSED_DEPTH_BUFFER
-      // (reversed: nearer the light is greater)
-      s += step(d, uvz.z + bias);
-      #else
-      s += step(uvz.z - bias, d);
-      #endif
-    }
-  }
-  return s / 9.0;
+  // Straight-line 4-tap bilinear PCF: C0-continuous anti-aliased shadow edges with 56% fewer fetches than 3x3
+  float texel = uShadowParams.w;
+  vec2 tc = uvz.xy / texel - 0.5;
+  vec2 b = (floor(tc) + 0.5) * texel;
+  vec2 f = fract(tc);
+  float d00 = texture2D(map, b).r;
+  float d10 = texture2D(map, b + vec2(texel, 0.0)).r;
+  float d01 = texture2D(map, b + vec2(0.0, texel)).r;
+  float d11 = texture2D(map, b + vec2(texel, texel)).r;
+  #ifdef USE_REVERSED_DEPTH_BUFFER
+  // (reversed: nearer the light is greater)
+  float t = uvz.z + bias;
+  float s00 = step(d00, t);
+  float s10 = step(d10, t);
+  float s01 = step(d01, t);
+  float s11 = step(d11, t);
+  #else
+  float t = uvz.z - bias;
+  float s00 = step(t, d00);
+  float s10 = step(t, d10);
+  float s01 = step(t, d01);
+  float s11 = step(t, d11);
+  #endif
+  return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
 }
 // Broad cloud shadows sliding over the land: field-sized, crossing at the wind's pace.
 float rtCloudShade(vec3 pos) {
@@ -263,15 +274,27 @@ float rtCloudShade(vec3 pos) {
 float rtShadowMap(vec3 pos, vec3 n) {
   if (uShadowParams.x < 0.5) return 1.0;
   if (dot(n, uSunDir) <= 0.0) return 1.0;
-  vec4 c0 = uShadowMat0 * vec4(pos + n * uShadowParams.y * 2.0, 1.0);
-  if (all(greaterThan(c0.xyz, vec3(0.03))) && all(lessThan(c0.xyz, vec3(0.97)))) return rtShadowTap(uShadowMap0, c0.xyz, 0.0012);
+  // Cascade Shadow Union: sample high-res near cascade first (early-out if fully shadowed),
+  // then union with far cascade so far-only casters (trees, roofs, buildings) are never erased inside near box.
+  vec4 c0 = uShadowMat0 * vec4(pos + n * uShadowParams.y * 1.35, 1.0);
+  bool inNear = all(greaterThan(c0.xyz, vec3(0.01))) && all(lessThan(c0.xyz, vec3(0.99)));
+  float s0 = 1.0;
+  float nearWeight = 0.0;
+  if (inNear) {
+    s0 = rtShadowTap(uShadowMap0, c0.xyz, 0.00085);
+    vec2 e0 = abs(c0.xy - 0.5) * 2.0;
+    nearWeight = 1.0 - smoothstep(0.82, 0.98, max(e0.x, e0.y));
+    if (s0 <= 0.001 && nearWeight >= 0.999) return 0.0;
+  }
+  float sFar = 1.0;
   vec4 c1 = uShadowMat1 * vec4(pos + n * uShadowParams.z * 1.6, 1.0);
   if (all(greaterThan(c1.xyz, vec3(0.0))) && all(lessThan(c1.xyz, vec3(1.0)))) {
     float s = rtShadowTap(uShadowMap1, c1.xyz, 0.0009);
     vec2 e = abs(c1.xy - 0.5) * 2.0;
-    return mix(s, 1.0, smoothstep(0.8, 1.0, max(e.x, e.y)));
+    sFar = mix(s, 1.0, smoothstep(0.8, 1.0, max(e.x, e.y)));
   }
-  return 1.0;
+  if (inNear) return mix(sFar, min(s0, sFar), nearWeight);
+  return sFar;
 }
 float rtShadow(vec3 pos, vec3 n) {
   return rtShadowMap(pos, n) * rtCloudShade(pos);
@@ -507,18 +530,21 @@ vec3 rtLight(vec3 albedo, vec3 n, float shadow, float ao) {
 // Headlights: elliptical optical shaping (low beam wide & flat-topped near-field; high beam narrow & far-reaching).
 vec3 rtHeadlight(vec3 albedo, vec3 n, vec3 pos) {
   vec3 L = uHeadPos - pos;
-  float d = length(L);
+  float d2 = dot(L, L);
+  float fwdRaw = -dot(L, uHeadDir);
+  if (fwdRaw <= 0.0 || d2 > uHeadReach * 80.0) return vec3(0.0);
+  float d = sqrt(d2);
   L /= max(d, 1e-3);
   vec3 toP = -L;
   vec3 right = normalize(cross(uHeadDir, vec3(0.0, 1.0, 0.0)) + vec3(1e-5, 0.0, 0.0));
   vec3 up = cross(right, uHeadDir);
-  float fwd = dot(toP, uHeadDir);
+  float fwd = fwdRaw / max(d, 1e-3);
   float sx = dot(toP, right) * uHeadShape.x;
   float sy = dot(toP, up) * uHeadShape.y;
   float syCut = sy > 0.0 ? sy * mix(1.0, 1.45, step(1.2, uHeadShape.y)) : sy;
   float c = fwd / max(sqrt(fwd * fwd + sx * sx + syCut * syCut), 1e-4);
   float cone = smoothstep(uHeadCone.x, uHeadCone.y, c) + 0.16 * smoothstep(uHeadCone.z, uHeadCone.w, c);
-  float att = 1.0 / (1.0 + d * d / uHeadReach);
+  float att = 1.0 / (1.0 + d2 / uHeadReach);
   float ndl = max(dot(n, L), 0.0) * 0.75 + 0.25;
   return albedo * uHeadColor * cone * att * ndl;
 }

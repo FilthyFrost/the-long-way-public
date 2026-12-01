@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export const POST_OVERWRITE_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('postoverwrite') === '1';
+export const POST_OVERWRITE_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('postoverwrite') !== '0';
 const POSITIONS = [-1,-1,0,3,-1,0,-1,3,0] as const;
 const MATERIAL_STATE = ['vertexShader','fragmentShader','glslVersion','precision','side','blending','transparent','opacity','depthTest','depthWrite','depthFunc','colorWrite','stencilWrite','alphaTest','alphaHash','alphaToCoverage','premultipliedAlpha','wireframe','clipping','clipIntersection','clipShadows','polygonOffset','toneMapped','dithering','fog','lights','onBeforeCompile','customProgramCacheKey','onBeforeRender','forceSinglePass'] as const;
 type MaterialRecord = {values:unknown[]; defines:Record<string,unknown>; extensions:Record<string,unknown>};

@@ -11,6 +11,7 @@ import { crownMaterial } from '../../render/crownMaterial';
 import { crownAtlasMaterial } from './crownAtlasMaterial';
 import { streamedCrownPrograms, type CrownProgramPreparation } from './streamedCrownPrograms';
 import { globals } from '../../render/shaderlib';
+import { LAYER_MIRROR_ONLY } from '../../render/mirror';
 import { LAYER_SHADOW_FAR } from '../../render/shadow';
 import { CROWN_STRIDE, type CrownLookup } from './crownData';
 import { atlasLayers, atlasRowsOf, putLayer } from './crownAtlas';
@@ -29,12 +30,16 @@ import { floraMaterial } from '../flora/material';
 
 /** within these (m) a tree is drawn at its nearest level, and at its second; a shrub within its own */
 export { CROWN_STRIDE };
-export const CROWN_NEAR = 70;
-export const CROWN_MID = 200;
-export const SHRUB_NEAR = 35;
-export const SHRUB_MID = 110;
+export const CROWN_NEAR = 52;
+export const CROWN_MID = 185;
+export const SHRUB_NEAR = 25;
+export const SHRUB_MID = 85;
 /** a tree inside a thick wood is drawn a level lower from this far on (m) */
-const INSIDE_FROM = 40;
+const INSIDE_FROM = 32;
+/** spatial chunk edge lengths (m) for 3D levels 0 and 1 (shifted by half-chunk so (0, 0) is centered) */
+const CHUNK_SIZE = [192, 320] as const;
+const CHUNK_INIT_CAP = 32;
+const CHUNK_IDLE_MS = 15000;
 /** the trees this near the wide shadow map's middle are drawn into it (m, beyond their crown) */
 const SHADOW_REACH = 96;
 /** far pictures being baked in the worker at once at most, and how long one unused is kept (ms) */
@@ -59,22 +64,32 @@ function fadeWidth(edge: number): number {
   return Math.max(2, Math.abs(edge) * 0.06);
 }
 
+interface FarMeta {
+  material: THREE.ShaderMaterial;
+  atlasModels: THREE.BufferGeometry[];
+  baked: boolean[];
+  baking: boolean[];
+  rows: 1 | 2;
+  gone?: boolean;
+  idleSince?: number;
+  kit?: boolean;
+}
+
+interface PackMeta {
+  pack: VariantPack;
+  material: THREE.Material;
+  order: number;
+  name?: string;
+}
+
 interface Draw {
   runPack?: VariantPack;
   variantPruner?: VariantIndexPruner | null;
-  /** a species' far trees: the model of each variant its far picture is baked from (a layer each) */
-  atlasModels?: THREE.BufferGeometry[];
-  /** which layers are in, and which are being baked in the worker */
-  baked?: boolean[];
-  baking?: boolean[];
-  /** the rows of its pictures (two where its trees have leaves to lose: crownAtlas.ts atlasRowsOf) */
-  rows?: 1 | 2;
+  farMeta?: FarMeta;
   /** its species let go of (a bake that comes back after is dropped) */
   gone?: boolean;
-  /** since when its far pictures have had no tree to draw (ms) */
+  /** since when an idle spatial chunk has had no tree to draw (ms) */
   idleSince?: number;
-  /** its far pictures baked from the plant toolkit's atlas */
-  kit?: boolean;
   mesh: THREE.InstancedMesh;
   look: THREE.InstancedBufferAttribute;
   tree: THREE.InstancedBufferAttribute;
@@ -88,7 +103,10 @@ interface Draw {
   slots: Slot[];
   dirtyFrom: number;
   dirtyTo: number;
+  boundsDirty: boolean;
+  maxReach: number;
   cap: number;
+  initCap: number;
   geometry: THREE.BufferGeometry;
   material: THREE.Material;
   shadow: boolean;
@@ -99,6 +117,9 @@ interface Draw {
   own?: boolean;
   sx?: number;
   sy?: number;
+  mirrorOnly?: boolean;
+  chunkLevel?: 0 | 1 | 2;
+  chunkKey?: string;
 }
 
 interface Slot {
@@ -131,6 +152,8 @@ interface Tile {
   waiting?: boolean;
   /** its trees drawn as themselves when it was last set out (the cap counts them while it is kept as it is) */
   uniques?: number;
+  /** whether mirror reflection impostors were populated when this tile was last classified */
+  mirrorActive?: boolean;
   levels: number[];
   eye: THREE.Vector3;
   rotation: THREE.Quaternion;
@@ -167,10 +190,18 @@ interface Species {
   radius: number;
   /** none: not grown; growing: in the worker; ready: its draws are here */
   state: 'none' | 'growing' | 'ready';
-  /** near and middle: its variants packed (crowns/variantPack.ts) */
-  packs: Draw[] | null;
-  /** its far trees: one draw, the pictures of its variants the layers of one array (the tree's own picked) */
+  /** near and middle pack metadata (shared across spatial chunks) */
+  packMeta: [PackMeta, PackMeta] | null;
+  /** spatial chunks per level (0: near, 1: mid) */
+  packChunks: [Map<string, Draw>, Map<string, Draw>];
+  /** far atlas metadata (shared across far unchunked draw and mirrorFar) */
+  farMeta: FarMeta | null;
+  /** unchunked far impostor draw (1 per species, frustumCulled = true, renderOrder = 8) */
   far: Draw | null;
+  /** mirror-only impostor draw for close trees (< CROWN_MID) rendered only during MirrorPass */
+  mirrorFar: Draw | null;
+  /** pooled empty chunk draws per level (0, 1) awaiting reuse or idle eviction */
+  idleDraws: [Draw[], Draw[]];
   /** the shadow map's, its variants packed as well */
   shadow: Draw | null;
   /** since when none of its draws has had a tree (ms) */
@@ -217,6 +248,9 @@ export class CrownView implements CrownLookup {
   private tokens = 0;
   private changed = true;
   private originMoved = true;
+  private mirrorWas = false;
+  private readonly offMirror: (() => void) | null;
+  private readonly mirrorHidden: THREE.Mesh[] = [];
   private readonly last = new Float64Array(20);
   /** what the last frame drew: trees, by level, and into the shadow map */
   readonly drawn = { levels: [0, 0, 0], shadows: 0, triangles: 0, ground: 0, unique: 0, uniqueKept: 0 };
@@ -226,6 +260,7 @@ export class CrownView implements CrownLookup {
   constructor(private readonly core: RenderCore) {
     this.variantMulti=VARIANT_MULTI_ENABLED?installVariantMulti(core.renderer,camera=>camera===core.camera&&core.renderer.getRenderTarget()===core.frame.rtScene):null;
     this.variantRuns=!VARIANT_MULTI_ENABLED&&VARIANT_RUNS_ENABLED?installVariantRuns(core.renderer,camera=>camera===core.camera&&core.renderer.getRenderTarget()===core.frame.rtScene):null;
+    this.offMirror = this.core.mirror?.onMirror?.(() => this.beforeMirror(), () => this.afterMirror()) ?? null;
     this.group.name = 'crowns';
     this.material = crownMaterial();
     // every species known, none grown: its measure only (the scatter sizes its trees by it)
@@ -234,7 +269,7 @@ export class CrownView implements CrownLookup {
       const own = kit && KIT_OF[family] !== undefined;
       const m = measureOf(family, own);
       this.byFamily.set(family, this.species.length);
-      this.species.push({ family, def, kit: own, bright: own && floraKind(KIT_OF[family]).look.bright === true, height: m.height, radius: m.radius, state: 'none', packs: null, far: null, shadow: null });
+      this.species.push({ family, def, kit: own, bright: own && floraKind(KIT_OF[family]).look.bright === true, height: m.height, radius: m.radius, state: 'none', packMeta: null, packChunks: [new Map(), new Map()], farMeta: null, far: null, mirrorFar: null, idleDraws: [[], []], shadow: null });
     }
     // the ground's plants the toolkit grows (scene/crowns/species.ts GROUND_KIT): only with the toolkit, else the plant atlas draws them
     // (all of them in light tones: a small plant in the sun is not a crown's deep inside)
@@ -244,7 +279,7 @@ export class CrownView implements CrownLookup {
         const m = measureOf(family, true);
         const def: SpeciesDef = { variants: [{ seed: 7, grow: { kind: 'special', form: 'saguaro' } }], bark: 'wood', sway: floraKind(kind).look.sway, small: true };
         this.byFamily.set(family, this.species.length);
-        this.species.push({ family, def, kit: true, ground: true, bright: true, height: m.height, radius: m.radius, state: 'none', packs: null, far: null, shadow: null });
+        this.species.push({ family, def, kit: true, ground: true, bright: true, height: m.height, radius: m.radius, state: 'none', packMeta: null, packChunks: [new Map(), new Map()], farMeta: null, far: null, mirrorFar: null, idleDraws: [[], []], shadow: null });
       }
     }
   }
@@ -306,7 +341,7 @@ export class CrownView implements CrownLookup {
       draw.own = true;
       cast.own = true;
       // (at its variant's height, its reach near its variant's: where it fades in from it, it does not grow or shrink)
-      if (s.packs) s.sizes ??= sizeOf(s.packs[0].geometry, VARIANTS);
+      if (s.packMeta) s.sizes ??= sizeOf(s.packMeta[0].pack.geometry, VARIANTS);
       const mine = sizeOf(g);
       const sizes = s.sizes ?? mine;
       const k = Math.min(Math.round(va), sizes.length / 2 - 1) * 2;
@@ -353,13 +388,14 @@ export class CrownView implements CrownLookup {
   private install(s: Species, g: Grown): void {
     const grown = g.species;
     const look = s.kit ? floraMaterial() : this.material;
-    s.packs = [this.makePack(grown.near, look, false, 1), this.makePack(grown.mid, look, false, 2)];
+    s.packMeta = [
+      { pack: grown.near, material: look, order: 1 },
+      { pack: grown.mid, material: look, order: 2 },
+    ];
     if (!grown.shadow || grown.far.length === 0) {
       // (a plant of the ground: near and middle only, nothing to the shadow map; counted as the ground's)
-      for (const d of s.packs) {
-        d.name = 'flora:ground-kit';
-        d.mesh.name = d.name;
-      }
+      s.packMeta[0].name = 'flora:ground-kit';
+      s.packMeta[1].name = 'flora:ground-kit';
       s.state = 'ready';
       s.idleSince = undefined;
       this.growStats.grown++;
@@ -367,17 +403,17 @@ export class CrownView implements CrownLookup {
       if (g.inWorker) this.growStats.inWorker++;
       return;
     }
-    // the far level: a picture baked of each variant, the layers of one array, one draw
+    // the far level: a picture baked of each variant, the layers of one array, shared across spatial chunks
     const variants = grown.far.length;
     const material = crownAtlasMaterial(variants);
-    const far = this.makeDraw(this.billboard, material, false, 3);
-    far.packed = true;
-    far.atlasModels = grown.far;
-    far.baked = new Array<boolean>(variants).fill(false);
-    far.baking = new Array<boolean>(variants).fill(false);
-    far.rows = grown.far.some((m) => atlasRowsOf(m) === 2) ? 2 : 1;
-    if (s.kit) far.kit = true;
-    s.far = far;
+    s.farMeta = {
+      material,
+      atlasModels: grown.far,
+      baked: new Array<boolean>(variants).fill(false),
+      baking: new Array<boolean>(variants).fill(false),
+      rows: grown.far.some((m) => atlasRowsOf(m) === 2) ? 2 : 1,
+      kit: s.kit || undefined,
+    };
     s.shadow = this.makePack(grown.shadow, this.material, true);
     s.state = 'ready';
     s.idleSince = undefined;
@@ -386,25 +422,99 @@ export class CrownView implements CrownLookup {
     if (g.inWorker) this.growStats.inWorker++;
   }
 
+  /** look up or allocate a spatial chunk Draw for (species, level, worldX, worldZ); far & ground stay unchunked */
+  private chunkFor(s: Species, level: 0 | 1 | 2, wx: number, wz: number): Draw {
+    if (level === 2) {
+      if (s.far) return s.far;
+      const fm = s.farMeta!;
+      const dr = this.makeDraw(this.billboard, fm.material, false, 8);
+      dr.packed = true;
+      dr.farMeta = fm;
+      dr.mesh.userData.crownLod = 2;
+      dr.chunkLevel = 2;
+      s.far = dr;
+      return dr;
+    }
+    let key = '0';
+    if (!s.ground) {
+      const cs = CHUNK_SIZE[level];
+      key = `${Math.floor((wx + cs * 0.5) / cs)},${Math.floor((wz + cs * 0.5) / cs)}`;
+    }
+    const map = s.packChunks[level];
+    let dr = map.get(key);
+    if (dr) return dr;
+    const idle = s.idleDraws[level].pop();
+    if (idle) {
+      idle.idleSince = undefined;
+      idle.chunkKey = key;
+      idle.boundsDirty = true;
+      idle.maxReach = 0;
+      map.set(key, idle);
+      return idle;
+    }
+    const meta = s.packMeta![level];
+    dr = this.makePack(meta.pack, meta.material, false, meta.order, s.ground ? 64 : CHUNK_INIT_CAP);
+    if (meta.name) {
+      dr.name = meta.name;
+      dr.mesh.name = meta.name;
+    }
+    dr.mesh.userData.crownLod = level;
+    dr.chunkLevel = level;
+    dr.chunkKey = key;
+    map.set(key, dr);
+    return dr;
+  }
+
+  private ensureMirrorFar(s: Species): Draw {
+    if (s.mirrorFar) return s.mirrorFar;
+    const fm = s.farMeta!;
+    const dr = this.makeDraw(this.billboard, fm.material, false, 8, CHUNK_INIT_CAP, true);
+    dr.packed = true;
+    dr.farMeta = fm;
+    dr.mesh.userData.crownLod = 2;
+    s.mirrorFar = dr;
+    return dr;
+  }
+
   /** a species no tree of has been drawn for a while let go of: its draws, its models, its far pictures */
   private letGo(s: Species): void {
-    for (const d of [...s.packs!, ...(s.far ? [s.far] : []), ...(s.shadow ? [s.shadow] : [])]) {
+    const draws: Draw[] = [
+      ...s.packChunks[0].values(),
+      ...s.packChunks[1].values(),
+      ...s.idleDraws[0],
+      ...s.idleDraws[1],
+      ...(s.far ? [s.far] : []),
+      ...(s.mirrorFar ? [s.mirrorFar] : []),
+      ...(s.shadow ? [s.shadow] : []),
+    ];
+    for (const d of draws) {
       d.gone = true;
       this.group.remove(d.mesh);
-      if (d.packed && d.geometry !== this.billboard) d.geometry.dispose();
       d.mesh.geometry.dispose();
       d.mesh.dispose();
     }
-    if (s.far) {
-      const u = (s.far.material as THREE.ShaderMaterial).uniforms;
+    if (s.packMeta) {
+      s.packMeta[0].pack.geometry.dispose();
+      s.packMeta[1].pack.geometry.dispose();
+    }
+    if (s.shadow) s.shadow.geometry.dispose();
+    if (s.farMeta) {
+      s.farMeta.gone = true;
+      const u = s.farMeta.material.uniforms;
       if (u.tNormalAtlas.value) this.atlasStats.residentBytes -= 2 * u.tNormalAtlas.value.image.data.byteLength;
       u.tNormalAtlas.value?.dispose();
       u.tPaintAtlas.value?.dispose();
-      s.far.material.dispose();
-      for (const m of s.far.atlasModels!) m.dispose();
+      s.farMeta.material.dispose();
+      for (const m of s.farMeta.atlasModels) m.dispose();
     }
-    s.packs = null;
+    s.packChunks[0].clear();
+    s.packChunks[1].clear();
+    s.idleDraws[0].length = 0;
+    s.idleDraws[1].length = 0;
+    s.packMeta = null;
+    s.farMeta = null;
     s.far = null;
+    s.mirrorFar = null;
     s.shadow = null;
     s.state = 'none';
     this.growStats.letGo++;
@@ -488,8 +598,8 @@ export class CrownView implements CrownLookup {
   }
 
   /** a draw of a species' variants, packed (crowns/variantPack.ts) */
-  private makePack(pack: VariantPack, material: THREE.Material, shadow: boolean, order = 0): Draw {
-    const d = this.makeDraw(pack.geometry, material, shadow, order);
+  private makePack(pack: VariantPack, material: THREE.Material, shadow: boolean, order = 0, initCap = 64): Draw {
+    const d = this.makeDraw(pack.geometry, material, shadow, order, initCap);
     if (VARIANT_MULTI_ENABLED && !shadow && variantMultiPackEligible(pack)) {d.runPack=pack;registerVariantMulti(d.mesh,pack);}
     else if (VARIANT_RUNS_ENABLED && !shadow && pack.variants>=8) {d.runPack=pack;registerVariantRuns(d.mesh,pack);}
     else if (VARIANT_PRUNE_ENABLED && !shadow) d.variantPruner = VariantIndexPruner.create(pack);
@@ -499,16 +609,16 @@ export class CrownView implements CrownLookup {
     return d;
   }
 
-  private makeDraw(model: THREE.BufferGeometry, material: THREE.Material, shadow: boolean, order = 0): Draw {
+  private makeDraw(model: THREE.BufferGeometry, material: THREE.Material, shadow: boolean, order = 0, initCap = 64, mirrorOnly = false): Draw {
     const none = null as unknown as THREE.InstancedBufferAttribute;
-    const d: Draw = { mesh: null as unknown as THREE.InstancedMesh, look: none, tree: none, fade: none, pick: none, packed: false, perTris: (model.index?.count ?? 0) / 3, slots: [], dirtyFrom: Infinity, dirtyTo: 0, cap: 0, geometry: model, material, shadow, order };
-    this.grow(d, 64);
+    const d: Draw = { mesh: null as unknown as THREE.InstancedMesh, look: none, tree: none, fade: none, pick: none, packed: false, perTris: (model.index?.count ?? 0) / 3, slots: [], dirtyFrom: Infinity, dirtyTo: 0, boundsDirty: true, maxReach: 0, cap: 0, initCap, geometry: model, material, shadow, order, mirrorOnly };
+    this.grow(d, initCap);
     return d;
   }
 
   /** room for at least `need` instances in a draw: its mesh made anew with room to spare */
   private grow(d: Draw, need: number): void {
-    const cap = Math.max(64, Math.ceil(need * 1.5));
+    const cap = Math.max(d.initCap, Math.ceil(need * 1.5));
     const g = new THREE.BufferGeometry();
     // (the model's own attributes, shared: one buffer on the GPU whatever the number of draws)
     for (const [name, attr] of Object.entries(d.geometry.attributes)) g.setAttribute(name, attr);
@@ -527,20 +637,26 @@ export class CrownView implements CrownLookup {
     g.setAttribute('aPick', pick);
     const mesh = new THREE.InstancedMesh(g, d.material, cap);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    mesh.frustumCulled = false;
+    mesh.frustumCulled = !d.shadow && !d.mirrorOnly;
     mesh.renderOrder = d.order;
     if (d.name) mesh.name = d.name;
+    if (d.chunkLevel !== undefined) mesh.userData.crownLod = d.chunkLevel;
     // (a pack draws one variant of the tree's: what the budget counts, harness/shots/perf_gate.mjs)
     if (d.packed) mesh.userData.trisEach = d.perTris;
     mesh.count = 0;
     mesh.visible = false;
     if (d.shadow) mesh.layers.set(LAYER_SHADOW_FAR);
+    else if (d.mirrorOnly) {
+      mesh.layers.set(LAYER_MIRROR_ONLY);
+      mesh.userData.mirrorOnly = true;
+    }
     if (d.mesh) {
       mesh.instanceMatrix.array.set(d.mesh.instanceMatrix.array);
       look.array.set(d.look.array);
       tree.array.set(d.tree.array);
       fade.array.set(d.fade.array);
       pick.array.set(d.pick.array);
+      if (d.mesh.userData.crownLod !== undefined) mesh.userData.crownLod = d.mesh.userData.crownLod;
       this.group.remove(d.mesh);
       d.mesh.geometry.dispose();
       d.mesh.dispose();
@@ -552,6 +668,7 @@ export class CrownView implements CrownLookup {
     d.fade = fade;
     d.pick = pick;
     d.cap = cap;
+    d.boundsDirty = true;
     if(d.runPack){if(VARIANT_MULTI_ENABLED)registerVariantMulti(mesh,d.runPack);else registerVariantRuns(mesh,d.runPack);}
   }
 
@@ -559,6 +676,7 @@ export class CrownView implements CrownLookup {
   private removeSlot(slot: Slot): void {
     const d = slot.draw, i = slot.index;
     const tail = d.slots.pop()!;
+    d.boundsDirty = true;
     if (tail === slot) return;
     for (const a of [d.mesh.instanceMatrix, d.look, d.tree, d.fade, d.pick]) {
       const width = a.itemSize;
@@ -590,11 +708,13 @@ export class CrownView implements CrownLookup {
     const i = slot.index;
     d.dirtyFrom = Math.min(i, d.dirtyFrom);
     d.dirtyTo = Math.max(i, d.dirtyTo);
+    d.boundsDirty = true;
     const m = d.mesh.instanceMatrix.array as Float32Array;
     const c = Math.cos(data[o + 3]);
     const s = Math.sin(data[o + 3]);
     const sx = data[o + 4] * (d.sx ?? 1);
     const sy = data[o + 5] * (d.sy ?? 1);
+    d.maxReach = Math.max(d.maxReach, data[o + 14] * (d.sx ?? 1));
     d.fade.setXYZ(i, fade, data[o + 15] * 0.4, fadeWidth(fade));
     // (a pack draws the tree's own variant; a draw of one model has nothing to pick)
     (d.pick.array as Float32Array)[i] = d.packed ? variant : 0;
@@ -627,26 +747,35 @@ export class CrownView implements CrownLookup {
     t[i * 4 + 3] = sy;
   }
 
-  /** has the camera, the origin or the tiles changed since the last frame written */
+  /** has the camera, the origin, the mirror state or the tiles changed since the last frame written */
   private moved(): boolean {
     const cam = this.core.camera;
     const o = this.core.origin;
     const L = this.last;
     const sun = globals.uSunDir.value;
+    const mirrorActive = !!(this.core.mirror?.enabled && this.core.mirror.plane !== null);
+    const mirrorFlipped = mirrorActive !== this.mirrorWas;
     const now = [cam.position.x, cam.position.y, cam.position.z, cam.quaternion.x, cam.quaternion.y, cam.quaternion.z, cam.quaternion.w, o.x, o.y, o.z, cam.fov, cam.aspect, sun.x, sun.y, sun.z];
-    let same = !this.changed;
+    let same = !this.changed && !mirrorFlipped;
     for (let i = 0; i < now.length; i++) {
       if (same && Math.abs(L[i] - now[i]) > (i < 3 ? 0.8 : i < 7 ? 0.003 : i >= 12 ? 0.025 : 1e-6)) same = false;
     }
     if (same) return false;
+    this.mirrorWas = mirrorActive;
     this.originMoved = L[7] !== o.x || L[8] !== o.y || L[9] !== o.z;
     for (let i = 0; i < now.length; i++) L[i] = now[i];
     this.changed = false;
     return true;
   }
 
+  /** Mark origin-dependent instances dirty immediately on rebase (even while WorldView is culled). */
+  onRebase(): void {
+    this.changed = true;
+  }
+
   /** every frame, before the shadow map and the frame are drawn */
   update(): void {
+    if (!this.group.visible || (this.group.parent && !this.group.parent.visible)) return;
     if (!this.moved()) return;
     this.write();
   }
@@ -655,11 +784,12 @@ export class CrownView implements CrownLookup {
     const cam = this.core.camera;
     cam.updateMatrixWorld();
     proj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    frustum.setFromProjectionMatrix(proj);
+    frustum.setFromProjectionMatrix(proj, cam.coordinateSystem, cam.reversedDepth);
     const sun = globals.uSunDir.value;
     // A caster outside one of these planes casts its entire shadow away from view.
     // The positive margin covers the small camera/light changes between tile updates.
     const castingPlanes = frustum.planes.filter(plane => plane.normal.dot(sun) > 0.15);
+    const mirrorActive = this.mirrorWas;
     const ox = this.core.origin.x;
     const oy = this.core.origin.y;
     const oz = this.core.origin.z;
@@ -691,11 +821,12 @@ export class CrownView implements CrownLookup {
           const o = i * CROWN_STRIDE;
           const s = this.ensure(d[o + 6]);
           if (!s) {
-            for (let k = 0; k < 3; k++) this.assign(t, i * 3 + k, undefined, d, o, 0, 0, 0, 0, 0, 0);
+            for (let k = 0; k < 4; k++) this.assign(t, i * 4 + k, undefined, d, o, 0, 0, 0, 0, 0, 0);
             waiting = true;
             continue;
           }
-          this.assign(t, i * 3, s.packs![t.ground], d, o, d[o] - ox, d[o + 1] - oy, d[o + 2] - oz, s.def.sway, s.bright ? 2 : 0, d[o + 7]);
+          const draw = this.chunkFor(s, t.ground, d[o], d[o + 2]);
+          this.assign(t, i * 4, draw, d, o, d[o] - ox, d[o + 1] - oy, d[o + 2] - oz, s.def.sway, s.bright ? 2 : 0, d[o + 7]);
           t.levels[t.ground]++;
         }
         t.waiting = waiting;
@@ -714,7 +845,7 @@ export class CrownView implements CrownLookup {
       const state = !inView && !inShadow ? 'outside' : far && !inShadow ? 'far' : 'near';
       // Both LODs are resident either side of a boundary. The shader updates the
       // blend as the camera moves between these guarded CPU classification updates.
-      const reuse = state !== 'near' || (t.eye.distanceToSquared(cam.position) < 2.25
+      const reuse = state !== 'near' || (t.mirrorActive === mirrorActive && t.eye.distanceToSquared(cam.position) < 2.25
         && Math.abs(t.rotation.dot(cam.quaternion)) > 0.99998 && t.sun.distanceToSquared(sun) < 0.0025 && t.fov === cam.fov && t.aspect === cam.aspect);
       if (state === t.state && reuse && !this.originMoved) {
         for (let l = 0; l < 3; l++) lv[l] += t.levels[l];
@@ -726,6 +857,7 @@ export class CrownView implements CrownLookup {
       t.rotation.copy(cam.quaternion);
       t.fov = cam.fov;
       t.aspect = cam.aspect;
+      t.mirrorActive = mirrorActive;
       t.state = state;
       t.waiting = false;
       t.levels.fill(0);
@@ -749,18 +881,18 @@ export class CrownView implements CrownLookup {
         if (!s) {
           // (its species not grown yet: nothing drawn for it now; its tile is set out again once it is)
           t.waiting = true;
-          for (let k = 0; k < 3; k++) this.assign(t, i * 3 + k, undefined, d, o, 0, 0, 0, 0, 0, 0);
+          for (let k = 0; k < 4; k++) this.assign(t, i * 4 + k, undefined, d, o, 0, 0, 0, 0, 0, 0);
           continue;
         }
         const def = s.def;
         const sway = def.sway;
         const bark = (def.bark === 'accent' ? 1 : 0) + (s.bright ? 2 : 0);
-        let main: Draw | undefined, next: Draw | undefined, shadow: Draw | undefined;
+        let main: Draw | undefined, next: Draw | undefined, shadow: Draw | undefined, mirrorFar: Draw | undefined;
         // (a tree drawn as itself throws its own shadow)
         let ownShadow: Draw | undefined;
         let cut = 0;
         if (state === 'far') {
-          main = s.far!;
+          main = this.chunkFor(s, 2, d[o], d[o + 2]);
           t.levels[2]++;
         } else if (inView) {
           sphere.center.set(px, py + H * 0.5, pz);
@@ -784,17 +916,20 @@ export class CrownView implements CrownLookup {
             }
             if (own && Math.abs(dist - UNIQUE_RANGE) < fadeWidth(UNIQUE_RANGE) + 4) {
               main = own;
-              next = s.packs![0];
+              next = this.chunkFor(s, 0, d[o], d[o + 2]);
               cut = UNIQUE_RANGE;
             } else if (own && dist < UNIQUE_RANGE) {
               main = own;
             } else if (Math.abs(dist - edge) < fadeWidth(edge) + 4) {
               const lower = edge === near ? 0 : 1;
-              main = s.packs![lower];
-              next = lower === 0 ? s.packs![1] : s.far!;
+              main = this.chunkFor(s, lower, d[o], d[o + 2]);
+              next = lower === 0 ? this.chunkFor(s, 1, d[o], d[o + 2]) : this.chunkFor(s, 2, d[o], d[o + 2]);
               cut = edge;
             } else {
-              main = level < 2 ? s.packs![level] : s.far!;
+              main = level < 2 ? this.chunkFor(s, level, d[o], d[o + 2]) : this.chunkFor(s, 2, d[o], d[o + 2]);
+            }
+            if (mirrorActive && s.farMeta && (level < 2 || cut !== 0)) {
+              mirrorFar = this.ensureMirrorFar(s);
             }
             t.levels[level]++;
           }
@@ -804,9 +939,10 @@ export class CrownView implements CrownLookup {
           const radius = Math.hypot(R, H * 0.55) + 9;
           if (castingPlanes.every(plane => plane.distanceToPoint(sphere.center) >= -radius)) shadow = ownShadow ?? s.shadow!;
         }
-        this.assign(t, i * 3, main, d, o, px, py, pz, sway, bark, va, -cut);
-        this.assign(t, i * 3 + 1, next, d, o, px, py, pz, sway, bark, va, cut);
-        this.assign(t, i * 3 + 2, shadow, d, o, px, py, pz, sway, bark, va);
+        this.assign(t, i * 4, main, d, o, px, py, pz, sway, bark, va, -cut);
+        this.assign(t, i * 4 + 1, next, d, o, px, py, pz, sway, bark, va, cut);
+        this.assign(t, i * 4 + 2, shadow, d, o, px, py, pz, sway, bark, va);
+        this.assign(t, i * 4 + 3, mirrorFar, d, o, px, py, pz, sway, bark, va, 0);
       }
       for (let l = 0; l < 3; l++) lv[l] += t.levels[l];
     }
@@ -814,33 +950,56 @@ export class CrownView implements CrownLookup {
     // (a far picture is some ten milliseconds to bake: in the worker, the trees drawn once theirs comes back — on the
     // main thread, one in a frame lengthened that frame each time a new kind of tree came into the far band)
     const now = performance.now();
-    const finish = (dr: Draw): void => {
+    const finish = (dr: Draw, ready = true): void => {
       const count = dr.slots.length;
-      let ready = true;
-      if (dr.atlasModels) {
-        const u = (dr.material as THREE.ShaderMaterial).uniforms;
-        const baked = dr.baked!;
-        if (count) dr.idleSince = undefined;
-        if (count) {
-          // every variant's picture asked for (a tree whose layer is not in yet is not drawn: its layer is blank)
-          for (let v = 0; v < baked.length; v++) {
-            if (baked[v] || dr.baking![v]) continue;
-            if (CrownView.bakeAtOnce) this.giveLayer(dr, v, bakeNow(dr.atlasModels[v], dr.kit === true));
-            else if (this.inFlight < BAKES_IN_FLIGHT) this.bakeLayer(dr, v);
-          }
-        } else if (u.tNormalAtlas.value && (dr.idleSince ??= now) < now - ATLAS_KEEP_MS) {
-          // (kept a while unused: trees going in and out of the far band are not baked again and again)
-          this.atlasStats.residentBytes -= 2 * u.tNormalAtlas.value.image.data.byteLength;
-          for (const channel of [u.tNormalAtlas, u.tPaintAtlas]) {
-            channel.value.dispose();
-            channel.value = null;
-          }
-          baked.fill(false);
-        }
-        ready = baked.some(Boolean);
-      }
       dr.mesh.count = count;
-      dr.mesh.visible = count > 0 && ready;
+      dr.mesh.visible = dr.mirrorOnly ? false : count > 0 && ready;
+      if (!dr.shadow && count > 0) {
+        let bs = dr.mesh.boundingSphere;
+        if (dr.boundsDirty || !bs) {
+          const m = dr.mesh.instanceMatrix.array as Float32Array;
+          const f = dr.fade.array as Float32Array;
+          let x0 = Infinity, y0 = Infinity, z0 = Infinity;
+          let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+          for (let i = 0; i < count; i++) {
+            const k = i * 16;
+            const px = m[k + 12], py = m[k + 13], pz = m[k + 14];
+            const h = f[i * 3 + 1] * 2.5;
+            if (px < x0) x0 = px;
+            if (px > x1) x1 = px;
+            if (py < y0) y0 = py;
+            const topY = py + h;
+            if (topY > y1) y1 = topY;
+            if (pz < z0) z0 = pz;
+            if (pz > z1) z1 = pz;
+          }
+          const cx = (x0 + x1) * 0.5;
+          const cy = (y0 + y1) * 0.5;
+          const cz = (z0 + z1) * 0.5;
+          const radius = Math.hypot((x1 - x0) * 0.5 + dr.maxReach, (y1 - y0) * 0.5, (z1 - z0) * 0.5 + dr.maxReach) + 2.5;
+          if (!bs) {
+            bs = new THREE.Sphere();
+            dr.mesh.boundingSphere = bs;
+          }
+          bs.center.set(cx, cy, cz);
+          bs.radius = radius;
+          let bb = dr.mesh.boundingBox;
+          if (!bb) {
+            bb = new THREE.Box3();
+            dr.mesh.boundingBox = bb;
+          }
+          const pad = dr.maxReach + 2.5;
+          bb.min.set(x0 - pad, y0 - 1.0, z0 - pad);
+          bb.max.set(x1 + pad, y1 + 2.5, z1 + pad);
+          dr.boundsDirty = false;
+        }
+        if (dr.chunkLevel === 2) {
+          dr.mesh.renderOrder = 8;
+        } else {
+          const cDist = Math.max(0, bs.center.distanceTo(cam.position) - bs.radius);
+          dr.mesh.renderOrder = 1 + Math.min(7, Math.floor(cDist / 64));
+        }
+      }
       const end = Math.min(dr.dirtyTo + 1, count);
       if (end > dr.dirtyFrom) {
         for (const attr of [dr.mesh.instanceMatrix, dr.look, dr.tree, dr.fade, dr.pick]) {
@@ -853,7 +1012,7 @@ export class CrownView implements CrownLookup {
       dr.dirtyTo = 0;
       dr.variantPruner?.apply(dr.mesh.geometry, dr.pick, count);
       if (dr.shadow) shadows += count;
-      else triangles += count * dr.perTris;
+      else if (!dr.mirrorOnly) triangles += count * dr.perTris;
     };
     for (const [k, u] of this.uniques) {
       if (!u.draw) {
@@ -871,11 +1030,66 @@ export class CrownView implements CrownLookup {
     }
     for (const s of this.species) {
       if (s.state !== 'ready') continue;
-      s.packs!.forEach(finish);
-      if (s.far) finish(s.far);
+      let farReady = true;
+      const farTotal = (s.far?.slots.length ?? 0) + (s.mirrorFar?.slots.length ?? 0);
+      if (s.farMeta) {
+        const fm = s.farMeta;
+        const u = fm.material.uniforms;
+        if (farTotal > 0) {
+          fm.idleSince = undefined;
+          for (let v = 0; v < fm.baked.length; v++) {
+            if (fm.baked[v] || fm.baking[v]) continue;
+            if (CrownView.bakeAtOnce) this.giveLayer(fm, v, bakeNow(fm.atlasModels[v], fm.kit === true));
+            else if (this.inFlight < BAKES_IN_FLIGHT) this.bakeLayer(fm, v);
+          }
+        } else if (u.tNormalAtlas.value && (fm.idleSince ??= now) < now - ATLAS_KEEP_MS) {
+          // (kept a while unused: trees going in and out of the far band are not baked again and again)
+          this.atlasStats.residentBytes -= 2 * u.tNormalAtlas.value.image.data.byteLength;
+          for (const channel of [u.tNormalAtlas, u.tPaintAtlas]) {
+            channel.value.dispose();
+            channel.value = null;
+          }
+          fm.baked.fill(false);
+        }
+        farReady = fm.baked.some(Boolean);
+      }
+      let anyDrawn = (s.shadow?.slots.length ?? 0) > 0 || (s.mirrorFar?.slots.length ?? 0) > 0;
+      for (const level of [0, 1] as const) {
+        const map = s.packChunks[level];
+        for (const [ck, dr] of map) {
+          finish(dr);
+          if (dr.slots.length > 0) {
+            anyDrawn = true;
+          } else {
+            map.delete(ck);
+            dr.idleSince = now;
+            dr.maxReach = 0;
+            s.idleDraws[level].push(dr);
+          }
+        }
+      }
+      if (s.far) {
+        finish(s.far, farReady);
+        if (s.far.slots.length > 0) anyDrawn = true;
+      }
+      if (s.mirrorFar) finish(s.mirrorFar, farReady);
       if (s.shadow) finish(s.shadow);
+      // Prune pooled empty chunk Draws idle longer than CHUNK_IDLE_MS
+      for (const level of [0, 1] as const) {
+        const pool = s.idleDraws[level];
+        for (let idx = pool.length - 1; idx >= 0; idx--) {
+          const dr = pool[idx];
+          if ((dr.idleSince ??= now) < now - CHUNK_IDLE_MS) {
+            this.group.remove(dr.mesh);
+            dr.mesh.geometry.dispose();
+            dr.mesh.dispose();
+            pool[idx] = pool[pool.length - 1];
+            pool.pop();
+          }
+        }
+      }
       // (no tree of it drawn for a while: let go of, grown again should one come)
-      if (s.packs!.some((dr) => dr.slots.length > 0) || (s.far?.slots.length ?? 0) > 0 || (s.shadow?.slots.length ?? 0) > 0) s.idleSince = undefined;
+      if (anyDrawn) s.idleSince = undefined;
       else if ((s.idleSince ??= now) < now - SPECIES_KEEP_MS) this.letGo(s);
     }
     this.drawn.shadows = shadows;
@@ -888,58 +1102,102 @@ export class CrownView implements CrownLookup {
   }
 
   /** a variant's far picture baked in the worker (or here, should the worker fail), its trees drawn from the next frame on */
-  private bakeLayer(dr: Draw, v: number): void {
-    dr.baking![v] = true;
+  private bakeLayer(fm: FarMeta, v: number): void {
+    fm.baking[v] = true;
     this.inFlight++;
-    const model = dr.atlasModels![v];
-    void bakeLater(model, dr.kit === true).then((b) => {
+    const model = fm.atlasModels[v];
+    void bakeLater(model, fm.kit === true).then((b) => {
       this.inFlight--;
-      dr.baking![v] = false;
-      if (this.disposed || dr.gone) return;
-      this.giveLayer(dr, v, b ?? bakeNow(model, dr.kit === true));
+      fm.baking[v] = false;
+      if (this.disposed || fm.gone) return;
+      this.giveLayer(fm, v, b ?? bakeNow(model, fm.kit === true));
       // (the next frame sets the trees out again: theirs drawn now it is here)
       this.changed = true;
     });
   }
 
   /** a variant's far picture into its layer of the species' arrays (made, blank, with the first) */
-  private giveLayer(dr: Draw, v: number, b: Baked): void {
-    const u = (dr.material as THREE.ShaderMaterial).uniforms;
+  private giveLayer(fm: FarMeta, v: number, b: Baked): void {
+    const u = fm.material.uniforms;
     const atlas = b.atlas;
     let normals = u.tNormalAtlas.value as THREE.DataArrayTexture | null;
     let paint = u.tPaintAtlas.value as THREE.DataArrayTexture | null;
     if (!normals || !paint) {
-      const layers = dr.baked!.length;
-      normals = atlasLayers(atlas.width, dr.rows!, layers);
-      paint = atlasLayers(atlas.width, dr.rows!, layers);
+      const layers = fm.baked.length;
+      normals = atlasLayers(atlas.width, fm.rows, layers);
+      paint = atlasLayers(atlas.width, fm.rows, layers);
       u.tNormalAtlas.value = normals;
       u.tPaintAtlas.value = paint;
-      u.uAtlasRows.value = dr.rows!;
+      u.uAtlasRows.value = fm.rows;
       this.atlasStats.residentBytes += 2 * (normals.image as { data: Uint8Array }).data.byteLength;
     }
     putLayer(normals, v, atlas.normals, atlas.width, atlas.height);
     putLayer(paint, v, atlas.paint, atlas.width, atlas.height);
     put3(u.uCards.value as Float32Array, v, atlas.radius, atlas.bottom, atlas.top - atlas.bottom);
-    dr.baked![v] = true;
+    fm.baked[v] = true;
     this.atlasStats.bakedMs += b.ms;
     this.atlasStats.bakes++;
     if (b.inWorker) this.atlasStats.inWorker++;
+  }
+
+  private beforeMirror(): void {
+    this.mirrorHidden.length = 0;
+    for (const u of this.uniques.values()) {
+      const m = u.draw?.mesh;
+      if (m && m.visible) {
+        m.visible = false;
+        this.mirrorHidden.push(m);
+      }
+    }
+    for (const s of this.species) {
+      if (s.state !== 'ready') continue;
+      for (const level of [0, 1] as const) {
+        for (const dr of s.packChunks[level].values()) {
+          if (dr.mesh.visible) {
+            dr.mesh.visible = false;
+            this.mirrorHidden.push(dr.mesh);
+          }
+        }
+      }
+      if (s.mirrorFar && s.mirrorFar.slots.length > 0 && s.farMeta?.baked.some(Boolean)) {
+        s.mirrorFar.mesh.visible = true;
+      }
+    }
+  }
+
+  private afterMirror(): void {
+    for (const m of this.mirrorHidden) m.visible = true;
+    this.mirrorHidden.length = 0;
+    for (const s of this.species) {
+      if (s.mirrorFar) s.mirrorFar.mesh.visible = false;
+    }
   }
 
   /** far pictures wanted and not yet baked (or being baked) — the performance gate waits for none before it times a frame */
   get pendingBakes(): number {
     let n = 0;
     for (const s of this.species) {
-      if (s.state === 'ready' && s.far && s.far.slots.length > 0) for (const b of s.far.baked!) if (!b) n++;
+      if (s.state !== 'ready' || !s.farMeta) continue;
+      const active = (s.far?.slots.length ?? 0) > 0 || (s.mirrorFar?.slots.length ?? 0) > 0;
+      if (active) for (const b of s.farMeta.baked) if (!b) n++;
     }
     // (and the species being grown: their pictures come after them)
     return n + this.growing;
   }
 
-  /** the draws this view holds (for the budget: two packs, its far trees and its shadow's pack for each species grown) */
+  /** the logical draws this view holds (for the budget: two packs, its far trees and its shadow's pack for each species grown) */
   get drawCount(): number {
     let n = 0;
     for (const s of this.species) if (s.state === 'ready') n += s.ground ? 2 : 4;
+    return n;
+  }
+
+  /** number of currently active spatial chunk Draws across ready species */
+  get activeChunkCount(): number {
+    let n = 0;
+    for (const s of this.species) {
+      if (s.state === 'ready') n += s.packChunks[0].size + s.packChunks[1].size + (s.far && s.far.slots.length > 0 ? 1 : 0);
+    }
     return n;
   }
 
@@ -950,6 +1208,7 @@ export class CrownView implements CrownLookup {
   }
 
   dispose(): void {
+    this.offMirror?.();
     this.loadingPrograms?.dispose();
     this.loadingPrograms = null;
     this.variantMulti?.dispose();

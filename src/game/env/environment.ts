@@ -72,6 +72,9 @@ export class Environment {
   private eyeDark = 0;
   /** screenshot mode: no strip-by-strip cloud updates; prepareShot() draws the whole cube when needed */
   shotMode = false;
+  private deferClouds = false;
+  skipCloudsUpdate = false;
+  private initCloudsStarted = false;
   private shotKey = '';
   private lastCover = 0.3;
   private readonly cloudDrift = new THREE.Vector2();
@@ -105,6 +108,32 @@ export class Environment {
     this.precip = new Precipitation(core.scene, core.quality.density);
     const q = core.quality.msaa >= 4 ? 'high' : core.quality.msaa >= 2 ? 'med' : 'low';
     this.clouds = new Clouds(core.renderer, seed, { size: STYLE.clouds.cubeSize[q], steps: STYLE.clouds.steps[q] });
+  }
+
+  /** Defer synchronous initial cloud cubemap draw until shader compilation finishes. */
+  deferInitialClouds(on: boolean): void {
+    this.deferClouds = on;
+    if (this.clouds) this.clouds.deferInitialDraw = on;
+    if (!on) this.initCloudsStarted = false;
+  }
+
+  /** Step sliced initial cloud cubemap draw during loading. */
+  stepInitialClouds(maxStrips = 4, budgetMs = 10): { done: boolean; progress: number } {
+    if (!this.clouds) {
+      this.deferClouds = false;
+      return { done: true, progress: 1 };
+    }
+    if (!this.initCloudsStarted) {
+      this.initCloudsStarted = true;
+      this.clouds.beginInitDraw(this.camX, this.camZ, this.lastCover, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, this.lastTime);
+    }
+    const res = this.clouds.stepInitDraw(maxStrips, budgetMs);
+    if (res.done) {
+      this.cloudsNow = false;
+      this.deferClouds = false;
+      this.initCloudsStarted = false;
+    }
+    return res;
   }
 
   /** Screenshot mode: draw the whole cloud cube if the camera, light or cover changed since the last one. */
@@ -299,6 +328,7 @@ export class Environment {
     // cumulus by day; under a full overcast the deck takes over. An event's own deck arrives as a front
     // from upwind (and leaves downwind), so only fair weather's overcast is laid over the whole sky at once
     const deck = THREE.MathUtils.smoothstep(w.front > 0 ? w.overcastCalm : w.overcast, 0.35, 0.85);
+    const stormDeck = Math.max(deck, w.front * THREE.MathUtils.smoothstep(w.overcast, 0.35, 0.85));
     const upwind = w.frontSide < 0 ? -1 : 1;
     skyUniforms.uStorm.value.set(Math.cos(w.windDir) * upwind, Math.sin(w.windDir) * upwind, w.front, Math.min(1, w.fall * 1.4));
     skyUniforms.uDeck.value.set(deck, w.rain * 0.7, this.cloudOff.x, this.cloudOff.y);
@@ -309,6 +339,7 @@ export class Environment {
     skyUniforms.uBankShade.value.copy(look.cloudShade);
     skyUniforms.uDeckShade.value.copy(look.cloudUnder);
     if (this.clouds) {
+      this.clouds.setStormDeck(stormDeck);
       this.clouds.setLight({ sunDir: sky.sunY > -0.05 ? globals.uSunDir.value : this.moonUp.set(sky.moonX, Math.max(sky.moonY, 0.1), sky.moonZ), lit: look.cloudLit, mid: look.cloudMid, shade: look.cloudShade, under: look.cloudUnder, haze: look.fog });
       skyUniforms.tClouds.value = this.clouds.texture;
       skyUniforms.uCloudsOn.value = 1;
@@ -325,12 +356,14 @@ export class Environment {
       // (the place's share of heaps rules all a fair sky's cover, the weather's own clouds too)
       const cover = Math.min(1, 0.3 * diurnal * this.heapShare + w.cloud * 0.75 * (1 - 0.7 * this.nightShow * fair) * (1 + (this.heapShare - 1) * fair));
       this.lastCover = cover;
-      if (this.shotMode) {
-        // drawn in prepareShot()
+      if (this.shotMode || this.deferClouds) {
+        // drawn in prepareShot() or sliced during startup barrier
       } else if (this.cloudsNow) {
         this.clouds.drawAll(this.camX, this.camZ, cover, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, time);
         this.cloudsNow = false;
-      } else this.clouds.update(this.camX, this.camZ, cover, 600, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, time);
+      } else if (dt > 0 && !this.skipCloudsUpdate) {
+        this.clouds.update(this.camX, this.camZ, cover, 600, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, time);
+      }
     }
     this.updateLayers(dt, sky, w, ba, bb, bt, world);
     // cloud shadows drift with the same wind; they fade as the sky closes over or the light goes

@@ -93,10 +93,11 @@ export function waterMaterial(planar = false): THREE.ShaderMaterial {
         vec2 q = mix(w - drift, vec2(vWater.y - uTime * 1.6, vWater.z * 9.0 + w.x * 0.15), isRiver);
         vec4 r1 = rtNoiseAt(q, 11.0);
         vec4 r2 = rtNoiseAt(q * vec2(1.0, 1.7) + vec2(uTime * 0.35, 31.0), 37.0);
-        float rough = (0.05 + 0.2 * uWind.z + 0.12 * uWaterRain) * (1.0 - frozen);
-        vec2 tilt = ((r1.rg - 0.5) * 0.9 + (r2.gb - 0.5) * 1.4) * rough;
-        // far off the ripples flatten out: the sheet goes calm and clear towards the far shore
-        tilt *= 0.35 + 0.65 * near;
+        vec4 r3 = rtNoiseAt(q * 0.45 - drift * 0.3, 85.0);
+        float rough = (0.075 + 0.2 * uWind.z + 0.12 * uWaterRain) * (1.0 - frozen);
+        vec2 tilt = ((r1.rg - 0.5) * 0.9 + (r2.gb - 0.5) * 1.4 + (r3.rg - 0.5) * 0.55) * rough;
+        // keep gentle painterly ripples readable across wide crater & lake surfaces while calming very far out
+        tilt *= 0.55 + 0.45 * near;
         vec3 n = normalize(vec3(tilt.x, 1.0, tilt.y));
 
         // ---- three tones by depth, with a brushed edge between them
@@ -125,7 +126,7 @@ export function waterMaterial(planar = false): THREE.ShaderMaterial {
         sky = mix(sky, landCol, landBand * 0.62);
         #ifdef RT_PLANAR
         // (the world itself upside down in it, leaning with the ripples and drawn out a little down the view)
-        if (uMirrorOn > 0.5) sky = rtMirrorAt(vPos, tilt * vec2(0.03, 0.05) * (0.35 + 0.65 * near) + vec2(0.0, streak * 0.02));
+        if (uMirrorOn > 0.5) sky = rtMirrorAt(vPos, tilt * vec2(0.045, 0.075) * (0.55 + 0.45 * near) + vec2(0.0, streak * 0.025));
         #endif
         // (a painter never lets the sky wash the whole sheet out: some of the water's own tone stays)
         col = mix(col, sky, min(fres, 0.8) * mix(0.92, 0.45, frozen));
@@ -144,17 +145,15 @@ export function waterMaterial(planar = false): THREE.ShaderMaterial {
         float mpath = dot(R, uMoonDir) + (sparkle - 0.5) * 0.04;
         col += vec3(0.35, 0.42, 0.6) * smoothstep(0.9975, 0.999, mpath) * uWeather.w * smoothstep(0.0, 0.1, uMoonDir.y) * (1.0 - uDeck.x);
 
-        // ---- thin pale lines where the surface moves: near the shore they follow it, further out they drift.
-        // Only where a line is wider than a pixel or so: far off they would turn to a hatching
-        float lap = depth * 2.2 - uTime * 0.22 + (r2.a - 0.5) * 0.7;
-        float fl = fwidth(lap);
-        float lw = fl * 1.5 + 0.03;
-        float lines = (1.0 - smoothstep(lw, lw * 2.0, abs(fract(lap) - 0.5))) * (1.0 - smoothstep(0.5, 1.5, depth)) * step(0.5, r1.b + 0.25) * (1.0 - smoothstep(0.1, 0.28, fl));
+        // ---- organic broken shore foam in the very shallows + subtle wind drift lines further out (no periodic contour rings)
+        float foamNoise = r1.b * 0.55 + r2.a * 0.45;
+        float shoreEdge = (1.0 - smoothstep(0.05, 0.36, depth + (foamNoise - 0.5) * 0.22)) * smoothstep(0.01, 0.09, depth);
+        float lines = shoreEdge * smoothstep(0.46, 0.80, foamNoise) * 0.45;
         float wl = r1.r * 3.0 + r2.g * 2.0 + dot(w, uWind.xy) * 0.045 - uTime * 0.05;
         float fw2 = fwidth(wl);
         float ww = fw2 * 1.5 + 0.012;
         lines = max(lines, (1.0 - smoothstep(ww, ww * 2.0, abs(fract(wl) - 0.5))) * step(0.62, r2.b) * (0.25 + 0.75 * uWind.z) * near * (1.0 - smoothstep(0.07, 0.2, fw2)));
-        col = mix(col, uSunColor * 0.42 + uSkyColor * 0.9, lines * 0.55 * (1.0 - frozen));
+        col = mix(col, uSunColor * 0.42 + uSkyColor * 0.9, lines * 0.42 * (1.0 - frozen));
 
         // ---- rain: rings where the drops land
         if (uWaterRain > 0.02 && frozen < 0.5) {
@@ -183,9 +182,9 @@ export function waterMaterial(planar = false): THREE.ShaderMaterial {
 
         col += rtHeadlight(body, n, vPos) * 0.6;
         col = rtFog(col, vPos, cameraPosition);
-        // clear in the shallows, closing with depth and with the glance of the eye; nothing at the very edge
-        float alpha = clamp(smoothstep(0.02, 0.5, depth) * 0.62 + smoothstep(0.3, 2.5, depth) * 0.26 + fres * 0.5 + glit, 0.0, 0.97);
-        alpha = mix(alpha, 1.0, frozen) * smoothstep(0.0, 0.07, depth);
+        // clear in the shallows, closing smoothly with depth and glance so island & lake edges have zero hard halo
+        float alpha = clamp(smoothstep(0.05, 0.65, depth) * 0.58 + smoothstep(0.4, 2.6, depth) * 0.30 + fres * 0.48 + glit, 0.0, 0.97);
+        alpha = mix(alpha, 1.0, frozen) * smoothstep(0.0, 0.14, depth);
         gl_FragColor = vec4(col, alpha);
       }`,
   });

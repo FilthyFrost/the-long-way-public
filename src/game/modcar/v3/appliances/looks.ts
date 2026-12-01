@@ -737,6 +737,45 @@ export function makeLook(kind: ApplianceKind | 'pot'): ApplianceLook | null {
   }
 }
 
+/** Lazy appliance overlay shaders for startup PSO precompilation. */
+export function applianceWarmMaterials(): {
+  meshes: Array<{ material: THREE.Material; geometry: THREE.BufferGeometry }>;
+  sprites: THREE.SpriteMaterial[];
+  geometries: THREE.BufferGeometry[];
+} {
+  const tv = new TvLook();
+  const clock = new ClockLook();
+  const rec = new RecordLook();
+  const lamp = makeLook('lamp');
+  const solar = makeLook('solar');
+  const coffeeMaker = new CoffeeLook({ x: 0, z: 0, y0: 0.006 }, true);
+  const coffeePot = makeLook('pot');
+  const meshes: Array<{ material: THREE.Material; geometry: THREE.BufferGeometry }> = [];
+  const sprites: THREE.SpriteMaterial[] = [];
+  const geometries: THREE.BufferGeometry[] = [];
+  const looks = [tv, clock, rec, lamp, solar, coffeeMaker, coffeePot].filter((x): x is ApplianceLook => !!x);
+  for (const l of looks) {
+    l.group.traverse((o) => {
+      if (o instanceof THREE.Sprite) {
+        if (o.material instanceof THREE.SpriteMaterial) sprites.push(o.material);
+      } else if ((o as THREE.Mesh).isMesh) {
+        const mesh = o as THREE.Mesh;
+        if (mesh.geometry) geometries.push(mesh.geometry);
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m instanceof THREE.Material && mesh.geometry) meshes.push({ material: m, geometry: mesh.geometry });
+        }
+      }
+    });
+  }
+  const gmGeo = new THREE.BoxGeometry(0.02, 0.02, 0.02);
+  geometries.push(gmGeo);
+  meshes.push({ material: glowMat(), geometry: gmGeo });
+  const hs = haloSprite(0.1);
+  if (hs) sprites.push(hs.material);
+  return { meshes, sprites, geometries };
+}
+
 /** the brightness of a look now, for the light it gives a cabin (0: none) */
 export function glowOf(look: ApplianceLook): number {
   return look instanceof LampLook || look instanceof TvLook ? look.glow : 0;

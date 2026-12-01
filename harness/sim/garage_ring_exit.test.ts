@@ -27,12 +27,16 @@ it('fails closed for changed binary samples, thresholds, bounds or another sum c
   try {
     const source=material.fragmentShader;
     const unknown=[
+      source.replace('return step(texture2D(uShadowMap0, c0.xy).r, c0.z + 0.0012);', 'return 0.75;'),
       source.replace('return step(c0.z - 0.0012, texture2D(uShadowMap0, c0.xy).r);', 'return 0.75;'),
       source.replace('k < 12', 'k < 16'),
       source.replace('smoothstep(0.5, 0.64, ring)', 'smoothstep(0.5, 0.7, ring)'),
       source.replace('return s * rtCloudShade(pos);', 'return (s + ring) * rtCloudShade(pos);'),
       source + source,
     ];
+    expect(source).toContain('#ifdef USE_REVERSED_DEPTH_BUFFER');
+    expect(source).toContain('return step(texture2D(uShadowMap0, c0.xy).r, c0.z + 0.0012);');
+    expect(source).toContain('return step(texture2D(uShadowMap1, c1.xy).r, c1.z + 0.0009);');
     for(const changed of unknown)expect(garageRingExitShader(changed,true)).toBe(changed);
     const candidate=garageRingExitShader(source,true);
     expect(()=>originalGarageRingExitShader(candidate.replace('ring >= 8.0','ring >= 7.0'))).toThrow();

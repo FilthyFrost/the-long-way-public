@@ -15,8 +15,21 @@ import { installUniformArrayCache, type UniformArrayCache } from './uniformCache
 import { installOpeningWeightTable, OPENING_WEIGHT_ENABLED, type OpeningWeightController } from './openingWeightTable';
 import { installCarPatternLiteral, PATTERN_LITERAL_ENABLED } from './carPatternLiteral';
 import { SKY_DEPTH_MASK_ENABLED } from './skyDepthMask';
+import { OcclusionQueryPass } from './occlusionQuery';
 
 export type Quality = 'low' | 'med' | 'high';
+
+export interface RenderCoreBootOverrides {
+  renderScale?: number;
+  shadowSize?: number;
+  paintRadius?: 0 | 1 | 2;
+  smaa?: boolean;
+  viewScale?: number;
+  density?: number;
+  msaa?: number;
+  bloom?: boolean;
+  waterMirror?: boolean;
+}
 
 /** Dedicated studio showcase pass (e.g. TAB 3D character equipment screen) reusing the main WebGLRenderer & cel-ink frame finish. */
 export interface StudioPass {
@@ -60,6 +73,7 @@ export class RenderCore {
   readonly origin = { x: 0, y: 0, z: 0 };
   readonly sky: THREE.Mesh;
   readonly frame: Frame;
+  readonly occlusion: OcclusionQueryPass | null;
   get depthPrepass() { return this.frame.depthPrepass; }
   /** exposure of the hour, set by the environment */
   exposure = 1;
@@ -91,8 +105,15 @@ export class RenderCore {
   private readonly rebaseListeners: ((dx: number, dy: number, dz: number) => void)[] = [];
   private readonly frameListeners: (() => void)[] = [];
 
-  constructor(canvas: HTMLCanvasElement, quality: Quality) {
-    this.quality = { ...QUALITY[quality] };
+  constructor(canvas: HTMLCanvasElement, quality: Quality | 'ultra', overrides?: RenderCoreBootOverrides) {
+    const baseQuality: Quality = quality === 'low' || quality === 'med' ? quality : 'high';
+    this.quality = { ...QUALITY[baseQuality] };
+    if (overrides?.msaa !== undefined) this.quality.msaa = overrides.msaa;
+    if (overrides?.paintRadius !== undefined) this.quality.paintRadius = overrides.paintRadius;
+    if (overrides?.shadowSize !== undefined) this.quality.shadowSize = overrides.shadowSize;
+    if (overrides?.viewScale !== undefined) this.quality.viewScale = overrides.viewScale;
+    if (overrides?.density !== undefined) this.quality.density = overrides.density;
+    if (overrides?.smaa !== undefined) this.quality.smaa = overrides.smaa;
     // The depth buffer (V2): reversed and floating where the GPU can (EXT_clip_control) — then no shader writes its own
     // depth and the GPU leaves unshaded what is hidden (early depth: the forest spot 10.6 → 7.6 ms); else logarithmic,
     // as it was. ?depth=log keeps the logarithmic one.
@@ -101,20 +122,31 @@ export class RenderCore {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: !this.reversedDepth, reversedDepthBuffer: this.reversedDepth, powerPreference: 'high-performance', alpha: false });
     this.uniformArrayCache = typeof location !== 'undefined' && new URLSearchParams(location.search).get('uniformcache') !== '0'
       ? installUniformArrayCache(this.renderer.getContext() as WebGL2RenderingContext) : null;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap));
+    if (overrides?.renderScale !== undefined) {
+      this.renderScale = Math.min(1.5, Math.max(0.5, overrides.renderScale));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * this.renderScale);
+    } else {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap));
+    }
     this.renderer.info.autoReset = false;
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.openingWeights = OPENING_WEIGHT_ENABLED ? installOpeningWeightTable(this.renderer) : null;
     this.frame = new Frame(this.renderer, { samples: this.quality.msaa, paint: this.quality.paintRadius, smaa: this.quality.smaa, reversed: this.reversedDepth });
+    this.occlusion = new OcclusionQueryPass(this.renderer.getContext(), this.reversedDepth);
+    this.frame.occlusion = this.occlusion;
+    if (overrides?.bloom !== undefined) this.frame.bloomEnabled = overrides.bloom;
     if (PATTERN_LITERAL_ENABLED) installCarPatternLiteral(this.renderer, this.frame.rtScene);
     this.shadows = this.quality.shadowSize > 0 ? new ShadowPass(this.quality.shadowSize, this.reversedDepth) : null;
     this.mirror = new MirrorPass(this.reversedDepth);
+    if (overrides?.waterMirror !== undefined) this.mirror.enabled = overrides.waterMirror;
     this.sky = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 4), skyDomeMaterial());
     this.sky.frustumCulled = false;
-    this.sky.renderOrder = -1000;
+    this.sky.renderOrder = 900;
     this.scene.add(this.sky);
-    if (SKY_DEPTH_MASK_ENABLED) this.frame.connectSkyDepthMask(this.sky, this.scene, this.camera);
+    if (SKY_DEPTH_MASK_ENABLED && !(this.sky.material as THREE.Material).depthTest) {
+      this.frame.connectSkyDepthMask(this.sky, this.scene, this.camera);
+    }
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
   }
 
@@ -188,8 +220,12 @@ export class RenderCore {
     obj.position.set(wx - this.origin.x, wy - this.origin.y, wz - this.origin.z);
   }
 
-  onRebase(fn: (dx: number, dy: number, dz: number) => void): void {
+  onRebase(fn: (dx: number, dy: number, dz: number) => void): () => void {
     this.rebaseListeners.push(fn);
+    return () => {
+      const i = this.rebaseListeners.indexOf(fn);
+      if (i >= 0) this.rebaseListeners.splice(i, 1);
+    };
   }
 
   /**
@@ -221,6 +257,11 @@ export class RenderCore {
     this.origin.x = nx;
     this.origin.y = ny;
     this.origin.z = nz;
+    this.shadowFocus.set(this.shadowFocus.x - sx, this.shadowFocus.y - sy, this.shadowFocus.z - sz);
+    if (this.farFixBackup.focus) {
+      this.farFixBackup.focus.set(this.farFixBackup.focus.x - sx, this.farFixBackup.focus.y - sy, this.farFixBackup.focus.z - sz);
+    }
+    this.shadows?.rebase(sx, sy, sz);
     for (const fn of this.rebaseListeners) fn(sx, sy, sz);
     return true;
   }

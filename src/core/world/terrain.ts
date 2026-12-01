@@ -113,12 +113,22 @@ export class TerrainPoint {
  * A plot of ground of the caller's (ModCar's workshop and its yard at the road's start): within the box the land
  * takes the plot's own height, outside it blends back into the land over `skirt` metres. Not where the road is.
  */
+export type PlotSpec = { kind: 'yard' } | { kind: 'proving'; level: number };
+
+export interface WorldWorkerSpec {
+  seed: number;
+  opts: Omit<WorldOptions, 'plots'>;
+  plots: PlotSpec[];
+}
+
 export interface Plot {
   x0: number;
   x1: number;
   z0: number;
   z1: number;
   skirt: number;
+  /** Serializable identity for reconstructing built-in plots inside mesh-building Web Workers. */
+  readonly spec?: PlotSpec;
   height(x: number, z: number): number;
   /**
    * Where no grass of the world's grows within the box (default: nowhere does — the caller draws its own ground
@@ -340,6 +350,7 @@ export class World implements Ground {
   readonly secondPlace: number;
   /** WorldOptions.prefabs (null: none, the world as it always was) */
   readonly prefabs: readonly string[] | null;
+  private readonly workerOpts: Omit<WorldOptions, 'plots'>;
   /** a world of version 2: its land is the relief of relief.ts (the regions' RegionRelief), version 1's is `relief` */
   private readonly relief2: boolean;
   /** … and how far out the nearest of its regions' ranges or walls may begin (m): nearer, `mountains` adds nothing */
@@ -361,6 +372,17 @@ export class World implements Ground {
     this.placeOdds = opts.placeOdds ?? null;
     this.secondPlace = opts.secondPlace ?? 0;
     this.prefabs = opts.prefabs?.length ? opts.prefabs.slice() : null;
+    this.workerOpts = {
+      ...(opts.chapterScale !== undefined ? { chapterScale: opts.chapterScale } : {}),
+      ...(opts.startBiome !== undefined ? { startBiome: opts.startBiome } : {}),
+      ...(opts.start !== undefined ? { start: { ...opts.start } } : {}),
+      ...(opts.worldVersion !== undefined ? { worldVersion: opts.worldVersion } : {}),
+      ...(opts.regionCount !== undefined ? { regionCount: opts.regionCount } : {}),
+      ...(opts.deadEnd !== undefined ? { deadEnd: opts.deadEnd } : {}),
+      ...(opts.placeOdds !== undefined ? { placeOdds: [...opts.placeOdds] as [number, number, number] } : {}),
+      ...(opts.secondPlace !== undefined ? { secondPlace: opts.secondPlace } : {}),
+      ...(opts.prefabs?.length ? { prefabs: opts.prefabs.slice() } : {}),
+    };
     this.rules = rulesFor(opts.worldVersion, opts);
     this.relief2 = this.rules.version >= 2;
     let from = Infinity;
@@ -1080,6 +1102,28 @@ export class World implements Ground {
     }
     out.mu = mu;
     out.rr = rr;
+  }
+
+  /**
+   * Returns a pure JSON-cloneable specification for reconstructing this World inside Web Workers,
+   * or null if any Plot lacks a serializable `spec`.
+   */
+  toWorkerSpec(): WorldWorkerSpec | null {
+    const plots: PlotSpec[] = [];
+    for (const p of this.plots) {
+      if (!p.spec) return null;
+      plots.push(p.spec);
+    }
+    return {
+      seed: this.seed,
+      opts: {
+        ...this.workerOpts,
+        ...(this.workerOpts.start ? { start: { ...this.workerOpts.start } } : {}),
+        ...(this.workerOpts.placeOdds ? { placeOdds: [...this.workerOpts.placeOdds] as [number, number, number] } : {}),
+        ...(this.workerOpts.prefabs ? { prefabs: this.workerOpts.prefabs.slice() } : {}),
+      },
+      plots,
+    };
   }
 
   static create(seed: number, opts?: WorldOptions): World {

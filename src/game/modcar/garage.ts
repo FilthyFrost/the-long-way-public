@@ -30,6 +30,7 @@ import { buildSmoke } from './garageSmoke';
 import { Swallows } from './garageBirds';
 import { Machines } from './garageMachines';
 import { buildOutdoors, surfaceKind, visibleHeight, type Outdoors } from './garageOutdoors';
+import { cullGroupByPortal, roofUnderGarage, type PortalNdcRect } from './garagePortal';
 import type { ModVehicle } from './vehicle';
 
 // ------------------------------------------------------------------ the layout file
@@ -150,8 +151,10 @@ class Garage implements GarageScene {
   readonly ready: Promise<void>;
   private readonly look = new GarageLook();
   /** (shadow casters draw with the shadow pass's own material: this one is never seen) */
-  private readonly casterMat = new THREE.MeshBasicMaterial();
+  private readonly casterMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   private readonly outdoors: Outdoors;
+  private outdoorsCulled = false;
+  private yardWantVisible = false;
   /** moving pieces of the model by name (DOOR_L, DOOR_R, CHG_NEEDLE, …) */
   private readonly movers = new Map<string, THREE.Object3D>();
   private readonly moverRest = new Map<string, THREE.Vector3>();
@@ -180,11 +183,17 @@ class Garage implements GarageScene {
   private readonly yard = new YardLight();
   /** the lamp over the doors: how far it has warmed up (0 … 1) */
   private outLamp = 0;
+  private readonly offRebase: () => void;
 
   constructor(private readonly core: RenderCore) {
     this.root.name = 'garage';
     core.scene.add(this.root);
     core.place(this.root, 0, 0, 0);
+    this.offRebase = core.onRebase?.(() => {
+      if (this.disposed) return;
+      core.place(this.root, 0, 0, 0);
+      this.light();
+    }) ?? (() => {});
     for (const s of LAYOUT.solids) this.solids.add(s[0], s[1], s[2], s[3], s[4], s[5], s[6] === 1, s[7] ?? 0);
     // the door leaves stand in the way while they are shut (moved with them)
     const d = LAYOUT.doors;
@@ -308,11 +317,38 @@ class Garage implements GarageScene {
       const merged = geos.length ? mergeGeometries(geos, false) : null;
       for (const geo of geos) geo.dispose();
       if (!merged) continue;
-      const caster = new THREE.Mesh(merged, this.casterMat);
+      merged.computeBoundingBox();
+      const bb = merged.boundingBox;
+      let doorGeo: THREE.BufferGeometry = merged;
+      if (bb) {
+        const sealY0 = Math.min(-0.04, bb.min.y - 0.035);
+        const sealY1 = Math.max(sealY0 + 0.1, bb.max.y - 0.02);
+        const sealW = Math.max(0.14, bb.max.x - bb.min.x + 0.06);
+        const sealZ = Math.max(0.1, bb.max.z - bb.min.z - 0.02);
+        const seal = new THREE.BoxGeometry(sealW, sealY1 - sealY0, sealZ).toNonIndexed();
+        for (const k of Object.keys(seal.attributes)) if (k !== 'position') seal.deleteAttribute(k);
+        seal.translate((bb.min.x + bb.max.x) / 2, (sealY0 + sealY1) / 2, (bb.min.z + bb.max.z) / 2);
+        const combined = mergeGeometries([merged, seal], false);
+        seal.dispose();
+        if (combined) {
+          merged.dispose();
+          doorGeo = combined;
+        }
+      }
+      const caster = new THREE.Mesh(doorGeo, this.casterMat);
       caster.name = `${key}:shadow`;
       caster.layers.set(LAYER_SHADOW_FAR);
       caster.layers.enable(LAYER_SHADOW_NEAR);
       g.add(caster);
+    }
+    const wallBacking = buildWallShadowBacking();
+    if (wallBacking) {
+      const backingMesh = new THREE.Mesh(wallBacking, this.casterMat);
+      backingMesh.name = 'garage:wall-shadow-backing';
+      backingMesh.layers.set(LAYER_SHADOW_FAR);
+      backingMesh.layers.enable(LAYER_SHADOW_NEAR);
+      backingMesh.frustumCulled = false;
+      this.root.add(backingMesh);
     }
     this.root.add(gltf.scene);
     if (shadowGeos.length) {
@@ -327,7 +363,11 @@ class Garage implements GarageScene {
         this.root.add(caster);
       }
     }
-    for (const m of statics) m.matrixAutoUpdate = false;
+    for (const m of statics) {
+      if (m.name === 'S_bld' || m.name === 'S_bld2' || m.name === 'S_floor') m.renderOrder = -20;
+      m.updateMatrix();
+      m.matrixAutoUpdate = false;
+    }
     this.placeLeaves();
   }
 
@@ -425,6 +465,38 @@ class Garage implements GarageScene {
     const l = this.leaf.DOOR_L?.t ?? 1;
     const r = this.leaf.DOOR_R?.t ?? 1;
     return [-Math.min(half, l * d.travel), Math.min(half, r * d.travel)];
+  }
+
+  doorLeafProgress(): { left: number; right: number } {
+    return {
+      left: this.leaf.DOOR_L?.t ?? 1,
+      right: this.leaf.DOOR_R?.t ?? 1,
+    };
+  }
+
+  setOutdoorsCulled(
+    culled: boolean,
+    portalNdc: PortalNdcRect | null = null,
+    camera: THREE.Camera | null = null,
+  ): void {
+    this.outdoorsCulled = culled;
+    for (const child of this.outdoors.root.children) {
+      if (child.name.startsWith('garage:trees:')) {
+        child.visible = true;
+        if (culled) child.layers.disable(0);
+        else child.layers.enable(0);
+      } else {
+        child.visible = !culled;
+        if (!culled) child.layers.enable(0);
+      }
+    }
+    if (!culled && portalNdc && camera) {
+      cullGroupByPortal(this.outdoors.root, portalNdc, camera);
+    }
+    if (this.sign) this.sign.mesh.visible = !culled;
+    this.yard.mesh.visible = !culled && this.yardWantVisible;
+    if (this.smoke) this.smoke.visible = !culled;
+    this.birds.mesh.visible = !culled;
   }
 
   private placeLeaves(): void {
@@ -683,8 +755,9 @@ class Garage implements GarageScene {
     // and what it and the open doors throw on the yard
     const yu = this.yard.uniforms;
     const spill = lamp * night * (g1 - g0 > 0.05 ? 1 : 0);
-    this.yard.mesh.visible = out > 0.005 || spill > 0.005;
-    if (this.yard.mesh.visible) {
+    this.yardWantVisible = out > 0.005 || spill > 0.005;
+    this.yard.mesh.visible = !this.outdoorsCulled && this.yardWantVisible;
+    if (this.yardWantVisible) {
       if (ol) yu.uLampPos.value.set(ol.x - o.x, ol.y - 0.08 - o.y, ol.z - o.z);
       yu.uLampCol.value.setRGB(OUTLAMP_COLOUR[0] * OUTLAMP_POWER * out, OUTLAMP_COLOUR[1] * OUTLAMP_POWER * out, OUTLAMP_COLOUR[2] * OUTLAMP_POWER * out);
       const d = LAYOUT.door;
@@ -788,6 +861,7 @@ class Garage implements GarageScene {
 
   dispose(): void {
     this.disposed = true;
+    this.offRebase();
     this.root.removeFromParent();
     this.outdoors.dispose();
     // every geometry and material of the garage's own (the look's, the boards' and the birds' among them)
@@ -829,4 +903,131 @@ function moverKey(o: THREE.Object3D): string | null {
   const m = /^([A-Z][A-Z0-9_]+)\|/.exec(o.name) ?? /^([A-Z][A-Z0-9_]+)$/.exec(o.name);
   if (!m || m[1] === 'S') return null;
   return m[1];
+}
+
+/**
+ * Shadow-only 0.18 m-thick wall backing slabs strictly inside the 0.21 m plinth / 0.35 m eave envelope
+ * (omitting window & door openings and extending to y = -0.1) so shadow thickness exceeds max cascade
+ * depth bias (~0.144 m) and seals sill/floor slits without shadowing exterior props.
+ */
+export function buildWallShadowBacking(): THREE.BufferGeometry | null {
+  const parts: THREE.BufferGeometry[] = [];
+  const pushBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): void => {
+    if (x1 <= x0 || y1 <= y0 || z1 <= z0) return;
+    const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).toNonIndexed();
+    for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k);
+    g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+    parts.push(g);
+  };
+  const pushPrismX = (x0: number, x1: number, zA: number, zB: number, yBase: number, yA: number, yB: number): void => {
+    if (x1 <= x0 || zB <= zA) return;
+    // Extruded quad profile along X (top slopes from (zA, yA) to (zB, yB))
+    const p = [
+      // -X face
+      x0, yBase, zA, x0, yBase, zB, x0, yB, zB,
+      x0, yBase, zA, x0, yB, zB, x0, yA, zA,
+      // +X face
+      x1, yBase, zA, x1, yB, zB, x1, yBase, zB,
+      x1, yBase, zA, x1, yA, zA, x1, yB, zB,
+      // top slope
+      x0, yA, zA, x0, yB, zB, x1, yB, zB,
+      x0, yA, zA, x1, yB, zB, x1, yA, zA,
+      // bottom
+      x0, yBase, zA, x1, yBase, zA, x1, yBase, zB,
+      x0, yBase, zA, x1, yBase, zB, x0, yBase, zB,
+    ];
+    if (yA > yBase) {
+      p.push(x0, yBase, zA, x0, yA, zA, x1, yA, zA, x0, yBase, zA, x1, yA, zA, x1, yBase, zA);
+    }
+    if (yB > yBase) {
+      p.push(x0, yBase, zB, x1, yBase, zB, x1, yB, zB, x0, yBase, zB, x1, yB, zB, x0, yB, zB);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    parts.push(g);
+  };
+
+  const T = 0.18;
+  const Y0 = -0.1;
+  const EAVE_TOP = 4.05;
+
+  const holesOf = (prefix: string, axis: 'x' | 'z'): { a0: number; a1: number; y0: number; y1: number }[] => {
+    const out: { a0: number; a1: number; y0: number; y1: number }[] = [];
+    for (const op of LAYOUT.openings) {
+      if (!op.id.startsWith(prefix)) continue;
+      const idx = axis === 'x' ? 0 : 2;
+      const aA = op.a[idx];
+      const aB = aA + op.u[idx] + op.v[idx];
+      const yA = op.a[1];
+      const yB = yA + op.u[1] + op.v[1];
+      out.push({ a0: Math.min(aA, aB), a1: Math.max(aA, aB), y0: Math.min(yA, yB), y1: Math.max(yA, yB) });
+    }
+    out.sort((h1, h2) => h1.a0 - h2.a0);
+    return out;
+  };
+
+  // Left wall (z in [-5.18, -5.0])
+  {
+    const holes = holesOf('win_L', 'x');
+    const ySill = Math.min(...holes.map((h) => h.y0));
+    const yHead = Math.max(...holes.map((h) => h.y1));
+    pushBox(-7.18, 7.18, Y0, ySill, -5.0 - T, -5.0);
+    pushBox(-7.18, 7.18, yHead, EAVE_TOP, -5.0 - T, -5.0);
+    let cur = -7.18;
+    for (const h of holes) {
+      pushBox(cur, h.a0, ySill, yHead, -5.0 - T, -5.0);
+      cur = Math.max(cur, h.a1);
+    }
+    pushBox(cur, 7.18, ySill, yHead, -5.0 - T, -5.0);
+  }
+
+  // Right wall (z in [5.0, 5.18])
+  {
+    const holes = holesOf('win_R', 'x');
+    const ySill = Math.min(...holes.map((h) => h.y0));
+    const yHead = Math.max(...holes.map((h) => h.y1));
+    pushBox(-7.18, 7.18, Y0, ySill, 5.0, 5.0 + T);
+    pushBox(-7.18, 7.18, yHead, EAVE_TOP, 5.0, 5.0 + T);
+    let cur = -7.18;
+    for (const h of holes) {
+      pushBox(cur, h.a0, ySill, yHead, 5.0, 5.0 + T);
+      cur = Math.max(cur, h.a1);
+    }
+    pushBox(cur, 7.18, ySill, yHead, 5.0, 5.0 + T);
+  }
+
+  // Back wall (x in [-7.18, -7.0]) + back gable
+  {
+    const holes = holesOf('win_B', 'z');
+    const ySill = Math.min(...holes.map((h) => h.y0));
+    const yHead = Math.max(...holes.map((h) => h.y1));
+    pushBox(-7.0 - T, -7.0, Y0, ySill, -5.18, 5.18);
+    pushBox(-7.0 - T, -7.0, yHead, EAVE_TOP, -5.18, 5.18);
+    let cur = -5.18;
+    for (const h of holes) {
+      pushBox(-7.0 - T, -7.0, ySill, yHead, cur, h.a0);
+      cur = Math.max(cur, h.a1);
+    }
+    pushBox(-7.0 - T, -7.0, ySill, yHead, cur, 5.18);
+    pushPrismX(-7.0 - T, -7.0, -5.0, 0.0, EAVE_TOP, EAVE_TOP, roofUnderGarage(0) - 0.01);
+    pushPrismX(-7.0 - T, -7.0, 0.0, 5.0, EAVE_TOP, roofUnderGarage(0) - 0.01, EAVE_TOP);
+  }
+
+  // Front wall beside doors + door header + front gable (omitting round window at y=4.92, z=0, r=0.42)
+  {
+    const dz = LAYOUT.door.z;
+    const dh = LAYOUT.door.h;
+    pushBox(7.0, 7.0 + T, Y0, EAVE_TOP, -5.18, -dz);
+    pushBox(7.0, 7.0 + T, Y0, EAVE_TOP, dz, 5.18);
+    pushBox(7.0, 7.0 + T, dh, 4.46, -dz, dz);
+    pushPrismX(7.0, 7.0 + T, -5.0, -0.45, EAVE_TOP, EAVE_TOP, roofUnderGarage(-0.45) - 0.01);
+    pushPrismX(7.0, 7.0 + T, 0.45, 5.0, EAVE_TOP, roofUnderGarage(0.45) - 0.01, EAVE_TOP);
+    pushBox(7.0, 7.0 + T, EAVE_TOP, 4.46, -0.45, 0.45);
+    pushPrismX(7.0, 7.0 + T, -0.45, 0.0, 5.38, roofUnderGarage(-0.45) - 0.01, roofUnderGarage(0) - 0.01);
+    pushPrismX(7.0, 7.0 + T, 0.0, 0.45, 5.38, roofUnderGarage(0) - 0.01, roofUnderGarage(0.45) - 0.01);
+  }
+
+  const merged = parts.length ? mergeGeometries(parts, false) : null;
+  for (const g of parts) g.dispose();
+  return merged;
 }

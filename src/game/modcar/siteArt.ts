@@ -396,6 +396,7 @@ const P = new THREE.Vector3();
 const MO = new THREE.Matrix4();
 
 export class SiteArt {
+  readonly group = new THREE.Group();
   private readonly models = new Map<string, Model | null>();
   /** the building kit's pieces (kit/<name>): the buildings are ours once every one of them is in */
   private readonly kit = new Map<string, Model | null>();
@@ -413,6 +414,8 @@ export class SiteArt {
     /** is this container open? (places.ts: it is drawn so) */
     private readonly searched: (id: string) => boolean = () => false,
   ) {
+    this.group.name = 'siteArt';
+    this.core.scene.add(this.group);
     this.ready = Promise.all([
       ...PLACE_MODELS.map((n) =>
         placeGlb(n).then((m) => {
@@ -591,7 +594,7 @@ export class SiteArt {
   private draw(site: Site): void {
     const root = new THREE.Group();
     root.name = `siteart:${site.id}`;
-    this.core.scene.add(root);
+    this.group.add(root);
     this.core.place(root, site.x, site.y, site.z);
     const parts: MergePart[] = [];
     const holders: THREE.Object3D[] = [];

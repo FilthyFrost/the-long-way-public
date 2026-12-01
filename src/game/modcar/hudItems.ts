@@ -126,7 +126,10 @@ export class ItemHud {
   private readonly keys: HTMLDivElement;
   private readonly xfer: HTMLDivElement;
   private readonly done: HTMLDivElement;
-  private lastHot = '';
+  private hotVisible: boolean | null = null;
+  private hotSel = -1;
+  private readonly hotSnap: { icon: string | null; name: string; empty: boolean; fillQ: number; tone: string; colour: string }[] = [];
+  private readonly hotCountEls: (Element | null)[] = [];
   /** the count written in each slot's corner (−1: to be written: the slots were drawn again) */
   private readonly hotCounts: number[] = [];
   private lastActs = '';
@@ -137,8 +140,18 @@ export class ItemHud {
   private compactT = 0;
   /** whether the held card is currently in its compact corner state */
   private heldCorner = false;
-  /** what the cards were last placed for (their drawings, the keys' height, the room) */
-  private placed = '';
+  /** cached placement inputs to avoid per-frame template strings and layout reads */
+  private rootH = -1;
+  private placedValid = false;
+  private pHeldDrawn = -1;
+  private pAimDrawn = -1;
+  private pKeysH = -1;
+  private pH = -1;
+  private pTopRight = -1;
+  private pHeldDisp = '';
+  private pAimDisp = '';
+  private pCompact = false;
+  private pCorner = false;
   /** the keys' height (−1 = to be measured: they changed) */
   private keysH = -1;
   private readonly bot: HTMLDivElement;
@@ -167,6 +180,9 @@ export class ItemHud {
     this.keys = div('mc-keys');
     this.xfer = div('mc-xfer mc-frame');
     getActiveKeybinds().onChange(() => this.invalidateKeys());
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', () => { this.rootH = -1; });
+    }
   }
 
   /** Force action and key-hint lists to re-render immediately after a keybind / language / glyph change. */
@@ -203,14 +219,58 @@ export class ItemHud {
   /** the hotbar (null = hidden: in a seat, the harness) */
   showHotbar(slots: SlotView[] | null, sel: number): void {
     if (!slots) {
-      this.hot.style.display = 'none';
+      if (this.hotVisible !== false) {
+        this.hotVisible = false;
+        this.hot.style.display = 'none';
+      }
       return;
     }
-    this.hot.style.display = '';
-    const key = JSON.stringify([slots.map((s) => [s.icon?.length ?? 0, s.name, s.empty, s.fill ? Math.round((s.fill.value / s.fill.max) * 50) : -1, s.fill?.tone, s.fill?.colour]), sel]);
+    if (this.hotVisible !== true) {
+      this.hotVisible = true;
+      this.hot.style.display = '';
+    }
+    let dirty = slots.length !== this.hotSnap.length || sel !== this.hotSel;
+    if (!dirty) {
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        const prev = this.hotSnap[i];
+        const fillQ = s.fill ? Math.round((s.fill.value / Math.max(1e-6, s.fill.max)) * 50) : -1;
+        const tone = s.fill?.tone ?? '';
+        const colour = s.fill?.colour ?? '';
+        if (
+          prev.icon !== (s.icon ?? null) ||
+          prev.name !== s.name ||
+          prev.empty !== s.empty ||
+          prev.fillQ !== fillQ ||
+          prev.tone !== tone ||
+          prev.colour !== colour
+        ) {
+          dirty = true;
+          break;
+        }
+      }
+    }
     const counts = this.hotCounts;
-    if (key !== this.lastHot) {
-      this.lastHot = key;
+    if (dirty) {
+      this.hotSel = sel;
+      this.hotSnap.length = slots.length;
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        const fillQ = s.fill ? Math.round((s.fill.value / Math.max(1e-6, s.fill.max)) * 50) : -1;
+        const tone = s.fill?.tone ?? '';
+        const colour = s.fill?.colour ?? '';
+        const entry = this.hotSnap[i];
+        if (entry) {
+          entry.icon = s.icon ?? null;
+          entry.name = s.name;
+          entry.empty = s.empty;
+          entry.fillQ = fillQ;
+          entry.tone = tone;
+          entry.colour = colour;
+        } else {
+          this.hotSnap[i] = { icon: s.icon ?? null, name: s.name, empty: s.empty, fillQ, tone, colour };
+        }
+      }
       this.hot.innerHTML = slots
         .map((s, i) => {
           const fill = s.fill ? `<div class="f"><i style="width:${Math.min(100, (s.fill.value / Math.max(1e-6, s.fill.max)) * 100).toFixed(0)}%;background:${s.fill.colour ?? TONE_COLOUR[s.fill.tone]}"></i></div>` : '';
@@ -219,6 +279,10 @@ export class ItemHud {
         })
         .join('');
       for (let i = 0; i < counts.length; i++) counts[i] = -1;
+      this.hotCountEls.length = slots.length;
+      for (let i = 0; i < slots.length; i++) {
+        this.hotCountEls[i] = this.hot.children[i]?.querySelector('.c') ?? null;
+      }
     }
     // a stack's count in its slot's corner: a count is not part of what the slots are drawn again for, and its
     // words are written when it changes, not every frame
@@ -226,7 +290,7 @@ export class ItemHud {
       const n = slots[i].count ?? 1;
       if (counts[i] === n) continue;
       counts[i] = n;
-      const c = this.hot.children[i]?.querySelector('.c');
+      const c = this.hotCountEls[i] ?? this.hot.children[i]?.querySelector('.c') ?? null;
       if (c) c.textContent = n > 1 ? String(n) : '';
     }
   }
@@ -296,16 +360,41 @@ export class ItemHud {
   private place(): void {
     // Hidden cards have no layout to place. Avoid forcing browser layout just
     // to read the root height while driving or with the item cards closed.
-    // Invalidate the placement key so reopening still measures current bounds.
-    if (this.held.el.style.display === 'none' && this.aim.el.style.display === 'none') {
-      this.placed = '';
+    // Invalidate placement state so reopening still measures current bounds.
+    const heldDisp = this.held.el.style.display;
+    const aimDisp = this.aim.el.style.display;
+    if (heldDisp === 'none' && aimDisp === 'none') {
+      this.placedValid = false;
       return;
     }
-    const H = this.root.clientHeight || window.innerHeight;
+    if (this.rootH < 0) this.rootH = this.root.clientHeight || window.innerHeight;
+    const H = this.rootH;
     if (this.keysH < 0) this.keysH = this.keys.style.display === 'none' ? 0 : this.keys.offsetHeight;
-    const key = `${this.held.drawn}|${this.aim.drawn}|${this.keysH}|${H}|${this.topRight}|${this.held.el.style.display}|${this.aim.el.style.display}|${this.compactT > 0}|${this.heldCorner}`;
-    if (key === this.placed) return;
-    this.placed = key;
+    const compact = this.compactT > 0;
+    if (
+      this.placedValid &&
+      this.pHeldDrawn === this.held.drawn &&
+      this.pAimDrawn === this.aim.drawn &&
+      this.pKeysH === this.keysH &&
+      this.pH === H &&
+      this.pTopRight === this.topRight &&
+      this.pHeldDisp === heldDisp &&
+      this.pAimDisp === aimDisp &&
+      this.pCompact === compact &&
+      this.pCorner === this.heldCorner
+    ) {
+      return;
+    }
+    this.placedValid = true;
+    this.pHeldDrawn = this.held.drawn;
+    this.pAimDrawn = this.aim.drawn;
+    this.pKeysH = this.keysH;
+    this.pH = H;
+    this.pTopRight = this.topRight;
+    this.pHeldDisp = heldDisp;
+    this.pAimDisp = aimDisp;
+    this.pCompact = compact;
+    this.pCorner = this.heldCorner;
     /** a card into [top, bottom], about mid (up: how much of it stands above mid); least = the room it gets at the least */
     const fit = (v: CardView, mid: number, top: number, bottom: number, up: number, least = 160): void => {
       if (v.el.style.display === 'none') return;

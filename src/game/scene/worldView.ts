@@ -28,8 +28,10 @@ import { TerrainCoverage } from './terrainCoverage';
 import { buildGallery } from './galleryBuild';
 import type { Gallery } from '../../core/world/galleries';
 import { LakeBuild, RIVER_CHUNK, SEA_CHUNK, buildBridge, buildRiverChunk, buildStream, riverChunks, riverPoint, seaChunks, seaSlices, type WaterSheet } from './waterBuild';
-import { grassSlices, woodsSlices, type GrassTile, type Slices, type WoodsTile } from './worldBuild';
-import { GRASS_FADE, GRASS_KEEP_FAR, GRASS_NEAR, GRASS_RADIUS, GRASS_TILE, STRIP_STATIONS, TERRAIN_MAX_LEVEL, TERRAIN_N, TERRAIN_ROOT, TILE, WOODS_FADE, WOODS_TILE, buildFarWoods, buildFlower, buildGrass, buildGrassTuft, buildPoles, buildWoodsCard, buildScatter, buildScatterKinds, buildStrip, buildTerrain, type ScatterKinds } from './worldBuild';
+import { grassSlices, woodsSlices, type Built, type GrassTile, type Slices, type WoodsTile } from './worldBuild';
+import { GRASS_FADE, GRASS_KEEP_FAR, GRASS_NEAR, GRASS_RADIUS, GRASS_TILE, STRIP_STATIONS, TERRAIN_MAX_LEVEL, TERRAIN_N, TERRAIN_ROOT, TILE, WOODS_FADE, WOODS_TILE, buildFarWoods, buildFlower, buildGrass, buildGrassTuft, buildPoles, buildWoodsCard, buildScatter, buildScatterKinds, buildStrip, buildTerrain, stripToGeometry, terrainToGeometry, type ScatterKinds } from './worldBuild';
+import { WorldBuildClient } from './worldBuildClient';
+import type { WorkerResponse } from './worldBuildWorker';
 
 /** a sliced build runs at most about this long per turn (ms): no single step may hold up a frame */
 const SLICE_MS = 2;
@@ -67,13 +69,36 @@ interface TerrainLeaf extends Piece {
 
 interface Job {
   priority: number;
+  kind?: 'terrain' | 'strip';
+  key?: string;
+  level?: number;
+  ix?: number;
+  iz?: number;
+  c?: number;
+  lod?: number;
+  span?: number;
   run: () => void;
 }
 
+const stripGroupKey = (c: number): number => Math.floor(c / FAR_SPAN) * FAR_SPAN + 0.5;
+
+const overlapsTerrain = (a: { level: number; ix: number; iz: number }, b: { level: number; ix: number; iz: number }): boolean => {
+  if (a.level >= b.level) {
+    const sh = a.level - b.level;
+    return (a.ix >> sh) === b.ix && (a.iz >> sh) === b.iz;
+  }
+  const sh = b.level - a.level;
+  return (b.ix >> sh) === a.ix && (b.iz >> sh) === a.iz;
+};
+
 export class WorldView {
-  private readonly strips = new Map<number, Piece & { lod: number }>();
+  private readonly strips = new Map<number, Piece & { lod: number; staged?: boolean }>();
   private readonly terrain = new Map<string, TerrainLeaf>();
-  private readonly terrainCoverageOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('terraincoverage') === '1';
+  private readonly stagedTerrain = new Map<string, TerrainLeaf>();
+  private prefetchStrips = new Set<number>();
+  private prefetchTerrain = new Map<string, { level: number; ix: number; iz: number; dist: number }>();
+  private splitNodes = new Set<string>();
+  private readonly terrainCoverageOn = typeof location !== 'undefined' && new URLSearchParams(location.search).get('terraincoverage') !== '0';
   private terrainCoverage: TerrainCoverage | null = null;
   private readonly tiles = new Map<string, Piece & { far: boolean; lod: FloraLod }>();
   private readonly grass = new Map<string, Piece & { near: boolean }>();
@@ -120,6 +145,16 @@ export class WorldView {
   private readonly slicing = new Map<string, Slices<unknown>>();
   private planX = NaN;
   private planZ = NaN;
+  private planLX = NaN;
+  private planLZ = NaN;
+  private readonly workerClient: WorldBuildClient;
+  private workerEpoch = 0;
+  private readonly terrainInflight = new Map<string, number>();
+  private readonly stripInflight = new Map<number, { id: number; lod: number }>();
+  private readonly readyResults: WorkerResponse[] = [];
+  private readonly offRebase: () => void;
+  private readonly offCrownFrame: (() => void) | null = null;
+  private disposed = false;
   private readonly terrainMat = terrainMaterial();
   /** the land's leaves, drawn a batch at a time (every leaf is the same grid: 33 × 33 points and the skirts' 4 × 33) */
   private readonly terrainBatch: TerrainBatch;
@@ -159,7 +194,7 @@ export class WorldView {
    */
   meadow: Meadow | null;
   private readonly proj = { s: 0, d: 0 };
-  private readonly group = new THREE.Group();
+  readonly group = new THREE.Group();
   private sCam = 0;
   /** the sites' objects not drawn here, the game making them things of their own (ModCar's wrecks: vehicles) */
   skipObject: ((o: SiteObject, site: Site) => boolean) | null = null;
@@ -184,8 +219,13 @@ export class WorldView {
     if (this.crowns) {
       this.group.add(this.crowns.group);
       const crowns = this.crowns;
-      core.onFrame(() => crowns.update());
+      const group = this.group;
+      this.offCrownFrame = core.onFrame(() => {
+        if (!group.visible) return;
+        crowns.update();
+      });
     }
+    this.workerClient = new WorldBuildClient(world, (res) => this.onWorkerResult(res));
     this.meadow = this.plants && q.density >= 0.6 ? new Meadow(core, world, q.density) : null;
     this.kinds = this.plants ? null : buildScatterKinds();
     if (this.plants) {
@@ -200,11 +240,13 @@ export class WorldView {
       this.stripMat.defines.RT_ALT = '';
       this.flowerMat.defines.RT_HUE = '';
     }
-    core.onRebase(() => {
+    this.offRebase = core.onRebase?.(() => {
       const visit = (p: Piece): void => {
         for (const o of p.objects) {
           const w = o.userData.w as [number, number, number];
           core.place(o, w[0], w[1], w[2]);
+          o.updateMatrix();
+          o.updateMatrixWorld(true);
         }
       };
       this.strips.forEach(visit);
@@ -215,7 +257,8 @@ export class WorldView {
       this.water.forEach(visit);
       this.seas.forEach(visit);
       this.sites.forEach(visit);
-    });
+      this.crowns?.onRebase();
+    }) ?? (() => {});
   }
 
   /** a world piece's name by what it is drawn with (world:terrain, world:road, …): for the developer's figures and the performance gate (harness/shots/perf_gate.mjs) */
@@ -240,8 +283,10 @@ export class WorldView {
     }
     obj.userData.w = [wx, wy, wz];
     this.core.place(obj, wx, wy, wz);
-    obj.matrixAutoUpdate = true;
+    obj.matrixAutoUpdate = false;
     this.group.add(obj);
+    obj.updateMatrix();
+    obj.updateMatrixWorld(true);
     return obj;
   }
 
@@ -260,13 +305,21 @@ export class WorldView {
 
   // ------------------------------------------------------------------------------------------ planning
 
-  private plan(cx: number, cz: number): void {
+  private plan(cx: number, cz: number, lx = cx, lz = cz, prefetch = true): void {
     this.planX = cx;
     this.planZ = cz;
+    this.planLX = lx;
+    this.planLZ = lz;
     const vs = this.q.viewScale;
     const sp = this.world.spine;
     sp.project(cx, cz, this.sCam, this.proj);
     this.sCam = this.proj.s;
+    let sLook = this.sCam;
+    const hasLook = lx !== cx || lz !== cz;
+    if (hasLook) {
+      sp.project(lx, lz, this.sCam, this.proj);
+      sLook = this.proj.s;
+    }
     // the palettes of four chapters in a row: the ones nearest to where one is (render/style.ts chapterRun)
     showChapters((c) => sp.plan.biomeOf(c), sp.plan.chapterAt(Math.max(0, this.sCam)), Math.max(0, this.sCam), sp.plan.starts);
 
@@ -276,16 +329,18 @@ export class WorldView {
     const wantS = new Map<number, number>();
     // (a road that ends at its start: no strip behind it)
     const c0 = this.world.deadEnd ? Math.max(0, Math.floor((this.sCam - 520) / len)) : Math.floor((this.sCam - 520) / len);
-    const c1 = Math.floor((this.sCam + 3400 * vs) / len);
+    const c1 = Math.floor((Math.max(this.sCam, sLook) + 3400 * vs) / len);
+    const stripDist = (sPos: number): number =>
+      hasLook ? Math.min(Math.abs(sPos - this.sCam), Math.abs(sPos - sLook)) : Math.abs(sPos - this.sCam);
     for (let c = c0; c <= c1; c++) {
-      const dist = Math.abs((c + 0.5) * len - this.sCam);
+      const dist = stripDist((c + 0.5) * len);
       const lod = dist < 380 ? 0 : dist < 1000 ? 1 : 2;
       // far strips are built four chunks to a mesh, keyed by the first chunk of the group
       if (lod === 2) {
         const g = Math.floor(c / FAR_SPAN) * FAR_SPAN;
         // only when the whole group is far; otherwise fall back to single far chunks
-        const d0 = Math.abs((g + 0.5) * len - this.sCam);
-        const d1 = Math.abs((g + FAR_SPAN - 0.5) * len - this.sCam);
+        const d0 = stripDist((g + 0.5) * len);
+        const d1 = stripDist((g + FAR_SPAN - 0.5) * len);
         if (d0 >= 1000 && d1 >= 1000) {
           wantS.set(g + 0.5, 3);
           continue;
@@ -294,57 +349,111 @@ export class WorldView {
       wantS.set(c, lod);
     }
     this.wantStrips = wantS;
+    const prefetchS = new Set<number>();
+    if (prefetch) {
+      for (let c = c1 + 1; c <= c1 + FAR_SPAN * 3; c++) {
+        const g = Math.floor(c / FAR_SPAN) * FAR_SPAN;
+        const gk = g + 0.5;
+        if (!wantS.has(gk) && !wantS.has(c)) prefetchS.add(gk);
+      }
+    }
+    this.prefetchStrips = prefetchS;
 
     // ---- terrain quadtree, then a coarse ring of 8 km leaves out to 20 km, then coarser ones (16 and 32 km a
     // side) out to the horizon, where the great ranges of the far country stand layer behind layer (relief.ts)
     const wantT = new Map<string, { level: number; ix: number; iz: number; dist: number }>();
+    const prefetchT = new Map<string, { level: number; ix: number; iz: number; dist: number }>();
     const R = 6000 * vs;
     const RF = 20000 * vs;
     const RH = HORIZON_LAND * vs;
     const splitK = 1.2;
-    const boxDist = (x0: number, z0: number, size: number): number => {
-      const dx = cx < x0 ? x0 - cx : cx > x0 + size ? cx - x0 - size : 0;
-      const dz = cz < z0 ? z0 - cz : cz > z0 + size ? cz - z0 - size : 0;
+    const rawBoxDist = (px: number, pz: number, x0: number, z0: number, size: number): number => {
+      const dx = px < x0 ? x0 - px : px > x0 + size ? px - x0 - size : 0;
+      const dz = pz < z0 ? z0 - pz : pz > z0 + size ? pz - z0 - size : 0;
       return Math.hypot(dx, dz);
     };
+    const boxDist = (x0: number, z0: number, size: number): number =>
+      hasLook ? Math.min(rawBoxDist(cx, cz, x0, z0, size), rawBoxDist(lx, lz, x0, z0, size)) : rawBoxDist(cx, cz, x0, z0, size);
     // levels below 0 are the far ring (4 and 8 km leaves): they only split where they reach the detailed disc;
     // below −2 the horizon's (16 and 32 km): they split where they reach the far ring
+    const nextSplitNodes = new Set<string>();
     const visit = (level: number, ix: number, iz: number): void => {
+      const key = `${level}/${ix}/${iz}`;
       const size = TERRAIN_ROOT / Math.pow(2, level);
       const dist = boxDist(ix * size, iz * size, size);
-      const split = level < -2 ? dist <= RF : level < 0 ? dist <= R : dist <= R && level < TERRAIN_MAX_LEVEL && dist < size * splitK;
+      const factor = this.wantTerrain.has(key) ? 0.9 : this.splitNodes.has(key) ? 1.1 : 1.0;
+      const split =
+        level < -2 ? dist <= RF * factor
+        : level < 0 ? dist <= R * factor
+        : dist <= R * factor && level < TERRAIN_MAX_LEVEL && dist < size * splitK * factor;
       if (!split) {
-        wantT.set(`${level}/${ix}/${iz}`, { level, ix, iz, dist });
+        wantT.set(key, { level, ix, iz, dist });
         return;
       }
+      // Prefetch coarser parent before 4 children leave split hysteresis band so coarsening swaps in 1 frame with 0 holes
+      if (prefetch) {
+        const approachingCoarsen =
+          level < -2 ? dist > RF * 0.78
+          : level < 0 ? dist > R * 0.78
+          : dist > Math.min(R, size * splitK) * 0.78;
+        if (approachingCoarsen) prefetchT.set(key, { level, ix, iz, dist });
+      }
+      nextSplitNodes.add(key);
       visit(level + 1, ix * 2, iz * 2);
       visit(level + 1, ix * 2 + 1, iz * 2);
       visit(level + 1, ix * 2, iz * 2 + 1);
       visit(level + 1, ix * 2 + 1, iz * 2 + 1);
     };
     const BIG = TERRAIN_ROOT * 16;
-    const b0x = Math.floor((cx - RH) / BIG);
-    const b1x = Math.floor((cx + RH) / BIG);
-    const b0z = Math.floor((cz - RH) / BIG);
-    const b1z = Math.floor((cz + RH) / BIG);
+    const b0x = Math.floor((Math.min(cx, lx) - RH) / BIG);
+    const b1x = Math.floor((Math.max(cx, lx) + RH) / BIG);
+    const b0z = Math.floor((Math.min(cz, lz) - RH) / BIG);
+    const b1z = Math.floor((Math.max(cz, lz) + RH) / BIG);
     for (let bz = b0z; bz <= b1z; bz++) {
       for (let bx = b0x; bx <= b1x; bx++) {
         if (boxDist(bx * BIG, bz * BIG, BIG) <= RH) visit(-4, bx, bz);
       }
     }
+    if (prefetch) {
+      const pMargin = 5000;
+      const p0x = Math.floor((Math.min(cx, lx) - RH - pMargin) / BIG);
+      const p1x = Math.floor((Math.max(cx, lx) + RH + pMargin) / BIG);
+      const p0z = Math.floor((Math.min(cz, lz) - RH - pMargin) / BIG);
+      const p1z = Math.floor((Math.max(cz, lz) + RH + pMargin) / BIG);
+      for (let bz = p0z; bz <= p1z; bz++) {
+        for (let bx = p0x; bx <= p1x; bx++) {
+          const k = `-4/${bx}/${bz}`;
+          if (wantT.has(k)) continue;
+          const d = boxDist(bx * BIG, bz * BIG, BIG);
+          if (d > RH && d <= RH + pMargin) prefetchT.set(k, { level: -4, ix: bx, iz: bz, dist: d });
+        }
+      }
+    }
+    this.prefetchTerrain = prefetchT;
+    this.splitNodes = nextSplitNodes;
     this.wantTerrain = wantT;
-    this.terrainCoverage = this.terrainCoverageOn ? new TerrainCoverage(wantT, this.terrain) : null;
+    for (const [sk, s] of this.stagedTerrain) {
+      if (!wantT.has(sk) && !prefetchT.has(sk)) {
+        this.terrainBatch.remove(s.slot);
+        if (s.own) for (const x of s.own) x.dispose();
+        this.stagedTerrain.delete(sk);
+      }
+    }
+    const presentTerrain = { has: (k: string) => this.terrain.has(k) || this.stagedTerrain.has(k) };
+    this.terrainCoverage = this.terrainCoverageOn ? new TerrainCoverage(wantT, presentTerrain) : null;
 
     // ---- scatter tiles
     const wantK = new Map<string, { tx: number; tz: number; far: boolean; lod: FloraLod; dist: number }>();
     const Rt = 780 * vs;
-    const t0x = Math.floor((cx - Rt) / TILE);
-    const t1x = Math.floor((cx + Rt) / TILE);
-    const t0z = Math.floor((cz - Rt) / TILE);
-    const t1z = Math.floor((cz + Rt) / TILE);
+    const t0x = Math.floor((Math.min(cx, lx) - Rt) / TILE);
+    const t1x = Math.floor((Math.max(cx, lx) + Rt) / TILE);
+    const t0z = Math.floor((Math.min(cz, lz) - Rt) / TILE);
+    const t1z = Math.floor((Math.max(cz, lz) + Rt) / TILE);
     for (let tz = t0z; tz <= t1z; tz++) {
       for (let tx = t0x; tx <= t1x; tx++) {
-        const dist = Math.hypot((tx + 0.5) * TILE - cx, (tz + 0.5) * TILE - cz);
+        const txMid = (tx + 0.5) * TILE;
+        const tzMid = (tz + 0.5) * TILE;
+        const dist = hasLook ? Math.min(Math.hypot(txMid - cx, tzMid - cz), Math.hypot(txMid - lx, tzMid - lz)) : Math.hypot(txMid - cx, tzMid - cz);
         if (dist > Rt) continue;
         const far = dist > SCATTER_NEAR;
         // (a world of version 1 knows two levels: near and far)
@@ -470,13 +579,7 @@ export class WorldView {
     }
     for (const k of this.lakeBuilds.keys()) if (!wantV.has(k)) this.lakeBuilds.delete(k);
 
-    // ---- retire what is out of range right away (nothing replaces it)
-    for (const [c, p] of this.strips) {
-      if (!wantS.has(c)) {
-        this.drop(p);
-        this.strips.delete(c);
-      }
-    }
+    // ---- retire what is out of range right away (tiles); strips/terrain hold overlapping replacements atomically
     for (const [k, p] of this.tiles) {
       if (!wantK.has(k)) {
         this.drop(p);
@@ -484,16 +587,87 @@ export class WorldView {
       }
     }
 
+    // Drop stale inflight/ready worker jobs that are no longer wanted
+    for (const key of this.terrainInflight.keys()) {
+      if (!wantT.has(key) && !prefetchT.has(key)) this.terrainInflight.delete(key);
+    }
+    for (const [c, info] of this.stripInflight) {
+      if (wantS.get(c) !== info.lod && !(info.lod === 3 && prefetchS.has(c))) this.stripInflight.delete(c);
+    }
+    const readyTerrain = new Set<string>();
+    const readyStrips = new Set<string>();
+    if (this.readyResults.length > 0) {
+      let write = 0;
+      for (let i = 0; i < this.readyResults.length; i++) {
+        const r = this.readyResults[i];
+        if (r.type === 'terrain') {
+          if ((wantT.has(r.key) || prefetchT.has(r.key)) && !this.terrain.has(r.key) && !this.stagedTerrain.has(r.key)) {
+            this.readyResults[write++] = r;
+            readyTerrain.add(r.key);
+          }
+        } else if (wantS.get(r.c) === r.lod || (r.lod === 3 && prefetchS.has(r.c))) {
+          this.readyResults[write++] = r;
+          readyStrips.add(`${r.c}|${r.lod}`);
+        }
+      }
+      this.readyResults.length = write;
+    }
+
     // ---- job list, nearest first
     const jobs: Job[] = [];
     for (const [c, lod] of wantS) {
       const have = this.strips.get(c);
       if (have && have.lod === lod) continue;
-      jobs.push({ priority: Math.abs((Math.floor(c) + 0.5) * len - this.sCam) * 0.5, run: () => this.makeStrip(c, lod) });
+      if (this.stripInflight.get(c)?.lod === lod) continue;
+      if (readyStrips.has(`${c}|${lod}`)) continue;
+      jobs.push({
+        priority: stripDist((Math.floor(c) + 0.5) * len) * 0.5,
+        kind: 'strip',
+        c,
+        lod,
+        span: lod === 3 ? FAR_SPAN : 1,
+        run: () => this.makeStrip(c, lod),
+      });
+    }
+    for (const c of prefetchS) {
+      const have = this.strips.get(c);
+      if (have && have.lod === 3) continue;
+      if (this.stripInflight.get(c)?.lod === 3) continue;
+      if (readyStrips.has(`${c}|3`)) continue;
+      jobs.push({
+        priority: stripDist((Math.floor(c) + 0.5) * len) * 0.5 + 100,
+        kind: 'strip',
+        c,
+        lod: 3,
+        span: FAR_SPAN,
+        run: () => this.makeStrip(c, 3),
+      });
     }
     for (const [key, t] of wantT) {
-      if (this.terrain.has(key)) continue;
-      jobs.push({ priority: t.dist, run: () => this.makeTerrain(key, t.level, t.ix, t.iz) });
+      if (this.terrain.has(key) || this.stagedTerrain.has(key)) continue;
+      if (this.terrainInflight.has(key) || readyTerrain.has(key)) continue;
+      jobs.push({
+        priority: t.dist,
+        kind: 'terrain',
+        key,
+        level: t.level,
+        ix: t.ix,
+        iz: t.iz,
+        run: () => this.makeTerrain(key, t.level, t.ix, t.iz),
+      });
+    }
+    for (const [key, t] of prefetchT) {
+      if (this.terrain.has(key) || this.stagedTerrain.has(key)) continue;
+      if (this.terrainInflight.has(key) || readyTerrain.has(key)) continue;
+      jobs.push({
+        priority: t.dist + 200,
+        kind: 'terrain',
+        key,
+        level: t.level,
+        ix: t.ix,
+        iz: t.iz,
+        run: () => this.makeTerrain(key, t.level, t.ix, t.iz),
+      });
     }
     for (const [key, t] of wantK) {
       const have = this.tiles.get(key);
@@ -524,9 +698,10 @@ export class WorldView {
     jobs.sort((a, b) => a.priority - b.priority);
     this.jobs = jobs;
     this.pruneTerrain();
+    this.pruneStrips();
   }
 
-  /** remove terrain leaves that are no longer wanted, once everything that covers them exists */
+  /** remove terrain leaves that are no longer wanted once covered, then promote staged siblings atomically */
   private pruneTerrain(): void {
     for (const [key, leaf] of this.terrain) {
       if (this.wantTerrain.has(key)) continue;
@@ -540,7 +715,7 @@ export class WorldView {
           const sh = leaf.level - w.level;
           overlap = leaf.ix >> sh === w.ix && leaf.iz >> sh === w.iz;
         }
-        if (overlap && !this.terrain.has(wk)) {
+        if (overlap && !this.terrain.has(wk) && !this.stagedTerrain?.has(wk)) {
           covered = false;
           break;
         }
@@ -551,15 +726,124 @@ export class WorldView {
         this.terrain.delete(key);
       }
     }
+    if (this.stagedTerrain && this.stagedTerrain.size > 0) {
+      for (const [sk, s] of this.stagedTerrain) {
+        if (!this.wantTerrain.has(sk)) {
+          if (this.prefetchTerrain.has(sk)) continue;
+          this.terrainBatch.remove(s.slot);
+          if (s.own) for (const x of s.own) x.dispose();
+          this.stagedTerrain.delete(sk);
+          continue;
+        }
+        let hasOverlap = false;
+        for (const leaf of this.terrain.values()) {
+          if (overlapsTerrain(s, leaf)) {
+            hasOverlap = true;
+            break;
+          }
+        }
+        if (!hasOverlap) {
+          this.stagedTerrain.delete(sk);
+          this.terrainBatch.setVisible(s.slot, true);
+          this.terrain.set(sk, s);
+        }
+      }
+    }
+  }
+
+  /** Hold old road strips across g+0.5 <-> [g0..g0+3] transitions until all wanted replacements exist, then swap in one frame. */
+  private pruneStrips(): void {
+    const wantS = this.wantStrips;
+    for (const [c, p] of this.strips) {
+      if (p.lod !== 3) continue;
+      if (wantS.has(c)) {
+        if (p.staged) {
+          p.staged = false;
+          for (const o of p.objects) o.visible = true;
+        }
+        continue;
+      }
+      if (this.prefetchStrips.has(c)) continue;
+      const g0 = Math.floor(c);
+      const needed: number[] = [];
+      for (let k = g0; k < g0 + FAR_SPAN; k++) if (wantS.has(k)) needed.push(k);
+      if (needed.length === 0) {
+        this.drop(p);
+        this.strips.delete(c);
+      } else if (needed.every((k) => { const s = this.strips.get(k); return s !== undefined && s.lod !== 3; })) {
+        this.drop(p);
+        this.strips.delete(c);
+        for (const k of needed) {
+          const s = this.strips.get(k)!;
+          if (s.staged) {
+            s.staged = false;
+            for (const o of s.objects) o.visible = true;
+          }
+        }
+      }
+    }
+    for (const [c, p] of this.strips) {
+      if (p.lod === 3) continue;
+      if (!wantS.has(c)) {
+        const gk = stripGroupKey(c);
+        if (!p.staged && wantS.has(gk) && !this.strips.has(gk)) continue;
+        this.drop(p);
+        this.strips.delete(c);
+      } else if (p.staged && !this.strips.has(stripGroupKey(c))) {
+        p.staged = false;
+        for (const o of p.objects) o.visible = true;
+      }
+    }
+  }
+
+  private onWorkerResult(res: WorkerResponse): void {
+    if (this.disposed || res.epoch !== this.workerEpoch) return;
+    if (res.type === 'terrain') {
+      if (this.terrainInflight.get(res.key) !== res.id) return;
+      this.terrainInflight.delete(res.key);
+      if ((!this.wantTerrain.has(res.key) && !this.prefetchTerrain.has(res.key)) || this.terrain.has(res.key) || this.stagedTerrain.has(res.key)) return;
+      this.readyResults.push(res);
+    } else {
+      if (this.stripInflight.get(res.c)?.id !== res.id) return;
+      this.stripInflight.delete(res.c);
+      if (this.wantStrips.get(res.c) !== res.lod && !(res.lod === 3 && this.prefetchStrips.has(res.c))) return;
+      this.readyResults.push(res);
+    }
+  }
+
+  private applyWorkerResult(res: WorkerResponse): void {
+    if (res.type === 'terrain') {
+      if ((!this.wantTerrain.has(res.key) && !this.prefetchTerrain.has(res.key)) || this.terrain.has(res.key) || this.stagedTerrain.has(res.key)) return;
+      if (res.ok) this.commitTerrain(res.key, res.level, res.ix, res.iz, terrainToGeometry(res.data));
+      else this.makeTerrain(res.key, res.level, res.ix, res.iz);
+    } else {
+      if (this.wantStrips.get(res.c) !== res.lod && !(res.lod === 3 && this.prefetchStrips.has(res.c))) return;
+      if (res.ok) this.commitStrip(res.c, res.lod, stripToGeometry(res.data));
+      else this.makeStrip(res.c, res.lod);
+    }
   }
 
   // ------------------------------------------------------------------------------------------ building
 
   private makeStrip(c: number, lod: number): void {
-    if (this.wantStrips.get(c) !== lod) return;
+    if (this.wantStrips.get(c) !== lod && !(lod === 3 && this.prefetchStrips.has(c))) return;
     // lod 3 = a far group: key is (first chunk + 0.5), mesh spans FAR_SPAN chunks at far detail
     const b = lod === 3 ? buildStrip(this.world, Math.floor(c), 2, FAR_SPAN) : buildStrip(this.world, c, lod);
-    const objects: THREE.Object3D[] = [this.add(new THREE.Mesh(b.geometry, this.stripMat), b.wx, b.wy, b.wz)];
+    this.commitStrip(c, lod, b);
+  }
+
+  private commitStrip(c: number, lod: number, b: Built): void {
+    const isWanted = this.wantStrips.get(c) === lod;
+    const isPrefetch = lod === 3 && this.prefetchStrips.has(c);
+    if (!isWanted && !isPrefetch) {
+      b.geometry.dispose();
+      return;
+    }
+    const holdStaged = (lod !== 3 && this.strips.has(stripGroupKey(c))) || (!isWanted && isPrefetch);
+    const stripMesh = new THREE.Mesh(b.geometry, this.stripMat);
+    // Render road strip ahead of terrain so Reversed-Z Early-Z rejects hidden sunken terrain under the road
+    stripMesh.renderOrder = -6;
+    const objects: THREE.Object3D[] = [this.add(stripMesh, b.wx, b.wy, b.wz)];
     if (lod <= 1 && ((c % POLE_SPAN) + POLE_SPAN) % POLE_SPAN === 0) {
       const p = buildPoles(this.world, c, POLE_SPAN);
       if (p.poles) {
@@ -568,23 +852,31 @@ export class WorldView {
         objects.push(poles);
       }
       if (this.world.rules.version >= 2) {
-        const length = STRIP_STATIONS*this.world.spine.ds;
-        for (const fixtures of roadFixtures(this.world,c*length,(c+POLE_SPAN)*length,new THREE.Vector3(p.wx,p.wy,p.wz),this.poleMat,this.wallStoneMat)) {
-          this.add(fixtures,p.wx,p.wy,p.wz);
+        const length = STRIP_STATIONS * this.world.spine.ds;
+        for (const fixtures of roadFixtures(this.world, c * length, (c + POLE_SPAN) * length, new THREE.Vector3(p.wx, p.wy, p.wz), this.poleMat, this.wallStoneMat)) {
+          this.add(fixtures, p.wx, p.wy, p.wz);
           castShadows(fixtures);
           objects.push(fixtures);
         }
       }
       if (p.wires) objects.push(this.add(new THREE.LineSegments(p.wires, this.wireMat), p.wx, p.wy, p.wz));
     }
+    if (holdStaged) for (const o of objects) o.visible = false;
     const old = this.strips.get(c);
     if (old) this.drop(old);
-    this.strips.set(c, { objects, lod });
+    this.strips.set(c, { objects, lod, staged: holdStaged });
   }
 
   private makeTerrain(key: string, level: number, ix: number, iz: number): void {
-    if (!this.wantTerrain.has(key) || this.terrain.has(key)) return;
+    if ((!this.wantTerrain.has(key) && !this.prefetchTerrain.has(key)) || this.terrain.has(key) || this.stagedTerrain.has(key)) return;
     const b = buildTerrain(this.world, level, ix, iz);
+    this.commitTerrain(key, level, ix, iz, b);
+  }
+
+  private commitTerrain(key: string, level: number, ix: number, iz: number, b: Built): void {
+    const isWanted = this.wantTerrain.has(key);
+    const isPrefetch = !isWanted && this.prefetchTerrain.has(key);
+    if ((!isWanted && !isPrefetch) || this.terrain.has(key) || this.stagedTerrain.has(key)) return;
     let mat = this.terrainMat;
     let own: { dispose(): void }[] | null = null;
     if (this.plants && level < 0 && b.chapters) {
@@ -594,10 +886,22 @@ export class WorldView {
       mat = this.farMaterial(first);
       own = [{ dispose: () => this.letFarMaterialGo(first) }];
     }
+    const leafDesc = { level, ix, iz };
+    let hasOverlap = isPrefetch;
+    if (!hasOverlap) {
+      for (const leaf of this.terrain.values()) {
+        if (overlapsTerrain(leafDesc, leaf)) {
+          hasOverlap = true;
+          break;
+        }
+      }
+    }
     // (its points are copied into a slot of the batch drawn with its material; the geometry itself is never drawn)
-    const slot = this.terrainBatch.add(b.geometry, mat, b.wx, b.wy, b.wz, mat === this.terrainMat);
-    this.terrain.set(key, { objects: [], level, ix, iz, slot, own });
-    this.terrainCoverage?.ready(key);
+    const slot = this.terrainBatch.add(b.geometry, mat, b.wx, b.wy, b.wz, mat === this.terrainMat, !hasOverlap);
+    const leaf: TerrainLeaf = { objects: [], level, ix, iz, slot, own };
+    if (hasOverlap) this.stagedTerrain.set(key, leaf);
+    else this.terrain.set(key, leaf);
+    if (isWanted) this.terrainCoverage?.ready(key);
   }
 
   /**
@@ -682,13 +986,28 @@ export class WorldView {
       holder.userData.own = [{ dispose: () => crowns.dropTile(gkey, token) }];
       objects.push(this.add(holder, s.wx, s.wy, s.wz));
     }
-    for (const b of [...s.batches,...s.groundBatches]) {
+    for (let bi = 0; bi < s.batches.length + s.groundBatches.length; bi++) {
+      const isGround = bi >= s.batches.length;
+      const b = isGround ? s.groundBatches[bi - s.batches.length] : s.batches[bi];
       const mesh = floraMesh(b, this.floraMat!, TILE);
-      mesh.name = s.groundBatches.includes(b) ? 'world:flora-ground' : 'world:flora-trees';
+      mesh.name = isGround ? 'world:flora-ground' : 'world:flora-trees';
       // (the shadow map reaches some 190 m from the camera: only the two nearest levels can stand in it. At the
       // nearest a plant throws its own shadow; at the close level the trees' far models throw the tile's, below)
       if (lod === LOD_NEAR) floraShadows(mesh);
-      objects.push(this.add(mesh, s.wx, s.wy, s.wz));
+      const placed = this.add(mesh, s.wx, s.wy, s.wz);
+      if (lod >= LOD_MID && this.core.occlusion && mesh.geometry.boundingSphere) {
+        const bs = mesh.geometry.boundingSphere;
+        const r = bs.radius;
+        const unreg = this.core.occlusion.register(
+          `flora:${key}:${bi}`,
+          placed,
+          new THREE.Vector3(bs.center.x - r, bs.center.y - r, bs.center.z - r),
+          new THREE.Vector3(bs.center.x + r, bs.center.y + r, bs.center.z + r),
+          110,
+        );
+        (placed.userData.own ??= []).push({ dispose: unreg });
+      }
+      objects.push(placed);
     }
     if (s.shadows) {
       // drawn into the shadow map and nowhere else
@@ -751,7 +1070,18 @@ export class WorldView {
       const mesh = this.instanced(this.woodsGeo, this.woodsMat, w.roots, w.info, w.count);
       const mid = (w.minY + w.maxY) / 2;
       mesh.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(WOODS_TILE / 2, mid, WOODS_TILE / 2), WOODS_TILE * 0.72 + (w.maxY - w.minY) / 2 + 40);
-      objects.push(this.add(mesh, w.wx, w.wy, w.wz));
+      const placed = this.add(mesh, w.wx, w.wy, w.wz);
+      if (this.core.occlusion) {
+        const unreg = this.core.occlusion.register(
+          `woods:${key}`,
+          placed,
+          new THREE.Vector3(0, w.minY - 8, 0),
+          new THREE.Vector3(WOODS_TILE, w.maxY + 46, WOODS_TILE),
+          180,
+        );
+        (placed.userData.own ??= []).push({ dispose: unreg });
+      }
+      objects.push(placed);
     }
     this.woods.set(key, { objects });
   }
@@ -877,6 +1207,19 @@ export class WorldView {
     if (!r.done) return;
     const mesh = this.add(new THREE.Mesh(r.value, regionById(site.biome).kin === 'alpine' ? this.siteSnowMat : this.siteMat), site.x, site.y, site.z);
     castShadows(mesh);
+    if (this.core.occlusion) {
+      r.value.computeBoundingBox();
+      if (r.value.boundingBox && !r.value.boundingBox.isEmpty()) {
+        const unreg = this.core.occlusion.register(
+          `site:${key}`,
+          mesh,
+          r.value.boundingBox.min,
+          r.value.boundingBox.max,
+          90,
+        );
+        (mesh.userData.own ??= []).push({ dispose: unreg });
+      }
+    }
     this.sites.set(key, { objects: [mesh] });
   }
 
@@ -902,31 +1245,164 @@ export class WorldView {
   /**
    * @param cx,cz   camera position in world space
    * @param budgetMs time allowed for building this frame; Infinity builds everything now
+   * @param vx,vz   optional world velocity (m/s) for lookahead prefetch
    */
-  update(cx: number, cz: number, budgetMs: number): void {
+  update(cx: number, cz: number, budgetMs: number, vx = 0, vz = 0): void {
+    if (this.disposed) return;
     const t0 = performance.now();
     // the meadow's map first, the samples nearest the vehicle first: a share of the time, all of it after a jump
     if (this.meadow) this.meadow.update(cx, cz, budgetMs >= 30 ? budgetMs : Math.min(budgetMs * 0.35, 1.2));
-    const moved = Math.hypot(cx - this.planX, cz - this.planZ);
-    if (!(moved < 14)) this.plan(cx, cz);
-    if (this.jobs.length === 0) return;
-    let ran = 0;
-    while (this.jobs.length > 0) {
-      const job = this.jobs.shift()!;
-      const tj = performance.now();
-      job.run();
-      const ms = performance.now() - tj;
-      if (ms > this.maxBuildMs && Number.isFinite(budgetMs)) this.maxBuildMs = ms;
-      this.totalBuilds++;
-      ran++;
-      if (performance.now() - t0 > budgetMs) break;
+    const speed = Math.hypot(vx, vz);
+    let lx = cx;
+    let lz = cz;
+    if (speed >= 1.5) {
+      const scale = Math.min(4.0, 180 / speed);
+      lx = cx + vx * scale;
+      lz = cz + vz * scale;
     }
-    if (ran > 0) this.pruneTerrain();
+    const syncAll = budgetMs >= 1000;
+    if (syncAll && (this.terrainInflight.size > 0 || this.stripInflight.size > 0 || this.readyResults.length > 0)) {
+      while (this.readyResults.length > 0) this.applyWorkerResult(this.readyResults.shift()!);
+      if (this.terrainInflight.size > 0 || this.stripInflight.size > 0) {
+        this.workerEpoch++;
+        this.terrainInflight.clear();
+        this.stripInflight.clear();
+        this.planX = NaN;
+      }
+    }
+    const moved = Math.hypot(cx - this.planX, cz - this.planZ);
+    const movedL = Math.hypot(lx - this.planLX, lz - this.planLZ);
+    if (!(moved < 14 && movedL < 14)) this.plan(cx, cz, lx, lz, !syncAll);
+
+    let ran = 0;
+    if (syncAll) {
+      while (this.readyResults.length > 0) {
+        this.applyWorkerResult(this.readyResults.shift()!);
+        ran++;
+      }
+      while (this.jobs.length > 0) {
+        const job = this.jobs.shift()!;
+        job.run();
+        this.totalBuilds++;
+        ran++;
+      }
+    } else {
+      while (this.readyResults.length > 0) {
+        const res = this.readyResults.shift()!;
+        const tj = performance.now();
+        this.applyWorkerResult(res);
+        const ms = performance.now() - tj;
+        if (ms > this.maxBuildMs && Number.isFinite(budgetMs)) this.maxBuildMs = ms;
+        this.totalBuilds++;
+        ran++;
+        if (performance.now() - t0 > budgetMs) break;
+      }
+      if (this.workerClient.available && this.jobs.length > 0) {
+        let write = 0;
+        for (let i = 0; i < this.jobs.length; i++) {
+          const job = this.jobs[i];
+          if (this.workerClient.inflightCount < this.workerClient.maxInflight && job.kind === 'terrain') {
+            const id = this.workerClient.dispatchTerrain(this.workerEpoch, job.key!, job.level!, job.ix!, job.iz!);
+            if (id !== null) {
+              this.terrainInflight.set(job.key!, id);
+              continue;
+            }
+          } else if (this.workerClient.inflightCount < this.workerClient.maxInflight && job.kind === 'strip') {
+            const id = this.workerClient.dispatchStrip(this.workerEpoch, job.c!, job.lod!, job.span!);
+            if (id !== null) {
+              this.stripInflight.set(job.c!, { id, lod: job.lod! });
+              continue;
+            }
+          }
+          this.jobs[write++] = job;
+        }
+        this.jobs.length = write;
+      }
+      if (this.jobs.length > 0 && (ran === 0 || performance.now() - t0 <= budgetMs)) {
+        let idx = 0;
+        while (idx < this.jobs.length) {
+          const job = this.jobs[idx];
+          if (this.workerClient.available && (job.kind === 'terrain' || job.kind === 'strip')) {
+            idx++;
+            continue;
+          }
+          this.jobs.splice(idx, 1);
+          const tj = performance.now();
+          job.run();
+          const ms = performance.now() - tj;
+          if (ms > this.maxBuildMs && Number.isFinite(budgetMs)) this.maxBuildMs = ms;
+          this.totalBuilds++;
+          ran++;
+          if (performance.now() - t0 > budgetMs) break;
+        }
+      }
+    }
+    if (ran > 0 || this.stagedTerrain.size > 0) this.pruneTerrain();
+    if (ran > 0) this.pruneStrips();
   }
 
 
   get pending(): number {
-    return this.jobs.length + (this.meadow && this.meadow.group.visible ? this.meadow.pending : 0);
+    return this.jobs.length + this.terrainInflight.size + this.stripInflight.size + this.readyResults.length + (this.meadow && this.meadow.group.visible ? this.meadow.pending : 0);
+  }
+
+  /** Conservatively filter terrain BatchedMesh leaves and meadow rings against indoor portal openings using exact AABBs. */
+  setPortalFilter(
+    fn: ((box: THREE.Box3) => boolean) | null,
+    indoorExclude: { x0: number; x1: number; z0: number; z1: number } | null = null,
+  ): void {
+    this.terrainBatch.setPortalBoxFilter(fn);
+    if (this.meadow) {
+      this.meadow.portalBoxFilter = fn;
+      this.meadow.indoorExclude = indoorExclude;
+    }
+  }
+
+  get terrainLeafCount(): number {
+    return this.terrainBatch.leaves;
+  }
+
+  /** Materials owned by WorldView (including lazy batched/instanced/far materials) for startup PSO precompilation. */
+  warmMaterials(): {
+    batched: THREE.ShaderMaterial[];
+    instanced: THREE.ShaderMaterial[];
+    instancedColor: THREE.ShaderMaterial[];
+    meshes: THREE.ShaderMaterial[];
+    water: THREE.ShaderMaterial;
+    woods: THREE.ShaderMaterial;
+    grass: THREE.ShaderMaterial;
+    flower: THREE.ShaderMaterial;
+    flora: THREE.ShaderMaterial | null;
+    wire: THREE.ShaderMaterial;
+    lamp: THREE.MeshBasicMaterial;
+  } {
+    const farMat = this.farMaterial(0);
+    return {
+      batched: [this.terrainMat, farMat],
+      instanced: [this.shadowMat],
+      instancedColor: [this.rockMat, this.treeMat, this.coniferMat, this.wallStoneMat, this.poleMat],
+      meshes: [
+        this.stripMat,
+        this.poleMat,
+        this.stoneMat,
+        this.concreteMat,
+        this.cutRockMat,
+        this.concreteSnowMat,
+        this.cutRockSnowMat,
+        this.bridgeMat,
+        this.galleryMat,
+        this.gallerySnowMat,
+        this.siteMat,
+        this.siteSnowMat,
+      ],
+      water: this.waterMat,
+      woods: this.woodsMat,
+      grass: this.grassMat,
+      flower: this.flowerMat,
+      flora: this.floraMat,
+      wire: this.wireMat,
+      lamp: this.lampMat,
+    };
   }
 
   /** Live streaming view distance multiplier (0.6..1.25) from Display Settings. */
@@ -934,8 +1410,11 @@ export class WorldView {
     const next = Math.max(0.5, Math.min(1.5, vs));
     if (Math.abs(this.q.viewScale - next) < 1e-3) return;
     this.q.viewScale = next;
+    this.splitNodes.clear();
     this.planX = NaN;
     this.planZ = NaN;
+    this.planLX = NaN;
+    this.planLZ = NaN;
   }
 
   /** Live grass density level (0=off, 1=low, 2=med, 3=high) from Display Settings. */
@@ -954,9 +1433,87 @@ export class WorldView {
     }
     this.planX = NaN;
     this.planZ = NaN;
+    this.planLX = NaN;
+    this.planLZ = NaN;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.workerEpoch++;
+    this.workerClient.dispose();
+    this.terrainInflight.clear();
+    this.stripInflight.clear();
+    this.readyResults.length = 0;
+    this.jobs.length = 0;
+    this.slicing.clear();
+    this.lakeBuilds.clear();
+    this.offRebase();
+    this.offCrownFrame?.();
+    for (const p of this.strips.values()) this.drop(p);
+    this.strips.clear();
+    for (const p of this.tiles.values()) this.drop(p);
+    this.tiles.clear();
+    for (const p of this.grass.values()) this.drop(p);
+    this.grass.clear();
+    for (const p of this.woods.values()) this.drop(p);
+    this.woods.clear();
+    for (const p of this.water.values()) this.drop(p);
+    this.water.clear();
+    for (const p of this.seas.values()) this.drop(p);
+    this.seas.clear();
+    for (const p of this.sites.values()) this.drop(p);
+    this.sites.clear();
+    for (const leaf of this.terrain.values()) {
+      this.terrainBatch.remove(leaf.slot);
+      if (leaf.own) for (const x of leaf.own) x.dispose();
+    }
+    this.terrain.clear();
+    for (const leaf of this.stagedTerrain.values()) {
+      this.terrainBatch.remove(leaf.slot);
+      if (leaf.own) for (const x of leaf.own) x.dispose();
+    }
+    this.stagedTerrain.clear();
+    for (const m of this.farMats.values()) {
+      m.mat.dispose();
+      m.pal.dispose();
+    }
+    this.farMats.clear();
+    this.crowns?.dispose();
+    this.meadow?.dispose();
+    this.grassGeo.dispose();
+    this.woodsGeo.dispose();
+    this.flowerGeo.dispose();
+    this.shadowGeo.dispose();
+    this.terrainMat.dispose();
+    this.stripMat.dispose();
+    this.treeMat.dispose();
+    this.coniferMat.dispose();
+    this.rockMat.dispose();
+    this.poleMat.dispose();
+    this.stoneMat.dispose();
+    this.concreteMat.dispose();
+    this.cutRockMat.dispose();
+    this.concreteSnowMat.dispose();
+    this.cutRockSnowMat.dispose();
+    this.wallStoneMat.dispose();
+    this.wireMat.dispose();
+    this.shadowMat.dispose();
+    this.waterMat.dispose();
+    this.bridgeMat.dispose();
+    this.galleryMat.dispose();
+    this.gallerySnowMat.dispose();
+    this.lampMat.dispose();
+    this.siteMat.dispose();
+    this.siteSnowMat.dispose();
+    this.grassMat.dispose();
+    this.flowerMat.dispose();
+    this.woodsMat.dispose();
+    this.floraMat?.dispose();
+    this.core.scene.remove(this.group);
   }
 
   get counts(): { strips: number; terrain: number; tiles: number; sites: number; pending: number } {
-    return { strips: this.strips.size, terrain: this.terrain.size, tiles: this.tiles.size + this.grass.size, sites: this.sites.size, pending: this.jobs.length };
+    return { strips: this.strips.size, terrain: this.terrain.size, tiles: this.tiles.size + this.grass.size, sites: this.sites.size, pending: this.pending };
   }
 }

@@ -225,9 +225,10 @@ export function meadowMaterial(ring: MeadowRingLook): THREE.ShaderMaterial {
         float wood = C.b;
 
         // ---- how much grows: on the old road its weeds — in the shoulder, along the pavement's edge, up the crack
-        // down the middle — else the cover's grass, thinner on the verge (worldBuild.ts grassSlices)
+        // down the middle (only where surrounding soil supports grass, never on sterile salt flats) — else the cover's grass
         bool onRoad = ad < 4.9;
-        float grow = onRoad ? (ad > 3.25 ? 0.62 : ad > 2.8 ? 0.22 : ad > 2.55 ? 0.08 : ad < 0.28 ? 0.1 : 0.01) * C.g * 0.45
+        float roadGrass = smoothstep(0.02, 0.18, B.g);
+        float grow = onRoad ? (ad > 3.25 ? 0.62 : ad > 2.8 ? 0.22 : ad > 2.55 ? 0.08 : ad < 0.28 ? 0.1 : 0.01) * C.g * 0.45 * roadGrass
                             : B.g * ${f1(S.grow)} * (0.6 + 0.4 * smoothstep(4.9, 9.0, ad));
         vec2 w = xz + uOriginOffset.xz;
         // neighbours share a look: a clump of some 0.44 m, its edge broken up blade by blade

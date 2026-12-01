@@ -303,9 +303,44 @@ export class CarView {
     look.setSeeThrough(box ? k : 0, w, h, box ?? undefined);
   }
 
-  /** how much of the instruments is drawn: all of it at the vehicle, the plate alone while it stands off, nothing far off */
+  /** how much of the instruments is drawn: all of it at the vehicle, the plate alone while it stands off, nothing far off or in exterior chase cam */
+  private exteriorView = false;
   private clusterLevel(): 0 | 1 | 2 {
+    if (this.exteriorView) return 2;
     return !this.parked ? 0 : this.farLevel ? 2 : 1;
+  }
+
+  /**
+   * Toggle exterior chase-cam culling of tiny occluded interior cabin controls (ignition switch,
+   * radio knobs, gear lever, handbrake, dash cluster needles) and hub-enclosed brake/knuckle
+   * assemblies (when wheels are mounted). Immediately restored on cockpit/hood/onfoot/open doors.
+   */
+  setExteriorView(on: boolean): void {
+    const next = on && !this.parked;
+    if (next === this.exteriorView) return;
+    this.exteriorView = next;
+    this.cluster?.show(this.clusterLevel());
+    this.applyExteriorCull();
+  }
+
+  private applyExteriorCull(): void {
+    const hide = this.exteriorView;
+    for (const mount of ['ignition', 'radio', 'gearLever', 'handbrake']) {
+      const holder = this.shown.get(mount)?.holder;
+      if (holder) holder.visible = !hide;
+    }
+    const h = hubsOf(this.frame);
+    const hubs = [h.fl, h.fr, h.rl, h.rr];
+    for (let i = 0; i < 4; i++) {
+      const wheelMounted = !!this.wheels[i].key && !!this.build.parts[hubs[i].id];
+      const hideInner = hide && wheelMounted;
+      const pv = this.wheels[i].pivot;
+      for (const ch of pv.children) {
+        if (ch.name.startsWith('KNUCKLE_') || ch.name.startsWith('part_brakes_')) {
+          ch.visible = !hideInner;
+        }
+      }
+    }
   }
 
   private placeModel(): void {
@@ -370,7 +405,7 @@ export class CarView {
    * each pod on its hinge, how far it turns up, and how far up it is (0 shut … 1 up); an elevating roof's lifted
    * instead (lift: its rest and how far), its bellows stretched up under it, driven by roofUp, not the lamps
    */
-  private readonly popups: { pivot: THREE.Group; axis: THREE.Vector3; openRad: number; t: number; lift: THREE.Vector3 | null; rest: THREE.Vector3; bellows: THREE.Object3D | null; roof: boolean }[] = [];
+  private readonly popups: { pivot: THREE.Group; axis: THREE.Vector3; openRad: number; t: number; lift: THREE.Vector3 | null; rest: THREE.Vector3; bellows: THREE.Object3D | null; roof: boolean; mounts: THREE.Object3D[] }[] = [];
   /** the elevating roof wanted up (the camper system's; a frame with one: the Turtle) */
   roofUp = false;
   /** how far up the elevating roof is (0 down … 1 up; none: 0) */
@@ -385,14 +420,20 @@ export class CarView {
       const pod = obj.getObjectByName(name);
       if (!pod) continue;
       const pivot = this.pivotFor(pod, p.pivot, `pivot_${name}`);
+      const mounts: THREE.Object3D[] = [];
       for (const m of this.frame.mounts) {
         if (m.on !== name) continue;
         const node = this.mountNodes.get(m.id);
-        if (node) pivot.attach(node);
+        if (node) {
+          pivot.attach(node);
+          mounts.push(node);
+        }
       }
       // (an elevating roof's bellows: folded flat under it as built, stretched up as it lifts)
       const bellows = p.bellows ? (obj.getObjectByName(p.bellows) ?? null) : null;
-      this.popups.push({ pivot, axis: new THREE.Vector3(...p.axis).normalize(), openRad: p.openDeg * DEG, t: 0, lift: p.lift ? new THREE.Vector3(...p.lift) : null, rest: pivot.position.clone(), bellows, roof: p.driver === 'roof' });
+      const roof = p.driver === 'roof';
+      if (!roof) for (const mn of mounts) mn.visible = false;
+      this.popups.push({ pivot, axis: new THREE.Vector3(...p.axis).normalize(), openRad: p.openDeg * DEG, t: 0, lift: p.lift ? new THREE.Vector3(...p.lift) : null, rest: pivot.position.clone(), bellows, roof, mounts });
     }
   }
 
@@ -659,6 +700,14 @@ export class CarView {
 
   panelOpen(mount: string): number {
     return this.panels.get(mount)?.t ?? 0;
+  }
+
+  /** True if any hinged cabin door is open (used to guard exterior chase-cam interior culling). */
+  anyDoorOpen(): boolean {
+    for (const [mount, p] of this.panels) {
+      if (this.catOf.get(mount) === 'door' && (p.t > 0.01 || !this.build.parts[mount])) return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------------ the steps up into a living space
@@ -1486,6 +1535,10 @@ export class CarView {
   setParked(on: boolean): void {
     if (on === this.parked) return;
     this.parked = on;
+    if (on && this.exteriorView) {
+      this.exteriorView = false;
+      this.applyExteriorCull();
+    }
     this.unmerge();
     this.mergeDirty = true;
     this.cluster?.show(this.clusterLevel());
@@ -1578,7 +1631,35 @@ export class CarView {
     if (parked) merged.hullFromTwins();
     else merged.castThroughHull(false);
     if (!parked) {
-      for (const sh of this.shown.values()) if (sh.units) for (const u of sh.units) u.traverse((o) => (o as THREE.Mesh).isMesh && o.layers.disable(LAYER_SHADOW_NEAR));
+      for (const sh of this.shown.values()) {
+        if (sh.units) {
+          for (const u of sh.units) {
+            u.traverse((o) => {
+              if ((o as THREE.Mesh).isMesh) {
+                o.layers.disable(LAYER_SHADOW_NEAR);
+                o.layers.disable(LAYER_SHADOW_FAR);
+              }
+            });
+          }
+        }
+      }
+      for (const mount of ['ignition', 'radio', 'gearLever', 'handbrake', 'steering']) {
+        const holder = this.shown.get(mount)?.holder;
+        if (holder) {
+          holder.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh) {
+              o.layers.disable(LAYER_SHADOW_NEAR);
+              o.layers.disable(LAYER_SHADOW_FAR);
+            }
+          });
+        }
+      }
+      this.cluster?.group.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          o.layers.disable(LAYER_SHADOW_NEAR);
+          o.layers.disable(LAYER_SHADOW_FAR);
+        }
+      });
       this.model.traverse((o) => {
         if ((o as THREE.Mesh).isMesh && UNDER_OR_SMALL.test(o.name)) {
           o.layers.disable(LAYER_SHADOW_NEAR);
@@ -1586,6 +1667,7 @@ export class CarView {
         }
       });
     }
+    this.applyExteriorCull();
   }
 
   /** a merged part's paint or wear moved on (the spray can, the sponge, the road's dust): write its vertices again */
@@ -2015,6 +2097,7 @@ export class CarView {
         });
       }
     }
+    this.applyExteriorCull();
   }
 
   private wheelLook(inst: PartInstance, out?: LookOf): LookOf {
@@ -2336,7 +2419,13 @@ export class CarView {
       if (pp.lift) {
         pp.pivot.position.copy(pp.rest).addScaledVector(pp.lift, e);
         if (pp.bellows) pp.bellows.scale.y = Math.max(0.02, e);
-      } else pp.pivot.quaternion.setFromAxisAngle(pp.axis, e * pp.openRad);
+      } else {
+        pp.pivot.quaternion.setFromAxisAngle(pp.axis, e * pp.openRad);
+        if (!pp.roof) {
+          const showLamps = pp.t > 0.001;
+          for (const mn of pp.mounts) mn.visible = showLamps;
+        }
+      }
     }
     const brake = (sim.brake > 0.05 || sim.hold) && !!dash && dash.battery > 0.02 ? 1 : 0;
     // reversing lamps in reverse with the ignition on (the white segments of the tail lamps)

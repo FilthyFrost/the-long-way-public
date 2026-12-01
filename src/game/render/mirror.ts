@@ -13,6 +13,8 @@
 import * as THREE from 'three';
 import { GLSL_COMMON, GLSL_FRAGMENT_PARS, GLSL_VERTEX_PARS, globals } from './shaderlib';
 
+export const LAYER_MIRROR_ONLY = 4;
+
 /** what a mirroring water's shader reads: the picture, the way into it, and whether it was drawn this frame */
 export const mirrorUniforms = {
   tMirror: { value: null as THREE.Texture | null },
@@ -29,6 +31,7 @@ export class MirrorPass {
   private readonly size = new THREE.Vector2();
   private readonly cut = new THREE.Plane();
   private readonly hidden: THREE.Object3D[] = [];
+  private readonly hooks: { before: () => void; after: () => void }[] = [];
   private readonly reversed: boolean;
   /** the world height of the water to mirror (null: none in sight — nothing is drawn); whoever draws that water keeps it (scene/wonders.ts) */
   plane: number | null = null;
@@ -39,9 +42,23 @@ export class MirrorPass {
 
   constructor(reversed: boolean) {
     this.reversed = reversed;
+    if (reversed) {
+      (this.eye as unknown as { _reversedDepth: boolean })._reversedDepth = true;
+    }
+    this.eye.layers.set(0);
+    this.eye.layers.enable(LAYER_MIRROR_ONLY);
     const depth = new THREE.DepthTexture(1, 1, reversed ? THREE.FloatType : THREE.UnsignedIntType);
     this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, colorSpace: THREE.NoColorSpace, depthBuffer: true, stencilBuffer: false, depthTexture: depth });
     mirrorUniforms.tMirror.value = this.target.texture;
+  }
+
+  onMirror(before: () => void, after: () => void): () => void {
+    const entry = { before, after };
+    this.hooks.push(entry);
+    return () => {
+      const i = this.hooks.indexOf(entry);
+      if (i >= 0) this.hooks.splice(i, 1);
+    };
   }
 
   /** draw the mirror if it was asked for; `originY`: the world height of render space's zero */
@@ -69,38 +86,42 @@ export class MirrorPass {
     eye.lookAt(this.at.set(eye.position.x + this.f.x, eye.position.y - this.f.y, eye.position.z + this.f.z));
     eye.updateMatrixWorld(true);
     eye.matrixWorldInverse.copy(eye.matrixWorld).invert();
-    // Nothing under the water is in the picture — the land's skirts hang there, the lake's bed lies there, and an eye
-    // below the plane looks straight at them: the projection's near plane is laid on the water's (an oblique one —
-    // clip z set to w less OBLIQUE times the height over the water, so what is under it falls before the near plane;
-    // depth still runs one way along every ray of the eye; whatever stands 1 / OBLIQUE times higher over the water
-    // than it is far ahead is cut off at the other end, which nothing is but what stands right over the eye).
+    // Lengyel oblique near-plane projection: maps the water plane (C·p = 0) exactly onto the hardware near clip plane
+    // (z_ndc = 1 in Reversed-Z, -1 in Standard) while placing the furthest frustum corner on the far plane, clipping all
+    // underwater geometry in hardware without any fragment discard and without clipping tall far mountain peaks.
     const cut = this.cut.set(UP, -y0).applyMatrix4(eye.matrixWorldInverse);
-    const e = eye.projectionMatrix.elements;
-    const sgn = this.reversed ? 1 : -1;
-    e[2] = sgn * (e[3] - OBLIQUE * cut.normal.x);
-    e[6] = sgn * (e[7] - OBLIQUE * cut.normal.y);
-    e[10] = sgn * (e[11] - OBLIQUE * cut.normal.z);
-    e[14] = sgn * (e[15] - OBLIQUE * cut.constant);
-    eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
+    applyObliqueNearPlane(eye.projectionMatrix, eye.projectionMatrixInverse, cut, this.reversed);
     // (a water far under the eye — a crater's lake from its rim — mirrors the land and the sky, not what stands by the eye:
     // the car, the grass and the things of the roadside are left out of its picture; a pan's film at the eye's feet has all)
     const hidden = this.hidden;
     hidden.length = 0;
-    if (camera.position.y - y0 > SMALL_FROM) {
-      for (const o of scene.children) {
-        if (o.visible && SMALL.test(o.name)) {
-          o.visible = false;
-          hidden.push(o);
+    const hideSmall = camera.position.y - y0 > SMALL_FROM;
+    for (const o of scene.children) {
+      if (!o.visible) continue;
+      if (o.name === 'wonder:pan' || o.name === 'wonder:lake' || o.name === 'meadow' || (hideSmall && SMALL.test(o.name))) {
+        o.visible = false;
+        hidden.push(o);
+      } else if (o.name === 'biome:wonders') {
+        for (const c of o.children) {
+          if (c.visible && (c.name === 'wonder:pan' || c.name === 'wonder:lake')) {
+            c.visible = false;
+            hidden.push(c);
+          }
         }
       }
     }
-    renderer.setRenderTarget(this.target);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear();
-    renderer.render(scene, eye);
-    renderer.setRenderTarget(null);
-    for (const o of hidden) o.visible = true;
-    hidden.length = 0;
+    try {
+      for (const h of this.hooks) h.before();
+      renderer.setRenderTarget(this.target);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear();
+      renderer.render(scene, eye);
+    } finally {
+      renderer.setRenderTarget(null);
+      for (let i = this.hooks.length - 1; i >= 0; i--) this.hooks[i].after();
+      for (const o of hidden) o.visible = true;
+      hidden.length = 0;
+    }
     // render space → the picture's uv
     mirrorUniforms.uMirror.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(eye.projectionMatrix).multiply(eye.matrixWorldInverse);
     mirrorUniforms.uMirrorOn.value = 1;
@@ -110,10 +131,49 @@ export class MirrorPass {
 
 const UP = new THREE.Vector3(0, 1, 0);
 /** the scene's own things by the eye (by their names: the vehicles, the meadow, the roadside's), left out of the mirror of a water more than SMALL_FROM m under the eye */
-const SMALL = /^(modcar:|meadow|forage|siteart|splashes|proving|Scenery)/;
+const SMALL = /^(modcar:|meadow|forage|site[Aa]rt|splashes|proving|Scenery)/;
 const SMALL_FROM = 30;
-/** how fast the mirror's depth runs with height over the water (see MirrorPass.render) */
-const OBLIQUE = 0.3;
+const obliqueQ = new THREE.Vector4();
+
+/**
+ * Eric Lengyel oblique near-plane projection matrix modification for both Reversed-Z ([1, 0]) and Standard ([-1, 1]).
+ * Expects `clipPlaneView` in view space with normal pointing into the kept half-space (above water: C·p > 0).
+ */
+export function applyObliqueNearPlane(
+  projectionMatrix: THREE.Matrix4,
+  projectionMatrixInverse: THREE.Matrix4,
+  clipPlaneView: THREE.Plane,
+  reversed: boolean,
+): boolean {
+  const cx = clipPlaneView.normal.x;
+  const cy = clipPlaneView.normal.y;
+  const cz = clipPlaneView.normal.z;
+  const cw = clipPlaneView.constant;
+  projectionMatrixInverse.copy(projectionMatrix).invert();
+  const sx = cx > 0 ? 1 : cx < 0 ? -1 : 0;
+  const sy = cy > 0 ? 1 : cy < 0 ? -1 : 0;
+  obliqueQ.set(sx, sy, reversed ? 0 : 1, 1).applyMatrix4(projectionMatrixInverse);
+  const dot = cx * obliqueQ.x + cy * obliqueQ.y + cz * obliqueQ.z + cw * obliqueQ.w;
+  if (Math.abs(dot) <= 1e-5) return false;
+  const e = projectionMatrix.elements;
+  if (reversed) {
+    // Reversed-Z [1, 0]: z_clip = w_clip - (C·p) / (C·q) -> C·p = 0 gives z_ndc = 1 (near), p = q gives z_ndc = 0 (far)
+    const k = 1 / dot;
+    e[2] = e[3] - k * cx;
+    e[6] = e[7] - k * cy;
+    e[10] = e[11] - k * cz;
+    e[14] = e[15] - k * cw;
+  } else {
+    // Standard [-1, 1]: z_clip = (2 / (C·q)) * (C·p) - w_clip -> C·p = 0 gives z_ndc = -1 (near), p = q gives z_ndc = +1 (far)
+    const k = 2 / dot;
+    e[2] = k * cx - e[3];
+    e[6] = k * cy - e[7];
+    e[10] = k * cz - e[11];
+    e[14] = k * cw - e[15];
+  }
+  projectionMatrixInverse.copy(projectionMatrix).invert();
+  return true;
+}
 
 /** a mirroring water's fragment shader: the picture at a point of the plane, the plane tilted a little by `tilt` (the ripple's lean, per metre of the eye's distance) */
 export const GLSL_MIRROR = /* glsl */ `

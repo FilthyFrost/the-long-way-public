@@ -42,7 +42,10 @@ export class LiquidStream {
       transparent: true,
       depthWrite: false,
     });
-    this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.mat);
+    const initGeo = new THREE.BufferGeometry();
+    initGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0.001, 0, 0, 0, 0.001, 0], 3));
+    initGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+    this.mesh = new THREE.Mesh(initGeo, this.mat);
     this.mesh.name = 'modcar:stream';
     this.mesh.visible = false;
     this.mesh.frustumCulled = false;

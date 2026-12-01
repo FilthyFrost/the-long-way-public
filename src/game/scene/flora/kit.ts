@@ -360,7 +360,7 @@ function writeSprays(out: Out, k: Clump, tile: number, cards: number, size0: num
       // a thread hanging beneath the clump, facing any way round, its top at the clump's underside
       const b = random() * TAU;
       const d = k.r * (0.25 + 0.6 * random());
-      tD.set(Math.cos(b), -0.6, Math.sin(b)).normalize();
+      tD.set(Math.cos(b), 0.25, Math.sin(b)).normalize();
       tA.set(k.c.x + Math.cos(b) * d, k.c.y - k.r * k.sy * (0.35 + 0.3 * random()) - size * 0.3, k.c.z + Math.sin(b) * d);
       tN.set(Math.cos(b), 0.15, Math.sin(b)).normalize();
       tX.set(-tN.z, 0, tN.x).normalize();

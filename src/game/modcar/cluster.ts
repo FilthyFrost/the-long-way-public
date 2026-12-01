@@ -1125,6 +1125,23 @@ function lampMaterial(icons: THREE.Texture, n: number): THREE.ShaderMaterial {
   return mat;
 }
 
+/** Cluster materials (incl. LAMPS=6 bike and LAMPS=12 sedan/truck/van variants) for startup PSO precompilation. */
+export function clusterWarmMaterials(): { lamps6: THREE.ShaderMaterial; lamps12: THREE.ShaderMaterial; lens: THREE.ShaderMaterial; face: THREE.ShaderMaterial; needle: THREE.ShaderMaterial } {
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  dummyTex.needsUpdate = true;
+  const lens = surfaceMaterial({ color: 0xc8d6e0, vertexColors: true, opacity: 0.07, spec: 0.5, cabin: true });
+  lens.depthWrite = false;
+  const face = surfaceMaterial({ color: 0xffffff, map: dummyTex, mapEmissive: 0, spec: 0.04, cabin: true, ink: true, inkBase: true });
+  const needle = surfaceMaterial({ color: 0xffffff, vertexColors: true, spec: 0.2, cabin: true, ink: true, inkBase: true });
+  return {
+    lamps6: lampMaterial(dummyTex, 6),
+    lamps12: lampMaterial(dummyTex, 12),
+    lens,
+    face,
+    needle,
+  };
+}
+
 /**
  * Each frame's cluster (docs/V3/plan/finish.md §五): its style and size, where its faces go against the frame's own
  * dials, and what of the frame's own pod is cut away for it (the boxes measured from the frames' own build scripts: the

@@ -615,6 +615,7 @@ export function glintsOf(v: ModVehicle): { mount: string; part: string; star: nu
  * moment (gold for a ★5), every few seconds while one is within 45 m — a find is seen from the road
  */
 export class WreckGlints {
+  readonly group = new THREE.Group();
   private readonly tex = glintTexture();
   private readonly pool: { sprite: THREE.Sprite; t: number; mat: THREE.SpriteMaterial }[] = [];
   /** per wreck: when it glints next (s) */
@@ -624,7 +625,10 @@ export class WreckGlints {
   /** flares so far (the telemetry's) */
   flares = 0;
 
-  constructor(private readonly scene: THREE.Scene) {}
+  constructor(private readonly scene: THREE.Scene) {
+    this.group.name = 'wrecks:glints';
+    this.scene.add(this.group);
+  }
 
   private sprite(): { sprite: THREE.Sprite; t: number; mat: THREE.SpriteMaterial } {
     const free = this.pool.find((p) => p.t >= 1);
@@ -633,7 +637,7 @@ export class WreckGlints {
     const sprite = new THREE.Sprite(mat);
     sprite.renderOrder = 5;
     sprite.visible = false;
-    this.scene.add(sprite);
+    this.group.add(sprite);
     const p = { sprite, t: 1, mat };
     this.pool.push(p);
     return p;

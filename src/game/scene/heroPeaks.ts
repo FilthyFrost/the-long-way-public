@@ -147,6 +147,7 @@ interface Live {
 
 /** the hero peaks of the places near the road (ModGame updates it with the road's distance) */
 export class HeroPeakView {
+  readonly group = new THREE.Group();
   private readonly live = new Map<number, Live>();
   private readonly mat = surfaceMaterial({ vertexColors: true, brush: 0.35 });
   private readonly steamMat = steamMaterial();
@@ -160,6 +161,8 @@ export class HeroPeakView {
     private readonly core: RenderCore,
     private readonly world: World,
   ) {
+    this.group.name = 'biome:heroPeaks';
+    core.scene.add(this.group);
     core.onRebase(() => {
       for (const l of this.live.values()) {
         if (l.mesh) core.place(l.mesh, l.anchor[0], l.anchor[1], l.anchor[2]);
@@ -194,7 +197,7 @@ export class HeroPeakView {
         mesh.name = 'hero:peak';
         mesh.frustumCulled = false;
         this.core.place(mesh, anchor[0], anchor[1], anchor[2]);
-        this.core.scene.add(mesh);
+        this.group.add(mesh);
         if (peak.steam) steam = this.plume(peak);
       }
       this.live.set(p.index, { peak, mesh, steam, anchor });
@@ -203,7 +206,7 @@ export class HeroPeakView {
       if (keep.has(k)) continue;
       for (const m of [l.mesh, l.steam]) {
         if (!m) continue;
-        this.core.scene.remove(m);
+        this.group.remove(m);
         m.geometry.dispose();
       }
       this.live.delete(k);
@@ -238,7 +241,7 @@ export class HeroPeakView {
     mesh.name = 'hero:plume';
     mesh.frustumCulled = false;
     mesh.renderOrder = 5;
-    this.core.scene.add(mesh);
+    this.group.add(mesh);
     return mesh;
   }
 }

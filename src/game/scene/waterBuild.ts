@@ -41,9 +41,9 @@ export class LakeBuild {
     private readonly world: World,
     readonly lake: Lake,
   ) {
-    // the sheet reaches a little past the widest shore; cells of 7 m on a pond, up to 30 m on a great lake
-    this.nu = Math.max(10, Math.min(64, Math.ceil((2 * lake.a * 0.93) / 9)));
-    this.nv = Math.max(8, Math.min(44, Math.ceil((2 * lake.b * 0.93) / 9)));
+    // the sheet reaches a little past the widest shore; finer cells keep shorelines smooth without polygon corners
+    this.nu = Math.max(16, Math.min(112, Math.ceil((2 * lake.a * 0.93) / 4.5)));
+    this.nv = Math.max(12, Math.min(80, Math.ceil((2 * lake.b * 0.93) / 4.5)));
     const n = (this.nu + 1) * (this.nv + 1);
     this.pos = new Float32Array(n * 3);
     this.wat = new Float32Array(n * 4);

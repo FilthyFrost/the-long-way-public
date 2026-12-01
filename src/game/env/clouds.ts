@@ -384,11 +384,18 @@ export class Clouds {
   private cover = -1;
   private base = 1150;
   private towers = 0;
+  private baseSteps: number;
+  private stormDeck = 0;
+  private lastStripMs = -Infinity;
+  private lastCycleMs = -Infinity;
   private readonly size: number;
   private static readonly FACES = [0, 1, 2, 4, 5];
-  private static readonly STRIPS = 8;
+  private static readonly STRIPS = 16;
   /** a full redraw of every face is pending (after a re-centre or a change of cover) */
   private cycle = false;
+  deferInitialDraw = false;
+  private initTotal = 0;
+  private initDone = 0;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
@@ -396,6 +403,7 @@ export class Clouds {
     opts: { size: number; steps: number },
   ) {
     this.size = opts.size;
+    this.baseSteps = Math.max(32, Math.min(260, Math.round(opts.steps)));
     this.target = new THREE.WebGLCubeRenderTarget(opts.size, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false });
     this.target.texture.minFilter = this.target.texture.magFilter = THREE.LinearFilter;
     this.texture = this.target.texture;
@@ -488,11 +496,22 @@ export class Clouds {
 
   /** Live volumetric ray-marching step count adjustment from Display Settings. */
   setSteps(steps: number): void {
-    this.uniforms.uSteps.value = Math.max(32, Math.min(260, Math.round(steps)));
+    this.baseSteps = Math.max(32, Math.min(260, Math.round(steps)));
+    this.uniforms.uSteps.value = this.effectiveSteps();
   }
 
   get steps(): number {
-    return Number(this.uniforms.uSteps.value) || 0;
+    return this.baseSteps;
+  }
+
+  /** Storm deck fraction (0..1); clamps draw-time ray-march steps under heavy overcast without mutating user steps. */
+  setStormDeck(deck: number): void {
+    this.stormDeck = deck;
+    this.uniforms.uSteps.value = this.effectiveSteps();
+  }
+
+  effectiveSteps(): number {
+    return this.stormDeck > 0.85 ? Math.min(this.baseSteps, 64) : this.baseSteps;
   }
 
   private draw(face: number, strip: number): void {
@@ -502,6 +521,7 @@ export class Clouds {
     this.target.scissorTest = strip >= 0;
     if (strip >= 0) this.target.scissor.set(0, strip * h, this.size, h);
     this.uniforms.uFace.value = face;
+    this.uniforms.uSteps.value = this.effectiveSteps();
     r.setRenderTarget(this.target, face);
     r.render(this.scene, this.camera);
     this.target.scissorTest = false;
@@ -514,25 +534,81 @@ export class Clouds {
     for (const f of Clouds.FACES) this.draw(f, -1);
     this.unit = 0;
     this.cycle = false;
+    const now = performance.now();
+    this.lastStripMs = now;
+    this.lastCycleMs = now;
+  }
+
+  /** Begin sliced initial cloud draw across multiple ticks under the loading screen. */
+  beginInitDraw(x: number, z: number, cover: number, driftX = 0, driftZ = 0, base = 1150, towers = 0, time = 0): number {
+    this.relayout(x, z, cover, driftX, driftZ, base, towers, time);
+    this.unit = 0;
+    this.cycle = true;
+    this.initTotal = Clouds.FACES.length * Clouds.STRIPS;
+    this.initDone = 0;
+    return this.initTotal;
+  }
+
+  /** Step sliced initial cloud draw within frame budget; returns done=true once all strips are drawn. */
+  stepInitDraw(maxStrips = 4, budgetMs = 10): { done: boolean; progress: number } {
+    if (this.initTotal <= 0) return { done: true, progress: 1 };
+    const t0 = performance.now();
+    let drawn = 0;
+    const faces = Clouds.FACES.length;
+    while (this.initDone < this.initTotal && drawn < maxStrips) {
+      this.draw(Clouds.FACES[this.unit % faces], Math.floor(this.unit / faces));
+      this.unit = (this.unit + 1) % this.initTotal;
+      this.initDone++;
+      drawn++;
+      if (performance.now() - t0 >= budgetMs) break;
+    }
+    const done = this.initDone >= this.initTotal;
+    if (done) {
+      this.unit = 0;
+      this.cycle = false;
+      this.deferInitialDraw = false;
+      const now = performance.now();
+      this.lastStripMs = now;
+      this.lastCycleMs = now;
+    }
+    return { done, progress: this.initDone / this.initTotal };
   }
 
   /**
-   * One strip a frame. Re-centres (and lays the clouds out again) when the player has moved
-   * `recentre` metres or the cover has changed noticeably; the new layout then fills in strip by strip.
+   * Time-throttled strip update (>= 60 ms between strips). Flushes drawAll() immediately on large cover
+   * jumps (> 0.10) to avoid multi-second sky-slicing seams; starts a throttled cycle when the player moves
+   * `recentre` metres, cover/base/tower parameters change noticeably, or idle evolution (>= 6000 ms) is due.
    */
   update(x: number, z: number, cover: number, recentre: number, driftX = 0, driftZ = 0, base = 1150, towers = 0, time = 0): void {
     if (Number.isNaN(this.centre.x)) {
+      if (this.deferInitialDraw) return;
       this.drawAll(x, z, cover, driftX, driftZ, base, towers, time);
       return;
     }
-    // (V1b: a new layout every cycle — the clouds' lives and the wind's carrying go on — not only after a re-centre)
+    if (Math.abs(cover - this.cover) > 0.10) {
+      this.drawAll(x, z, cover, driftX, driftZ, base, towers, time);
+      return;
+    }
+    const now = performance.now();
     if (!this.cycle) {
+      const moved = Math.hypot(x - this.centre.x, z - this.centre.y);
+      const need =
+        moved >= recentre ||
+        Math.abs(cover - this.cover) > 0.04 ||
+        Math.abs(base - this.base) > 50 ||
+        Math.abs(towers - this.towers) > 0.05 ||
+        now - this.lastCycleMs >= 6000;
+      if (!need) return;
       this.relayout(x, z, cover, driftX, driftZ, base, towers, time);
       this.cycle = true;
       this.unit = 0;
+      this.lastCycleMs = now;
     }
-    const total = Clouds.FACES.length * Clouds.STRIPS;
-    this.draw(Clouds.FACES[Math.floor(this.unit / Clouds.STRIPS)], this.unit % Clouds.STRIPS);
+    if (now - this.lastStripMs < 60) return;
+    const faces = Clouds.FACES.length;
+    const total = faces * Clouds.STRIPS;
+    this.draw(Clouds.FACES[this.unit % faces], Math.floor(this.unit / faces));
+    this.lastStripMs = now;
     this.unit = (this.unit + 1) % total;
     if (this.unit === 0) this.cycle = false;
   }

@@ -58,9 +58,6 @@ export interface Settings {
   hudScale: number;
   steerSens: number;
   rumble: number;
-
-  /** first-visit GPU benchmark completed */
-  tried?: boolean;
 }
 
 type GraphicsFields = Pick<
@@ -103,7 +100,7 @@ export const GRAPHICS_PRESETS: Record<QualityPreset, GraphicsFields> = {
     waterMirror: true,
   },
   ultra: {
-    renderScale: 1.25,
+    renderScale: 1.0,
     shadowQuality: 'high',
     smaa: true,
     paintStyle: 2,
@@ -252,7 +249,6 @@ export function cleanSettings(raw?: Partial<Settings> | null): Settings {
     hudScale: Math.round(num(r.hudScale, DEFAULT_SETTINGS.hudScale, 0.8, 1.25) * 20) / 20,
     steerSens: Math.round(num(r.steerSens, DEFAULT_SETTINGS.steerSens, 0.6, 1.5) * 20) / 20,
     rumble: Math.round(num(r.rumble, DEFAULT_SETTINGS.rumble, 0, 1.5) * 20) / 20,
-    tried: !!r.tried,
   };
 }
 

@@ -128,6 +128,7 @@ function build(kind: LandmarkKind): THREE.BufferGeometry {
 }
 
 export class LandmarkView {
+  readonly group = new THREE.Group();
   private readonly geo = new Map<LandmarkKind, THREE.BufferGeometry>();
   private readonly live = new Map<number, THREE.Mesh>();
   private readonly mat = surfaceMaterial({ vertexColors: true, flat: true, snowCap: 0 });
@@ -141,6 +142,8 @@ export class LandmarkView {
     private readonly core: RenderCore,
     private readonly world: World,
   ) {
+    this.group.name = 'biome:landmarks';
+    core.scene.add(this.group);
     core.onRebase(() => {
       for (const m of this.live.values()) {
         const w = m.userData.w as [number, number, number];
@@ -164,7 +167,7 @@ export class LandmarkView {
     const [k0, k1] = landmarkRange(s - 3500, s + 9000);
     for (const [k, m] of this.live) {
       if (k < k0 || k > k1) {
-        this.core.scene.remove(m);
+        this.group.remove(m);
         this.live.delete(k);
       }
     }
@@ -184,7 +187,7 @@ export class LandmarkView {
       mesh.userData.w = [lm.x, lm.y, lm.z];
       mesh.userData.kind = lm.kind;
       this.core.place(mesh, lm.x, lm.y, lm.z);
-      this.core.scene.add(mesh);
+      this.group.add(mesh);
       this.live.set(k, mesh);
     }
   }

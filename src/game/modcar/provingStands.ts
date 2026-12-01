@@ -664,7 +664,7 @@ class FaceBuilder {
 
 // ------------------------------------------------------------------ the pools of lamplight at dusk
 
-function poolMaterial(): THREE.ShaderMaterial {
+export function poolMaterial(): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
     uniforms: { uOn: { value: 0 }, uColor: { value: new THREE.Color(1.0, 0.72, 0.42) } },
     vertexShader: /* glsl */ `

@@ -273,21 +273,10 @@ export class FishHold {
     this.t = 0;
   }
 
-  /** the line's and the drops' shaders made now (at the strike), not on the frame the fish comes up */
-  warm(renderer: THREE.WebGLRenderer, cam: THREE.Camera): void {
-    if (this.warmed) return;
-    this.warmed = true;
-    const scene = new THREE.Scene();
-    const g = new THREE.BoxGeometry(0.01, 0.01, 0.01);
-    scene.add(new THREE.Mesh(g, this.line.material as THREE.Material));
-    const pts = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3)), this.drops.points.material);
-    scene.add(pts);
-    renderer.compile(scene, cam);
-    g.dispose();
-    pts.geometry.dispose();
+  /** Materials owned by FishHold for startup PSO precompilation. */
+  warmMaterials(): THREE.Material[] {
+    return [this.line.material as THREE.Material, this.drops.points.material as THREE.Material];
   }
-
-  private warmed = false;
 
   /** it is taken away (into the creel, onto the ground): gone at once */
   end(): void {

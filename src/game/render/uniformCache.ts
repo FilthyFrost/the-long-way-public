@@ -3,7 +3,7 @@
  * room lighting on every draw. No renderer internals or global prototypes are
  * modified; mutations, aliases, other setters and relinks are tracked. */
 import { equalUniformBits } from './uniformBits';
-export const UNIFORM_BITS_EIGHT_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('uniformbits8') === '1';
+export const UNIFORM_BITS_EIGHT_ENABLED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('uniformbits8') !== '0';
 export interface UniformCacheStats { attempts: number; uploads: number; skipped: number; savedBytes: number }
 export interface UniformArrayCache { readonly stats: UniformCacheStats; enabled: boolean; reset(): void; dispose(): void }
 type Payload = { name: string; method: string; values: Float32Array; bits: Uint32Array; epoch: number };
@@ -90,6 +90,7 @@ export function installUniformArrayCache(gl: WebGL2RenderingContext, unroll = UN
     if (count === 3) return native.call(gl, location, data, offset);
     return native.call(gl, location, data, offset, length);
   };
+  const hasSharedArrayBuffer = typeof SharedArrayBuffer !== 'undefined';
   for (const [method, components, uniformType] of [['uniform3fv', 3, gl.FLOAT_VEC3], ['uniform4fv', 4, gl.FLOAT_VEC4]] as const) {
     wrap(method, native => function(location: WebGLUniformLocation | null, data: Float32List, srcOffset?: number, srcLength?: number) {
       stats.attempts++;
@@ -100,35 +101,43 @@ export function installUniformArrayCache(gl: WebGL2RenderingContext, unroll = UN
       const info = address && address.family.info;
       const offset = srcOffset ?? 0;
       const length = (srcLength ?? 0) || (data?.length - offset);
+      const float32 = data instanceof Float32Array;
       const cacheable = enabled && !disposed && address && state && info && address.program === current &&
         address.generation === state.generation && info.type === uniformType &&
-        (data instanceof Float32Array || Array.isArray(data)) && Number.isInteger(offset) && offset >= 0 &&
+        (float32 || Array.isArray(data)) && Number.isInteger(offset) && offset >= 0 &&
         Number.isInteger(length) && length > 0 && offset + length <= data.length && length % components === 0 &&
         length <= Math.max(0, info.size - address.index) * components;
       if (!cacheable) { invalidate(location); stats.uploads++; return upload(native, location, data, count, srcOffset, srcLength); }
       const cached = address.family.payload;
-      const float32 = data instanceof Float32Array;
-      // Another thread may mutate shared storage between comparison and the
-      // native upload. Those buffers must retain their original call semantics.
-      if (float32 && typeof SharedArrayBuffer !== 'undefined' && data.buffer instanceof SharedArrayBuffer) {
-        address.family.payload = undefined; stats.uploads++; return upload(native, location, data, count, srcOffset, srcLength);
-      }
-      let sourceBits: Uint32Array | undefined;
+      let cachedSourceBits: Uint32Array | undefined;
       if (float32) {
-        sourceBits = sourceViews.get(data);
-        if (!sourceBits) {
-          sourceBits = new Uint32Array(data.buffer, data.byteOffset, data.length);
-          sourceViews.set(data, sourceBits);
+        cachedSourceBits = sourceViews.get(data);
+        // Fast-path: views already in sourceViews were verified non-SharedArrayBuffer on first sight
+        if (!cachedSourceBits && hasSharedArrayBuffer && data.buffer instanceof SharedArrayBuffer) {
+          address.family.payload = undefined; stats.uploads++; return upload(native, location, data, count, srcOffset, srcLength);
         }
       }
       if (cached && cached.epoch === epoch && cached.method === method && cached.name === address.name && cached.values.length === length) {
         let equal = true;
-        if (sourceBits && unroll && length >= 24) equal = equalUniformBits(cached.bits, sourceBits, offset, length);
-        else if (sourceBits) for (let i = 0; i < length; i++) {
-          if (cached.bits[i] !== sourceBits[offset + i]) { equal = false; break; }
-        }
-        else for (let i = 0; i < length; i++) {
-          if (!Object.is(cached.values[i], Math.fround(data[offset + i]))) { equal = false; break; }
+        if (float32 && length < 8) {
+          const vals = cached.values;
+          for (let i = 0; i < length; i++) {
+            if (!Object.is(vals[i], data[offset + i])) { equal = false; break; }
+          }
+        } else if (float32) {
+          let sourceBits = cachedSourceBits;
+          if (!sourceBits) {
+            sourceBits = new Uint32Array(data.buffer, data.byteOffset, data.length);
+            sourceViews.set(data, sourceBits);
+          }
+          if (unroll) equal = equalUniformBits(cached.bits, sourceBits, offset, length);
+          else for (let i = 0; i < length; i++) {
+            if (cached.bits[i] !== sourceBits[offset + i]) { equal = false; break; }
+          }
+        } else {
+          for (let i = 0; i < length; i++) {
+            if (!Object.is(cached.values[i], Math.fround(data[offset + i]))) { equal = false; break; }
+          }
         }
         if (equal) { stats.skipped++; stats.savedBytes += length * 4; return; }
       }
@@ -137,9 +146,16 @@ export function installUniformArrayCache(gl: WebGL2RenderingContext, unroll = UN
       // Reuse the snapshot only after comparison: source arrays may mutate in place.
       const values = cached?.values.length === length ? cached.values : new Float32Array(length);
       let finite = true;
-      for (let i = 0; i < length; i++) {
-        const value = float32 ? data[offset + i] : Math.fround(data[offset + i]);
-        values[i] = value; finite &&= Number.isFinite(value);
+      if (float32) {
+        for (let i = 0; i < length; i++) {
+          const value = data[offset + i];
+          values[i] = value; finite &&= Number.isFinite(value);
+        }
+      } else {
+        for (let i = 0; i < length; i++) {
+          const value = Math.fround(data[offset + i]);
+          values[i] = value; finite &&= Number.isFinite(value);
+        }
       }
       if (finite) {
         const bits = cached?.values === values ? cached.bits : new Uint32Array(values.buffer, values.byteOffset, values.length);

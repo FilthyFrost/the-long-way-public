@@ -20,22 +20,19 @@ import { hash2 } from '../../core/math/rng';
 import { smoothstep } from '../../core/math/util';
 import { groundProfile, elevationBand, siteElevation } from '../../core/world/groundTables';
 import { BIOMES } from '../../core/world/biomes';
-import { ECO_PLOT, ECO_ROAD, ECO_SITE, ECO_WET, Ecotope, ROAD_CLEAR } from '../../core/world/ecotope';
+import { Ecotope } from '../../core/world/ecotope';
 import type { CoverParams } from '../../core/world/flora';
-import { floraTableOf } from '../../core/world/floraTables';
-import { LandParams } from '../../core/world/landform';
 import { SpineSample } from '../../core/world/spine';
-import { ROAD_EDGE, TerrainPoint, type World } from '../../core/world/terrain';
+import { TerrainPoint, type World } from '../../core/world/terrain';
 import { DECK_HALF, KERB_AT, KERB_HEIGHT, type River } from '../../core/world/water';
 import { roadStyleAt } from '../../core/world/roadStyles';
 import { RAIL_AT, RAIL_STEP, type RailRun, type RoadPost } from '../../core/world/furniture';
 import { ModelBuilder } from '../vehicle/builder';
 import { PaintBuilder } from './paintBuilder';
-import { cacheBlockedTerrainIndex, TERRAIN_CACHE_ORDER_ENABLED } from './terrainCacheOrder';
+import { TERRAIN_CACHE_ORDER_ENABLED } from './terrainCacheOrder';
 import { globals } from '../render/shaderlib';
 import { STYLE, styleOf } from '../render/style';
-import { GROUND_FAR, ON_LANDFORM } from '../render/terrainMaterials';
-import { canopyOf, clingOf, woodHeight, woodOnSlope } from './floraCanopy';
+import { canopyOf, woodOnSlope, clingOf } from './floraCanopy';
 import { CoverBase, coverBase, driftHue01, hueOf, rowCoord, rowHue01, rowsRun } from './floraCover';
 import { Clump, DRIFT_MOST, driftFactor, driftHue } from '../../core/world/layout';
 
@@ -43,168 +40,56 @@ const driftClump = new Clump();
 import { floraOf, woodland } from './palette';
 import { buildPlants } from './vegetation';
 import { inVentClearing, ventsNear } from '../../core/world/earth/geothermal';
+import {
+  COLS_FULL,
+  ROAD_EDGE,
+  STRIP_HALF,
+  STRIP_LODS,
+  STRIP_STATIONS,
+  TERRAIN_MAX_LEVEL,
+  TERRAIN_N,
+  TERRAIN_ROOT,
+  buildStripData,
+  buildTerrainData,
+  coverOf as scratchCoverOf,
+  createWorldBuildScratch,
+  groundAttrs,
+  lawnOf,
+  sinkShare,
+  stripSink,
+  terrainIndexData,
+  type StripBuildData,
+  type TerrainBuildData,
+} from './worldBuildCore';
+
+export {
+  STRIP_STATIONS,
+  STRIP_HALF,
+  STRIP_LODS,
+  TERRAIN_N,
+  TERRAIN_ROOT,
+  TERRAIN_MAX_LEVEL,
+  stripSink,
+  sinkShare,
+  groundAttrs,
+  lawnOf,
+  type StripBuildData,
+  type TerrainBuildData,
+};
 
 /** (scratch for the vents of a geothermal field: their planning shapes the land, meadowSample's own point must stay) */
 const ventSs = new SpineSample();
 let ventTpScratch: TerrainPoint | null = null;
 const ventTpOf = (): TerrainPoint => (ventTpScratch ??= new TerrainPoint());
 
-export const STRIP_STATIONS = 32;
-export const STRIP_HALF = 40;
-const SKIRT_AT = 44;
-const COLS_FULL = [-SKIRT_AT, -40, -30, -22, -15, -10, -7, -5.4, -4.5, -3.25, -1.6, 0, 1.6, 3.25, 4.5, 5.4, 7, 10, 15, 22, 30, 40, SKIRT_AT];
-const COLS_FAR = [-SKIRT_AT, -40, -22, -10, -4.5, -3.25, 0, 3.25, 4.5, 10, 22, 40, SKIRT_AT];
-export const STRIP_LODS = [
-  { stride: 1, cols: COLS_FULL },
-  { stride: 2, cols: COLS_FULL },
-  { stride: 4, cols: COLS_FAR },
-];
-
-/** how far the open terrain is lowered under the road strip */
-export function stripSink(ad: number): number {
-  return 2.2 * (1 - smoothstep(32, SKIRT_AT, ad));
-}
-
-/**
- * How much of that a shaped point gets: not on a plot of the world's caller (WorldOptions.plots), and on a road
- * that ends at its start (deadEnd) nothing behind the start, where there is no strip, and only from a few metres
- * past it (the strip's first metres lie on the land as it is, a hand proud of it: no step, no fighting)
- */
-export function sinkShare(world: World, t: TerrainPoint): number {
-  let k = 1 - t.plot;
-  if (world.deadEnd) k *= t.behind > 0 ? 0 : smoothstep(4, 12, t.s);
-  return k;
-}
-
-/** an anchored landform counts as one, for the paint, once it has risen this far (m) */
-const LANDFORM_FOOT = 4;
-/** … and a great form's wall (earth/wonders.ts) once it stands this far from the land it was cut in (m) */
-const GREAT_FOOT = 9;
-
-/**
- * Ground paint inputs for a vertex (terrainMaterials.ts): the weight of each palette slot, and
- * (distance from the road centre, relief, woodland — or, negative, how mown a plot's lawn is — and the water's depth).
- *
- * Where an anchored landform stands (TerrainPoint.landform: a tower, a butte, in worlds of version 2) its height
- * is counted into the relief — the layers of a butte's rock go by height, as a mesa's do — and the point says
- * that it is on one by adding ON_LANDFORM to its road distance, by as much as the landform has risen over its
- * first metres (so the paint has it come in smoothly at the foot). Elsewhere, and in every world of version 1,
- * the inputs are what they always were.
- *
- * `canopy`: how wooded the point is, for a caller that knows (a world of version 2: the ecotope's canopy,
- * floraCanopy.ts); left out, it is the first renderer's `woodland`.
- */
-export function groundAttrs(seed: number, t: TerrainPoint, x: number, z: number, bw: Float32Array, gd: Float32Array, k: number, lawn = 0, canopy = NaN): void {
-  const ad = t.d < 0 ? -t.d : t.d;
-  // a chapter's palette lives in slot (chapter mod 4): two neighbours never share one
-  bw[k * 4] = bw[k * 4 + 1] = bw[k * 4 + 2] = bw[k * 4 + 3] = 0;
-  bw[k * 4 + (t.ca & 3)] += 1 - t.bt;
-  bw[k * 4 + (t.cb & 3)] += t.bt;
-  let wood: number;
-  if (canopy === canopy) wood = canopy;
-  else {
-    wood = woodland(t.ba, seed, x, z, ad, t.relief) * (1 - t.bt);
-    if (t.bt > 0) wood += woodland(t.bb, seed, x, z, ad, t.relief) * t.bt;
-  }
-  // (no wood is painted on a plot of the caller's, where none stands: buildScatter keeps its trees off it)
-  if (t.plot > 0.8) wood *= 1 - smoothstep(0.8, 0.95, t.plot);
-  // (G8: a great form's rock — a caldera's wall, a pit's — says so twice over: render/terrainMaterials.ts)
-  gd[k * 4] = Math.min(ad, GROUND_FAR) + (t.great > 0 ? ON_LANDFORM * (1 + 2 * Math.min(1, t.great / GREAT_FOOT)) : t.landform > 0 ? ON_LANDFORM * Math.min(1, t.landform / LANDFORM_FOOT) : 0);
-  gd[k * 4 + 1] = t.relief + t.landform;
-  gd[k * 4 + 2] = lawn > 0.02 ? -lawn : wood;
-  // how far under the water this ground lies (negative above it; −40 where there is no water about). A place of
-  // the emergent Earth that is no sandy shore has only a strip of beach at its water's edge: its height above the
-  // water counted as more than it is, so a valley floor a metre above its river stays the valley's (EarthLook.beach)
-  let wd = t.wl > -1e8 ? t.wl - t.bed : -40;
-  if (wd < 0 && wd > -40) {
-    const beach = BIOMES[t.bt >= 0.5 ? t.bb : t.ba]?.earth?.beach ?? 1;
-    if (beach < 1) wd /= beach;
-  }
-  gd[k * 4 + 3] = Math.max(-40, Math.min(40, wd));
-}
-
-/** how mown the grass is at a shaped point (a plot's: Plot.grass), 0 … 1: the ground under a lawn is painted lusher and evener */
-export function lawnOf(world: World, t: TerrainPoint, x: number, z: number): number {
-  if (t.plot <= 0) return 0;
-  const g = world.plotGrass(x, z);
-  return g < 1 ? Math.min(1, (1 - g) / 0.6) : 0;
-}
-
-const bridgeProbe: { river: River | null; mask: number } = { river: null, mask: 0 };
-
+const defaultScratch = createWorldBuildScratch();
 const tp = new TerrainPoint();
 const tq = new TerrainPoint();
 const st = new SpineSample();
 const eco = new Ecotope();
-const lp = new LandParams();
 
-/** the ground cover of each region's flora table, by registry index (looked up again when another region stands at that index) */
-const covers: CoverParams[] = [];
-const coversFor: string[] = [];
 function coverOf(region: number): CoverParams {
-  const b = BIOMES[region] ?? BIOMES[0];
-  if (coversFor[region] !== b.id) {
-    coversFor[region] = b.id;
-    covers[region] = floraTableOf(b.id, b.kin).cover;
-  }
-  return covers[region];
-}
-
-function smooth01(t: number): number {
-  return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
-}
-
-/**
- * The rows a region's flowers or crops grow in, for the ground's paint (a world of version 2), in two steps: a
- * builder knows the land at a vertex before it knows the slope there.
- *
- * rowBase: what of its region's rows a shaped point can carry at all, into out[o …]: how much stands in a row
- * (0: the region grows no rows, or nothing stands here: road, water, a place, a plot), the steepest ground the
- * rows run on, 1 where the country is cut into benches, and the region's own share of bare ground.
- */
-function rowBase(world: World, t: TerrainPoint, x: number, out: Float32Array, o: number): void {
-  out[o] = 0;
-  const region = t.bt >= 0.5 ? t.bb : t.ba;
-  const c = coverOf(region);
-  const ad = t.d < 0 ? -t.d : t.d;
-  if (!c.rows || c.flowers <= 0 || ad < ROAD_CLEAR || t.zone !== 0 || t.wl > t.bed + 0.02 || t.site > 0.02 || t.plot > 0.02) return;
-  out[o] = c.flowers;
-  out[o + 1] = c.rows.maxSlope;
-  out[o + 2] = BIOMES[region].land?.terrace && world.land.at(world.spine.sAtX(x), lp).terrace >= 0.5 ? 1 : 0;
-  out[o + 3] = c.bare;
-}
-
-/**
- * rowFinish: into cov[k·2 …] the row coordinate of the point (floraCover.ts rowCoord) and how much stands in a
- * row there — positive where rows run by the lie of the land, negative where they keep to the benches of
- * terraced country (the paint finds the benches itself, by height), 0 where there are none. `open` is the
- * share of the sky the trees leave (1 − canopy); `slope` the land's, rise over run.
- */
-function rowFinish(seed: number, x: number, z: number, base: Float32Array, o: number, open: number, slope: number, cov: Float32Array, k: number): void {
-  cov[k * 2] = cov[k * 2 + 1] = 0;
-  if (!(base[o] > 0)) return;
-  // (the cover's bare ground, as far as a region that grows rows has any: its own share and the steep)
-  const amount = base[o] * open * (1 - Math.min(1, base[o + 3] + 0.8 * smooth01((slope - 0.45) / 0.35)));
-  if (amount <= 0) return;
-  if (slope > base[o + 1] && base[o + 2] < 0.5) return;
-  cov[k * 2] = rowCoord(seed, x, z);
-  cov[k * 2 + 1] = slope > base[o + 1] ? -amount : amount;
-}
-
-const rowOne = new Float32Array(4);
-
-/** terrain normal by finite differences (world space) */
-function normalAt(world: World, x: number, z: number, h: number, out: Float32Array, o: number): number {
-  const e = 0.6;
-  world.shape(x + e, z, tq);
-  const dhx = (tq.bed - h) / e;
-  world.shape(x, z + e, tq);
-  const dhz = (tq.bed - h) / e;
-  const inv = 1 / Math.sqrt(dhx * dhx + 1 + dhz * dhz);
-  out[o] = -dhx * inv;
-  out[o + 1] = inv;
-  out[o + 2] = -dhz * inv;
-  return inv;
+  return scratchCoverOf(region, defaultScratch);
 }
 
 export interface Built {
@@ -217,345 +102,56 @@ export interface Built {
   chapters?: [number, number];
 }
 
+export function stripToGeometry(d: StripBuildData): Built {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(d.nrm, 3));
+  g.setAttribute('aBiomeW', new THREE.BufferAttribute(d.bw, 4));
+  g.setAttribute('aGround', new THREE.BufferAttribute(d.gd, 4));
+  if (d.styles) g.setAttribute('aRoadStyle', new THREE.BufferAttribute(d.styles, 4));
+  g.setAttribute('aRoad', new THREE.BufferAttribute(d.road, 4));
+  if (d.cov) g.setAttribute('aCover', new THREE.BufferAttribute(d.cov, 2));
+  if (d.alt) g.setAttribute('aAlt', new THREE.BufferAttribute(d.alt, 1));
+  g.setIndex(new THREE.BufferAttribute(d.idx, 1));
+  g.computeBoundingSphere();
+  return { geometry: g, wx: d.wx, wy: d.wy, wz: d.wz };
+}
+
 /**
  * Road-aligned strip starting at chunk index c (stations c·32 …), `span` chunks long.
  * Far strips cover several chunks in one mesh to save draw calls.
  */
 export function buildStrip(world: World, c: number, lod: number, span = 1): Built {
-  const sp = world.spine;
-  const ds = sp.ds;
-  const { stride, cols } = STRIP_LODS[lod];
-  const i0 = c * STRIP_STATIONS;
-  const rows = (STRIP_STATIONS * span) / stride + 1;
-  const nc = cols.length;
-  sp.ensure((i0 + STRIP_STATIONS * span + 2) * ds);
-  sp.at(i0 * ds, st);
-  const ox = st.x;
-  const oy = st.y;
-  const oz = st.z;
-  const sBase = Math.floor((i0 * ds) / 4096) * 4096;
-  const n = rows * nc;
-  const pos = new Float32Array(n * 3);
-  const nrm = new Float32Array(n * 3);
-  const bw = new Float32Array(n * 4);
-  const gd = new Float32Array(n * 4);
-  const road = new Float32Array(n * 4);
-  const styles = world.rules.version >= 2 ? new Float32Array(n*4) : null;
-  // a world of version 2: the woods beside the road are the ecotope's, and the land carries its region's rows
-  const field = world.eco;
-  const cov = field ? new Float32Array(n * 2) : null;
-  // (… and the height above the sea, for its snow line and its tree line)
-  const alt = field ? new Float32Array(n) : null;
-  let k = 0;
-  for (let r = 0; r < rows; r++) {
-    const s = (i0 + r * stride) * ds;
-    sp.at(s, st);
-    const nx = -Math.sin(st.phi);
-    const nz = Math.cos(st.phi);
-    // The last vertex of both triangles comes from this row: the flat attribute
-    // keeps the construction joint at the same station at all three mesh levels.
-    const style = styles ? roadStyleAt(world, s - 0.01) : null;
-    // over a river the strip is the deck alone: everything beyond its edge is folded onto the edge
-    // (the land below belongs to the terrain leaves, the sides and railings to the bridge mesh)
-    world.water.bridgeAt(s, bridgeProbe);
-    const onBridge = bridgeProbe.mask > 0.5;
-    for (let j = 0; j < nc; j++, k++) {
-      let d = cols[j];
-      const skirt = d < -STRIP_HALF || d > STRIP_HALF;
-      if (onBridge) d = d < -DECK_HALF ? -DECK_HALF : d > DECK_HALF ? DECK_HALF : d;
-      const wx = st.x + nx * d;
-      const wz = st.z + nz * d;
-      world.shape(wx, wz, tp);
-      pos[k * 3] = wx - ox;
-      // (the kerb of a bridge is the bridge mesh's: the strip stays flat under it)
-      let hd = tp.zone === 3 && (d > KERB_AT || d < -KERB_AT) ? tp.h - KERB_HEIGHT : tp.zone !== 0 ? tp.h : tp.bed;
-      // (a road that ends at its start: there the land beside it is not sunk under the strip, which stands a
-      // hand proud of it for its first metres)
-      if (world.deadEnd && tp.zone === 0 && s < 12) hd += 0.03 * (1 - smoothstep(4, 12, s));
-      pos[k * 3 + 1] = hd - oy - (skirt && !onBridge ? 1.6 : 0);
-      pos[k * 3 + 2] = wz - oz;
-      if (alt) alt[k] = sp.altitude(hd);
-      if (styles && style) {
-        styles[k*4] = style.pavement;
-        styles[k*4+1] = style.lines;
-        styles[k*4+2] = style.verge;
-        styles[k*4+3] = style.half;
-      }
-      road[k * 4] = d;
-      road[k * 4 + 1] = s - sBase;
-      road[k * 4 + 2] = bridgeProbe.mask;
-      // a place's levelled ground: how fully, signed by what it is (+ packed gravel, − old concrete)
-      road[k * 4 + 3] = tp.siteGround === 1 ? -tp.site : tp.site;
-      if (tp.zone !== 0) {
-        // on the road bed the normal is known exactly
-        const cs = Math.cos(tp.phi);
-        const sn = Math.sin(tp.phi);
-        const cross = tp.zone === 1 ? tp.bank : tp.bank - (tp.d < 0 ? -0.06 : 0.06);
-        const dhx = tp.grade * cs - cross * sn;
-        const dhz = tp.grade * sn + cross * cs;
-        const ny = 1 / Math.sqrt(dhx * dhx + 1 + dhz * dhz);
-        nrm[k * 3] = -dhx * ny;
-        nrm[k * 3 + 1] = ny;
-        nrm[k * 3 + 2] = -dhz * ny;
-      } else {
-        normalAt(world, wx, wz, tp.bed, nrm, k * 3);
-      }
-      if (field && cov) {
-        // near, the ecotope's own tile (what the trees and the grass beside the road are read from); far down
-        // the road, the same canopy asked at the point itself, with the slope the strip has
-        let wood = 0;
-        let slope = 0;
-        if (tp.zone === 0) {
-          if (lod <= 1) {
-            field.at(wx, wz, eco);
-            wood = eco.flags & (ECO_ROAD | ECO_WET | ECO_SITE | ECO_PLOT) ? 0 : eco.canopy;
-            slope = eco.slope;
-          } else {
-            const ny = nrm[k * 3 + 1];
-            slope = Math.sqrt(Math.max(0, 1 - ny * ny)) / Math.max(ny, 1e-3);
-            wood = canopyOf(world, tp, wx, wz) * woodOnSlope(slope, clingOf(tp));
-          }
-        }
-        groundAttrs(world.seed, tp, wx, wz, bw, gd, k, lawnOf(world, tp, wx, wz), wood);
-        rowBase(world, tp, wx, rowOne, 0);
-        rowFinish(world.seed, wx, wz, rowOne, 0, 1 - wood, slope, cov, k);
-      } else groundAttrs(world.seed, tp, wx, wz, bw, gd, k, lawnOf(world, tp, wx, wz));
-      // the strip knows its lateral offset exactly; the nearest-point search can overshoot on a curve
-      // (and paint a wedge of meadow into the verge)
-      gd[k * 4] = Math.abs(d);
-    }
-  }
-  const idx = new Uint16Array((rows - 1) * (nc - 1) * 6);
-  let q = 0;
-  for (let r = 0; r < rows - 1; r++) {
-    for (let j = 0; j < nc - 1; j++) {
-      const a = r * nc + j;
-      const b = a + 1;
-      const cc = a + nc;
-      const dd = cc + 1;
-      // +x is along the road, +z to the right: wind so the face normal points up
-      idx[q++] = a;
-      idx[q++] = b;
-      idx[q++] = cc;
-      idx[q++] = b;
-      idx[q++] = dd;
-      idx[q++] = cc;
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-  g.setAttribute('aBiomeW', new THREE.BufferAttribute(bw, 4));
-  g.setAttribute('aGround', new THREE.BufferAttribute(gd, 4));
-  if (styles) g.setAttribute('aRoadStyle', new THREE.BufferAttribute(styles,4));
-  g.setAttribute('aRoad', new THREE.BufferAttribute(road, 4));
-  if (cov) g.setAttribute('aCover', new THREE.BufferAttribute(cov, 2));
-  if (alt) g.setAttribute('aAlt', new THREE.BufferAttribute(alt, 1));
-  g.setIndex(new THREE.BufferAttribute(idx, 1));
-  g.computeBoundingSphere();
-  return { geometry: g, wx: ox, wy: oy, wz: oz };
+  return stripToGeometry(buildStripData(world, c, lod, span, defaultScratch));
 }
 
 // ---------------------------------------------------------------------------------------------- terrain
 
-export const TERRAIN_N = 32;
-export const TERRAIN_ROOT = 2048;
-export const TERRAIN_MAX_LEVEL = 3; // 2048 → 256 m leaves (8 m grid; the road strip covers the nearest 40 m)
-
 let sharedIndex: THREE.BufferAttribute | null = null;
 function terrainIndex(): THREE.BufferAttribute {
   if (sharedIndex) return sharedIndex;
-  const N = TERRAIN_N;
-  const V = N + 1;
-  const quads = N * N + 4 * N;
-  const idx = new Uint16Array(quads * 6);
-  let q = 0;
-  const quad = (a: number, b: number, c: number, d: number): void => {
-    idx[q++] = a;
-    idx[q++] = c;
-    idx[q++] = b;
-    idx[q++] = b;
-    idx[q++] = c;
-    idx[q++] = d;
-  };
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) quad(j * V + i, j * V + i + 1, (j + 1) * V + i, (j + 1) * V + i + 1);
-  // skirts: extra vertices after the grid, in the order: z-min edge, z-max edge, x-min edge, x-max edge
-  const base = V * V;
-  for (let i = 0; i < N; i++) {
-    quad(base + i, base + i + 1, i, i + 1); // z-min, facing −z
-    quad(N * V + i, N * V + i + 1, base + V + i, base + V + i + 1); // z-max
-    quad(base + 2 * V + i + 1, base + 2 * V + i, (i + 1) * V, i * V); // x-min
-    quad((i + 1) * V + N, i * V + N, base + 3 * V + i + 1, base + 3 * V + i); // x-max
-  }
-  sharedIndex = new THREE.BufferAttribute(TERRAIN_CACHE_ORDER_ENABLED ? cacheBlockedTerrainIndex(idx, N) : idx, 1);
+  sharedIndex = new THREE.BufferAttribute(terrainIndexData(TERRAIN_CACHE_ORDER_ENABLED), 1);
   return sharedIndex;
 }
 
-/** a far vertex that stands on an anchored landform asks the land for its own slope over this far (m): its coarse grid cannot tell a tower's side from its top */
-const LANDFORM_PROBE = 8;
-const TP = TERRAIN_N + 3;
-/** a leaf's padded grid, for a world of version 2: the land's own height, the canopy on level ground, the slope where it was asked of the land (else none), the lift of its woods */
-const tBed = new Float32Array(TP * TP);
-const tWood = new Float32Array(TP * TP);
-const tSlope = new Float32Array(TP * TP);
-const tLift = new Float32Array(TP * TP);
-/** (how steep its woods still grow there: floraCanopy.ts clingOf) */
-const tCling = new Float32Array(TP * TP);
-const tRow = new Float32Array((TERRAIN_N + 1) * (TERRAIN_N + 1) * 4);
+export function terrainToGeometry(d: TerrainBuildData): Built {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(d.nrm, 3));
+  g.setAttribute('aBiomeW', new THREE.BufferAttribute(d.bw, 4));
+  g.setAttribute('aGround', new THREE.BufferAttribute(d.gd, 4));
+  g.setAttribute('aLift', new THREE.BufferAttribute(d.lift, 1));
+  if (d.cov) g.setAttribute('aCover', new THREE.BufferAttribute(d.cov, 2));
+  if (d.alt) g.setAttribute('aAlt', new THREE.BufferAttribute(d.alt, 1));
+  g.setIndex(terrainIndex());
+  g.computeBoundingSphere();
+  if (d.maxLift > 0 && g.boundingSphere) g.boundingSphere.radius += d.maxLift;
+  return { geometry: g, wx: d.wx, wy: d.wy, wz: d.wz, chapters: d.chapters };
+}
 
 /** Quadtree leaf at (level, ix, iz): a 33×33 grid with skirts. */
 export function buildTerrain(world: World, level: number, ix: number, iz: number): Built {
-  const N = TERRAIN_N;
-  const V = N + 1;
-  const P = N + 3; // padded for normals
-  // level < 0: the coarse ring of far leaves (several kilometres a side) out to the skyline
-  const size = TERRAIN_ROOT / Math.pow(2, level);
-  const step = size / N;
-  const x0 = ix * size;
-  const z0 = iz * size;
-  const hs = new Float32Array(P * P);
-  const bw = new Float32Array((V * V + 4 * V) * 4);
-  const gd = new Float32Array((V * V + 4 * V) * 4);
-  // far, coarse leaves lift the surface in woodland so distant forests have a silhouette
-  const canopy = step >= 16;
-  // a world of version 2: its woods are the ecotope's canopy, and the land carries the rows of its fields
-  const flora = world.flora !== null;
-  const cov = flora ? new Float32Array((V * V + 4 * V) * 2) : null;
-  // (… and its height above the sea: the paint's snow line and tree line are the region's, in metres above the sea)
-  const alt = flora ? new Float32Array(V * V + 4 * V) : null;
-  let oy = 0;
-  let cFirst = Infinity;
-  let cLast = -Infinity;
-  for (let j = -1; j <= N + 1; j++) {
-    for (let i = -1; i <= N + 1; i++) {
-      const wx = x0 + i * step;
-      const wz = z0 + j * step;
-      world.shape(wx, wz, tp, level < 0);
-      if (tp.ca < cFirst) cFirst = tp.ca;
-      if (tp.cb > cLast) cLast = tp.cb;
-      const ad = tp.d < 0 ? -tp.d : tp.d;
-      let h = tp.bed - stripSink(ad) * (1 - tp.bridge) * sinkShare(world, tp);
-      const inner = i >= 0 && i <= N && j >= 0 && j <= N;
-      if (flora) {
-        // (the slope is known only once the whole grid is: the canopy on level ground now, the rest below)
-        const p = (j + 1) * P + (i + 1);
-        const wood = canopyOf(world, tp, wx, wz);
-        tBed[p] = tp.bed;
-        tWood[p] = wood;
-        const bi = tp.bt < 0.5 ? tp.ba : tp.bb;
-        // (no wood is lifted in water or on its shore: a lifted bed would come up through the water as green shoals)
-        tLift[p] = canopy && tp.wl <= tp.bed - 1 ? woodHeight(bi) * 0.8 : 0;
-        tCling[p] = clingOf(tp);
-        tSlope[p] = NaN;
-        if (inner) {
-          const k = j * V + i;
-          groundAttrs(world.seed, tp, wx, wz, bw, gd, k, lawnOf(world, tp, wx, wz), wood);
-          rowBase(world, tp, wx, tRow, k * 4);
-          if (alt) alt[k] = world.spine.altitude(tp.bed);
-        }
-        if (wood > 0 && tp.landform > 2 && step > LANDFORM_PROBE) {
-          const bed = tp.bed;
-          world.shape(wx + LANDFORM_PROBE, wz, tq, level < 0);
-          const dhx = (tq.bed - bed) / LANDFORM_PROBE;
-          world.shape(wx, wz + LANDFORM_PROBE, tq, level < 0);
-          const dhz = (tq.bed - bed) / LANDFORM_PROBE;
-          tSlope[p] = Math.sqrt(dhx * dhx + dhz * dhz);
-        }
-        hs[p] = h;
-        continue;
-      }
-      let wood = 0;
-      if (canopy) {
-        const bi = tp.bt < 0.5 ? tp.ba : tp.bb;
-        // (no wood stands in water: a lifted lake bed or sea bed would come up through it as green shoals)
-        wood = tp.wl > tp.bed - 1 ? 0 : woodland(bi, world.seed, wx, wz, ad, tp.relief);
-        const kin = floraOf(bi);
-        h += wood * (kin === 'alpine' ? 9 : kin === 'forest' ? 11 : 6.5);
-      }
-      if (i === 0 && j === 0) oy = h;
-      hs[(j + 1) * P + (i + 1)] = h;
-      if (inner) groundAttrs(world.seed, tp, wx, wz, bw, gd, j * V + i, lawnOf(world, tp, wx, wz));
-    }
-  }
-  if (flora && cov) {
-    // the slope of every point from the grid (as an ecotope node has it: the difference of its two neighbours),
-    // then what the slope does to the woods: thinned on the steep, none on a cliff; the far land lifted under them
-    for (let j = -1; j <= N + 1; j++) {
-      for (let i = -1; i <= N + 1; i++) {
-        const p = (j + 1) * P + (i + 1);
-        let slope = tSlope[p];
-        if (!(slope === slope)) {
-          const a = i > -1 ? p - 1 : p;
-          const b = i < N + 1 ? p + 1 : p;
-          const c = j > -1 ? p - P : p;
-          const d = j < N + 1 ? p + P : p;
-          const gx = (tBed[b] - tBed[a]) / ((b - a) * step);
-          const gz = (tBed[d] - tBed[c]) / (((d - c) / P) * step);
-          slope = Math.sqrt(gx * gx + gz * gz);
-        }
-        const wood = tWood[p] * woodOnSlope(slope, tCling[p]);
-        hs[p] += wood * tLift[p];
-        if (i < 0 || i > N || j < 0 || j > N) continue;
-        const k = j * V + i;
-        // (a lawn's vertex says how mown it is, negative: not how wooded)
-        if (gd[k * 4 + 2] > 0) gd[k * 4 + 2] *= woodOnSlope(slope, tCling[p]);
-        rowFinish(world.seed, x0 + i * step, z0 + j * step, tRow, k * 4, 1 - wood, slope, cov, k);
-      }
-    }
-    oy = hs[P + 1];
-  }
-  const n = V * V + 4 * V;
-  const pos = new Float32Array(n * 3);
-  const nrm = new Float32Array(n * 3);
-  const skirtDepth = step * 1.2 + 2;
-  for (let j = 0; j <= N; j++) {
-    for (let i = 0; i <= N; i++) {
-      const k = j * V + i;
-      const h = hs[(j + 1) * P + (i + 1)];
-      pos[k * 3] = i * step;
-      pos[k * 3 + 1] = h - oy;
-      pos[k * 3 + 2] = j * step;
-      const dhx = (hs[(j + 1) * P + (i + 2)] - hs[(j + 1) * P + i]) / (2 * step);
-      const dhz = (hs[(j + 2) * P + (i + 1)] - hs[j * P + (i + 1)]) / (2 * step);
-      const inv = 1 / Math.sqrt(dhx * dhx + 1 + dhz * dhz);
-      nrm[k * 3] = -dhx * inv;
-      nrm[k * 3 + 1] = inv;
-      nrm[k * 3 + 2] = -dhz * inv;
-    }
-  }
-  // skirts copy their edge vertex, pushed down
-  const base = V * V;
-  const copy = (dst: number, src: number): void => {
-    pos[dst * 3] = pos[src * 3];
-    pos[dst * 3 + 1] = pos[src * 3 + 1] - skirtDepth;
-    pos[dst * 3 + 2] = pos[src * 3 + 2];
-    for (let c = 0; c < 3; c++) nrm[dst * 3 + c] = nrm[src * 3 + c];
-    for (let c = 0; c < 4; c++) {
-      gd[dst * 4 + c] = gd[src * 4 + c];
-      bw[dst * 4 + c] = bw[src * 4 + c];
-    }
-    if (cov) {
-      cov[dst * 2] = cov[src * 2];
-      cov[dst * 2 + 1] = cov[src * 2 + 1];
-    }
-    if (alt) alt[dst] = alt[src];
-  };
-  for (let i = 0; i <= N; i++) {
-    copy(base + i, i);
-    copy(base + V + i, N * V + i);
-    copy(base + 2 * V + i, i * V);
-    copy(base + 3 * V + i, i * V + N);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-  g.setAttribute('aBiomeW', new THREE.BufferAttribute(bw, 4));
-  g.setAttribute('aGround', new THREE.BufferAttribute(gd, 4));
-  if (cov) g.setAttribute('aCover', new THREE.BufferAttribute(cov, 2));
-  if (alt) g.setAttribute('aAlt', new THREE.BufferAttribute(alt, 1));
-  g.setIndex(terrainIndex());
-  g.computeBoundingSphere();
-  return { geometry: g, wx: x0, wy: oy, wz: z0, chapters: [cFirst, cLast] };
+  return terrainToGeometry(buildTerrainData(world, level, ix, iz, defaultScratch));
 }
 
 // ---------------------------------------------------------------------------------------------- the ground as drawn
@@ -1314,8 +910,8 @@ const ms = new MeadowSample();
 export function meadowSample(world: World, x: number, z: number, out: MeadowSample): MeadowSample {
   world.shape(x, z, tp);
   out.y = tp.bed;
-  // (… nor on the sand of a sea beach)
-  out.bare = tp.bridge > 0.02 || tp.wl > tp.bed - (tp.wkind === 3 ? 1.3 : 0.45) || tp.site > 0.5 || (tp.plot > 0.999 && world.plotBare(x, z)) || world.sites.bareAt(x, z) ? 1 : 0;
+  // (… nor on the sand of a sea beach or a sterile salt pan)
+  out.bare = tp.bridge > 0.02 || tp.pan > 0.1 || tp.wl > tp.bed - (tp.wkind === 3 ? 1.3 : 0.45) || tp.site > 0.5 || (tp.plot > 0.999 && world.plotBare(x, z)) || world.sites.bareAt(x, z) ? 1 : 0;
   // (V5: no grass on a geothermal field's springs and vents)
   if (!out.bare && world.earth) {
     const vents = ventsNear(world, tp.s, x, z, 0, ventTpOf(), ventSs);

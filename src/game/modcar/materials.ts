@@ -41,6 +41,7 @@ interface Owned {
 /** the looks of one vehicle (or of the things lying about) */
 export class CarMaterials {
   private readonly owned = new Map<string, Owned>();
+  private readonly byPrefix = new Map<string, Set<Owned>>();
   private readonly lights: CarLights = {};
   private lightsKey = '';
   /** the light inside the vehicle's cabin (setCabinLamp) */
@@ -69,6 +70,12 @@ export class CarMaterials {
       look.setSheen(of.sheen ?? 0);
       o = { look, paint: of.paint, paint2: of.paint2 };
       this.owned.set(owner, o);
+      for (let i = owner.indexOf('+'); i >= 0; i = owner.indexOf('+', i + 1)) {
+        const prefix = owner.slice(0, i);
+        let set = this.byPrefix.get(prefix);
+        if (!set) this.byPrefix.set(prefix, (set = new Set()));
+        set.add(o);
+      }
       return look;
     }
     this.set(owner, of);
@@ -107,6 +114,14 @@ export class CarMaterials {
     if (!o) return;
     o.look.dispose();
     this.owned.delete(owner);
+    for (let i = owner.indexOf('+'); i >= 0; i = owner.indexOf('+', i + 1)) {
+      const prefix = owner.slice(0, i);
+      const set = this.byPrefix.get(prefix);
+      if (set) {
+        set.delete(o);
+        if (set.size === 0) this.byPrefix.delete(prefix);
+      }
+    }
     if (this.lit === owner) this.lit = '';
   }
 
@@ -182,14 +197,18 @@ export class CarMaterials {
 
   /** the frame of one owner and its own (`owner+…`) looks: a thing lying about is its own ground */
   setFrameOf(owner: string, matrixWorld: THREE.Matrix4): void {
-    for (const [k, o] of this.owned) if (k === owner || k.startsWith(`${owner}+`)) o.look.setCarFrame(matrixWorld);
+    this.owned.get(owner)?.look.setCarFrame(matrixWorld);
+    const sub = this.byPrefix.get(owner);
+    if (sub) for (const o of sub) o.look.setCarFrame(matrixWorld);
   }
 
   /** light up one owner's meshes and its own (`owner+…`: the tyre on a rim, the turbo on an engine); '' = none */
   highlight(owner: string): void {
     if (owner === this.lit) return;
     const each = (name: string, on: boolean): void => {
-      for (const [k, o] of this.owned) if (k === name || k.startsWith(`${name}+`)) o.look.setHighlight(on ? -1 : null);
+      this.owned.get(name)?.look.setHighlight(on ? -1 : null);
+      const sub = this.byPrefix.get(name);
+      if (sub) for (const o of sub) o.look.setHighlight(on ? -1 : null);
     };
     if (this.lit) each(this.lit, false);
     this.lit = owner;
@@ -206,6 +225,7 @@ export class CarMaterials {
   dispose(): void {
     for (const o of this.owned.values()) o.look.dispose();
     this.owned.clear();
+    this.byPrefix.clear();
   }
 }
 

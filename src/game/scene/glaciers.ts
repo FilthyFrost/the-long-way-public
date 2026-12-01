@@ -100,7 +100,7 @@ function glacierGeometry(world: World, gs: readonly Glacier[], ax: number, ay: n
   return g;
 }
 
-function glacierMaterial(): THREE.ShaderMaterial {
+export function glacierMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...globals },
     side: THREE.DoubleSide,
@@ -179,6 +179,7 @@ interface Live {
 
 /** the glaciers of the places near the road (ModGame updates it with the road's distance) */
 export class GlacierView {
+  readonly group = new THREE.Group();
   private readonly live = new Map<number, Live>();
   private readonly mat = glacierMaterial();
   private readonly tp = new TerrainPoint();
@@ -191,6 +192,8 @@ export class GlacierView {
     private readonly core: RenderCore,
     private readonly world: World,
   ) {
+    this.group.name = 'biome:glaciers';
+    core.scene.add(this.group);
     core.onRebase(() => {
       for (const l of this.live.values()) if (l.mesh) core.place(l.mesh, l.anchor[0], l.anchor[1], l.anchor[2]);
     });
@@ -218,14 +221,14 @@ export class GlacierView {
         mesh = new THREE.Mesh(glacierGeometry(this.world, gs, anchor[0], anchor[1], anchor[2]), this.mat);
         mesh.name = 'glaciers:ice';
         this.core.place(mesh, anchor[0], anchor[1], anchor[2]);
-        this.core.scene.add(mesh);
+        this.group.add(mesh);
       }
       this.live.set(p.index, { gs, mesh, anchor });
     }
     for (const [k, l] of this.live) {
       if (keep.has(k)) continue;
       if (l.mesh) {
-        this.core.scene.remove(l.mesh);
+        this.group.remove(l.mesh);
         l.mesh.geometry.dispose();
       }
       this.live.delete(k);

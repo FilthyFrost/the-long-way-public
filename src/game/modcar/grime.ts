@@ -397,6 +397,11 @@ export class Grime {
     return [...this.masks.keys()];
   }
 
+  /** Offscreen grime shaders for startup PSO precompilation + 4x4 warm-draw. */
+  warmMaterials(): THREE.ShaderMaterial[] {
+    return [this.mStroke, this.mStrokeGlass, this.mFill, this.mGrow, this.mDry, this.mSnap, this.mSnapGlass, this.mHide, this.mNone];
+  }
+
   /** how many texels of masks there are (telemetry) */
   get texels(): number {
     let n = 0;

@@ -107,6 +107,7 @@ interface Flock {
 
 /** the sky's flocks near the road (ModGame updates it every frame) */
 export class SkyFlocks {
+  readonly group = new THREE.Group();
   private readonly flocks: Flock[] = [];
   private readonly geo: THREE.InstancedBufferGeometry;
   private readonly mesh: THREE.Mesh;
@@ -136,11 +137,13 @@ export class SkyFlocks {
     this.geo.setAttribute('aWing', this.aWing);
     this.geo.setAttribute('aColor', this.aColor);
     this.geo.instanceCount = 0;
+    this.group.name = 'biome:skyFlocks';
+    core.scene.add(this.group);
     this.mesh = new THREE.Mesh(this.geo, birdMaterial());
     this.mesh.name = 'sky:flocks';
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 3;
-    core.scene.add(this.mesh);
+    this.group.add(this.mesh);
   }
 
   /** dt (s), the road's distance of the car, the hour, how bad the weather is (0 fair … 1 a storm) */
@@ -309,7 +312,7 @@ export class SkyFlocks {
   }
 }
 
-function birdMaterial(): THREE.ShaderMaterial {
+export function birdMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...globals },
     side: THREE.DoubleSide,

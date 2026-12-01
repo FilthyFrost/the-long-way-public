@@ -26,7 +26,7 @@ import { growSpeciesModel, crownBudget, crownSpecies, SPECIES } from '../../src/
 import { LOD_CLOSE, LOD_FAR, LOD_MID, LOD_NEAR, buildFloraScatter, type FloraLod } from '../../src/game/scene/floraScatter';
 import { plantRegistry } from '../../src/game/scene/plantRegistry';
 import * as THREE from 'three';
-import { CrownView } from '../../src/game/scene/crowns/crownView';
+import { CROWN_MID, CROWN_NEAR, CrownView } from '../../src/game/scene/crowns/crownView';
 import type { RenderCore } from '../../src/game/render/core';
 
 /** the crowns as the scatter sees them, without a renderer */
@@ -252,7 +252,7 @@ describe('painted crowns · the view', () => {
     const view = new CrownView({ camera, origin } as unknown as RenderCore);
     const data = Float32Array.of(0, 0, 0, 0, 1, 1, 0, 0, 0, 0, -1, 0, 0.5, 0, 4, 10);
     view.setTile('a', data, 1);
-    for (const [range, expected] of [[25, [0]], [70, [-70, 70]], [100, [0]], [200, [-200, 200]], [260, [0]]] as const) {
+    for (const [range, expected] of [[25, [0]], [CROWN_NEAR, [-CROWN_NEAR, CROWN_NEAR]], [100, [0]], [CROWN_MID, [-CROWN_MID, CROWN_MID]], [260, [0]]] as const) {
       camera.position.set(0, 4, range);
       view.update();
       const draws = view.group.children.filter(m => m.visible && m.layers.mask === 1) as THREE.InstancedMesh[];

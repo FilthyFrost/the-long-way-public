@@ -2033,3 +2033,47 @@ export class KitchenView {
     this.root.removeFromParent();
   }
 }
+
+/** Lazy kitchen cooking shaders (oil, liquid, gauge, badge, flare, flames, coils, sparks, steam, vapour) for startup PSO precompilation. */
+export function kitchenWarmMaterials(mats: CarMaterials): {
+  meshes: Array<{ material: THREE.Material; geometry: THREE.BufferGeometry }>;
+  points: THREE.PointsMaterial[];
+  instanced: Array<{ material: THREE.ShaderMaterial; geometry: THREE.BufferGeometry }>;
+  geometries: THREE.BufferGeometry[];
+} {
+  const contents = new Contents(mats, 'warm');
+  const gauge = new CookGauge();
+  const flare = new WokFlare();
+  const toss = new TossFX();
+  const flame = new Flame();
+  const coil = new Coil();
+  const burst = new Burst();
+  const knobDot = new KnobDot();
+  const glow = new Glow();
+  const vapour = new Vapour(4);
+  const sharedGeos = new Set<THREE.BufferGeometry>([quadGeo, dotRimGeo, dotFillGeo]);
+  const sharedMats = new Set<THREE.Material>([dotRimMat]);
+  const meshes: Array<{ material: THREE.Material; geometry: THREE.BufferGeometry }> = [];
+  const points: THREE.PointsMaterial[] = [];
+  const geometries: THREE.BufferGeometry[] = [];
+  for (const g of [contents.group, gauge.group, flare.mesh, toss.group, flame.mesh, coil.mesh, burst.points, knobDot.group, glow.halo, glow.pool] as THREE.Object3D[]) {
+    g.traverse((o: THREE.Object3D) => {
+      if (o instanceof THREE.Points) {
+        if (o.geometry && !sharedGeos.has(o.geometry)) geometries.push(o.geometry);
+        if (o.material instanceof THREE.PointsMaterial) points.push(o.material);
+      } else if (o instanceof THREE.Mesh) {
+        if (o.geometry && !sharedGeos.has(o.geometry)) geometries.push(o.geometry);
+        const m = o.material;
+        if (m instanceof THREE.Material && o.geometry && !sharedMats.has(m)) {
+          meshes.push({ material: m, geometry: o.geometry });
+        }
+      }
+    });
+  }
+  return {
+    meshes,
+    points,
+    instanced: [{ material: vapour.mesh.material as THREE.ShaderMaterial, geometry: vapour.mesh.geometry }],
+    geometries,
+  };
+}

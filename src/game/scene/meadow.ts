@@ -230,7 +230,8 @@ export class Meadow {
   private readonly tp = new TerrainPoint();
   private readonly eye = new THREE.Vector3();
   private readonly off: () => void;
-  private barePrune = typeof location !== 'undefined' && new URLSearchParams(location.search).get('meadowbare') === '1';
+  private readonly offRebase: () => void;
+  private barePrune = typeof location !== 'undefined' && new URLSearchParams(location.search).get('meadowbare') !== '0';
   private bareUploaded: Float32Array | null = null;
   private bareVersion = -1;
   private readonly bareRings = new Map<string, { tested: number; rejected: number; triangles: number }>();
@@ -266,7 +267,28 @@ export class Meadow {
     });
     core.scene.add(this.group);
     this.off = core.onFrame(() => this.frame());
+    this.offRebase = core.onRebase?.(() => this.onRebase()) ?? (() => {});
   }
+
+  private onRebase(): void {
+    const o = this.core.origin;
+    for (const r of this.rings) {
+      r.ox = o.x;
+      r.oz = o.z;
+      (r.material.uniforms.uOriginCell.value as THREE.Vector2).set(Math.round(o.x / r.def.cell), Math.round(o.z / r.def.cell));
+    }
+    const m = this.map;
+    if (m.i0 !== NONE) {
+      meadowUniforms.uMapOrigin.value.set(m.i0 * SP - o.x, m.j0 * SP - o.z);
+      meadowUniforms.uMapBase.value.set(mod(m.i0, N), mod(m.j0, N));
+    }
+    meadowUniforms.uOriginY.value = o.y;
+  }
+
+  /** Optional indoor portal tile AABB filter & indoor slab exclusion (null outdoors). */
+  portalBoxFilter: ((box: THREE.Box3) => boolean) | null = null;
+  indoorExclude: { x0: number; x1: number; z0: number; z1: number } | null = null;
+  private readonly portalTileBox = new THREE.Box3();
 
   /** samples of the map still to take (the world is not all there until they are) */
   get pending(): number {
@@ -281,6 +303,7 @@ export class Meadow {
 
   /** every frame, before it is drawn: the rings under the eye, the map's place, what was taken sent up */
   private frame(): void {
+    if (!this.group.visible) return;
     const o = this.core.origin;
     const cam = this.core.camera;
     cam.getWorldPosition(this.eye);
@@ -292,26 +315,29 @@ export class Meadow {
       const T = r.def.tile;
       const sx = Math.floor(ex / T);
       const sz = Math.floor(ez / T);
-      this.cull(r, ex, ez, o);
-      if (sx === r.at[0] && sz === r.at[1] && r.ox === o.x && r.oz === o.z) continue;
-      r.at = [sx, sz];
-      r.ox = o.x;
-      r.oz = o.z;
-      // (the origin moves in whole steps of 256 m, a whole number of the ring's cells)
-      (r.material.uniforms.uOriginCell.value as THREE.Vector2).set(Math.round(o.x / r.def.cell), Math.round(o.z / r.def.cell));
-      for (const tile of r.tiles) {
-        const wx = (sx + tile.i) * T;
-        const wz = (sz + tile.j) * T;
-        const ci = Math.floor((wx + T / 2) / MEADOW_MAP.spacing);
-        const cj = Math.floor((wz + T / 2) / MEADOW_MAP.spacing);
-        let y = this.map.heightAt(ci, cj);
-        if (!(y === y)) {
-          this.world.shape(wx + T / 2, wz + T / 2, this.tp);
-          y = this.tp.bed;
+      const tileChanged = sx !== r.at[0] || sz !== r.at[1];
+      const originChanged = r.ox !== o.x || r.oz !== o.z;
+      if (tileChanged || originChanged) {
+        r.at = [sx, sz];
+        r.ox = o.x;
+        r.oz = o.z;
+        // (the origin moves in whole steps of 256 m, a whole number of the ring's cells)
+        (r.material.uniforms.uOriginCell.value as THREE.Vector2).set(Math.round(o.x / r.def.cell), Math.round(o.z / r.def.cell));
+        if (tileChanged) {
+          for (const tile of r.tiles) {
+            const wx = (sx + tile.i) * T;
+            const wz = (sz + tile.j) * T;
+            const ci = Math.floor((wx + T / 2) / MEADOW_MAP.spacing);
+            const cj = Math.floor((wz + T / 2) / MEADOW_MAP.spacing);
+            let y = this.map.heightAt(ci, cj);
+            if (!(y === y)) {
+              this.world.shape(wx + T / 2, wz + T / 2, this.tp);
+              y = this.tp.bed;
+            }
+            tile.y = y;
+          }
         }
-        tile.y = y;
       }
-      // (placed anew: listed anew)
       this.cull(r, ex, ez, o);
     }
     const m = this.map;
@@ -356,15 +382,24 @@ export class Meadow {
     for (const tile of r.tiles) {
       const x0 = (sx + tile.i) * T;
       const z0 = (sz + tile.j) * T;
+      const exBox = this.indoorExclude;
+      if (exBox && x0 >= exBox.x0 && x0 + T <= exBox.x1 && z0 >= exBox.z0 && z0 + T <= exBox.z1) continue;
       const dx = ex < x0 ? x0 - ex : ex > x0 + T ? ex - x0 - T : 0;
       const dz = ez < z0 ? z0 - ez : ez > z0 + T ? ez - z0 - T : 0;
       const near = Math.hypot(dx, dz);
       const far = Math.hypot(Math.max(ex - x0, x0 + T - ex), Math.max(ez - z0, z0 + T - ez));
       if (!(near < outTo && far > inFrom)) continue;
       // (a tile's ground may rise and fall within it: the sphere it is tested against the view by is roomy)
-      tileSphere.center.set(x0 + T / 2 - o.x, (tile.y === tile.y ? tile.y : o.y) - o.y + 0.3, z0 + T / 2 - o.z);
+      const ty = (tile.y === tile.y ? tile.y : o.y) - o.y;
+      tileSphere.center.set(x0 + T / 2 - o.x, ty + 0.3, z0 + T / 2 - o.z);
       tileSphere.radius = T * 0.9 + 3;
       if (!viewFrustum.intersectsSphere(tileSphere)) continue;
+      if (this.portalBoxFilter) {
+        const yPad = Math.min(8, 2.5 + T * 0.12);
+        this.portalTileBox.min.set(x0 - o.x, ty - yPad, z0 - o.z);
+        this.portalTileBox.max.set(x0 + T - o.x, ty + yPad, z0 + T - o.z);
+        if (!this.portalBoxFilter(this.portalTileBox)) continue;
+      }
       if (bareAllowed) {
         tested++;
         const result = meadowTileDead({ a: m.a, n: N, i0: m.i0, j0: m.j0, originX: o.x, originZ: o.z,
@@ -418,6 +453,7 @@ export class Meadow {
 
   dispose(): void {
     this.off();
+    this.offRebase();
     this.core.scene.remove(this.group);
     for (const r of this.rings) {
       r.geometry.dispose();

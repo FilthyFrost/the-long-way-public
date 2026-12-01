@@ -83,7 +83,8 @@ const CSS = `
 export class BookUi {
   private readonly el: HTMLDivElement;
   private readonly style: HTMLStyleElement;
-  private readonly thumbs = new PartThumbs();
+  private readonly ownThumbs: PartThumbs | null;
+  private readonly thumbs: PartThumbs;
   private readonly urls = new Map<string, string | null>();
   open = false;
   private page = 1;
@@ -101,6 +102,8 @@ export class BookUi {
     private readonly ctx: GameContext,
     private readonly sys: Kitchen,
   ) {
+    this.ownThumbs = ctx.thumbs ? null : new PartThumbs();
+    this.thumbs = ctx.thumbs ?? this.ownThumbs!;
     this.style = document.createElement('style');
     this.style.textContent = CSS;
     document.head.appendChild(this.style);
@@ -306,7 +309,7 @@ export class BookUi {
   }
 
   dispose(): void {
-    this.thumbs.dispose();
+    this.ownThumbs?.dispose();
     this.offTab?.();
     this.offTab = null;
     window.removeEventListener('keydown', this.key, true);

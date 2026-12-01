@@ -475,6 +475,7 @@ export function provingPlot(level: number): Plot & { bare(x: number, z: number):
     z0: PG.z0,
     z1: PG.z1,
     skirt: PG_SKIRT,
+    spec: { kind: 'proving', level },
     height: (x, z) => level + sunkAt(provingAt(x, z, p)),
     // (no grass growing through what is drawn over the land: a tuft is spread a metre or so from its sample)
     bare: (x, z) => provingAt(x, z, p).inside > -2,
