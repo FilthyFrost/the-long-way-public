@@ -116,9 +116,9 @@ function mulberry(seed: number): () => number {
   };
 }
 
-/** is (x, z) bare of the yard's grass: the building, the yard's concrete and gravel, off the plot (the world's grass there) */
+/** is (x, z) bare of the yard's grass: the building (with wall/windowsill margin), the yard's concrete and gravel, off the plot */
 function bare(x: number, z: number): boolean {
-  if (x > FOOT.x0 - 0.05 && x < FOOT.x1 + 0.05 && z > FOOT.z0 - 0.05 && z < FOOT.z1 + 0.05) return true;
+  if (x > FOOT.x0 - 0.55 && x < FOOT.x1 + 0.55 && z > FOOT.z0 - 0.55 && z < FOOT.z1 + 0.55) return true;
   if (!onPlot(x, z) || x > ROAD_START_X - 0.6) return true;
   if (Math.abs(yardLot(x, z)) > 0.45) return true;
   return false;
@@ -160,8 +160,8 @@ function meadow(root: THREE.Group, mats: THREE.Material[]): void {
       if (d > 15 && keep > GRASS_KEEP_FAR * 0.85 * (1 - smoothstep(15, R, d) * 0.6)) continue;
       const r3 = rnd();
       const yard = Math.abs(yardLot(x, z));
-      // weeds grow tall against the walls, the yard's edge is trodden short
-      const size = (0.75 + 0.7 * r3 * r3) * (1 + 0.55 * (1 - smoothstep(0.2, 1.4, toWall))) * (1 - 0.5 * smoothstep(0.1, 0.45, yard)) * (roadDist(x, z) < 6 ? 0.7 : 1);
+      // weeds grow slightly taller near walls (keeping clear of interior sills), the yard's edge is trodden short
+      const size = (0.75 + 0.7 * r3 * r3) * (1 + 0.32 * (1 - smoothstep(0.55, 1.8, toWall))) * (1 - 0.5 * smoothstep(0.1, 0.45, yard)) * (roadDist(x, z) < 6 ? 0.7 : 1);
       const q = quarters[(x > cx0 ? 1 : 0) + (z > 0 ? 2 : 0)];
       const y = visibleHeight(x, z) - 0.04;
       q.roots.push(x, y, z, size);

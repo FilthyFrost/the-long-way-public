@@ -22,21 +22,21 @@ import { isFoodOrConsumableDef, itemDef, MATERIAL_IDS, MATERIALS, newItem, type 
 import type { Text } from '../../../../core/modcar/types';
 import { ND_BOOKSHELF, ND_CABINET, ND_CHAIR, ND_CHAIR_FOLD, ND_COT, ND_DINNER_CHAIR, ND_DINNER_TABLE, ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_PEGBOARD, ND_RECYCLER, ND_ROD_RACK, ND_SOFA, ND_SOFA_2, ND_STOOL, ND_TABLE, ND_TOP_CABINET, ND_WALL_SHELF, ND_WC, ND_WORKBENCH } from '../../../../core/v3/nd/items';
 import { fitSub, newInstance } from '../../../../core/modcar/build';
-import { addTo, itemSalvage, partSalvage, RECIPES, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../../../core/modcar/crafting';
+import { addTo, hits, itemSalvage, partSalvage, RECIPES, recipeDef, recipeOpen, shortOf, spend, toolSalvage, type Cost, type Makes, type Recipe, type Stock } from '../../../../core/modcar/crafting';
 import { durabilitySpec, recyclerOutput } from '../../../../core/modcar/durability';
 import { partDef } from '../../../../core/modcar/parts';
 import { alternatorWattsOf, STARTER_KEEP } from '../../../../core/modcar/systems';
-import { newTool } from '../../../../core/modcar/tools';
+import { newTool, SCRAPERS, toolName } from '../../../../core/modcar/tools';
 import { tapeOf } from '../../../../core/v3/nd/tapes';
 import { initCraftedVessel } from '../../../../core/v3/nd/water';
 import { surfaceMaterial } from '../../../render/materials';
+import { CraftUi, type CraftRow } from '../../craftUi';
 import { intoHands, type ListSource } from '../../listSources';
 import type { GarageDevice } from '../../garageStub';
 import type { BedPose, GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import { itemCardKept, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
-import { openList } from '../../listSources';
 import type { BoardAim, Loose } from '../../loose';
 import { heldName, heldOf, type Held } from '../../player';
 import { boxHit, extraOf, FaceTheHand, meshHit, modelOf, type PartBox } from '../../nd/kit';
@@ -714,17 +714,17 @@ export class NdHome implements System<GameContext>, InteractSource {
         return l;
       },
       get word(): Text {
-        return T('打开工作台', 'Open the workbench');
+        return self.benchWhy(p) ? T('查看车载工作台（断电）', 'Browse portable bench (no power)') : T('打开车载工作台', 'Open portable workbench');
       },
       get why(): Text | null {
-        return self.benchWhy(p);
+        return null;
       },
       get card(): ItemCard {
         return itemCardKept(l.item!, itemNow(), self.time);
       },
       alt: null,
       use: () => {
-        if (!self.benchWhy(p)) openList(self.benchList(p));
+        self.openVanBench(p);
       },
       // (its top and what stands over it: the slab, the vice, the lamp)
       hit: (ray, reach) => boxHit(l.obj, ray, { min: [-0.3, 0.8, -0.58], max: [0.3, 1.0, 0.58] }, reach),
@@ -989,7 +989,125 @@ export class NdHome implements System<GameContext>, InteractSource {
     return (v.sys.applianceLevel() ?? 0) > 0 ? null : T('没电', 'No power');
   }
 
-  /** what one has learnt to make, as a list: the left button makes the row picked and puts it in the hands */
+  private vanBenchUi: CraftUi | null = null;
+  private vanBenchPiece: Piece | null = null;
+
+  private nameOfMakes(m: Makes): string {
+    if (m.kind === 'tool') {
+      return m.tool === 'scraper'
+        ? SCRAPERS[m.tier ?? 1].name.zh
+        : toolName(newTool(m.tool, { litres: 0, ...(m.tier ? { tier: m.tier } : {}), ...(m.colour !== undefined ? { colour: m.colour } : {}) }));
+    }
+    if (m.kind === 'item') return itemDef(m.item).name.zh;
+    return m.tire ? `${partDef(m.part).name.zh} + ${partDef(m.tire).name.zh}` : partDef(m.part).name.zh;
+  }
+
+  /** Open the unified CraftUi in portable van-workbench mode (instant craft, no 0.0 kg fake rows, allows read-only browsing when unpowered). */
+  openVanBench(p: Piece): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const self = this;
+    this.vanBenchPiece = p;
+    if (!this.vanBenchUi) {
+      this.vanBenchUi = new CraftUi(ctx.ui.root, {
+        title: '车载工作台',
+        portable: true,
+        rows: (): CraftRow[] => {
+          const host = ctx as unknown as { iconOf?(h: NonNullable<Held>): string | null };
+          return RECIPES.filter((r) => recipeOpen(r, ctx.learned ?? new Set())).map((r) => {
+            const h = heldOfMakes(r.makes);
+            return {
+              recipe: r,
+              open: true,
+              name: self.nameOfMakes(r.makes),
+              icon: host.iconOf?.(h) ?? null,
+              card: ctx.player.cardOf(h),
+              hits: hits(r.cost),
+            };
+          });
+        },
+        stock: () => ({ scrap: ctx.stock?.scrap ?? 0, components: ctx.stock?.components ?? 0 }),
+        powerWhy: () => {
+          const piece = self.vanBenchPiece;
+          if (!piece) return '未就绪';
+          return self.benchWhy(piece)?.zh ?? null;
+        },
+        statusBadge: () => {
+          const piece = self.vanBenchPiece;
+          if (!piece) return null;
+          const v = ctx.vehicles.find((x) => (x as unknown) === piece.l.riding?.on);
+          if (!v) return '未放入车内';
+          if (v.sys.running) return '引擎直供电';
+          const batPct = Math.round((v.sys.dash.battery ?? 0) * 100);
+          return (v.sys.applianceLevel() ?? 0) > 0 ? `车电 ${batPct}%` : `电量不足 (${batPct}%)`;
+        },
+        craft: (id) => {
+          const piece = self.vanBenchPiece;
+          if (!piece) return;
+          self.craftOnVanBench(piece, recipeDef(id));
+        },
+        close: () => self.closeVanBench(),
+        onEscapeHint: () => ctx.ui.say('按 E 离开工作台', 1.8),
+      });
+    }
+    this.vanBenchUi.show();
+    ctx.sound('craft_start', 0.55);
+    ctx.setPortableBench?.({
+      get open() {
+        return !!self.vanBenchUi?.open;
+      },
+      key: (code: string) => !!self.vanBenchUi?.key(code),
+      close: () => self.closeVanBench(),
+    });
+  }
+
+  closeVanBench(): void {
+    if (!this.vanBenchUi?.open) return;
+    this.vanBenchUi.hide();
+    this.vanBenchPiece = null;
+    this.ctx?.setPortableBench?.(null);
+  }
+
+  private craftOnVanBench(p: Piece, r: Recipe): boolean {
+    const ctx = this.ctx!;
+    const stock = ctx.stock;
+    if (!stock) return false;
+    const short = shortOf(stock as Stock, r.cost);
+    if (short) {
+      ctx.ui.say(`还差 ${short.n} ${MATERIALS[short.mat].name.zh}`, 2.5);
+      return false;
+    }
+    const v = ctx.vehicles.find((x) => (x as unknown) === p.l.riding?.on);
+    if (!v) {
+      ctx.ui.say('放进有电的车里才能用', 2);
+      return false;
+    }
+    const needKwh = benchKwhOf(r);
+    const engineSupplies = !!v.sys.running;
+    if (!engineSupplies) {
+      const avail = vehicleBatteryAvailKwh(v);
+      const hasPower = avail !== null ? avail + 1e-9 >= needKwh : (v.sys.applianceLevel() ?? 0) > 0;
+      if (!hasPower) {
+        ctx.ui.say('没电', 2);
+        return false;
+      }
+    }
+    const made = heldOfMakes(r.makes);
+    // Transactional order (M3 §6.5): validate intoHands() BEFORE spending stock or deducting battery power
+    if (intoHands(ctx as never, made) > 0) return false;
+    if (!engineSupplies) {
+      v.sys.drawAppliances(needKwh, BENCH_DRAW_DT);
+    }
+    spend(stock as Stock, r.cost);
+    const delta: Partial<Record<(typeof MATERIAL_IDS)[number], number>> = {};
+    for (const mm of MATERIAL_IDS) if (r.cost[mm]) delta[mm] = -(r.cost[mm] ?? 0);
+    ctx.stockChanged?.(delta);
+    ctx.sound('craft_done', 0.8);
+    ctx.ui.say(`做好了：${this.nameOfMakes(r.makes)}`, 2.2);
+    return true;
+  }
+
+  /** Legacy compatibility helper (returns null/list only if external test harness calls benchList directly) */
   private benchList(p: Piece): ListSource {
     const ctx = this.ctx!;
     const self = this;
@@ -1013,40 +1131,7 @@ export class NdHome implements System<GameContext>, InteractSource {
       load: () => 0,
       takeAt: (i) => {
         const r = last[i];
-        const stock = ctx.stock;
-        if (!r || !stock) return false;
-        const short = shortOf(stock as Stock, r.cost);
-        if (short) {
-          ctx.ui.say(`还差 ${short.n} ${MATERIALS[short.mat].name.zh}`, 2.5);
-          return false;
-        }
-        const v = ctx.vehicles.find((x) => (x as unknown) === p.l.riding?.on);
-        if (!v) {
-          ctx.ui.say('放进有电的车里才能用', 2);
-          return false;
-        }
-        const needKwh = benchKwhOf(r);
-        const engineSupplies = !!v.sys.running;
-        if (!engineSupplies) {
-          const avail = vehicleBatteryAvailKwh(v);
-          const hasPower = avail !== null ? avail + 1e-9 >= needKwh : (v.sys.applianceLevel() ?? 0) > 0;
-          if (!hasPower) {
-            ctx.ui.say('没电', 2);
-            return false;
-          }
-        }
-        const made = heldOfMakes(r.makes);
-        // Transactional order (M3 §6.5): validate intoHands() BEFORE spending stock or deducting battery power
-        if (intoHands(ctx as never, made) > 0) return false;
-        if (!engineSupplies) {
-          v.sys.drawAppliances(needKwh, BENCH_DRAW_DT);
-        }
-        spend(stock as Stock, r.cost);
-        const delta: Partial<Record<(typeof MATERIAL_IDS)[number], number>> = {};
-        for (const mm of MATERIAL_IDS) if (r.cost[mm]) delta[mm] = -(r.cost[mm] ?? 0);
-        ctx.stockChanged?.(delta);
-        ctx.sound('craft_done', 0.8);
-        return true;
+        return r ? self.craftOnVanBench(p, r) : false;
       },
     };
   }
@@ -1406,6 +1491,14 @@ export class NdHome implements System<GameContext>, InteractSource {
   }
 
   step(dt: number, ctx: GameContext): void {
+    if (this.vanBenchUi?.open) {
+      const p = this.vanBenchPiece;
+      if (!p || !ctx.loose.list.includes(p.l) || !this.withinReach(p.l)) {
+        this.closeVanBench();
+      } else {
+        this.vanBenchUi.update(dt);
+      }
+    }
     if (this.activeRecyclers <= 0 || dt <= 0) return;
     for (const p of this.pieces.values()) {
       const job = p.job;
@@ -1855,6 +1948,9 @@ export class NdHome implements System<GameContext>, InteractSource {
   }
 
   dispose(): void {
+    this.closeVanBench();
+    this.vanBenchUi?.dispose();
+    this.vanBenchUi = null;
     for (const p of this.pieces.values()) {
       if (p.job) {
         p.job.barEl?.remove();

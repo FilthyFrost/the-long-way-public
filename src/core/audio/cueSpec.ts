@@ -174,6 +174,31 @@ export const CUE_SPEC: Readonly<Record<string, readonly CuePick[]>> = {
   // ---- the radio
   radio_static: [L('Static \\d+')],
   radio_tune: [A(n('Radio-Changing-Station'))],
+
+  // ---- fishing (3A real recordings: v3/fishing/sounds.ts)
+  fish_cast: [L(n('LDN_Fishing_Line_Cast'))],
+  fish_plop: [A('Wet-modifier'), L(n('LDN_Water_Collect_Lake'))],
+  fish_nibble: [L(n('LDN_Fishing_Bite')), A('Wet-modifier')],
+  fish_bite: [L(n('LDN_Fishing_Bite'))],
+  fish_strike: [L(n('LDN_Weapon_Knife_Swing'))],
+  fish_tell: [L(n('LDN_Weapon_Axe_Swing'))],
+  fish_snap: [A(n('Break-Ice')), A(n('footsteps_land_impact_bonebreak'))],
+  fish_splash: [L(n('LDN_Water_Collect_Lake'))],
+  fish_jump: [L(n('LDN_Fishing_Line_Catch')), L(n('LDN_Water_Collect_Lake'))],
+  fish_thrash: [A('pour_water_to_container_onshot'), L(n('LDN_Water_Collect_Lake'))],
+  fish_catch: [L(n('LDN_Fishing_Line_Catch'))],
+  fish_slap: [A(n('footsteps_land_impact_gutspill'))],
+  fish_zap: [L('mixkit-electric-welding-and-sparkles-\\d+')],
+  fish_coin: [A('MetalTrinketPickup\\d+')],
+  fish_click: [A('Handbrake-Click'), A(n('ui_button_click_1'))],
+  fish_miss: [L(n('LDN_Door_Wooden_Barge_Fail'))],
+  fish_junk: [A(n('Drop-Can'))],
+  fish_sky: [L('Reverse_Production Element_Sigh-Piano-Guitar-Bells-\\d+')],
+  fish_landed_common: [A('UI_objectiveComplete_small'), A('Cooking_Complete')],
+  fish_landed_rare: [L('short-success-sound-glockenspiel-treasure-video-game-\\d+'), A('UI_objectiveComplete_big')],
+  fish_reel_loop: [L('LDN_Fishing_Line_Reel')],
+  fish_drag_loop: [A('Clock-Tic'), A('Clock-Toc'), A('Handbrake-Click')],
+  fish_tension_loop: [A(n('storm_oneshots_wood_stress')), A(n('item_pickup_wood_big_creaky'))],
 };
 
 /**

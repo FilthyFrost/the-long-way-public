@@ -9,7 +9,7 @@ const CSS = `
 .mc-scrub .bg { fill: rgba(23,18,15,0.55); stroke: #f2efe8; stroke-width: 3; }
 .mc-scrub .arc { fill: none; stroke: #8fe3a2; stroke-width: 5; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 20px 20px; transition: stroke-dashoffset 0.25s ease-out; }
 .mc-scrub .pc { font: 800 12px var(--key-font, sans-serif); fill: #fff; text-anchor: middle; dominant-baseline: central; }
-.mc-scrub .nm { font: 700 15px var(--key-font, sans-serif); color: #fff; text-shadow: 0 2px 0 rgba(23,18,15,0.85), 0 0 8px rgba(0,0,0,0.4); }
+.mc-scrub .nm { font: 700 15px var(--key-font, sans-serif); color: #fff; padding: 3px 10px; border-radius: 999px; background: rgba(18,16,14,0.82); border: 1.5px solid rgba(239,230,211,0.42); box-shadow: 0 2px 0 rgba(10,8,6,0.65); text-shadow: 0 1px 2px rgba(0,0,0,0.9); }
 .mc-scrub.done .arc { stroke: #f3c35a; }
 .mc-scrub.pop svg { animation: mc-scrub-pop 0.45s ease-out; }
 @keyframes mc-scrub-pop { 0% { transform: scale(1.5); } 100% { transform: scale(1); } }

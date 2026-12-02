@@ -133,26 +133,57 @@ export class PartThumbs {
     try { return Promise.resolve(this.draw(obj, paint, paint2)); } catch { return Promise.resolve(null); }
   }
 
-  /** draw the next waiting picture (one at a time; call every frame while the bin is open) */
-  pump(): void {
+  /** draw waiting pictures (call every frame; burst > 1 skips idle-callback latency for active UI lists like workbench) */
+  pump(burst = 1): void {
     if (this.disposed || this.busy || this.warming || !this.order.length) return;
-    const key = this.order.shift()!;
-    const job = this.jobs.get(key);
-    if (!job) return;
+    if (burst <= 1) {
+      const key = this.order.shift()!;
+      const job = this.jobs.get(key);
+      if (!job) return;
+      this.busy = true;
+      void Promise.resolve()
+        .then(() => (this.disposed ? null : job.load()))
+        .then((obj) => (this.disposed ? null : this.deferDraw(obj, job.paint, job.paint2)))
+        .catch(() => null)
+        .then((url) => {
+          if (this.disposed || this.jobs.get(key) !== job) return;
+          this.urls.set(key, url);
+          this.jobs.delete(key);
+          for (const f of job.done) {
+            try { f(url); } catch { /* a stale view must not strand other queued pictures */ }
+          }
+        })
+        .finally(() => { this.busy = false; });
+      return;
+    }
+    const batch: Job[] = [];
+    while (batch.length < burst && this.order.length > 0) {
+      const key = this.order.shift()!;
+      const job = this.jobs.get(key);
+      if (job) batch.push(job);
+    }
+    if (!batch.length) return;
     this.busy = true;
-    void Promise.resolve()
-      .then(() => this.disposed ? null : job.load())
-      .then((obj) => this.disposed ? null : this.deferDraw(obj, job.paint, job.paint2))
-      .catch(() => null)
-      .then((url) => {
-        if (this.disposed || this.jobs.get(key) !== job) return;
-        this.urls.set(key, url);
-        this.jobs.delete(key);
+    void (async () => {
+      for (const job of batch) {
+        if (this.disposed) break;
+        let url: string | null = null;
+        try {
+          const obj = await job.load();
+          if (!this.disposed) url = await this.draw(obj, job.paint, job.paint2);
+        } catch {
+          url = null;
+        }
+        if (this.disposed || this.jobs.get(job.key) !== job) continue;
+        this.urls.set(job.key, url);
+        this.jobs.delete(job.key);
         for (const f of job.done) {
           try { f(url); } catch { /* a stale view must not strand other queued pictures */ }
         }
-      })
-      .finally(() => { this.busy = false; });
+      }
+    })().finally(() => {
+      this.busy = false;
+    });
   }
 
   /** Loading only: render already-loaded exact source models through this same icon pipeline.

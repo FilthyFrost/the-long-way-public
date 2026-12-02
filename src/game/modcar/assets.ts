@@ -102,7 +102,7 @@ function maskUvs(root: THREE.Object3D): void {
  * wipers, the filler cap, mount empties, a hub's carrier (it rides with its wheel). Each is a rigid piece of
  * its own; everything else in a model stands still relative to the model's root.
  */
-const RIGID = /^(P_|PG_|N_|WIPER_|FUEL_CAP|M_|LEVER|KEY|BUTTON|COVER|TAPE_DOOR|KNOB_|LID|BEANS|FLAP_|FORK|SWINGARM|STAND|SHOCK_|KNUCKLE_|POPUP_)/;
+const RIGID = /^(P_|PG_|N_|WIPER_|FUEL_CAP|M_|LEVER|KEY|BUTTON|COVER|TAPE_DOOR|KNOB_|LID|BEANS|FLAP_|FORK|SWINGARM|STAND|SHOCK_|KNUCKLE_|POPUP_|(?:CORD|SWITCH|LAMP|CAP|NEEDLE|ROTOR_[AB])$)/;
 const KEEP = new Set(['position', 'normal', 'uv', 'color', 'aMaskUv']);
 
 /**
@@ -111,7 +111,7 @@ const KEEP = new Set(['position', 'normal', 'uv', 'color', 'aMaskUv']);
  * draw calls in each pass (the shadow maps draw everything again). Materials keep their names, so the car
  * materials swap them as before.
  */
-function mergeRigid(root: THREE.Object3D): void {
+export function mergeRigid(root: THREE.Object3D): void {
   root.updateMatrixWorld(true);
   // (and what its modeller marked as moving: a cupboard's doors, a drawer, a pump's nozzle — tools/blender/places)
   const rigid = (o: THREE.Object3D): boolean => RIGID.test(o.name) || !!o.userData?.move;

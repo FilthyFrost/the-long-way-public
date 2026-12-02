@@ -66,13 +66,14 @@ ${CARD_CSS}
 .mc-hot .s .f i { display: block; height: 100%; border-radius: 999px; }
 .mc-hot .s .c { position: absolute; right: 5px; bottom: 3px; color: #fff; font: 700 14px/1 var(--key-font); text-shadow: 0 1px 0 var(--ink), 0 -1px 0 var(--ink), 1px 0 0 var(--ink), -1px 0 0 var(--ink), 0 2px 3px rgba(0,0,0,0.6); }
 .mc-hot .s .w { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 4px; font-size: 11px; line-height: 1.25; color: #fff; text-align: center; }
-.mc-bot { position: absolute; left: 50%; bottom: 106px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 36vw; }
+.mc-bot { position: absolute; left: 50%; bottom: 106px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 460px; z-index: 4; }
+.mc-bot.wb-shift { left: 26%; bottom: 48px; max-width: 480px; z-index: 12; }
 .mc-acts { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .mc-acts div { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; text-align: center; font-size: 17px; font-weight: 700; text-shadow: var(--say-shadow); }
 .mc-acts div b { color: var(--gold); }
 .mc-acts div.off { color: #cfcbc4; font-weight: 400; }
 .mc-acts div.off kbd, .mc-acts div.off .mk { opacity: 0.6; }
-.mc-keys { position: absolute; right: 30px; bottom: 26px; display: flex; flex-direction: column; align-items: flex-end; gap: 9px; max-width: 28vw; }
+.mc-keys { position: absolute; right: 30px; bottom: 26px; display: flex; flex-direction: column; align-items: flex-end; gap: 9px; max-width: 360px; }
 .mc-keys div { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 7px; text-align: right; font-size: 15.5px; text-shadow: var(--say-shadow); }
 .mc-keys div.off { opacity: 0.5; }
 .mc-ui kbd, .mc-ui .mk { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; height: 23px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 13px/1 var(--key-font); text-shadow: none; vertical-align: middle; }
@@ -189,6 +190,16 @@ export class ItemHud {
   invalidateKeys(): void {
     this.lastActs = '';
     this.lastKeys = '';
+  }
+
+  /** Whether any right-side item/vehicle card is currently visible (used by offscreen beacon avoidance). */
+  get rightCardShown(): boolean {
+    return this.aim.el.style.display !== 'none' || this.held.el.style.display !== 'none';
+  }
+
+  /** Shift bottom action/feedback bar into the left 3D viewport while the right-side workbench panel is open. */
+  setWorkbenchShift(on: boolean): void {
+    this.bot.classList.toggle('wb-shift', on);
   }
 
   private syncCorner(): void {

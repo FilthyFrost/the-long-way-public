@@ -56,8 +56,8 @@ const cm = (v: number): string => (v >= 100 ? `${(v / 100).toFixed(2)} 米` : `$
 const kg = (v: number): string => (v >= 1 ? `${v.toFixed(1)} 公斤` : `${Math.round(v * 1000)} 克`);
 
 export class JournalUi {
-  private readonly el: HTMLDivElement;
-  private readonly style: HTMLStyleElement;
+  private el: HTMLDivElement | null = null;
+  private style: HTMLStyleElement | null = null;
   open = false;
   /** which part is shown (0: the fish), and the row chosen in each */
   private part = 0;
@@ -75,14 +75,22 @@ export class JournalUi {
     private readonly ctx: GameContext,
     private readonly log: () => FishLog,
   ) {
-    this.style = document.createElement('style');
-    this.style.textContent = CSS;
-    document.head.appendChild(this.style);
-    this.el = document.createElement('div');
-    this.el.className = 'mc-frame fj-book';
-    ctx.ui.root.appendChild(this.el);
-    // (codex / journal UI tab removed per player decision 2026-11-27)
+    // (codex / journal UI tab removed per player decision 2026-11-27: lazy-mount DOM/CSS only if explicitly opened)
     this.off = null;
+  }
+
+  private ensureDom(): HTMLDivElement {
+    if (!this.style) {
+      this.style = document.createElement('style');
+      this.style.textContent = CSS;
+      document.head.appendChild(this.style);
+    }
+    if (!this.el) {
+      this.el = document.createElement('div');
+      this.el.className = 'mc-frame fj-book';
+      this.ctx.ui.root.appendChild(this.el);
+    }
+    return this.el;
   }
 
   private readonly key = (e: KeyboardEvent): void => {
@@ -144,7 +152,8 @@ export class JournalUi {
 
   toggle(open = !this.open): void {
     this.open = open;
-    this.el.classList.toggle('open', open);
+    if (open) this.ensureDom().classList.add('open');
+    else this.el?.classList.remove('open');
     this.dirty = true;
   }
 
@@ -167,7 +176,7 @@ export class JournalUi {
     const kA = kb.labelOf('moveLeft').replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const kD = kb.labelOf('moveRight').replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const kTab = kb.labelOf('inventoryTab').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    this.el.innerHTML = `<div class="head"><span class="t">图鉴</span><span class="parts">${parts}</span><span class="n">${page.count}</span></div>
+    this.ensureDom().innerHTML = `<div class="head"><span class="t">图鉴</span><span class="parts">${parts}</span><span class="n">${page.count}</span></div>
 <div class="body"><div class="list">${page.rows}</div><div class="side">${page.side}</div></div>
 <div class="foot"><b>滚轮</b>翻<b>${kA}</b>上一页<b>${kD}</b>下一页<b>${kTab}</b>关</div>`;
   }
@@ -263,7 +272,9 @@ ${r.note ? `<div class="note">${r.note}</div>` : ''}`;
     window.removeEventListener('keydown', this.key, true);
     this.off?.();
     this.off = null;
-    this.el.remove();
-    this.style.remove();
+    this.el?.remove();
+    this.el = null;
+    this.style?.remove();
+    this.style = null;
   }
 }

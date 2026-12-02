@@ -359,6 +359,8 @@ export interface PlayerHost {
   readonly interact?: InteractSources;
   /** the tanks that are not vehicles' (the generator's) */
   readonly tanks: readonly TankPort[];
+  /** true when a solid building wall or closed door strictly blocks line-of-sight between two world points */
+  wallBlocked?(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean;
   /** a vehicle's build changed: tell the systems, the view and any listeners (the checklist) */
   changed(v: ModVehicle, what: string): void;
   /** into a front seat: the driver's, or the passenger's (docs/V3/nodes/M1-interact.md) */
@@ -1459,8 +1461,12 @@ export class ModPlayer {
       this.host.sound('switch', 0.4);
       return;
     }
-    // (a device's second thing — a flame up or down — is the wheel's while it is looked at)
+    // (a device's directional wheel control — e.g. turntable volume — takes precedence over alt)
     const tg = this.target;
+    if (tg?.kind === 'device' && tg.device.wheel) {
+      tg.device.wheel.step(delta);
+      return;
+    }
     if (tg?.kind === 'device' && tg.device.alt) {
       tg.device.alt.use();
       return;
@@ -1592,10 +1598,27 @@ export class ModPlayer {
 
     this.frameDt = dt;
     this.target = this.aside || huBusy ? null : this.pick();
-    // Target beats held item on E: if the aimed target has a secondary E action (detach panel/seat/sub, grab appliance,
-    // or dedicated device secondary switch), withhold E from held-item systems and held uses this frame.
+    // Target beats held item on E and F: if aimed target claims E or F (extraKey), withhold from held-item systems this frame.
     const targetE = this.targetClaimsE(this.target, this.held);
-    this.stepHands(dt, targetE ? false : keys.take, !!keys.rmb, !!(keys as { empty?: boolean }).empty, targetE);
+    const emptyDown = !!(keys as { empty?: boolean }).empty;
+    const emptyEdge = emptyDown && !this.emptyKeyWas;
+    this.emptyKeyWas = emptyDown;
+    const targetF = this.target?.kind === 'device' && !!this.target.device.extraKey;
+    if (emptyEdge && targetF && this.target?.kind === 'device' && this.target.device.extraKey) {
+      const ex = this.target.device.extraKey;
+      if (ex.why) {
+        this.flashWhy(ex.why[this.host.ui.lang ?? 'zh']);
+      } else if (this.target.own) {
+        try {
+          ex.use();
+        } catch (e) {
+          this.host.interact?.fault(this.target.device, 'use', e);
+        }
+      } else {
+        ex.use();
+      }
+    }
+    this.stepHands(dt, targetE ? false : keys.take, !!keys.rmb, targetF ? false : emptyDown, targetE);
     // (the hands put aside — placing: no tool works, and none says it would)
     if (this.aside) {
       this.scrubAim = null;
@@ -1701,7 +1724,7 @@ export class ModPlayer {
     const k = Math.min(1, Math.abs(pitch) / ((80 * Math.PI) / 180));
     const r = REACH_LEVEL + (REACH_STEEP - REACH_LEVEL) * k * k * (3 - 2 * k);
     const partHolding = this.partRingOf(this.target, this.held) >= 0;
-    const holding = this.primary && (this.progress > 0 || !!this.pendingTap || partHolding);
+    const holding = (this.primary || this.secondary) && (this.progress > 0 || !!this.pendingTap || partHolding);
     this.holdReach = holding ? Math.max(this.holdReach, r) : r;
     return this.holdReach;
   }
@@ -1799,7 +1822,7 @@ export class ModPlayer {
     const free = this.freeSlot() >= 0;
     if (free || this.handsTakeIn()) {
       const r = this.host.loose.pick(this.eye, this.dir, reach, free ? undefined : this.takesLoose);
-      if (r) {
+      if (r && !this.host.wallBlocked?.(this.eye.x, this.eye.y, this.eye.z, r.loose.x, r.loose.y, r.loose.z)) {
         // (the mark is on it, its card is about to be drawn: a thing that turned while it lay there is what it turned into)
         const it = r.loose.item;
         if (it && (it.fresh !== undefined || it.inside)) settleThing(it, itemNow(), false);
@@ -1824,7 +1847,14 @@ export class ModPlayer {
         // (a pump is a tank only to a jerrycan: empty hands work it as a device, by the vehicle parked at it)
         if (port.pump && liquid !== 'fuel') continue;
         const d = port.hit(this.ray, reach + 0.3);
-        if (d !== null) better({ kind: 'tank', port, dist: Math.max(0, d - (liquid ? 1 : 0.3)), at: d });
+        if (d !== null) {
+          const hx = this.eye.x + this.dir.x * d;
+          const hy = this.eye.y + this.dir.y * d;
+          const hz = this.eye.z + this.dir.z * d;
+          if (!this.host.wallBlocked?.(this.eye.x, this.eye.y, this.eye.z, hx, hy, hz)) {
+            better({ kind: 'tank', port, dist: Math.max(0, d - (liquid ? 1 : 0.3)), at: d });
+          }
+        }
       }
     }
     // garage devices, and the devices the V3 systems put in the world near where one stands
@@ -2107,7 +2137,14 @@ export class ModPlayer {
     // (one with a shape of its own: a cupboard's box, a pump's)
     if (dv.hit) {
       const d = dv.hit(this.ray, reach + 0.3);
-      if (d !== null) better(own ? { kind: 'device', device: dv, dist: d, own } : { kind: 'device', device: dv, dist: d });
+      if (d !== null) {
+        const hx = this.eye.x + this.dir.x * d;
+        const hy = this.eye.y + this.dir.y * d;
+        const hz = this.eye.z + this.dir.z * d;
+        if (!this.host.wallBlocked?.(this.eye.x, this.eye.y, this.eye.z, hx, hy, hz)) {
+          better(own ? { kind: 'device', device: dv, dist: d, own } : { kind: 'device', device: dv, dist: d });
+        }
+      }
       return;
     }
     const dx = dv.x - this.eye.x;
@@ -2116,8 +2153,12 @@ export class ModPlayer {
     const d = Math.hypot(dx, dy, dz);
     if (d > reach + 0.5) return;
     const along = (dx * this.dir.x + dy * this.dir.y + dz * this.dir.z) / d;
+    if (along <= 0) return;
     // (where the ray passes its point: nearer than its middle by its radius, as a box's face would be)
-    if (Math.sqrt(Math.max(0, 1 - along * along)) * d < dv.radius) better(own ? { kind: 'device', device: dv, dist: d, own, at: Math.max(0, d - dv.radius * 0.7) } : { kind: 'device', device: dv, dist: d, at: Math.max(0, d - dv.radius * 0.7) });
+    if (Math.sqrt(Math.max(0, 1 - along * along)) * d < dv.radius) {
+      if (this.host.wallBlocked?.(this.eye.x, this.eye.y, this.eye.z, dv.x, dv.y, dv.z)) return;
+      better(own ? { kind: 'device', device: dv, dist: d, own, at: Math.max(0, d - dv.radius * 0.7) } : { kind: 'device', device: dv, dist: d, at: Math.max(0, d - dv.radius * 0.7) });
+    }
   }
 
   /** of the panels a zone is reached through, the one nearest the eye */
@@ -2661,6 +2702,8 @@ export class ModPlayer {
 
   /** id of the GarageDevice currently running a hold-progress action, so finishing never chains into a reverse hold (#2) */
   private deviceHoldId = '';
+  /** previous frame's F (emptyLiquid) key state for rising-edge detection on device extraKey actions */
+  private emptyKeyWas = false;
 
   /** E held on a device that wants it held: its progress told, the device used when the hold is full; false: no hold on this device now */
   private holdDevice(dv: GarageDevice, held: Held, dt: number): boolean {
@@ -2714,10 +2757,24 @@ export class ModPlayer {
       acts.push(dv.why ? { keys: E, hold: !!dv.holdS, text: dv.word[lang], off: true, why: dv.why[lang] } : { keys: E, hold: !!dv.holdS, text: dv.word[lang] });
       if (dv.holdAlt && !dv.why) acts.push({ keys: E, hold: true, text: dv.holdAlt.word[lang] });
     }
-    if (dv.secondary) acts.push({ keys: F, text: dv.secondary.word[lang] });
-    // its second thing: the wheel (a flame turned up or down)
-    const alt = dv.alt;
-    if (alt) acts.push({ keys: ['Wheel'], text: alt.word[lang] });
+    if (dv.secondary) {
+      acts.push(
+        dv.secondary.why
+          ? { keys: F, hold: !!dv.secondary.holdS, text: dv.secondary.word[lang], off: true, why: dv.secondary.why[lang] }
+          : { keys: F, hold: !!dv.secondary.holdS, text: dv.secondary.word[lang] },
+      );
+    }
+    if (dv.extraKey) {
+      acts.push(
+        dv.extraKey.why
+          ? { keys: ['F'], text: dv.extraKey.word[lang], off: true, why: dv.extraKey.why[lang] }
+          : { keys: ['F'], text: dv.extraKey.word[lang] },
+      );
+    }
+    // its second thing: directional wheel (e.g. turntable volume) or alt toggle (a flame turned up or down)
+    const wheel = dv.wheel;
+    if (wheel) acts.push({ keys: ['Wheel'], text: wheel.word[lang] });
+    else if (dv.alt) acts.push({ keys: ['Wheel'], text: dv.alt.word[lang] });
     // a thing lying there (an appliance or vessel): Hold E 0.5 s when device has an active LMB primary, else promoted to Hold LMB 0.5 s
     const g = this.grabOf(dv);
     const gKey = this.deviceHasPrimary(dv, held) ? F : E;
@@ -2853,7 +2910,7 @@ export class ModPlayer {
       if (t.kind === 'tank' && !this.held) {
         t.port.open = !t.port.open;
         t.port.changed();
-        host.sound('cap_open', 0.8);
+        host.sound('cap_open', t.port.open ? 0.85 : 0.65);
         return;
       }
       if (t.kind === 'stow' && this.held) {
@@ -2893,16 +2950,47 @@ export class ModPlayer {
       this.sprayDry = true;
     }
     const secondaryEdge = this.secondary && !this.secondaryWas;
-    if (secondaryEdge && t?.kind === 'device' && t.device.secondary) {
-      this.spent = true;
-      if (t.own) {
-        try {
-          t.device.secondary.use();
-        } catch (e) {
-          host.interact?.fault(t.device, 'use', e);
+    if (t?.kind === 'device' && t.device.secondary) {
+      const sec = t.device.secondary;
+      if (sec.holdS) {
+        if (this.secondary) {
+          if (sec.why) {
+            if (secondaryEdge && !this.spent) {
+              this.spent = true;
+              this.flashWhy(sec.why[host.ui.lang ?? 'zh']);
+            }
+            this.progress = 0;
+            return;
+          }
+          if (this.spent) return;
+          this.progress += dt / sec.holdS;
+          sec.holding?.(Math.min(1, this.progress));
+          if (this.progress >= 1) {
+            this.progress = 0;
+            this.spent = true;
+            if (t.own) {
+              try {
+                sec.use();
+              } catch (e) {
+                host.interact?.fault(t.device, 'use', e);
+              }
+            } else sec.use();
+          }
+          return;
         }
-      } else t.device.secondary.use();
-      return;
+      } else if (secondaryEdge) {
+        this.spent = true;
+        if (sec.why) {
+          this.flashWhy(sec.why[host.ui.lang ?? 'zh']);
+        } else if (t.own) {
+          try {
+            sec.use();
+          } catch (e) {
+            host.interact?.fault(t.device, 'use', e);
+          }
+        } else sec.use();
+        return;
+      }
     }
     const targetClaimsSec = this.targetClaimsE(t, held);
     // eating, drinking, taking medicine: E with it in the hands (withheld when aimed target claims E)

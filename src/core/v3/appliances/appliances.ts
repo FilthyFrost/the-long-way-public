@@ -9,6 +9,7 @@
  * core/v3/nd/coffee.ts); its pot is the machine's pot. Pure: no three, no DOM.
  */
 import type { ItemInstance } from '../../modcar/items';
+import { DECK } from '../nd/tapes';
 import { vinylOf } from '../nd/vinyls';
 
 export type ApplianceKind = 'radio' | 'record' | 'tv' | 'lamp' | 'solar';
@@ -23,6 +24,8 @@ export interface AppState {
   vinyl?: ItemInstance;
   /** record player only: playback position in seconds */
   vinylAt?: number;
+  /** record player only: persisted volume step 0..DECK.steps (default DECK.start = 10, ~67%) */
+  vol?: number;
 }
 
 declare module '../../modcar/items' {
@@ -96,6 +99,22 @@ export function channelOf(inst: ItemInstance): number {
 
 // ------------------------------------------------------------------ what each says it is doing
 
+/** current record player volume step 0..DECK.steps (default DECK.start = 10, ~67%) */
+export function recordVolOf(inst: ItemInstance): number {
+  const v = appOf(inst).vol;
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DECK.start;
+  return Math.max(0, Math.min(DECK.steps, Math.round(v)));
+}
+
+/** adjust record player volume by +/-1 step (wheel up delta < 0 => louder; wheel down delta > 0 => quieter) */
+export function stepRecordVol(inst: ItemInstance, delta: number): number {
+  const cur = recordVolOf(inst);
+  const step = delta < 0 ? 1 : delta > 0 ? -1 : 0;
+  const next = Math.max(0, Math.min(DECK.steps, cur + step));
+  appState(inst).vol = next;
+  return next;
+}
+
 /** the words for what an appliance is doing, for its card */
 export function stateWords(inst: ItemInstance, songName: (ch: number) => string): string {
   const k = applianceOf(inst.item);
@@ -105,8 +124,9 @@ export function stateWords(inst: ItemInstance, songName: (ch: number) => string)
       return s.on ? `开着 · 「${songName(channelOf(inst))}」` : '关着';
     case 'record': {
       const v = s.vinyl ? vinylOf(s.vinyl.item) : null;
-      if (!v) return '空盘（放上黑胶唱片播放）';
-      return s.on ? `在放 · 《${v.title}》` : `已放 · 《${v.title}》`;
+      const pct = Math.round((recordVolOf(inst) / DECK.steps) * 100);
+      if (!v) return `空盘 · 音量 ${pct}%`;
+      return s.on ? `在放 · 《${v.title}》 · 音量 ${pct}%` : `已放 · 《${v.title}》 · 音量 ${pct}%`;
     }
     case 'tv':
       return s.on ? `开着 · 第 ${channelOf(inst) + 1} 台` : '关着';

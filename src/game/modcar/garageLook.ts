@@ -128,7 +128,9 @@ const GLSL_GARAGE_SUN = garageRingExitShader(garageShadowZeroShader(garageBounds
   float garageSun(vec3 pos, vec3 n, out vec3 sunCol) {
     float inside = rtInRoom(pos);
     sunCol = uSunColor * mix(vec3(1.0), GARAGE_WARM, inside);
-    if (inside < 0.5) return rtShadow(pos, n);
+    if (inside < 0.5) {
+      return rtShadow(pos, n);
+    } else {
     // (the looks spread over the receiving surface itself: off it, a floor would shade its own lookups)
     vec3 t1 = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0.0, 0.0, 1.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
     vec3 t2 = cross(n, t1);
@@ -156,6 +158,7 @@ const GLSL_GARAGE_SUN = garageRingExitShader(garageShadowZeroShader(garageBounds
       s = mix(s, w, outline);
     }
     return s * rtCloudShade(pos);
+    }
   }
   vec3 garageSeen(vec3 col) {
     float seen = dot(col, vec3(0.2126, 0.7152, 0.0722)) * uExposure;

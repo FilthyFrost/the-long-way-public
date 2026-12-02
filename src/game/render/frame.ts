@@ -677,6 +677,25 @@ export class Frame {
   private makeSmaa(): void {
     this.smaaPass = new SMAAPass();
     this.smaaPass.renderToScreen = true;
+    // Upgrade SMAA blend-weight pass to GLSL3 explicit textureLod(..., 0.0) so WebGL2/ANGLE emits
+    // zero HLSL X3595 gradient-in-varying-loop warnings across all 4 edge search loops.
+    const weightsMat = (this.smaaPass as unknown as { _materialWeights?: THREE.ShaderMaterial })._materialWeights;
+    if (weightsMat instanceof THREE.ShaderMaterial) {
+      weightsMat.glslVersion = THREE.GLSL3;
+      weightsMat.vertexShader = weightsMat.vertexShader.replace(/\bvarying\b/g, 'out');
+      weightsMat.fragmentShader =
+        'out vec4 outColor;\n' +
+        weightsMat.fragmentShader
+          .replace(/\bvarying\b/g, 'in')
+          .replace(
+            /#define\s+SMAASampleLevelZeroOffset[^\n]*/,
+            '#define SMAASampleLevelZeroOffset( tex, coord, offset ) textureLod( tex, coord + vec2( offset ) * resolution, 0.0 )',
+          )
+          .replace(/texture2D\(\s*([^,]+),\s*([^,]+),\s*0\.0\s*\)/g, 'textureLod($1, $2, 0.0)')
+          .replace(/texture2D\(/g, 'texture(')
+          .replace(/\bgl_FragColor\b/g, 'outColor');
+      weightsMat.needsUpdate = true;
+    }
     // the finished frame, already in sRGB: SMAA finds its edges in what the eye sees
     this.rtFinal = new THREE.WebGLRenderTarget(1, 1, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: false, colorSpace: THREE.NoColorSpace });
     this.width = -1;

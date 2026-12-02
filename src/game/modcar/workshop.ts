@@ -405,6 +405,28 @@ function grindOf(h: NonNullable<Held>): InGoing['grind'] {
   return 'metal';
 }
 
+/**
+ * Pure 2-phase generator fuel cap unscrew/side-rest kinematics (t in [0, 1]):
+ * - Phase 1 [0..0.55]: unscrews counterclockwise 2.5 turns (5π rad) around Y while rising +0.032 m along threads.
+ * - Phase 2 [0.55..1.0]: lifts in a smooth parabolic arc onto the tank top beside the filler neck and flips 90° to rest.
+ */
+export function evalGeneratorCapPose(t: number): { dx: number; dy: number; dz: number; spinY: number; tiltX: number } {
+  const c = Math.max(0, Math.min(1, t));
+  const smooth = (x: number): number => x * x * (3 - 2 * x);
+  if (c <= 0.55) {
+    const u = smooth(c / 0.55);
+    return { dx: 0, dy: 0.032 * u, dz: 0, spinY: u * 5 * Math.PI, tiltX: 0 };
+  }
+  const v = smooth((c - 0.55) / 0.45);
+  return {
+    dx: 0,
+    dy: 0.0075 * v + 0.032 * (1 - v) + 0.025 * Math.sin(Math.PI * v),
+    dz: 0.075 * v,
+    spinY: 5 * Math.PI,
+    tiltX: (Math.PI * 0.5) * v,
+  };
+}
+
 export class Workshop {
   readonly devices: GarageDevice[] = [];
   readonly tanks: TankPort[] = [];
@@ -511,6 +533,8 @@ export class Workshop {
       stock: () => this.host.stock,
       craft: (id) => this.craft(id),
       close: () => this.closeBench(),
+      powerWhy: () => (this.power ? null : '需要供电：启动门外发电机'),
+      statusBadge: () => (this.power ? '已供电' : '断电·只读浏览'),
     });
     if (!document.getElementById('mc-ws-css')) {
       const st = document.createElement('style');
@@ -522,7 +546,10 @@ export class Workshop {
     this.hud.className = 'mc-ws';
     this.hud.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:3';
     host.ui.root.appendChild(this.hud);
-    if (save?.cap) this.capOpen = true;
+    if (save?.cap) {
+      this.capOpen = true;
+      this.capAnim = 1;
+    }
   }
 
   /** there is power: the generator runs */
@@ -604,12 +631,14 @@ export class Workshop {
 
   /** the tank's cap */
   capOpen = false;
+  /** smooth animation progress for the fuel cap unscrew/place kinematics (0 = screwed shut, 1 = resting open) */
+  capAnim = 0;
 
   private makeDevices(): void {
     const self = this;
     const gm = this.gm;
     const at = (m: Machine, mark: string, fb: [number, number, number]): THREE.Vector3 => this.worldOf(m.mark(mark, new THREE.Vector3(), fb));
-    // the generator's rope: held down, a pull; running, E stops it
+    // the generator's rope: exclusively on Hold E (separated from LMB cap unscrew/refuel); running requires 0.45 s hold to prevent mis-stops
     const cordAt = (): THREE.Vector3 => at(gm, 'M_cord_exit', [0.27, 0.28, -0.18]);
     this.devices.push({
       id: 'gen_cord',
@@ -622,25 +651,32 @@ export class Workshop {
       get z() {
         return cordAt().z;
       },
-      radius: 0.2,
+      radius: 0.26,
+      secondaryOnly: true,
       get word(): Text {
         return self.gen.on ? text('关掉发电机', 'Stop the generator') : text('拉启动绳', 'Pull the starter rope');
       },
-      // (its tank empty: pulling would do nothing — said when pressed)
       get why(): Text | null {
         return !self.gen.on && generatorFuel(self.gen).empty ? text('没油了', 'No fuel') : null;
       },
-      get holdS() {
-        return self.gen.on ? undefined : 0.6;
+      get secondary() {
+        return {
+          word: self.gen.on ? text('关掉发电机', 'Stop the generator') : text('拉启动绳', 'Pull the starter rope'),
+          why: !self.gen.on && generatorFuel(self.gen).empty ? text('没油了', 'No fuel') : null,
+          holdS: self.gen.on ? 0.45 : 0.6,
+          holding: (p: number) => {
+            if (!self.gen.on) {
+              self.pullP = p;
+              self.pullHeld = true;
+            }
+          },
+          use: () => (self.gen.on ? self.stop() : self.pull()),
+        };
       },
       get card() {
         return self.genCard();
       },
-      holding: (p) => {
-        this.pullP = p;
-        this.pullHeld = true;
-      },
-      use: () => (this.gen.on ? this.stop() : this.pull()),
+      use: () => {},
     });
     // its switch: off (and a click when it is off already)
     const swAt = (): THREE.Vector3 => {
@@ -735,19 +771,16 @@ export class Workshop {
       },
       radius: 0.5,
       get word(): Text {
-        return text('打开工作台', 'Open the workbench');
+        return self.power ? text('打开工作台', 'Open the workbench') : text('查看蓝图（未通电）', 'Browse blueprints (no power)');
       },
       get why(): Text | null {
-        return self.power ? null : text('没电', 'No power');
+        return null;
       },
       get card() {
         return self.benchCard();
       },
       use: () => {
-        if (!this.power) {
-          this.host.sound('no_power', 0.7);
-          return;
-        }
+        if (!this.power) this.host.sound('no_power', 0.4);
         this.openBench();
       },
     });
@@ -794,18 +827,20 @@ export class Workshop {
     this.touched = true;
     const r = pullCord(this.gen, Math.random());
     this.host.sound('cord_pull');
-    this.cordBack = 0.25;
+    this.cordBack = 0.3;
     if (r === 'caught') {
       this.host.sound('power_on');
-      this.host.ui.say('来电了', 2);
+      this.host.ui.say('来电了', 2.2);
     } else if (r === 'cough') {
-      this.crankT = 0.5;
+      this.crankT = 0.55;
+      this.pullP = 0.32;
       this.host.sound('gen_cough');
       const f = generatorFuel(this.gen);
-      this.host.flash(f.why?.zh ?? '着不了');
+      this.host.ui.say(f.why?.zh ?? '冷机呛了一下，再拉一次', 3.4);
     } else {
-      this.crankT = 0.5;
-      this.host.flash(generatorFuel(this.gen).empty ? '没油了' : '没着');
+      this.crankT = 0.55;
+      this.pullP = 0.35;
+      this.host.ui.say(generatorFuel(this.gen).empty ? '没油了，先加汽油' : '冷机没着，再拉一次（已预热）', 3.4);
     }
   }
 
@@ -1275,7 +1310,7 @@ export class Workshop {
     this.host.sound('hammer_swing', 0.7);
   }
 
-  /** a key while the bench is open (true: used). Only E (or bound useSecondary) exits (Escape is blocked so browser never breaks pointer lock). */
+  /** a key while the bench is open (true: used). Strictly E exits the workbench (Round 4 #9); Escape is consumed with a hint. */
   key(code: string): boolean {
     if (!this.open) return false;
     const kb = getActiveKeybinds();
@@ -1289,12 +1324,12 @@ export class Workshop {
       }
       return code === 'Escape' || isTab;
     }
-    if (isUse) {
-      this.closeBench();
-      return true;
-    }
     if (code === 'Escape') {
       this.host.flash(`按 ${kb.labelOf('useSecondary')} 离开工作台`);
+      return true;
+    }
+    if (isUse) {
+      this.closeBench();
       return true;
     }
     if (isTab) return true;
@@ -1434,14 +1469,14 @@ export class Workshop {
     if (ev === 'dry') {
       this.host.sound('gen_cough');
       this.host.sound('power_off');
-      if (this.open) this.closeBench(true);
+      if (this.job) this.closeBench(true);
       this.host.ui.say('发电机没油了，工坊已断电', 3);
     } else if (ev === 'choked') {
       this.host.sound('gen_cough');
       this.host.sound('power_off');
-      if (this.open) this.closeBench(true);
+      if (this.job) this.closeBench(true);
       this.host.ui.say('发电机熄火了', 2.4);
-    } else if (this.open && !this.power) {
+    } else if (this.job && !this.power) {
       this.closeBench(true);
     }
     void was;
@@ -1481,16 +1516,19 @@ export class Workshop {
     const nd = gm.movers.get('NEEDLE');
     const nr = gm.rest.get('NEEDLE');
     if (nd && nr) nd.quaternion.copy(nr.q).multiply(this.q1.setFromAxisAngle(this.v3.set(0, 1, 0), ((-60 + 120 * this.needleB) * Math.PI) / 180));
+    const capTarget = this.capOpen ? 1 : 0;
+    if (this.capAnim !== capTarget) {
+      const step = dt / 0.48;
+      this.capAnim += Math.sign(capTarget - this.capAnim) * Math.min(Math.abs(capTarget - this.capAnim), step);
+    }
     const cap = gm.movers.get('CAP');
     const cpr = gm.rest.get('CAP');
     if (cap && cpr) {
-      if (this.capOpen) {
-        cap.position.copy(cpr.p).add(this.v1.set(0, 0.0075, 0.075));
-        cap.quaternion.copy(cpr.q).multiply(this.q1.setFromAxisAngle(this.v3.set(1, 0, 0), Math.PI / 2));
-      } else {
-        cap.position.copy(cpr.p);
-        cap.quaternion.copy(cpr.q);
-      }
+      const pose = evalGeneratorCapPose(this.capAnim);
+      cap.position.copy(cpr.p).add(this.v1.set(pose.dx, pose.dy, pose.dz));
+      cap.quaternion.copy(cpr.q);
+      if (pose.tiltX !== 0) cap.quaternion.multiply(this.q1.setFromAxisAngle(this.v3.set(1, 0, 0), pose.tiltX));
+      if (pose.spinY !== 0) cap.quaternion.multiply(this.q1.setFromAxisAngle(this.v3.set(0, 1, 0), pose.spinY));
     }
     // running: it shakes, it smokes, it is heard
     const sp = this.plan.generator;

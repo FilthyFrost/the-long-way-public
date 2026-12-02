@@ -19,15 +19,15 @@ import { boostedCurve } from '../../core/modcar/derive';
 import { CAT_LABEL, FRAMES } from '../../core/modcar/frames';
 import { PALETTE, paintHex } from '../../core/modcar/palette';
 import { GUN_NOZZLE, nozzleOf, SPRAY_TIERS, sprayLeft, sprayTier } from '../../core/modcar/paint';
-import { kmLeft, TYRE_STAGES, tyreStage } from '../../core/modcar/tyres';
+import { TYRE_STAGES, tyreStage } from '../../core/modcar/tyres';
 import { COFFEE_QUENCH, MILK_FOOD, MILK_WATER } from '../../core/modcar/vitals';
 import { BUFFS } from '../../core/v3/cooking/buffs';
-import { convertDistance, distUnitLabel, formatSpeed, formatTemp, formatTempDelta, getActiveUnits } from '../../core/modcar/units';
+import { formatTemp, formatTempDelta } from '../../core/modcar/units';
 import { DECK, tapeOf } from '../../core/v3/nd/tapes';
 import { BATTERY, chargeLeft } from '../../core/v3/nd/battery';
 import { partDef, PARTS } from '../../core/modcar/parts';
 import { crankProblems, driveProblems, runProblems, warnings } from '../../core/modcar/rules';
-import { quickPerf, type StatLine } from '../../core/modcar/stats';
+import type { StatLine } from '../../core/modcar/stats';
 import { engineHeatOf, HEAT_SHUTDOWN, HEAT_UNLOCK } from '../../core/modcar/systems';
 import { SCRAPERS, TOOL_INFO, toolCoolantRatio, toolName, type Tool } from '../../core/modcar/tools';
 import { BAIT_MAX_USES, baitUsesLeft, SPOON_MAX_USES } from '../../core/v3/fishing/lite/items';
@@ -295,10 +295,12 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
   const def = partDef(inst.part);
   const [group, icon] = GROUP[def.cat] ?? ['车身', 'body'];
   const blurb = PART_BLURB[def.id];
+  const catLabel = CAT_LABEL[def.cat].zh;
+  const subKind = def.rim ? '钢圈' : def.tire ? '轮胎' : '';
   const card: ItemCard = {
     key: `part:${inst.uid}:${inst.part}:${inst.sub.tire?.part ?? ''}:${inst.sub.turbo?.part ?? ''}`,
     icon,
-    cat: `${group} · ${CAT_LABEL[def.cat].zh}`,
+    cat: subKind ? `${group} · ${subKind}` : group === catLabel ? `${group}零件` : `${group} · ${catLabel}`,
     name: def.name.zh,
     stars: blurb?.stars ?? 0,
     level: partLevel(blurb?.stars ?? 0),
@@ -411,23 +413,19 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
   }
   if (def.rim) {
     const r = def.rim;
-    row(`${Math.round((r.radius * 2) / 0.0254)} 寸`, '轮圈尺寸');
-    row(`${Math.round(r.width * 100)} 厘米`, '宽度');
     const t = inst.sub.tire;
     if (!r.tire) card.notes.push({ text: '这个轮子不用装胎', tone: 'info' });
     else if (t) {
       const td = partDef(t.part);
-      row(td.name.zh, '轮胎');
-      card.columns = { label: '各种路面的抓地', items: td.tire!.grip.map((g, i) => ({ label: SURFACES_ZH[i], value: g })), max: 1.6 };
+      card.badges.push({ text: td.name.zh, tone: 'note' });
       card.bars.push({ label: '胎纹', value: t.tread ?? 1, max: 1, text: `${pct(t.tread ?? 1)} · ${TYRE_STAGES[tyreStage(t.tread ?? 1)].zh}`, tone: condTone(t.tread ?? 1) });
-      tyreLines(card, row, t, td.tire!);
+      tyreAlerts(card, t);
     } else card.notes.push({ text: '只有钢圈，没装轮胎：又滑又吵', tone: 'warn' });
   }
   if (def.tire) {
-    const t = def.tire;
-    card.columns = { label: '各种路面的抓地', items: t.grip.map((g, i) => ({ label: SURFACES_ZH[i], value: g })), max: 1.6 };
+    card.columns = { label: '各种路面的抓地', items: def.tire.grip.map((g, i) => ({ label: SURFACES_ZH[i], value: g })), max: 1.6 };
     card.bars.push({ label: '胎纹', value: inst.tread ?? 1, max: 1, text: `${pct(inst.tread ?? 1)} · ${TYRE_STAGES[tyreStage(inst.tread ?? 1)].zh}`, tone: condTone(inst.tread ?? 1) });
-    tyreLines(card, row, inst, t);
+    tyreAlerts(card, inst);
   }
   if (def.steering) {
     const s = def.steering;
@@ -508,20 +506,12 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
   return card;
 }
 
-/** a tyre's stage, how far it has left, what a new one goes, what to watch for (tyres.ts) */
-function tyreLines(card: ItemCard, row: (value: string, label: string) => void, t: PartInstance, def: NonNullable<PartDef['tire']>): void {
-  const tread = t.tread ?? 1;
-  const stage = tyreStage(tread);
-  const left = kmLeft(def, tread);
-  row(TYRE_STAGES[stage].zh, '现在');
-  const du = getActiveUnits().speed;
-  const ul = distUnitLabel(du);
-  if (stage < 3) row(`约 ${Math.max(1, Math.round(convertDistance(left.lastStage, du)))} ${ul}`, '离“听天由命”还有');
-  else row(`约 ${Math.round(convertDistance(left.bald, du))} ${ul}`, '离磨平还有');
-  row(`${Math.round(convertDistance(def.life, du))} ${ul}`, '新胎能跑（柏油路）');
-  if (t.flat) card.notes.push({ text: '爆了：装上去那个角会塌下去，车往这边偏', tone: 'warn' });
-  else if (stage === 3) card.notes.push({ text: '听天由命：随时可能爆胎，碎石路、土路上更容易', tone: 'warn' });
-  else if (stage === 2) card.notes.push({ text: '很旧了：下雨天容易打滑', tone: 'info' });
+/** Critical tyre wear & blowout alerts only (concise wheel/tire card). */
+function tyreAlerts(card: ItemCard, t: PartInstance): void {
+  const stage = tyreStage(t.tread ?? 1);
+  if (t.flat) card.notes.push({ text: '爆胎了：装上去车身会塌偏', tone: 'warn' });
+  else if (stage === 3) card.notes.push({ text: '胎纹磨穿：随时可能爆胎', tone: 'warn' });
+  else if (stage === 2) card.notes.push({ text: '胎纹偏旧：雨天容易打滑', tone: 'info' });
 }
 
 // ------------------------------------------------------------------ tools
@@ -1105,21 +1095,10 @@ export function vehicleCard(v: ModVehicle): ItemCard {
     notes: [],
     foot: { mass: d.mass, cond: b.cond },
   };
-  const perf = quickPerf(d);
   if (d.engine) {
     const ef = d.engine.engine!.fuel;
-    const tq = engineTorqueTier(d.peakNm);
-    card.badges.push({ text: FUEL_BADGE[ef], tone: FUEL_BADGE_TONE[ef] }, { text: tq.badge, tone: d.peakNm >= 220 ? 'stock' : 'note' });
-    card.rows.push({ value: `${d.peakKw.toFixed(0)} kW`, label: `${d.engine.name.zh} ${FUEL_BADGE[ef]}` });
-  } else card.rows.push({ value: '没有', label: '发动机', tone: 'bad' });
-  if (d.gearbox) card.rows.push({ value: `${d.gearbox.gearbox!.ratios.length} 挡`, label: d.gearbox.name.zh });
-  if (!perf.why) {
-    card.rows.push({ value: formatSpeed(perf.vmax), label: '最高速度' });
-    card.rows.push({ value: perf.t100 === null ? '到不了' : `${perf.t100.toFixed(1)} 秒`, label: getActiveUnits().speed === 'mph' ? '0 到 60 mph' : '0 到 100 km/h' });
-    if (Number.isFinite(perf.fuel)) card.rows.push({ value: `${perf.fuel.toFixed(1)} L`, label: '每百公里油耗' });
+    card.badges.push({ text: FUEL_BADGE[ef], tone: FUEL_BADGE_TONE[ef] });
   }
-  card.rows.push(perf.stop === null ? { value: '刹不住', label: '百公里刹停', tone: 'bad' } : { value: `${perf.stop.toFixed(0)} 米`, label: '百公里刹停' });
-  card.rows.push({ value: `${Math.round(perf.clear * 100)} 厘米`, label: '离地间隙' });
   const at = (cat: Category): PartInstance | null => {
     const m = frame.mounts.find((mm) => mm.cat === cat && b.parts[mm.id]);
     return m ? b.parts[m.id] : null;

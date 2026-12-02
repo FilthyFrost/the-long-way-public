@@ -18,9 +18,9 @@ import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
 import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken } from '../../../../core/modcar/durability';
 import { itemDef, rebaseAllFresh, rebaseFresh, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
-import { appOf, appState, applianceOf, channelOf, COFFEE_POT, nextChannel, toggle, type ApplianceKind } from '../../../../core/v3/appliances/appliances';
+import { appOf, appState, applianceOf, channelOf, COFFEE_POT, nextChannel, recordVolOf, stepRecordVol, toggle, type ApplianceKind } from '../../../../core/v3/appliances/appliances';
 import { ND_FRIDGE } from '../../../../core/v3/nd/items';
-import { deckFalloff, nextOf } from '../../../../core/v3/nd/tapes';
+import { DECK, deckFalloff, nextOf } from '../../../../core/v3/nd/tapes';
 import { vinylDeck, vinylOf, VINYLS, type Vinyl } from '../../../../core/v3/nd/vinyls';
 import type { GarageDevice } from '../../garageStub';
 import { itemCardKept, registerItemCardLines, type ItemCard } from '../../itemInfo';
@@ -348,7 +348,7 @@ class Unit implements GarageDevice {
     return ctx.player.takeLoose(this.loose);
   }
 
-  /** its second thing, on RMB / wheel while looked at (another station/channel, or ejecting vinyl from turntable) */
+  /** its second thing, on wheel while looked at (another station/channel; record player uses directional wheel volume + F eject) */
   get alt(): { word: Text; use(): void } | null {
     const it = this.item;
     const s = appOf(it);
@@ -356,12 +356,29 @@ class Unit implements GarageDevice {
       case 'radio':
         return s.on ? { word: T('换台', 'Next station'), use: () => this.sys.next(this) } : null;
       case 'record':
-        return s.vinyl ? { word: T('取出唱片', 'Remove vinyl'), use: () => this.sys.ejectVinyl(this) } : null;
+        return null;
       case 'tv':
         return s.on ? { word: T('换台', 'Next channel'), use: () => this.sys.next(this) } : null;
       default:
         return null;
     }
+  }
+
+  /** directional wheel volume control for record player (0..100% in 15 steps) */
+  get wheel(): { word: Text; step(delta: number): void } | null {
+    if (this.kind !== 'record') return null;
+    const pct = Math.round((recordVolOf(this.item) / DECK.steps) * 100);
+    return {
+      word: T(`音量 <b>${pct}%</b>`, `Volume <b>${pct}%</b>`),
+      step: (delta: number) => this.sys.stepVolume(this, delta),
+    };
+  }
+
+  /** dedicated F-key eject for vinyl record on turntable (zero conflict with wheel volume or Hold-E pickup) */
+  get extraKey(): { word: Text; use(): void } | null {
+    if (this.kind !== 'record') return null;
+    const s = appOf(this.item);
+    return s.vinyl ? { word: T('取出唱片', 'Eject vinyl'), use: () => this.sys.ejectVinyl(this) } : null;
   }
 
   get card(): ItemCard {
@@ -1103,6 +1120,20 @@ export class Appliances implements System<GameContext>, InteractSource {
     ctx.loose.touch(u.loose);
   }
 
+  /** adjust record player music volume smoothly via mouse wheel (0..100% in 15 steps, persisted on item) */
+  stepVolume(u: Unit, delta: number): void {
+    const ctx = this.ctx;
+    if (!ctx || u.kind !== 'record') return;
+    const prev = recordVolOf(u.item);
+    const next = stepRecordVol(u.item, delta);
+    if (next !== prev) {
+      ctx.sound('switch', 0.35);
+      ctx.loose.touch(u.loose);
+    }
+    const pct = Math.round((next / DECK.steps) * 100);
+    ctx.player.flashWhy(next === 0 ? '唱片机：静音 (0%)' : `唱片机音量 ${pct}%`);
+  }
+
   /** stream the loudest spinning turntable's exact vinyl song through VinylVoice */
   private hearVinyls(dt: number, ctx: GameContext): void {
     const au = ctx.audio;
@@ -1117,10 +1148,13 @@ export class Appliances implements System<GameContext>, InteractSource {
       if (!s.on || !s.vinyl) continue;
       const vin = vinylOf(s.vinyl.item);
       if (!vin) continue;
+      const volFrac = recordVolOf(u.item) / DECK.steps;
+      if (volFrac <= 0) continue;
       const d = Math.hypot(u.x - px, u.z - pz);
       const ride = u.loose.riding?.on as ModVehicle | undefined;
       const inSame = !!ride && (ctx.seated === ride || ctx.player.aboard?.v === ride);
-      const l = inSame ? 0.2 : 0.2 * deckFalloff(d) * (ride ? 0.35 + 0.65 * (1 - ride.sys.derived.enclosed) : 1);
+      const base = inSame ? 0.24 : 0.24 * deckFalloff(d) * (ride ? 0.35 + 0.65 * (1 - ride.sys.derived.enclosed) : 1);
+      const l = base * volFrac;
       if (l > 0.0005 && (!best || l > best.l)) best = { u, v: vin, l };
     }
     this.vinylVoice ??= new VinylVoice(au.context, dest);

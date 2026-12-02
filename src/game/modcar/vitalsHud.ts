@@ -613,7 +613,7 @@ const DEATH_CSS = `
 .mc-death h2 { margin: 0 0 4px; font-size: 26px; }
 .mc-death .why { color: var(--tx-2); font-size: 14px; margin-bottom: 12px; }
 .mc-death .pts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
-.mc-death button { display: flex; justify-content: space-between; width: 100%; padding: 8px 12px; border: 2.5px solid var(--ink); border-radius: 10px; background: #f6f2ea; color: var(--ink); box-shadow: 0 3px 0 var(--ink); font: 700 14px inherit; cursor: pointer; }
+.mc-death button { display: flex; justify-content: space-between; width: 100%; padding: 8px 12px; border: 2.5px solid var(--ink); border-radius: 10px; background: #f6f2ea; color: var(--ink); box-shadow: 0 3px 0 var(--ink); font-weight: 700; font-size: 14px; font-family: inherit; cursor: pointer; }
 .mc-death button:hover { background: #e9c14a; }
 .mc-death button.alt { background: rgba(255,255,255,0.1); color: #fff; border-color: rgba(239,230,211,0.6); box-shadow: none; }
 .mc-death .none { color: var(--tx-2); font-size: 13px; margin-bottom: 10px; }

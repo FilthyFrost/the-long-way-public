@@ -117,9 +117,12 @@ const CSS = `
 .mc-list .ring b { position: absolute; inset: 4px; border-radius: 50%; background: rgba(20,18,16,0.95); font-size: 9.5px; font-weight: 700; line-height: 19px; text-align: center; }
 @keyframes mc-blink { 50% { opacity: 0.35; } }
 .mc-fade { position: absolute; z-index: 5; inset: 0; background: #0b0a09; opacity: 0; transition: opacity 0.6s; }
-.mc-help, .mc-assist { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); max-height: calc(100% - 40px); overflow: auto; font-size: 14.5px; line-height: 1.55; }
-.mc-help { width: min(660px, calc(100% - 32px)); padding: 16px 22px 14px; }
-.mc-assist { width: min(440px, calc(100% - 32px)); padding: 16px 22px 12px; }
+.mc-help, .mc-assist { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); max-height: calc(100% - 32px); overflow-y: auto; pointer-events: auto; font-size: 14.5px; line-height: 1.55; scrollbar-width: thin; scrollbar-color: rgba(233,193,74,0.52) rgba(18,16,14,0.35); }
+.mc-help::-webkit-scrollbar, .mc-assist::-webkit-scrollbar { width: 6px; }
+.mc-help::-webkit-scrollbar-track, .mc-assist::-webkit-scrollbar-track { background: rgba(18,16,14,0.35); border-radius: 3px; }
+.mc-help::-webkit-scrollbar-thumb, .mc-assist::-webkit-scrollbar-thumb { background: rgba(233,193,74,0.52); border-radius: 3px; }
+.mc-help { width: min(660px, calc(100% - 32px)); padding: 14px 22px 12px; }
+.mc-assist { width: min(450px, calc(100% - 32px)); padding: 16px 22px 12px; }
 .mc-help h3, .mc-assist h3 { margin: 0 0 3px; font-size: 21px; font-weight: 700; }
 .mc-help .lead { color: var(--tx-2); margin-bottom: 4px; }
 .mc-help h5 { margin: 12px 0 4px; padding-bottom: 5px; border-bottom: 1px solid var(--rule); font-size: 13.5px; font-weight: 400; color: var(--tx-2); }
@@ -130,7 +133,8 @@ const CSS = `
 .mc-help td.v b { color: var(--gold); }
 .mc-help td.k b, .mc-help .foot b, .mc-assist b.k { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; height: 23px; margin-right: 3px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 13px/1 var(--key-font); vertical-align: middle; }
 .mc-help .foot, .mc-assist .foot { margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--rule); color: var(--tx-2); font-size: 13px; text-align: center; }
-.mc-assist .row { display: flex; gap: 10px; align-items: center; padding: 4px 0; }
+.mc-assist .row { display: flex; gap: 10px; align-items: center; padding: 6px 8px; margin: 0 -8px; border-radius: 8px; cursor: pointer; user-select: none; transition: background 0.12s; }
+.mc-assist .row:hover { background: rgba(255,255,255,0.1); }
 .mc-assist span.on, .mc-assist span.off { min-width: 30px; padding: 0 8px; border-radius: 999px; font-size: 13px; font-weight: 700; line-height: 21px; text-align: center; }
 .mc-assist span.on { background: #f2efe8; color: var(--ink); }
 .mc-assist span.off { background: rgba(255,255,255,0.09); color: var(--tx-3); }
@@ -149,8 +153,8 @@ const CSS = `
 .mc-marker svg { width: 34px; height: 38px; filter: drop-shadow(0 3px 0 rgba(10,8,6,0.65)) drop-shadow(0 0 8px rgba(242, 200, 75, 0.45)); animation: mc-bob 1.35s ease-in-out infinite; }
 .mc-marker.edge span { border-color: #fff3c4; background: rgba(28, 22, 16, 0.94); }
 .mc-marker.edge svg path.f { fill: #ffdf6e; }
-.mc-marker.dim { opacity: 0.82; }
-.mc-marker.dim span { background: rgba(23, 18, 15, 0.78); border-color: rgba(242, 200, 75, 0.85); }
+.mc-marker.dim { opacity: 0.55; }
+.mc-marker.dim span { background: rgba(23, 18, 15, 0.72); border-style: dashed; border-color: rgba(242, 200, 75, 0.7); }
 @keyframes mc-bob { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-7px) scale(1.06); } }
 `;
 
@@ -191,14 +195,14 @@ export function buildHelpHtml(kb: KeybindManager, lang: Lang = 'zh'): string {
 <tr><td class="k">LMB</td><td class="v">Pick · Open · Use · Sit</td></tr>
 <tr><td class="k">Hold LMB</td><td class="v">Install · Remove · Repair · Paint · Pour</td></tr>
 <tr><td class="k">Hold RMB</td><td class="v">Zoom (Free-rotate while placing)</td></tr>
-<tr><td class="k">Wheel</td><td class="v">Hotbar · Pour dir · Place distance / nozzle</td></tr>
+<tr><td class="k">Wheel</td><td class="v">Hotbar · Volume · Pour dir · Place distance / nozzle</td></tr>
 </table>
 <h5>On Foot</h5><table>
 <tr><td class="k">${w}${a}${s}${d} · ${sh} · ${sp} · ${cr}</td><td class="v">Move · Sprint · Jump · Crouch</td></tr>
-<tr><td class="k">${e} / Hold ${e}</td><td class="v">Eat · Drink · Light · Photo · Wear · Detach</td></tr>
+<tr><td class="k">${e} / Hold ${e}</td><td class="v">Eat · Drink · Light · Photo · Wear · Pull generator · Detach</td></tr>
 <tr><td class="k">${q} · ${r}</td><td class="v">Stow / Drop / Throw · Place (${q} ${e} 90°)</td></tr>
-<tr><td class="k">Hold ${f}</td><td class="v">Empty container liquid</td></tr>
-<tr><td class="k"><b>1</b>–<b>8</b> · ${v} · ${tab}</td><td class="v">Hotbar · Camera · Vehicle / Gear</td></tr>
+<tr><td class="k">${f} / Hold ${f}</td><td class="v">Eject vinyl · Empty container liquid</td></tr>
+<tr><td class="k"><b>1</b>–<b>8</b> · ${v} · ${tab}</td><td class="v">Hotbar · Camera · Gear</td></tr>
 </table>
 <h5>Driving</h5><table>
 <tr><td class="k">${dw} ${ds} · ${da} ${dd} · ${hb}</td><td class="v">Throttle / Brake · Steer · Handbrake</td></tr>
@@ -212,14 +216,14 @@ export function buildHelpHtml(kb: KeybindManager, lang: Lang = 'zh'): string {
 <tr><td class="k">左键</td><td class="v">拿 · 开 · 用 · 坐</td></tr>
 <tr><td class="k">长按左键</td><td class="v">装 · 拆零件 · 修 · 喷 · 刮 · 倒/抽液</td></tr>
 <tr><td class="k">按住右键</td><td class="v">放大视野（摆放时自由转）</td></tr>
-<tr><td class="k">滚轮</td><td class="v">换格 · 切倒/抽方向 · 调距离 / 喷嘴</td></tr>
+<tr><td class="k">滚轮</td><td class="v">换格 · 调音量 · 切倒/抽方向 · 调距离 / 喷嘴</td></tr>
 </table>
 <h5>键盘</h5><table>
 <tr><td class="k">${w}${a}${s}${d} · ${sh} · ${sp} · ${cr}</td><td class="v">走 · 切冲刺 · 跳 · 蹲</td></tr>
-<tr><td class="k">${e} / 长按 ${e}</td><td class="v">吃 · 喝 · 手电 · 拍照 · 穿脱 · 拆门 / 收电器</td></tr>
+<tr><td class="k">${e} / 长按 ${e}</td><td class="v">吃 · 喝 · 手电 · 拍照 · 穿脱 · 拉发电机 · 拆门 / 收电器</td></tr>
 <tr><td class="k">${q} · ${r}</td><td class="v">收纳进容器 / 轻抛 / 长按投掷 · 摆放（${q} ${e} 转 90°）</td></tr>
-<tr><td class="k">长按 ${f}</td><td class="v">倒空手中容器液体</td></tr>
-<tr><td class="k"><b>1</b>–<b>8</b> · ${v} · ${tab}</td><td class="v">快捷栏 · 换视角 · 车辆 / 穿戴</td></tr>
+<tr><td class="k">${f} / 长按 ${f}</td><td class="v">取出唱片 · 倒空手中容器液体</td></tr>
+<tr><td class="k"><b>1</b>–<b>8</b> · ${v} · ${tab}</td><td class="v">快捷栏 · 换视角 · 人物装备</td></tr>
 </table>
 <h5>开车</h5><table>
 <tr><td class="k">${dw} ${ds} · ${da} ${dd} · ${hb}</td><td class="v">油门 / 刹车倒车 · 转向 · 切换手刹</td></tr>
@@ -264,6 +268,8 @@ export class ModUI {
   private readonly load: HTMLDivElement;
   /** the item cards, the hotbar, the keys (hudItems.ts) */
   readonly items: ItemHud;
+  /** Optional click handler for toggling an assist row by mouse click inside the F2 overlay. */
+  onAssistToggle: ((index: number) => void) | null = null;
   private toastT = 0;
   /** the HUD's scale: the window against the 1280 × 720 it is drawn for */
   private scale = 1;
@@ -360,6 +366,13 @@ export class ModUI {
     this.pause = el('div', 'mc-pause mc-frame', this.root);
     this.help = el('div', 'mc-help mc-frame', this.root);
     this.assist = el('div', 'mc-assist mc-frame', this.root);
+    this.assist.addEventListener('click', (e) => {
+      const row = (e.target as HTMLElement | null)?.closest('.row[data-idx]') as HTMLElement | null;
+      if (!row) return;
+      e.stopPropagation();
+      const idx = Number(row.dataset.idx);
+      if (Number.isInteger(idx) && idx >= 0) this.onAssistToggle?.(idx);
+    });
     this.fade = el('div', 'mc-fade', this.root);
     const existingLoad = typeof document.getElementById === 'function' ? (document.getElementById('mc-load') as HTMLDivElement | null) : null;
     if (existingLoad) {
@@ -631,12 +644,12 @@ export class ModUI {
       items
         .map(
           (it, i) =>
-            `<div class="row"><b class="k">${ASSIST_KEY_NAMES[i] ?? '·'}</b><span class="${it.on ? 'on' : 'off'}">${it.on ? (this.lang === 'en' ? 'ON' : '开') : this.lang === 'en' ? 'OFF' : '关'}</span>${it.label}</div>`,
+            `<div class="row" data-idx="${i}"><b class="k">${ASSIST_KEY_NAMES[i] ?? '·'}</b><span class="${it.on ? 'on' : 'off'}">${it.on ? (this.lang === 'en' ? 'ON' : '开') : this.lang === 'en' ? 'OFF' : '关'}</span>${it.label}</div>`,
         )
         .join('') +
       (this.lang === 'en'
-        ? `<div class="foot">Press key on left to toggle · ${f2} Close</div>`
-        : `<div class="foot">按左边的键切换 · ${f2} 关闭</div>`);
+        ? `<div class="foot">Click row or press key · ESC / ${f2} Close</div>`
+        : `<div class="foot">点击条目或按数字键切换 · ESC / ${f2} 关闭</div>`);
   }
 
   get assistsShown(): boolean {
@@ -705,18 +718,24 @@ export class ModUI {
       return;
     }
     this.marker.style.display = '';
-    const x = m.x / this.scale;
-    let y = m.y / this.scale;
-    // (held at the edge of the screen: below the quest in the top right corner, not over it)
-    if (m.edge && this.items.topRight > 0 && x > window.innerWidth / this.scale - 380) y = Math.max(y, this.items.topRight + 64);
-    this.marker.style.left = `${x.toFixed(0)}px`;
-    this.marker.style.top = `${y.toFixed(0)}px`;
+    const lw = window.innerWidth / this.scale;
+    const lh = window.innerHeight / this.scale;
     const key = `${m.text}|${m.edge}|${!!m.dim}`;
     if (key !== this.lastMarker) {
       this.lastMarker = key;
       this.marker.className = `mc-marker${m.edge ? ' edge' : ''}${m.dim ? ' dim' : ''}`;
       this.marker.innerHTML = `${m.text ? `<span>${m.text}</span>` : ''}${FLAG}`;
     }
+    // Dynamic safe padding in logical HUD px so the centered pill + flag never clip off any of the 4 edges
+    const halfW = Math.max(92, Math.ceil((this.marker.offsetWidth || 168) * 0.5) + 12);
+    const fullH = Math.max(82, Math.ceil(this.marker.offsetHeight || 74) + 14);
+    const padRight = m.edge && this.items.rightCardShown ? 376 + halfW : halfW;
+    let x = Math.min(lw - padRight, Math.max(halfW, m.x / this.scale));
+    let y = Math.min(lh - 24, Math.max(fullH, m.y / this.scale));
+    // (held at the edge of the screen: below the quest in the top right corner, not over it)
+    if (m.edge && this.items.topRight > 0 && x > lw - 390) y = Math.max(y, this.items.topRight + fullH + 8);
+    this.marker.style.left = `${x.toFixed(0)}px`;
+    this.marker.style.top = `${y.toFixed(0)}px`;
   }
 
   /** 0 = clear … 1 = black (the garage door to the road) */

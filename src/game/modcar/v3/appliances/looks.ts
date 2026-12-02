@@ -120,11 +120,12 @@ float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 float box(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 
 vec3 picture(vec2 uv, float ch, float t) {
+  vec3 c = vec3(0.0);
   if (ch < 0.5) {
     // the landscape channel: a slow drive past hills under a low sun
     vec3 sky = mix(vec3(0.98, 0.72, 0.42), vec3(0.32, 0.55, 0.88), smoothstep(0.35, 1.0, uv.y));
     float sun = smoothstep(0.1, 0.085, length((uv - vec2(0.68, 0.62)) * vec2(1.25, 1.0)));
-    vec3 c = mix(sky, vec3(1.0, 0.93, 0.7), sun);
+    c = mix(sky, vec3(1.0, 0.93, 0.7), sun);
     float h1 = 0.42 + 0.07 * sin(uv.x * 5.0 + t * 0.12) + 0.035 * sin(uv.x * 13.0 + t * 0.2 + 2.0);
     float h2 = 0.28 + 0.05 * sin(uv.x * 8.0 + t * 0.35 + 1.0) + 0.02 * sin(uv.x * 23.0 + t * 0.5);
     c = mix(c, vec3(0.36, 0.5, 0.42), step(uv.y, h1));
@@ -134,28 +135,23 @@ vec3 picture(vec2 uv, float ch, float t) {
     c = mix(c, vec3(0.25, 0.24, 0.26), road);
     float dash = step(abs(uv.x - 0.5), 0.012 * (1.0 - uv.y * 4.0)) * step(0.5, fract(uv.y * 14.0 + t * 1.6)) * step(uv.y, 0.15);
     c = mix(c, vec3(0.95, 0.9, 0.7), dash);
-    return c;
-  }
-  if (ch < 1.5) {
+  } else if (ch < 1.5) {
     // the test card: colour bars over a grey strip and a tone's black and white blocks
     float i = floor(uv.x * 7.0);
     vec3 bar = vec3(i < 4.0 ? 0.85 : 0.08, (i < 2.0 || (i > 3.0 && i < 6.0)) ? 0.85 : 0.08, mod(i, 2.0) < 0.5 ? 0.85 : 0.08);
-    vec3 c = bar;
+    c = bar;
     if (uv.y < 0.3) c = vec3(step(0.5, fract(uv.x * 4.0)) * 0.9);
     if (uv.y < 0.3 && uv.y > 0.22) c = vec3(0.35);
     float circ = abs(length((uv - 0.5) * vec2(1.3, 1.0)) - 0.3);
     c = mix(c, vec3(0.95), smoothstep(0.012, 0.004, circ));
-    return c;
-  }
-  if (ch < 2.5) {
+  } else if (ch < 2.5) {
     // snow: nothing on this channel
     float n = hash(floor(uv * vec2(160.0, 120.0)) + floor(t * 30.0));
     float roll = 0.12 * smoothstep(0.0, 0.08, abs(fract(uv.y + t * 0.4) - 0.5));
-    return vec3(n * 0.85 + roll * 0.2);
-  }
-  if (ch < 3.5) {
+    c = vec3(n * 0.85 + roll * 0.2);
+  } else if (ch < 3.5) {
     // the cartoon: a red ball bouncing over a checked floor
-    vec3 c = mix(vec3(0.55, 0.82, 0.95), vec3(0.85, 0.95, 1.0), uv.y);
+    c = mix(vec3(0.55, 0.82, 0.95), vec3(0.85, 0.95, 1.0), uv.y);
     float fl = step(uv.y, 0.3);
     float chk = mod(floor((uv.x - 0.5) / max(0.05, 0.32 - uv.y) * 2.0 + t * 1.2) + floor(uv.y * 20.0), 2.0);
     c = mix(c, mix(vec3(0.95, 0.88, 0.6), vec3(0.4, 0.62, 0.32), chk), fl);
@@ -166,22 +162,22 @@ vec3 picture(vec2 uv, float ch, float t) {
     c = mix(c, c * 0.6, smoothstep(0.12, 0.08, sh));
     c = mix(c, vec3(0.92, 0.25, 0.2), smoothstep(0.09, 0.08, r));
     c = mix(c, vec3(1.0, 0.85, 0.8), smoothstep(0.03, 0.02, length((uv - vec2(x - 0.025, y + 0.03)) * vec2(1.3, 1.0))));
-    return c;
+  } else {
+    // the news: someone at a desk, a map behind, the ticker running along the bottom
+    c = mix(vec3(0.18, 0.28, 0.5), vec3(0.3, 0.45, 0.7), uv.y);
+    float map = smoothstep(0.02, 0.0, box(uv - vec2(0.75, 0.62), vec2(0.17, 0.14), 0.02));
+    c = mix(c, vec3(0.55, 0.75, 0.55) * (0.8 + 0.2 * sin(uv.x * 40.0) * sin(uv.y * 30.0)), map);
+    float head = smoothstep(0.075, 0.065, length((uv - vec2(0.36, 0.6 + 0.004 * sin(t * 3.0))) * vec2(1.3, 1.0)));
+    float body = smoothstep(0.02, 0.0, box(uv - vec2(0.36, 0.36), vec2(0.15, 0.15), 0.08));
+    c = mix(c, vec3(0.2, 0.2, 0.25), body);
+    c = mix(c, vec3(0.93, 0.76, 0.62), head);
+    float desk = step(uv.y, 0.3) * step(0.18, uv.y);
+    c = mix(c, vec3(0.55, 0.38, 0.25), desk);
+    float tick = step(uv.y, 0.15) * step(0.06, uv.y);
+    c = mix(c, vec3(0.9, 0.2, 0.15), tick);
+    float letters = step(0.55, fract(uv.x * 18.0 + t * 0.6)) * step(0.085, uv.y) * step(uv.y, 0.125) * step(0.4, hash(vec2(floor(uv.x * 18.0 + t * 0.6), 3.0)));
+    c = mix(c, vec3(1.0), letters);
   }
-  // the news: someone at a desk, a map behind, the ticker running along the bottom
-  vec3 c = mix(vec3(0.18, 0.28, 0.5), vec3(0.3, 0.45, 0.7), uv.y);
-  float map = smoothstep(0.02, 0.0, box(uv - vec2(0.75, 0.62), vec2(0.17, 0.14), 0.02));
-  c = mix(c, vec3(0.55, 0.75, 0.55) * (0.8 + 0.2 * sin(uv.x * 40.0) * sin(uv.y * 30.0)), map);
-  float head = smoothstep(0.075, 0.065, length((uv - vec2(0.36, 0.6 + 0.004 * sin(t * 3.0))) * vec2(1.3, 1.0)));
-  float body = smoothstep(0.02, 0.0, box(uv - vec2(0.36, 0.36), vec2(0.15, 0.15), 0.08));
-  c = mix(c, vec3(0.2, 0.2, 0.25), body);
-  c = mix(c, vec3(0.93, 0.76, 0.62), head);
-  float desk = step(uv.y, 0.3) * step(0.18, uv.y);
-  c = mix(c, vec3(0.55, 0.38, 0.25), desk);
-  float tick = step(uv.y, 0.15) * step(0.06, uv.y);
-  c = mix(c, vec3(0.9, 0.2, 0.15), tick);
-  float letters = step(0.55, fract(uv.x * 18.0 + t * 0.6)) * step(0.085, uv.y) * step(uv.y, 0.125) * step(0.4, hash(vec2(floor(uv.x * 18.0 + t * 0.6), 3.0)));
-  c = mix(c, vec3(1.0), letters);
   return c;
 }
 

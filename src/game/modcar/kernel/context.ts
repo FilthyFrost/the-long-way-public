@@ -155,6 +155,8 @@ export interface GameContext {
   readonly menuOpen?: boolean;
   /** true while a pause, death, workbench, or developer modal blocks gameplay hotkeys */
   isModalBlocked?(): boolean;
+  /** register/clear an active portable CraftUi (e.g. van workbench nd_workbench) with unified HUD hiding & ESC/E handling */
+  setPortableBench?(bench: { readonly open: boolean; key(code: string): boolean; close(): void } | null): void;
   /** true while a Tab inventory/equipment/cargo/vehicle overlay is open (separate from isModalBlocked so Tab navigation stays active) */
   isUiOverlayOpen?(): boolean;
   /** lie down on a camp cot or building bed (v3/nd-home/bedRest.ts) */

@@ -61,10 +61,20 @@ export interface GarageDevice {
   grab?(): boolean;
   /** its second use (a radio's next station, a flame up or down): the wheel while it is looked at; null: none now */
   readonly alt?: { readonly word: Text; use(): void } | null;
+  /** directional mouse-wheel action while aimed (e.g. turntable volume 0..100%), takes precedence over alt */
+  readonly wheel?: { readonly word: Text; step(delta: number): void } | null;
   /** optional secondary hold on primary button (tap = use(), hold holdS = holdAlt.use(): e.g., cutting board tap to chop, hold to save seeds) */
   readonly holdAlt?: { readonly holdS: number; readonly word: Text; use(): void } | null;
-  /** dedicated secondary E-channel press (e.g. coffee machine power switch): operates on E without drinking/grabbing */
-  readonly secondary?: { readonly word: Text; use(): void } | null;
+  /** dedicated secondary E-channel action (tap or hold when holdS is set, e.g. coffee machine power switch or generator starter rope) */
+  readonly secondary?: {
+    readonly word: Text;
+    readonly why?: Text | null;
+    readonly holdS?: number;
+    holding?(p: number): void;
+    use(): void;
+  } | null;
+  /** dedicated F-channel (emptyLiquid key) action while aimed (e.g. eject vinyl record cleanly without colliding with wheel or Hold-E) */
+  readonly extraKey?: { readonly word: Text; readonly why?: Text | null; use(): void } | null;
   /** when true, disables primary LMB action and suppresses grab promotion onto LMB (unless take() applies) */
   readonly secondaryOnly?: boolean;
   /** where along the line of sight (render space) it is met, null: missed (a box of its own: a cupboard, a pump); absent: the point and radius */

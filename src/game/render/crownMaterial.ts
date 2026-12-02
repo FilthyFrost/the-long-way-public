@@ -172,16 +172,20 @@ export function crownMaterial(): THREE.ShaderMaterial {
       varying float vBark;
       // the four tones of a crown: its own colour's, or its region's woods (turned in autumn country)
       vec3 crownTone(RtPal p, float tone) {
-        if (vTint.w > 0.0) return rtTintTone(vTint.rgb, tone);
-        vec3 c = rtWoodTone(p, tone);
-        if (p.variety > 0.01) {
-          if (vEver > 0.5) {
-            c = mix(c, mix(vec3(0.012, 0.07, 0.06), vec3(0.08, 0.26, 0.12), smoothstep(0.25, 0.85, tone)), p.variety);
-          } else {
-            vec3 stillGreen = mix(vec3(0.03, 0.13, 0.05), vec3(0.2, 0.42, 0.1), smoothstep(0.2, 0.8, tone));
-            vec3 gold = mix(vec3(0.5, 0.26, 0.03), vec3(0.95, 0.72, 0.12), smoothstep(0.25, 0.85, tone));
-            c = mix(c, stillGreen, p.variety * step(vVar, 0.16) * 0.9);
-            c = mix(c, gold, p.variety * smoothstep(0.76, 0.8, vVar) * 0.85);
+        vec3 c = vec3(0.0);
+        if (vTint.w > 0.0) {
+          c = rtTintTone(vTint.rgb, tone);
+        } else {
+          c = rtWoodTone(p, tone);
+          if (p.variety > 0.01) {
+            if (vEver > 0.5) {
+              c = mix(c, mix(vec3(0.012, 0.07, 0.06), vec3(0.08, 0.26, 0.12), smoothstep(0.25, 0.85, tone)), p.variety);
+            } else {
+              vec3 stillGreen = mix(vec3(0.03, 0.13, 0.05), vec3(0.2, 0.42, 0.1), smoothstep(0.2, 0.8, tone));
+              vec3 gold = mix(vec3(0.5, 0.26, 0.03), vec3(0.95, 0.72, 0.12), smoothstep(0.25, 0.85, tone));
+              c = mix(c, stillGreen, p.variety * step(vVar, 0.16) * 0.9);
+              c = mix(c, gold, p.variety * smoothstep(0.76, 0.8, vVar) * 0.85);
+            }
           }
         }
         return c;

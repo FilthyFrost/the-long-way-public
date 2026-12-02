@@ -22,8 +22,8 @@ export const TONE_COLOUR: Record<Tone, string> = {
 };
 
 export const CARD_CSS = `
-.mc-ic { position: absolute; z-index: 2; width: 340px; overflow: hidden; color: #fff; font-size: 14.5px; line-height: 1.4; transition: opacity 0.12s; }
-.mc-ic .hd { padding: 11px 18px 10px; background: linear-gradient(180deg, rgba(8,8,8,0.92) 0%, rgba(14,14,14,0.85) 52%, rgba(86,85,84,0.78) 100%); }
+.mc-ic { position: absolute; z-index: 2; width: 340px; display: flex; flex-direction: column; overflow: hidden; color: #fff; font-size: 14.5px; line-height: 1.4; transition: opacity 0.12s; }
+.mc-ic .hd { flex: none; padding: 11px 18px 10px; background: linear-gradient(180deg, rgba(8,8,8,0.92) 0%, rgba(14,14,14,0.85) 52%, rgba(86,85,84,0.78) 100%); }
 .mc-ic .cat { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--tx-2); }
 .mc-ic .cat svg { width: 16px; height: 16px; flex: none; }
 .mc-ic .nm { margin-top: 2px; font-size: 21px; font-weight: 700; line-height: 1.25; letter-spacing: 0.01em; }
@@ -46,7 +46,11 @@ export const CARD_CSS = `
 .mc-ic .tg span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--tx-3); }
 .mc-ic .tg .stock::before { background: #8fd47a; } .mc-ic .tg .apoc::before { background: #ffab5e; } .mc-ic .tg .meme::before { background: var(--gold); }
 .mc-ic .tg .warn { color: #ff9a7e; } .mc-ic .tg .warn::before { background: #ff6b5a; }
-.mc-ic .bd { padding: 2px 18px 6px; }
+.mc-ic .bd { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 18px 6px; scrollbar-width: thin; scrollbar-color: rgba(233,193,74,0.45) transparent; }
+.mc-ic .bd::-webkit-scrollbar { width: 5px; }
+.mc-ic .bd::-webkit-scrollbar-thumb { background: rgba(233,193,74,0.45); border-radius: 999px; }
+.mc-ic .bd-pin { flex: none; padding: 0 18px 8px; }
+.mc-ic .bd-pin .sec:first-child { border-top: 1px solid var(--rule); }
 .mc-ic .sec { padding: 8px 0; border-top: 1px solid var(--rule); }
 .mc-ic .sec:first-child { border-top: 0; }
 .mc-ic .desc { color: #ece9e3; }
@@ -57,8 +61,8 @@ export const CARD_CSS = `
 .mc-ic .cols i { display: block; flex: none; width: 66%; margin: 3px 0 4px; border-radius: 4px 4px 2px 2px; background: #e9e5de; }
 .mc-ic .cols i.lo { background: #77746f; }
 .mc-ic .cols b { font-size: 12px; font-weight: 700; color: #fff; }
-.mc-ic .rw { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 4px; align-items: baseline; }
-.mc-ic .rw b { font-weight: 700; white-space: nowrap; }
+.mc-ic .rw { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; row-gap: 4px; align-items: baseline; }
+.mc-ic .rw b { font-weight: 700; white-space: nowrap; text-align: right; }
 .mc-ic .rw span { color: var(--tx-2); }
 .mc-ic .rw b.good { color: #8fe07a; } .mc-ic .rw b.bad { color: #ff8a6a; }
 .mc-ic .rw b.qs { display: inline-flex; gap: 2px; align-self: center; } .mc-ic .rw b.qs svg { width: 13px; height: 13px; }
@@ -228,7 +232,7 @@ export function cardHtml(c: ItemCard, compact = false, notes = true): string {
   if (compact) {
     if (c.showStatsHeld) {
       if (c.rows.length) {
-        secs.push(`<div class="sec"><div class="rw">${c.rows.map((r) => `${r.stars !== undefined ? starsHtml(r.stars, r.value) : `<b class="${r.tone ?? ''}">${esc(r.value)}</b>`}<span>${esc(r.label)}</span>`).join('')}</div></div>`);
+        secs.push(`<div class="sec"><div class="rw">${c.rows.map((r) => `<span>${esc(r.label)}</span>${r.stars !== undefined ? starsHtml(r.stars, r.value) : `<b class="${r.tone ?? ''}">${esc(r.value)}</b>`}`).join('')}</div></div>`);
       }
       if (c.bars.length) secs.push(`<div class="sec">${c.bars.map((b, i) => barHtml(b, i, false)).join('')}</div>`);
       const keyNotes = c.notes.filter((n) => n.tone === 'warn' || n.tone === 'ok');
@@ -252,17 +256,19 @@ export function cardHtml(c: ItemCard, compact = false, notes = true): string {
           .map((r) => `<span class="k">${esc(r.label)}</span>${r.from !== undefined ? `<span class="a">${esc(beforeOf(r.from))}</span><span class="ar">→</span>` : '<span></span><span></span>'}<span class="b ${r.tone ?? ''}">${esc(r.value)}</span>`)
           .join('')}</div></div>`,
       );
-    else secs.push(`<div class="sec"><div class="rw">${c.rows.map((r) => `${r.stars !== undefined ? starsHtml(r.stars, r.value) : `<b class="${r.tone ?? ''}">${esc(r.value)}</b>`}<span>${esc(r.label)}</span>`).join('')}</div></div>`);
+    else secs.push(`<div class="sec"><div class="rw">${c.rows.map((r) => `<span>${esc(r.label)}</span>${r.stars !== undefined ? starsHtml(r.stars, r.value) : `<b class="${r.tone ?? ''}">${esc(r.value)}</b>`}`).join('')}</div></div>`);
   }
   if (c.bars.length) secs.push(`<div class="sec">${c.bars.map((b, i) => barHtml(b, i)).join('')}</div>`);
-  if (c.notes.length || c.wanting) secs.push(`<div class="sec">${[...c.notes, ...(c.wanting ? [{ text: c.wanting, tone: 'info' }] : [])].map((n) => `<div class="nt ${n.tone}">${esc(n.text)}</div>`).join('')}</div>`);
+  // Pin critical status notes and footer outside scrollable .bd so warnings like "油箱是空的" & fitment/mass are never clipped off-screen
+  const pinned: string[] = [];
+  if (c.notes.length || c.wanting) pinned.push(`<div class="sec">${[...c.notes, ...(c.wanting ? [{ text: c.wanting, tone: 'info' }] : [])].map((n) => `<div class="nt ${n.tone}">${esc(n.text)}</div>`).join('')}</div>`);
   const f = c.foot;
-  if (f.fits) secs.push(`<div class="sec"><div class="fits">${f.fits.startsWith('装在') ? esc(f.fits) : `能装：<b>${esc(f.fits)}</b>`}</div></div>`);
+  if (f.fits) pinned.push(`<div class="sec"><div class="fits">${f.fits.startsWith('装在') ? esc(f.fits) : `能装：<b>${esc(f.fits)}</b>`}</div></div>`);
   const foot: string[] = [];
   if (f.cond !== undefined) foot.push(`<span>${COND}${Math.round(f.cond * 100)}%<em>${condWord(f.cond)}</em></span>`);
   if (f.mass !== undefined) foot.push(`<span>${MASS}${f.mass >= 100 ? f.mass.toFixed(0) : f.mass.toFixed(1)} kg</span>`);
-  if (foot.length) secs.push(`<div class="sec"><div class="ft">${foot.join('')}</div></div>`);
-  return `<div class="hd"><div class="cat">${iconSvg(c.icon)}${esc(c.cat)}</div><div class="nm">${esc(c.name)}</div>${stars}${state}${tags}</div><div class="bd">${secs.join('')}</div>`;
+  if (foot.length) pinned.push(`<div class="sec"><div class="ft">${foot.join('')}</div></div>`);
+  return `<div class="hd"><div class="cat">${iconSvg(c.icon)}${esc(c.cat)}</div><div class="nm">${esc(c.name)}</div>${stars}${state}${tags}</div>${secs.length ? `<div class="bd">${secs.join('')}</div>` : ''}${pinned.length ? `<div class="bd-pin">${pinned.join('')}</div>` : ''}`;
 }
 
 /** one card on screen; showing the same contents again only moves its bars */

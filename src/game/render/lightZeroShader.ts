@@ -55,7 +55,10 @@ export function garageShadowZeroShader(shader: string, enabled = true): string {
   const start = shader.indexOf('  float garageSun(vec3 pos, vec3 n, out vec3 sunCol) {');
   const end = shader.indexOf('  vec3 garageSeen', start);
   if (start < 0 || end <= start) return shader;
-  const body = shader.slice(start, end), enter = '    if (inside < 0.5) return rtShadow(pos, n);';
+  const body = shader.slice(start, end);
+  const enter = body.includes('    if (inside < 0.5) {\n      return rtShadow(pos, n);\n    } else {')
+    ? '    if (inside < 0.5) {\n      return rtShadow(pos, n);\n    } else {'
+    : '    if (inside < 0.5) return rtShadow(pos, n);';
   const ret = '    return s * rtCloudShade(pos);';
   if (![enter, garageS, ret].every(token => once(body, token))) return shader;
   const changed = body.replace(enter, enter + garageEnter).replace(garageS, garageSM).replace(ret, garageClose + ret);

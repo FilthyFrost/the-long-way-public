@@ -58,7 +58,7 @@ export const ASSIST_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'D
 export const ASSIST_KEY_NAMES = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-'];
 
 /** the hardcore default: the handbrake stays on until one releases it; the rest helps */
-export const DEFAULT_ASSISTS: Assists = { autoRelease: false, autoHold: true, autoReverse: true, abs: true, esc: true, ghosts: true, compare: false, guide: true, needs: true, autoLights: true };
+export const DEFAULT_ASSISTS: Assists = { autoRelease: false, autoHold: true, autoReverse: true, abs: true, esc: true, ghosts: true, compare: true, guide: true, needs: true, autoLights: true };
 
 const KEY = 'modcar.assists';
 

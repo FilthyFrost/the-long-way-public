@@ -94,7 +94,8 @@ import { ProvingSession, type SessionHost } from './provingSession';
 import { ProvingHud } from './provingHud';
 import { PlaceNames } from './placeNames';
 import { onPlot } from './garageOutdoors';
-import { boxVisibleThroughPortal, computeIndoorPortalState, cullGroupByPortal, portalRectsCoverFullScreen, sphereVisibleThroughPortal } from './garagePortal';
+import { boxVisibleThroughPortal, computeIndoorPortalState, cullGroupByPortal, portalRectsCoverFullScreen, roofUnderGarage, sphereVisibleThroughPortal } from './garagePortal';
+import { crankProblems, driveProblems, runProblems } from '../../core/modcar/rules';
 import { SolidSet } from '../../core/world/solids';
 import { Grime, unitAt, unitName, type GrimeMask, type GrimeOwner, type Stroke, type UnitLeft } from './grime';
 import { FloorGround } from './floorGround';
@@ -725,6 +726,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   readonly menuCam = new MenuCamera();
   private creatorUsingStudio = false;
   private leavingToTitle = false;
+  /** true once the player has entered play at least once in this page session (enables instant in-place resume from title) */
+  private sessionPlayed = false;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastUiDt = 1 / 60;
   /** seconds played (the menus and the nights slept through are none of it): kept with the game, shown on its card */
   playS = 0;
@@ -1009,7 +1013,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       turnTab: (dir) => this.turnTab(dir),
       closeTab: () => this.closeTab(),
     });
-    this.tabPages.unshift(this.carPage.page);
+    this.ui.onAssistToggle = (i) => this.toggleAssistAt(i);
     this.devTabs.add(soundTab({ status: () => this.soundStatus(), test: (what) => this.soundTest(what), setArchive: (on) => this.setArchive(on) }));
     const soundReferencesReady = this.prepareSoundReferences();
     this.applySettingsLive(this.settings);
@@ -1034,7 +1038,17 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       return this.kernel.start(this);
     });
     this.bindInput(canvas);
-    window.addEventListener('resize', () => this.core.resize(window.innerWidth, window.innerHeight));
+    window.addEventListener('resize', () => {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      this.core.camera.aspect = w / h;
+      this.core.camera.updateProjectionMatrix();
+      if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
+      this.resizeTimer = setTimeout(() => {
+        this.resizeTimer = null;
+        this.core.resize(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight));
+      }, 120);
+    });
   }
 
   registerStartupRetention(fn: () => void): void {
@@ -1046,6 +1060,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
    * game has no teardown of its own: it ends with its page.
    */
   dispose(): void {
+    if (this.resizeTimer !== null) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+    }
     this.cardShotVersion++;
     this.cardShot?.dispose();
     this.thumbPreparationCancelled = true;
@@ -1647,19 +1665,36 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.matHud.show(d, this.stock);
   }
 
+  /** active portable CraftUi (e.g. van workbench nd_workbench) */
+  private portableBench: { readonly open: boolean; key(code: string): boolean; close(): void } | null = null;
+  /** true when either a workshop bench or a portable van workbench is open */
+  private get anyBenchOpen(): boolean {
+    return !!this.benchWs?.open || !!this.portableBench?.open;
+  }
   /** grace timestamp (ms) after closing workbench to let synchronous pointer-lock finish without flickering the pause prompt */
   private benchRelockUntil = 0;
+  /** grace timestamp (ms) after ESC closes a secondary modal so pointerlockchange never triggers the pause menu */
+  private escModalGuardUntil = 0;
+
+  /** register/clear a portable CraftUi (GameContext.setPortableBench) */
+  setPortableBench(bench: { readonly open: boolean; key(code: string): boolean; close(): void } | null): void {
+    this.portableBench = bench;
+    this.benchMode(!!bench?.open);
+  }
 
   /** the bench has the view and the mouse; given back */
   private benchMode(on: boolean): void {
     const canvas = this.core.renderer.domElement;
     this.player.aside = on;
+    this.ui.items.setWorkbenchShift(on);
     if (on) {
       this.input.pendingRelock = false;
       this.benchRelockUntil = 0;
       if (document.pointerLockElement === canvas) document.exitPointerLock();
       this.input.lockable = false;
       this.ui.showHelp(false);
+      this.ui.showAssists(null);
+      if (this.tabAt >= 0 || this.listV) this.closeTab();
       this.player.use = null;
     } else {
       // Immediately recapture pointer lock synchronously on E / leave-button exit (Round 4 #9)
@@ -2898,12 +2933,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return best;
   }
 
-  private buildEquipTabs(active: 'equip' | 'cargo' | 'car'): EquipTabInfo[] {
-    const tabs: EquipTabInfo[] = [];
-    if (!this.seated) tabs.push({ id: 'equip', label: '装备', active: active === 'equip' });
-    if (this.nearCargoVehicle()) tabs.push({ id: 'cargo', label: '车载', active: active === 'cargo' });
-    if (this.tabPages.length) tabs.push({ id: 'car', label: '车辆', active: active === 'car' });
-    return tabs;
+  private buildEquipTabs(_active: 'equip' | 'cargo' | 'car'): EquipTabInfo[] {
+    // TAB opens purely the player's 3D equipment screen — no redundant vehicle tabbar
+    return [];
   }
 
   private releasePointerForTab(): void {
@@ -2921,7 +2953,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   }
 
   private restorePointerAfterTab(armPending = false): void {
-    if (this.params.shot || !this.played || !this.input.lockable || this.menu.isOpen || this.dev?.open || this.benchWs?.open || this.deadT >= 0) return;
+    if (this.params.shot || !this.played || !this.input.lockable || this.menu.isOpen || this.dev?.open || this.anyBenchOpen || this.deadT >= 0) return;
     const canvas = this.core.renderer.domElement;
     if (document.pointerLockElement === canvas) {
       this.input.pendingRelock = false;
@@ -3073,61 +3105,85 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   }
 
   private syncTabChrome(): void {
-    if (this.equipOpen) {
-      this.tabBar?.show(null, () => {}, () => {});
-      return;
-    }
-    if (this.tabAt >= 0) {
-      this.tabBar ??= new UnifiedTabBar(this.ui.root);
-      this.tabBar.show(this.buildEquipTabs('car'), (id) => this.selectTabPage(id), () => this.closeTab());
-      return;
-    }
-    if (this.listV instanceof ModVehicle) {
-      this.tabBar ??= new UnifiedTabBar(this.ui.root);
-      this.tabBar.show(this.buildEquipTabs('cargo'), (id) => this.selectTabPage(id), () => this.closeTab());
-      return;
-    }
+    // Top vehicle/cargo tabbar removed: TAB is purely the player's 3D equipment interface.
     this.tabBar?.show(null, () => {}, () => {});
   }
 
+  /** Toggle an assist flag by row index (used by both F2 keyboard digits and F2 mouse row clicks). */
+  private toggleAssistAt(n: number): void {
+    const entry = ASSIST_LABELS[n];
+    if (!entry) return;
+    this.assists[entry[0]] = !this.assists[entry[0]];
+    saveAssists(this.assists);
+    this.sound('switch', 0.35);
+    if (this.ui.assistsShown) this.ui.showAssists(this.assistItems());
+  }
+
+  private hideHudForOverlay(hideQuestList = false): void {
+    this.ui.prompt(false, '', -1);
+    this.ui.items.showCards(null, null, false);
+    this.ui.items.showActions([]);
+    this.ui.items.showKeys([]);
+    this.ui.items.showHotbar(null, 0);
+    this.ui.showMarker(null);
+    if (hideQuestList) this.ui.showList(null, []);
+  }
+
+  /** Centralized F1 help modal toggle with strict mutual exclusion against F2, TAB, and R-placement. */
+  private toggleHelpModal(force?: boolean): void {
+    const next = force ?? !this.ui.helpShown;
+    if (next) {
+      if (this.anyBenchOpen) return;
+      if (this.ui.assistsShown) this.ui.showAssists(null);
+      if (this.listV || this.tabAt >= 0) this.closeTab();
+      if (this.player.placer?.placing) this.player.placer.toggle();
+      this.hideHudForOverlay(true);
+    }
+    this.ui.showHelp(next);
+  }
+
+  /** Centralized F2 assists modal toggle with strict mutual exclusion against F1 and TAB + pointer release for clicking. */
+  private toggleAssistsModal(force?: boolean): void {
+    const next = force ?? !this.ui.assistsShown;
+    if (next) {
+      if (this.anyBenchOpen) return;
+      if (this.ui.helpShown) this.ui.showHelp(false);
+      if (this.listV || this.tabAt >= 0) this.closeTab();
+      if (this.player.placer?.placing) this.player.placer.toggle();
+      this.escModalGuardUntil = performance.now() + 340;
+      this.releasePointerForTab();
+      this.hideHudForOverlay(true);
+      this.ui.showAssists(this.assistItems());
+    } else {
+      this.ui.showAssists(null);
+      this.restorePointerAfterTab();
+    }
+  }
+
   /**
-   * Tab: aiming directly at a vehicle opens paired 车里物资 (with top Tab bar to switch to 人物装备);
-   * anywhere else on foot immediately opens the Arctic Drive 3D 人物装备管理界面. Open: shut it.
+   * Tab: immediately opens the pure 3D player equipment screen (no vehicle tabbar). Open: shut it.
    */
   toggleCargoList(): void {
-    if (this.listV) {
-      this.closeCargoList();
+    if (this.listV || this.tabAt >= 0) {
+      this.closeTab();
       return;
     }
     if (this.seated) {
-      if (this.seatAt === 'driver' && Math.abs(this.seated.sim.kmh) >= 1.5) {
-        this.player.flashWhy('停车后按 Tab 翻找车内物品');
-        return;
-      }
-      this.listV = this.seated;
-      this.listSel = 0;
-      this.listSide = 1;
-      this.releasePointerForTab();
-      this.syncTabChrome();
-      this.sound('door_open', 0.5, 'trunk');
+      this.player.flashWhy('下车后按 Tab 查看人物装备');
       return;
     }
-    const v = this.player.lookVehicle;
-    if (v) {
-      this.listV = v;
-      this.listSel = 0;
-      this.listSide = 1;
-      this.releasePointerForTab();
-      this.syncTabChrome();
-      this.sound('door_open', 0.5, 'trunk');
-      return;
-    }
-    // 3D character equipment screen
+    if (this.ui.helpShown) this.ui.showHelp(false);
+    if (this.ui.assistsShown) this.ui.showAssists(null);
+    if (this.player.placer?.placing) this.player.placer.toggle();
+    // Pure 3D character equipment screen
     this.listV = 'self';
     this.listSel = 0;
     this.equipStudio.open();
-    this.ensureEquipUi().setOpen(true);
+    const ui = this.ensureEquipUi();
+    ui.setOpen(true);
+    ui.render(this.equipSnapshot());
     this.vitHud?.show(false);
+    this.hideHudForOverlay(true);
     this.releasePointerForTab();
     this.syncTabChrome();
     this.sound('cloth', 0.45);
@@ -3710,14 +3766,24 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     return null;
   }
 
-  /** the pause: the game kept, thumbnail & toast flushed briefly, then the page opened again on the title */
+  /** the pause: save slot & thumbnail cleanly, then return to the title screen in-place (zero full page reload) */
   private toTitle(): void {
     if (this.leavingToTitle) return;
     this.leavingToTitle = true;
     this.save();
     this.ui.say(dict(this.settings.lang).savedToast, 1.8);
+    const enterTitleInPlace = (): void => {
+      if (this.portableBench?.open) this.portableBench.close();
+      if (this.benchWs?.open) this.benchWs.closeBench();
+      if (this.dev?.open) this.toggleDev(false);
+      if (this.player.placer?.placing) this.player.placer.toggle();
+      this.ui.showHelp(false);
+      this.ui.showAssists(null);
+      this.openMenu('title');
+      this.leavingToTitle = false;
+    };
     if (this.params.shot || !this.params.keep) {
-      this.reopen();
+      enterTitleInPlace();
       return;
     }
     const i = activeSlot();
@@ -3735,10 +3801,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         /* fallback to previous thumbnail if capture unavailable */
       }
     })();
-    void Promise.all([
-      Promise.race([capture, new Promise<void>((r) => setTimeout(r, 340))]),
-      new Promise<void>((r) => setTimeout(r, 180)),
-    ]).then(() => this.reopen());
+    void Promise.race([capture, new Promise<void>((r) => setTimeout(r, 220))]).then(enterTitleInPlace);
   }
 
   /** her look chosen (a new game's): what the game keeps, and what she is drawn in */
@@ -3847,7 +3910,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   /** true while pause/title menu, death overlay, workbench, or developer panel blocks gameplay hotkeys (GameContext.isModalBlocked) */
   isModalBlocked(): boolean {
-    return this.menu.isOpen || !!this.death?.open || this.deadT >= 0 || !!this.benchWs?.open || !!this.dev?.open;
+    return this.menu.isOpen || !!this.death?.open || this.deadT >= 0 || this.anyBenchOpen || !!this.dev?.open;
   }
 
   /** true while a Tab inventory/equipment/cargo/vehicle overlay is open (GameContext.isUiOverlayOpen) */
@@ -3893,6 +3956,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
   /** the game goes on (or begins): the menu shut, the voices let go, the key card if it is owed, the mouse taken */
   play(): void {
     this.played = true;
+    this.sessionPlayed = true;
     this.closeCreatorShowcase();
     this.menuCam.setMode('off');
     if (this.menu.isOpen) this.menu.close();
@@ -3993,12 +4057,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   private menuHost(): MenuHost {
     return {
-      canResume: () => !!this.restore || this.played,
+      canResume: () => !!this.restore || this.played || this.sessionPlayed,
       resumeLine: () => this.resumeLine(),
       resume: () => this.play(),
       begin: (d, o) => {
         // Fresh game already loaded in garage with empty/same slot and no custom seed: seamless 0.6s 3D fly-in!
-        if (!this.restore && !this.played && (!o || (o.seed === null && !slotHasSave(o.slot)))) {
+        if (!this.restore && !this.played && !this.sessionPlayed && (!o || (o.seed === null && !slotHasSave(o.slot)))) {
           if (o && o.slot !== activeSlot()) setActiveSlot(o.slot);
           this.setDifficulty(d);
           if (o) {
@@ -4045,7 +4109,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           /* the browser would not */
         }
       },
-      endsGame: () => !!this.restore || this.played,
+      endsGame: () => !!this.restore || this.played || this.sessionPlayed,
       settings: () => ({ ...this.settings }),
       setSettings: (st) => this.applySettings(st, true),
       previewSettings: (st) => this.applySettings(st, false),
@@ -4756,6 +4820,9 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
 
   /** how long Q has been held in a seat (s) */
   private standT = 0;
+  /** how long throttle has been held while stationary in the driver's seat (s), and cooldown between framed hints (s) */
+  private driveStallT = 0;
+  private driveHintCd = 0;
 
   /** pending 5 s reminder when exiting a parked vehicle with exterior lights left on (Milestone 3 §8.3) */
   private lightsRemind: { v: ModVehicle; t: number } | null = null;
@@ -4775,7 +4842,19 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     }
   }
 
-  /** Q held in a seat a third of a second: one gets up and out (requires an open exit door) */
+  /** Clear framed diagnosis when trying to crank or accelerate a vehicle that cannot move. */
+  private startFailureHint(v: ModVehicle): string | null {
+    const b = v.build;
+    const probs = [...crankProblems(b), ...runProblems(b).filter((p) => p.severity === 'block')];
+    if (!probs.length) return null;
+    const fuel = v.sys.derived.engine?.engine?.fuel;
+    const fuelTag = fuel === 'diesel' ? '（需加 [柴油]）' : fuel === 'mix2t' ? '（需加 [混油]）' : fuel === 'petrol' ? '（需加 [汽油]）' : '';
+    const first = probs[0].text.zh;
+    if (first.includes('油箱') && first.includes('空')) return `${first}${fuelTag}`;
+    return first;
+  }
+
+  /** Q held in a seat a third of a second: one gets up and out (auto-opens own door in 3P chase view when stopped) */
   private standUp(dt: number): void {
     if (!this.input.isActionDown('dropExit') || this.isModalBlocked() || this.listV || this.tabAt >= 0) {
       this.standT = 0;
@@ -4788,8 +4867,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       if (!v) return;
       const chk = this.canExitSeat(v, this.seatAt);
       if (!chk.ok) {
+        if (this.viewMode === 'chase' && Math.abs(v.sim.kmh) < 5 && chk.doorId) {
+          v.view.setPanelOpen(chk.doorId, true);
+          this.sound('door_open', 0.9);
+          this.panelOpened(v, chk.doorId, true);
+          this.getOut(false, chk.doorId);
+          return;
+        }
         this.sound('latch', 0.8);
-        this.player.flashWhy(chk.why);
+        this.ui.say(chk.why, 3.2);
         return;
       }
       this.getOut(false);
@@ -5708,23 +5794,65 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       /* none */
     }
     this.helpDue = !this.params.shot && !seen;
-    // Capture-phase bench keyboard guard (Round 4 #9): E (or bound useSecondary) exits & synchronously relocks pointer before InputManager sees it; Escape is strictly consumed while bench is open.
+    // Capture-phase unified modal & Escape guard:
+    // Priority: workbench -> F1 help -> F2 assists -> TAB/list -> dev panel -> unlocked pause menu.
+    // Prevents pointerlockchange from opening pause menu when ESC closes any secondary modal,
+    // and guarantees first-screen F1 help always responds to ESC even before pointer lock.
     window.addEventListener(
       'keydown',
       (e) => {
         if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
-        if (!this.benchWs?.open || this.menu.isOpen) return;
+        if (this.menu.isOpen) return;
         const kb = getActiveKeybinds();
-        if (e.repeat) {
-          if (e.code === 'Escape' || kb.matches(e.code, 'useSecondary') || kb.matches(e.code, 'inventoryTab')) {
+        if (this.anyBenchOpen) {
+          if (e.repeat) {
+            if (e.code === 'Escape' || kb.matches(e.code, 'useSecondary') || kb.matches(e.code, 'inventoryTab')) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+            return;
+          }
+          const handled = this.portableBench?.open ? this.portableBench.key(e.code) : !!this.benchWs?.key(e.code);
+          if (handled) {
             e.preventDefault();
             e.stopImmediatePropagation();
           }
           return;
         }
-        if (this.benchWs.key(e.code)) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
+        if (e.code === 'Escape' && !e.repeat) {
+          if (this.ui.helpShown) {
+            this.escModalGuardUntil = performance.now() + 340;
+            this.ui.showHelp(false);
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+          if (this.ui.assistsShown) {
+            this.escModalGuardUntil = performance.now() + 340;
+            this.toggleAssistsModal(false);
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+          if (this.listV || this.tabAt >= 0) {
+            this.escModalGuardUntil = performance.now() + 340;
+            this.closeTab();
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+          if (this.dev?.open) {
+            this.escModalGuardUntil = performance.now() + 340;
+            this.toggleDev(false);
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+          if (!this.params.shot && this.played && this.input.lockable && !this.input.locked && this.deadT < 0) {
+            this.openMenu('pause');
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
         }
       },
       true,
@@ -5733,9 +5861,12 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       if (isTextInputTarget(e.target) || hasSystemModifier(e)) return;
       const kb = getActiveKeybinds();
       // at the bench: its list and its blows have the keys (fallback if dispatched directly)
-      if (this.benchWs?.open && !this.menu.isOpen && !e.repeat && this.benchWs.key(e.code)) {
-        e.preventDefault();
-        return;
+      if (this.anyBenchOpen && !this.menu.isOpen && !e.repeat) {
+        const handled = this.portableBench?.open ? this.portableBench.key(e.code) : !!this.benchWs?.key(e.code);
+        if (handled) {
+          e.preventDefault();
+          return;
+        }
       }
       // the key left of 1 (` on a US keyboard; § on a Mac's international one): the developer's parts bin — where
       // the developer's keys are (DEV_KEYS: not in a build made to be played, unless its address asks)
@@ -5748,21 +5879,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.moveListSel(kb.matches(e.code, 'moveForward') || e.code === 'ArrowUp' ? -1 : 1);
         return;
       }
-      // (the two lists beside a vehicle: A the hands', D the vehicle's; seamless bridging with 人物装备 & 这辆车)
+      // (the two lists beside a vehicle: A the hands', D the vehicle's; pure equip screen stays on equip)
       if (this.listV && !this.isModalBlocked() && (kb.matches(e.code, 'moveLeft') || e.code === 'ArrowLeft' || kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight')) {
+        if (this.listV === 'self') return;
         const right = kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight';
-        if (this.listV === 'self') {
-          if (right && !e.repeat) {
-            if (this.nearCargoVehicle()) this.selectTabPage('cargo');
-            else if (this.tabPages.length) this.turnTab(1);
-          }
-          return;
-        }
-        if (!right && !e.repeat && this.pairedList && this.listSide === 0) {
-          if (!this.seated) this.selectTabPage('equip');
-          return;
-        }
-        // (D past the last list: on to the Tab screen's next page — 这辆车)
         if (right && !e.repeat && (!this.pairedList || this.listSide === 1) && this.tabPages.length) this.turnTab(1);
         else this.switchListSide(right ? 1 : 0);
         return;
@@ -5784,13 +5904,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         if (this.isModalBlocked()) return;
         e.preventDefault();
         if (this.seated) this.driveHintsOn = !this.driveHintsOn;
-        else this.ui.showHelp(!this.ui.helpShown);
+        else this.toggleHelpModal();
         return;
       }
       if (kb.matches(e.code, 'assistsToggle')) {
         if (this.isModalBlocked()) return;
         e.preventDefault();
-        this.ui.showAssists(this.ui.assistsShown ? null : this.assistItems());
+        this.toggleAssistsModal();
         return;
       }
       if (kb.matches(e.code, 'headlamp') && !e.repeat) {
@@ -5820,17 +5940,30 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       // the assists card open: the number keys switch them
       const n = ASSIST_KEYS.indexOf(e.code);
       if (n >= 0 && this.ui.assistsShown && !this.isModalBlocked()) {
-        const entry = ASSIST_LABELS[n];
-        if (!entry) return;
-        this.assists[entry[0]] = !this.assists[entry[0]];
-        saveAssists(this.assists);
-        this.ui.showAssists(this.assistItems());
+        this.toggleAssistAt(n);
       }
     });
     document.addEventListener('pointerlockchange', () => {
-      if (document.pointerLockElement === canvas) this.ui.showHelp(false);
-      // (let go in play — Esc, or the window left: the pause; the bench, the panel, the Tab screens and the death card let it go themselves)
-      else if (!this.params.shot && this.played && this.input.lockable && !this.menu.isOpen && !this.dev?.open && !this.benchWs?.open && !this.listV && this.tabAt < 0 && this.deadT < 0) this.openMenu('pause');
+      if (document.pointerLockElement === canvas) {
+        this.ui.showHelp(false);
+        this.ui.showAssists(null);
+      }
+      // (let go in play — Esc, or the window left: the pause; the bench, the panel, the Tab screens, secondary modals, and the death card let it go themselves)
+      else if (
+        !this.params.shot &&
+        this.played &&
+        this.input.lockable &&
+        performance.now() >= this.escModalGuardUntil &&
+        !this.menu.isOpen &&
+        !this.dev?.open &&
+        !this.anyBenchOpen &&
+        !this.ui.assistsShown &&
+        !this.listV &&
+        this.tabAt < 0 &&
+        this.deadT < 0
+      ) {
+        this.openMenu('pause');
+      }
     });
     window.addEventListener('blur', () => this.clearHeldInputs());
     window.addEventListener('blur', () => this.syncBlurMute());
@@ -5884,8 +6017,10 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       }
       if (a === 'camera') {
         // (V, the view: in a seat the cab or behind the car; on foot her eyes or behind her)
-        if (this.seated) this.viewMode = this.viewMode === 'cockpit' ? 'chase' : 'cockpit';
-        else this.her.thirdPerson = !this.her.thirdPerson;
+        if (this.seated) {
+          this.viewMode = this.viewMode === 'cockpit' ? 'chase' : 'cockpit';
+          if (this.viewMode === 'chase') this.chaseInit = false;
+        } else this.her.thirdPerson = !this.her.thirdPerson;
         return;
       }
       // (the numbers line: one of the developer's keys — DEV_KEYS)
@@ -5909,8 +6044,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
           this.autoCrank = false;
           v.sys.crank(false);
         } else if (!this.blockedStart(v)) {
+          const failWhy = this.startFailureHint(v);
           this.autoCrank = true;
           v.sys.crank(true);
+          if (failWhy) {
+            this.ui.say(`无法点火：${failWhy}`, 3.2);
+            this.driveHintCd = 3.2;
+          }
         }
         this.sound('key');
       } else if (a === 'lights') {
@@ -6007,14 +6147,17 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       listMove: (step) => g.moveListSel(step),
       listClose: () => g.closeTab(),
       cards: () => g.toggleCards(),
-      help: () => g.ui.showHelp(!g.ui.helpShown),
+      help: () => g.toggleHelpModal(),
       highlight: () => {
         g.grimeShowT = 2.4;
         g.sound('highlight_ping', 0.7);
       },
       camera: () => {
         if (!g.seated) g.crouch = !g.crouch;
-        else g.viewMode = g.viewMode === 'cockpit' ? 'chase' : 'cockpit';
+        else {
+          g.viewMode = g.viewMode === 'cockpit' ? 'chase' : 'cockpit';
+          if (g.viewMode === 'chase') g.chaseInit = false;
+        }
       },
       horn: (down) => {
         if (!down || wake()) g.seated?.sys.setHorn(down);
@@ -6295,15 +6438,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     this.checkTutorial();
   }
 
-  getOut(force = false): void {
+  getOut(force = false, autoDoorId?: string): void {
     const v = this.seated;
     if (!v) return;
-    let openDoorId: string | undefined;
-    if (!force) {
+    let openDoorId: string | undefined = autoDoorId;
+    if (!force && !autoDoorId) {
       const chk = this.canExitSeat(v, this.seatAt);
       if (!chk.ok) {
         this.sound('latch', 0.8);
-        this.player.flashWhy(chk.why);
+        this.ui.say(chk.why, 3.2);
         return;
       }
       openDoorId = chk.doorId;
@@ -8480,7 +8623,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     if (!this.seated) {
       const i = this.input;
       const down = this.deadT >= 0;
-      const listing = !!this.listV || down || !!this.benchWs?.open || this.tabAt >= 0;
+      const listing = !!this.listV || down || this.anyBenchOpen || this.tabAt >= 0;
       // the thing in the hands has the view (a rod with a fish on, kernel/heldUse.ts look()): it eases there, and the
       // mouse and the pad's right stick pull the thing over instead of turning it
       const hl = listing ? null : this.player.heldLook();
@@ -8579,16 +8722,16 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       // (a pad's right stick moves the scrubbing tool as the mouse does)
       if (this.player.scrub && (this.pad.rx !== 0 || this.pad.ry !== 0)) this.player.scrubMove(this.pad.rx * dt * 700, this.pad.ry * dt * 700);
       this.showCargoList();
-      // (a list open: its rows say what things are; the 3D equipment screen hides gameplay HUD cleanly)
-      if (this.equipOpen) {
+      // (a list open: its rows say what things are; 3D equipment, workbenches, F1 help, and F2 assists hide overlapping HUD cleanly)
+      if (this.equipOpen || this.anyBenchOpen || this.ui.helpShown || this.ui.assistsShown) {
         this.ui.prompt(false, '', -1);
         this.ui.items.showCards(null, null, false);
         this.ui.items.showActions([]);
         this.ui.items.showKeys([]);
         this.ui.items.showHotbar(null, 0);
         this.ui.showMarker(null);
-        this.ui.showList(null, []);
-      } else if (this.listV) {
+        if (this.equipOpen || this.anyBenchOpen) this.ui.showList(null, []);
+      } else if (this.listV || this.tabAt >= 0) {
         this.ui.items.showCards(null, null, false);
       }
     } else {
@@ -8598,17 +8741,18 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
         this.closeTab();
       }
       const stillListing = !!this.listV || this.tabAt >= 0;
-      this.input.lookHold = stillListing;
+      const modalOverlay = stillListing || this.ui.helpShown || this.ui.assistsShown;
+      this.input.lookHold = stillListing || this.ui.assistsShown;
       this.heldLookNow = null;
       this.qHoldT = -1;
       this.player.qCharge = 0;
       if (this.autoCrank && (this.seated.sys.running || !this.seated.sys.cranking)) this.autoCrank = false;
       this.showCargoList();
       const items = this.ui.items;
-      if (stillListing) items.showCards(null, null, false);
+      if (modalOverlay) items.showCards(null, null, false);
       items.showTransfer(null);
-      items.showKeys(stillListing ? [] : this.driveKeys(this.seated));
-      items.showHotbar(this.player.slotViews(), this.player.sel);
+      items.showKeys(modalOverlay ? [] : this.driveKeys(this.seated));
+      items.showHotbar(this.ui.helpShown || this.ui.assistsShown ? null : this.player.slotViews(), this.player.sel);
       this.standUp(dt);
     }
     this.stepStranded(dt);
@@ -8637,6 +8781,26 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
             : tabPaused
               ? { steer: 0, throttle: 0, brake: 1, handbrake: v.sim.parkBrake > 0 ? 1 : 0 }
               : (this.scripted ?? robot ?? { steer: this.steerHeld, throttle: d.throttle, brake: d.brake, handbrake: this.handbrakeKey(dt, d.handbrake > 0.5, v) });
+        // Framed driving diagnostic when player holds throttle while stationary (empty fuel / ignition off / handbrake on / missing parts)
+        if (this.driveHintCd > 0) this.driveHintCd = Math.max(0, this.driveHintCd - dt);
+        if (!this.scripted && !robot && !tabPaused && this.deadT < 0 && d.throttle > 0.5 && Math.abs(v.sim.kmh) < 0.8) {
+          this.driveStallT += dt;
+          if (this.driveStallT >= 0.75 && this.driveHintCd <= 0) {
+            this.driveStallT = 0;
+            this.driveHintCd = 3.5;
+            if (!v.sys.running) {
+              const fail = this.startFailureHint(v);
+              this.ui.say(fail ? `引擎未启动：${fail}` : '引擎未启动（按 I 点火）', 3.2);
+            } else if (v.sim.parkBrake > 0) {
+              this.ui.say('手刹拉着呢（按 空格 松开手刹）', 3.2);
+            } else {
+              const dp = driveProblems(v.build);
+              if (dp.length) this.ui.say(`无法行驶：${dp[0].text.zh}`, 3.2);
+            }
+          }
+        } else {
+          this.driveStallT = 0;
+        }
       }
       v.step(dt, this.ground, this.modEnv(v), input);
       if (v.sim.speed > 0.25) this.solidifyVehicleCargo(v, this.player.aboard?.v === v);
@@ -9104,15 +9268,24 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       const pose = this.seated.view.pose;
       // (further back and a little higher over what it tows)
       const back = this.seated.chaseBack;
-      const tmp = this.chaseTarget.set(
-        pose.x - fx2 * (ch.dist + back) - o.x,
-        pose.y + ch.height + back * 0.3 - o.y,
-        pose.z - fz2 * (ch.dist + back) - o.z,
-      );
+      const ax = pose.x;
+      const ay = pose.y + ch.look;
+      const az = pose.z;
+      const desiredX = pose.x - fx2 * (ch.dist + back);
+      const desiredY = pose.y + ch.height + back * 0.3;
+      const desiredZ = pose.z - fz2 * (ch.dist + back);
+      this.clampChaseCam(ax, ay, az, desiredX, desiredY, desiredZ, this.seated, this.chaseTarget);
+      const tmp = this.chaseTarget.set(this.chaseTarget.x - o.x, this.chaseTarget.y - o.y, this.chaseTarget.z - o.z);
       if (!this.chaseInit || dt === 0) {
         this.chasePos.copy(tmp);
         this.chaseInit = true;
-      } else this.chasePos.lerp(tmp, 1 - Math.exp(-dt * 5));
+      } else {
+        // Pull inward aggressively to avoid even 1-frame wall/roof clipping; ease outward smoothly when unobstructed
+        const curD2 = (this.chasePos.x - (ax - o.x)) ** 2 + (this.chasePos.y - (ay - o.y)) ** 2 + (this.chasePos.z - (az - o.z)) ** 2;
+        const tgtD2 = (tmp.x - (ax - o.x)) ** 2 + (tmp.y - (ay - o.y)) ** 2 + (tmp.z - (az - o.z)) ** 2;
+        const rate = tgtD2 < curD2 ? 18 : 5;
+        this.chasePos.lerp(tmp, 1 - Math.exp(-dt * rate));
+      }
       cam.position.copy(this.chasePos);
       cam.up.set(0, 1, 0);
       cam.lookAt(pose.x - o.x, pose.y + ch.look - o.y, pose.z - o.z);
@@ -9325,7 +9498,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const atPump = pt?.kind === 'tank' && !!pt.port.pump;
     const tip = flow && dock && this.player.lastMoved > 0 && (this.heldThing.pouring > 0.7 || atPump) ? this.heldThing.spoutWorld(this.spoutV) : null;
     this.stream.update(dt, tip, this.dockMouth, this.liquidColour(this.player.held), flow?.dir === 'out' ? -1 : 1);
-    this.icons?.pump();
+    this.icons?.pump(this.anyBenchOpen ? 4 : 1);
     this.updateBeam();
     if (this.her?.creatorPreviewActive) {
       this.her.updateShowcase(this.lastUiDt, cam);
@@ -9358,6 +9531,13 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
       const listing = !!this.listV || this.tabAt >= 0 || this.deadT >= 0 || this.menu.isOpen;
       const cockpitActive = this.viewMode === 'cockpit' && !listing;
       this.cockpit.update(dt, this.seated, cam, cockpitActive);
+      // Show clear hold-Q exit progress ring in both 1P cockpit and 3P chase views
+      if (!listing && this.standT > 0) {
+        const kb = getActiveKeybinds();
+        const qKey = kb.label('dropExit', this.ui.lang);
+        const exitWord = this.ui.lang === 'en' ? `Hold <b>${qKey}</b> Exit` : `长按 <b>${qKey}</b> 下车`;
+        this.ui.prompt(true, exitWord, Math.min(1, this.standT / STAND_S));
+      }
       // (a small control lights up under the mark; the wheel one looks through does not)
       const a = this.cockpit.aimed;
       const al = cockpitActive ? this.cockpit.aimedLoose : null;
@@ -9776,14 +9956,15 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     // (what the vehicle reads is on its own instruments in the cab — cluster.ts: the readings in the corner of the screen
     // are gone, the player's ask of 2026-11-26)
     if (v?.sys.dash.message) this.ui.say(v.sys.dash.message.text.zh, 2);
-    const steps = !this.equipOpen && this.place === 'garage' && this.vehicles[0] && this.assists.guide ? this.tutorialSteps() : [];
+    const hideHud = this.equipOpen || this.anyBenchOpen || this.ui.helpShown || this.ui.assistsShown;
+    const steps = !hideHud && this.place === 'garage' && this.vehicles[0] && this.assists.guide ? this.tutorialSteps() : [];
     const now = steps.findIndex((s) => !s.done);
     // (all done: the list goes, and does not come back)
     if (now >= 0) this.ui.showList(this.boardTitle(steps, now), steps.map((s, i) => ({ text: s.text, done: s.done, now: i === now })));
     else this.ui.showList(null, []);
-    const relockGrace = performance.now() < this.benchRelockUntil;
-    this.ui.showPause(!this.params.shot && !this.input.locked && !relockGrace && !this.pad.name && !this.ui.helpShown && !this.dev?.open && !this.benchWs?.open && !this.listV && this.tabAt < 0 && this.deadT < 0 && !this.menu.isOpen);
-    if (this.equipOpen) this.ui.showMarker(null);
+    const relockGrace = performance.now() < this.benchRelockUntil || performance.now() < this.escModalGuardUntil;
+    this.ui.showPause(!this.params.shot && !this.input.locked && !relockGrace && !this.pad.name && !this.ui.helpShown && !this.ui.assistsShown && !this.dev?.open && !this.anyBenchOpen && !this.listV && this.tabAt < 0 && this.deadT < 0 && !this.menu.isOpen);
+    if (hideHud) this.ui.showMarker(null);
     else this.updateMarker();
   }
 
@@ -9956,6 +10137,7 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     const o = this.core.origin;
     const w = window.innerWidth;
     const h = window.innerHeight;
+    const s = this.ui.hudScale || 1;
     const p = this.markerV.set(t.x - o.x, t.y - o.y, t.z - o.z);
     cam.updateMatrixWorld();
     p.applyMatrix4(cam.matrixWorldInverse);
@@ -9963,26 +10145,172 @@ export class ModGame implements PlayerHost, CockpitHost, DevHost, SessionHost, G
     p.applyMatrix4(cam.projectionMatrix);
     let sx = (p.x * 0.5 + 0.5) * w;
     let sy = (-p.y * 0.5 + 0.5) * h;
-    const pad = 42;
-    const edge = behind || sx < pad || sx > w - pad || sy < 56 || sy > h - pad;
+    const padX = 96 * s;
+    const padTop = 88 * s;
+    const padBot = 28 * s;
+    const edge = behind || sx < padX || sx > w - padX || sy < padTop || sy > h - padBot;
     if (behind) {
       // behind: at the side it is on, halfway up
-      sx = p.x > 0 ? pad : w - pad;
+      sx = p.x > 0 ? padX : w - padX;
       sy = h * 0.5;
     }
     if (edge) {
-      sx = Math.min(w - pad, Math.max(pad, sx));
-      sy = Math.min(h - pad, Math.max(56, sy));
+      sx = Math.min(w - padX, Math.max(padX, sx));
+      sy = Math.min(h - padBot, Math.max(padTop, sy));
     }
     const dist = Math.hypot(t.x - this.player.walker.x, t.z - this.player.walker.z);
     // Keep marker visible until right on top of the target so shelves/parts are always easy to locate.
     const near = dist < 0.6 && !this.seated;
     const eye = cam.getWorldPosition(this.eyeV);
     this.markerHidden = this.blockedBetween(eye.x + o.x, eye.y + o.y, eye.z + o.z, t.x, t.y, t.z, this.markerHidden);
-    const arrow = edge ? (sx <= pad + 2 ? '◀ ' : sx >= w - pad - 2 ? ' ▶' : sy <= 58 ? '▲ ' : ' ▼') : '';
+    const arrow = edge ? (sx <= padX + 2 * s ? '◀ ' : sx >= w - padX - 2 * s ? ' ▶' : sy <= padTop + 2 * s ? '▲ ' : ' ▼') : '';
     const distTag = dist >= 2 ? ` ${Math.round(dist)}m` : '';
-    const label = arrow.endsWith(' ') ? `${arrow}${t.text}${distTag}` : `${t.text}${distTag}${arrow}`;
+    const wallTag = this.markerHidden && !edge ? ' · 墙外' : '';
+    const label = arrow.endsWith(' ') ? `${arrow}${t.text}${distTag}${wallTag}` : `${t.text}${distTag}${wallTag}${arrow}`;
     this.ui.showMarker(near ? null : { x: sx, y: sy, text: label, edge, dim: this.markerHidden });
+  }
+
+  /** Zero-alloc ray segment [a -> b] intersection against an oriented upright Solid box; returns entry t in [0, 1] or -1. */
+  private static rayHitSolidT(s: Solid, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+    const c = Math.cos(s.yaw);
+    const n = Math.sin(s.yaw);
+    const hx = s.hx;
+    const hz = s.round ? s.hx : s.hz;
+    const a0 = (ax - s.x) * c + (az - s.z) * n;
+    const a2 = -(ax - s.x) * n + (az - s.z) * c;
+    const b0 = (bx - s.x) * c + (bz - s.z) * n;
+    const b2 = -(bx - s.x) * n + (bz - s.z) * c;
+    // Skip if origin is already inside the solid
+    if (a0 >= -hx && a0 <= hx && ay >= s.y0 && ay <= s.y1 && a2 >= -hz && a2 <= hz) return -1;
+    let t0 = 0;
+    let t1 = 1;
+    // X slab
+    const dx = b0 - a0;
+    if (Math.abs(dx) < 1e-9) {
+      if (a0 < -hx || a0 > hx) return -1;
+    } else {
+      let u0 = (-hx - a0) / dx;
+      let u1 = (hx - a0) / dx;
+      if (u0 > u1) { const tmp = u0; u0 = u1; u1 = tmp; }
+      if (u0 > t0) t0 = u0;
+      if (u1 < t1) t1 = u1;
+      if (t0 > t1) return -1;
+    }
+    // Y slab
+    const dy = by - ay;
+    if (Math.abs(dy) < 1e-9) {
+      if (ay < s.y0 || ay > s.y1) return -1;
+    } else {
+      let u0 = (s.y0 - ay) / dy;
+      let u1 = (s.y1 - ay) / dy;
+      if (u0 > u1) { const tmp = u0; u0 = u1; u1 = tmp; }
+      if (u0 > t0) t0 = u0;
+      if (u1 < t1) t1 = u1;
+      if (t0 > t1) return -1;
+    }
+    // Z slab
+    const dz = b2 - a2;
+    if (Math.abs(dz) < 1e-9) {
+      if (a2 < -hz || a2 > hz) return -1;
+    } else {
+      let u0 = (-hz - a2) / dz;
+      let u1 = (hz - a2) / dz;
+      if (u0 > u1) { const tmp = u0; u0 = u1; u1 = tmp; }
+      if (u0 > t0) t0 = u0;
+      if (u1 < t1) t1 = u1;
+      if (t0 > t1) return -1;
+    }
+    return t0 >= 0 && t0 <= 1 ? t0 : -1;
+  }
+
+  private readonly wallTmp: Solid[] = [];
+  /** PlayerHost.wallBlocked: blocks clicking indoor switches or picking up items through solid building walls or closed doors. */
+  wallBlocked(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const out = this.wallTmp;
+    out.length = 0;
+    const len = Math.hypot(bx - ax, bz - az);
+    this.player.solids.solidsNear((ax + bx) * 0.5, (az + bz) * 0.5, len * 0.5 + 0.5, out);
+    for (let i = 0; i < out.length; i++) {
+      const s = out[i];
+      if (s.floor || s.round) continue;
+      // Only structural walls and closed doors (wide >= 1.3m span and tall >= 2.0m), never benches, shelves, or vehicles
+      if (Math.max(s.hx, s.hz) < 0.65 || s.y1 - s.y0 < 2.0) continue;
+      let isVeh = false;
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        if (this.vehicles[vi].solid.solid === s) { isVeh = true; break; }
+      }
+      if (isVeh) continue;
+      // If target itself is inside the solid (e.g. a wall-mounted switch embedded in a wall), don't self-block unless ray enters strictly before target
+      const t = ModGame.rayHitSolidT(s, ax, ay, az, bx, by, bz);
+      if (t > 0.01 && t < 0.97) return true;
+    }
+    return false;
+  }
+
+  private readonly chaseTmp: Solid[] = [];
+  /** Spring-arm anti-clipping for 3P chase camera: pulls in before hitting building walls, garage roof/eaves, props, or ground. */
+  private clampChaseCam(
+    ax: number,
+    ay: number,
+    az: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    seated: ModVehicle,
+    out: THREE.Vector3,
+  ): void {
+    const dx = tx - ax;
+    const dy = ty - ay;
+    const dz = tz - az;
+    const segLen = Math.hypot(dx, dy, dz);
+    if (segLen < 1e-4) {
+      out.set(tx, ty, tz);
+      return;
+    }
+    let minT = 1;
+    const solids = this.chaseTmp ?? [];
+    solids.length = 0;
+    this.player?.solids?.solidsNear?.((ax + tx) * 0.5, (az + tz) * 0.5, segLen * 0.5 + 1.0, solids);
+    for (let i = 0; i < solids.length; i++) {
+      const s = solids[i];
+      if (s.floor || s === seated.solid?.solid) continue;
+      if (s.y1 - s.y0 < 0.6) continue;
+      const t = ModGame.rayHitSolidT(s, ax, ay, az, tx, ty, tz);
+      if (t > 0.04 && t < minT) minT = t;
+    }
+    // Check garage pitched roof & eaves volume (y between roofUnderGarage(z) - 0.35 and +0.65 across x ∈ [-7.65, 7.65], z ∈ [-5.65, 5.65])
+    if (this.garage) {
+      const steps = 20;
+      const anchorInGarage = Math.abs(ax) <= 7.15 && Math.abs(az) <= 5.15 && ay < roofUnderGarage(Math.min(5.0, Math.abs(az)));
+      for (let i = 1; i <= steps; i++) {
+        const u = (i / steps) * minT;
+        const px = ax + dx * u;
+        const py = ay + dy * u;
+        const pz = az + dz * u;
+        if (Math.abs(px) <= 7.65 && Math.abs(pz) <= 5.65) {
+          const roofY = roofUnderGarage(Math.min(5.65, Math.abs(pz)));
+          if (anchorInGarage) {
+            if (py >= roofY - 0.38) {
+              minT = Math.min(minT, Math.max(0.18, (i - 1) / steps * minT));
+              break;
+            }
+          } else if (py >= roofY - 0.35 && py <= roofY + 0.72) {
+            minT = Math.min(minT, Math.max(0.18, ((i - 1) / steps) * minT));
+            break;
+          } else if (Math.abs(px) <= 7.35 && Math.abs(pz) <= 5.35 && py >= 3.8 && py <= roofY + 0.55) {
+            minT = Math.min(minT, Math.max(0.18, ((i - 1) / steps) * minT));
+            break;
+          }
+        }
+      }
+    }
+    const pullT = minT < 1 ? Math.max(0.18, minT - 0.42 / segLen) : 1;
+    const cx = ax + dx * pullT;
+    let cy = ay + dy * pullT;
+    const cz = az + dz * pullT;
+    const groundY = this.ground ? this.groundAt(cx, cz) : NaN;
+    if (Number.isFinite(groundY) && cy < groundY + 0.45) cy = groundY + 0.45;
+    out.set(cx, cy, cz);
   }
 
   private markerHidden = false;

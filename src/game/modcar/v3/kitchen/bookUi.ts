@@ -81,7 +81,7 @@ const CSS = `
 `;
 
 export class BookUi {
-  private readonly el: HTMLDivElement;
+  private el: HTMLDivElement | null = null;
   private readonly style: HTMLStyleElement;
   private readonly ownThumbs: PartThumbs | null;
   private readonly thumbs: PartThumbs;
@@ -107,14 +107,21 @@ export class BookUi {
     this.style = document.createElement('style');
     this.style.textContent = CSS;
     document.head.appendChild(this.style);
-    this.el = document.createElement('div');
-    this.el.className = 'mc-frame kt-book';
-    ctx.ui.root.appendChild(this.el);
+    // Keep only the active dish-served reveal card mounted; .kt-book stays unmounted unless explicitly opened.
     this.card = document.createElement('div');
     this.card.className = 'mc-frame kt-reveal';
     ctx.ui.root.appendChild(this.card);
     // (recipe book UI & J hotkey removed per player decision 2026-11-27; dish-served reveal card stays)
     this.offTab = null;
+  }
+
+  private ensureBookEl(): HTMLDivElement {
+    if (!this.el) {
+      this.el = document.createElement('div');
+      this.el.className = 'mc-frame kt-book';
+      this.ctx.ui.root.appendChild(this.el);
+    }
+    return this.el;
   }
 
   private offTab: (() => void) | null = null;
@@ -197,14 +204,16 @@ export class BookUi {
   toggle(open = !this.open): void {
     if (open !== this.open) this.ctx.sound(open ? 'book_open' : 'book_close', 1);
     this.open = open;
-    this.el.classList.toggle('open', open);
     if (open) {
+      this.ensureBookEl().classList.add('open');
       // (to the pinned dish's page, or stay where one was)
       const pin = pinned(this.sys.book);
       if (pin) {
         this.turn(pin.stars);
         this.sel = Math.max(0, this.list.indexOf(pin));
       } else this.turn(this.page);
+    } else {
+      this.el?.classList.remove('open');
     }
     this.dirty = true;
   }
@@ -305,7 +314,7 @@ export class BookUi {
     const kb = getActiveKeybinds();
     const kA = kb.labelOf('moveLeft').replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const kTab = kb.labelOf('inventoryTab').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    this.el.innerHTML = `<h3>食谱本<small>做出来过 ${t.made} / ${t.total} 道 · 完美 ${t.perfect} 道 · 记下的失败搭配 ${book.fails.length} 个</small></h3><div class="tabs">${tabs}<em>${this.list.length > rows * COLS ? `第 ${top + 1}–${shown} 道，共 ${this.list.length} 道` : ''}</em></div><div class="main"><div class="grid">${tiles}</div>${side}</div><div class="foot"><b>滚轮</b>选<b>左键</b>钉住<b>${kA}</b>清单<b>${kTab}</b>关</div>`;
+    this.ensureBookEl().innerHTML = `<h3>食谱本<small>做出来过 ${t.made} / ${t.total} 道 · 完美 ${t.perfect} 道 · 记下的失败搭配 ${book.fails.length} 个</small></h3><div class="tabs">${tabs}<em>${this.list.length > rows * COLS ? `第 ${top + 1}–${shown} 道，共 ${this.list.length} 道` : ''}</em></div><div class="main"><div class="grid">${tiles}</div>${side}</div><div class="foot"><b>滚轮</b>选<b>左键</b>钉住<b>${kA}</b>清单<b>${kTab}</b>关</div>`;
   }
 
   dispose(): void {
@@ -313,7 +322,8 @@ export class BookUi {
     this.offTab?.();
     this.offTab = null;
     window.removeEventListener('keydown', this.key, true);
-    this.el.remove();
+    this.el?.remove();
+    this.el = null;
     this.card.remove();
     this.style.remove();
   }
