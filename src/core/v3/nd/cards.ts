@@ -36,7 +36,7 @@ import wreck2Json from './cards/wreck2.json';
 import wreck3Json from './cards/wreck3.json';
 import factory2Json from './cards/factory2.json';
 import factory3Json from './cards/factory3.json';
-import { registerNdItems } from './items';
+import { ND_BAT_REPAIR, registerNdItems } from './items';
 
 /** a door of a card (its frame: u along the road, v away from it, heights from the floor) */
 export interface CardDoor {
@@ -293,7 +293,7 @@ const SHELF: Record<string, readonly string[]> = {
   sh1: ['food_chips', 'food_chips_ginger', 'food_licorice', 'food_nuts_old', 'nd_chocolate_1', 'nd_chocolate_1', 'nd_chocolate_1', 'nd_peanut_butter'],
   sh2: ['nd_baked_beans', 'nd_tomato_soup', 'nd_tuna', 'food_fish_can', 'nd_cereal', 'nd_coffee_pack', 'food_dumplings'],
   sh3: ['nd_first_aid', 'nd_pills', 'nd_flashlight', 'nd_battery', 'nd_film_pack', 'nd_compass', 'nd_mug', 'junk_candle', 'nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_seeds_watermelon', 'nd_seeds_lemon', 'nd_seeds_rice', 'nd_seeds_onion', 'nd_seeds_cabbage', 'nd_seeds_lettuce', 'nd_seeds_garlic', 'nd_seeds_chili'],
-  sh4: ['fuel.oil', 'nd_tire_kit', 'junk_lamp', 'nd_battery', 'drink_water', 'food_chips', 'nd_plant_pot'],
+  sh4: ['fuel.oil', 'nd_tire_kit', ND_BAT_REPAIR, 'junk_lamp', 'nd_battery', 'drink_water', 'food_chips', 'nd_plant_pot'],
 };
 const COOLER_DRINKS: readonly string[] = ['drink_water', 'drink_soda', 'drink_cola', 'drink_energy', 'drink_beer', 'ing_milk'];
 const STATION_FURNISH: readonly Furnish[] = [
@@ -313,8 +313,8 @@ const STATION_FURNISH: readonly Furnish[] = [
   { spot: 'under_counter', items: ['nd_first_aid', 'drink_spirit', 'nd_pills', 'nd_flashlight'], any: true, chance: 0.6 },
   { spot: 'behind_a', items: ['junk_box_food', 'crate_junk'], any: true, chance: 0.6 },
   { spot: 'behind_b', items: ['junk_mop', 'junk_sign_wet', 'junk_bucket'], any: true, chance: 0.4 },
-  { spot: 'garage_a', items: ['nd_engine_kit', 'nd_tire_kit', 'fuel.oil'], any: true, chance: 0.8 },
-  { spot: 'garage_b', items: ['nd_flashlight', 'nd_battery', 'nd_charger', 'fuel.oil'], any: true, chance: 0.6 },
+  { spot: 'garage_a', items: ['nd_engine_kit', 'nd_tire_kit', ND_BAT_REPAIR, 'fuel.oil'], any: true, chance: 0.8 },
+  { spot: 'garage_b', items: ['nd_flashlight', 'nd_battery', 'nd_charger', ND_BAT_REPAIR, 'fuel.oil'], any: true, chance: 0.6 },
   { spot: 'garage_c', items: ['fuel.jerrycan'], chance: 0.7 },
   { spot: 'garage_d', items: ['tyre.road'], chance: 0.6 },
   { spot: 'garage_e', items: ['part.battery.1', 'junk_jack', 'part.misc'], any: true, chance: 0.5 },
@@ -476,7 +476,7 @@ const STARTER_FURNISH: readonly Furnish[] = [
   { spot: 'er_fa', items: JUNK_IN, any: true, chance: 0.35 },
   { spot: 'er_fb', items: JUNK_IN, any: true, chance: 0.35 },
   ...['a', 'b', 'c', 'd', 'e', 'f'].map((k) => ({ spot: `at_${k}`, items: ATTIC, any: true, chance: 0.45 })),
-  { spot: 'gr_bench_a', items: ['nd_engine_kit', 'nd_tire_kit', 'nd_charger'], any: true, chance: 0.7 },
+  { spot: 'gr_bench_a', items: ['nd_engine_kit', 'nd_tire_kit', ND_BAT_REPAIR, 'nd_charger'], any: true, chance: 0.7 },
   { spot: 'gr_bench_b', items: ['nd_flashlight', 'nd_battery', 'fuel.oil'], any: true, chance: 0.5 },
   ...['a', 'b', 'c', 'd', 'e', 'f'].map((k) => ({ spot: `gr_sh_${k}`, items: GARAGE_SHELF, any: true, chance: 0.45 })),
   { spot: 'gr_fa', items: ['fuel.jerrycan'], chance: 0.6 },
@@ -544,8 +544,8 @@ const GRAVEYARD_FURNISH: readonly Furnish[] = [
  * furniture, tyres and a car's parts the likelier): tools and spare parts by the doors, crates in the middle, the big
  * furniture stored at the far end; what was left on the roofs; a yard's junk about the lanes.
  */
-const CT_DOOR = ['nd_crowbar', 'nd_tire_kit', 'nd_battery', 'nd_charger', 'nd_polisher', 'nd_grinder', 'fuel.oil', 'junk_bucket_paint', 'nd_camera', 'nd_mug', 'nd_coffee_pack', 'pack_old'];
-const CT_MID = ['crate_parts', 'crate_junk', 'junk_crate_plastic', 'junk_box_food', 'nd_engine_kit', 'nd_tire_kit', 'junk_barrel', 'nd_frame', 'nd_seeds_apple'];
+const CT_DOOR = ['nd_crowbar', 'nd_tire_kit', 'nd_battery', 'nd_charger', ND_BAT_REPAIR, 'nd_polisher', 'nd_grinder', 'fuel.oil', 'junk_bucket_paint', 'nd_camera', 'nd_mug', 'nd_coffee_pack', 'pack_old'];
+const CT_MID = ['crate_parts', 'crate_junk', 'junk_crate_plastic', 'junk_box_food', 'nd_engine_kit', 'nd_tire_kit', ND_BAT_REPAIR, 'junk_barrel', 'nd_frame', 'nd_seeds_apple'];
 const CT_FAR = ['nd_cabinet', 'nd_bookshelf', 'nd_sofa', 'nd_dinner_table', 'nd_dinner_chair', 'nd_nightstand', 'nd_fridge', 'junk_chair_wood', 'crate_junk', 'crate_parts'];
 const CT_ROOF = ['nd_battery', 'drink_water', 'food_chips', 'nd_tire_kit', 'nd_crowbar', 'junk_bag_s', 'nd_camera', 'drink_beer'];
 const CT_YARD = ['junk_barrel', 'junk_crate_plastic', 'nd_bucket', 'junk_cone', 'nd_shovel', 'crate_junk', 'junk_trolley', 'junk_jack', 'nd_tire_kit'];
@@ -584,8 +584,8 @@ const RADIO_YARD = ['nd_shovel', 'nd_metal_detector', 'nd_tire_kit', 'crate_part
 const RADIOSTATION_FURNISH: readonly Furnish[] = [
   ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map((k) => ({ spot: `desk_${k}`, items: RADIO_DESK, any: true, chance: 0.6 })),
   ...RADIO_LOCKERS.map((spot) => ({ spot, items: LOCKER, any: true, chance: 0.6 })),
-  { spot: 'ebox', items: ['nd_battery', 'nd_charger', 'nd_flashlight'], any: true, chance: 0.7 },
-  { spot: 'shelf_a', items: ['crate_parts', 'nd_tire_kit', 'nd_battery', 'fuel.oil'], any: true, chance: 0.5 },
+  { spot: 'ebox', items: ['nd_battery', 'nd_charger', ND_BAT_REPAIR, 'nd_flashlight'], any: true, chance: 0.7 },
+  { spot: 'shelf_a', items: ['crate_parts', 'nd_tire_kit', 'nd_battery', ND_BAT_REPAIR, 'fuel.oil'], any: true, chance: 0.5 },
   { spot: 'shelf_b', items: ['nd_flashlight', 'nd_charger', 'junk_transceiver', 'nd_first_aid'], any: true, chance: 0.5 },
   ...['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map((k) => ({ spot: `roof_${k}`, items: RADIO_ROOF, any: true, chance: 0.4 })),
   ...['a', 'b', 'c'].map((k) => ({ spot: `awn_${k}`, items: ['drink_beer', 'nd_mug', 'junk_bag_s', 'food_chips', 'nd_battery'], any: true, chance: 0.5 })),
@@ -599,13 +599,13 @@ const RADIOSTATION_FURNISH: readonly Furnish[] = [
  * spray paint, tyres, chargers, tyre kits, seeds and a car's parts the likelier): spares, tools and stores on the
  * shelves, a works' junk on the floors, a yard's about them.
  */
-const WORKS_SHELF = ['crate_parts', 'crate_junk', 'nd_tire_kit', 'nd_engine_kit', 'nd_battery', 'junk_bucket_paint', 'fuel.oil', 'junk_box_food', 'junk_crate_plastic', 'nd_crowbar', 'nd_polisher', 'nd_grinder', 'nd_charger', 'nd_first_aid', 'nd_coffee_pack', 'nd_seeds_watermelon', 'nd_pills', 'nd_mug', 'nd_plate'];
+const WORKS_SHELF = ['crate_parts', 'crate_junk', 'nd_tire_kit', 'nd_engine_kit', ND_BAT_REPAIR, 'nd_battery', 'junk_bucket_paint', 'fuel.oil', 'junk_box_food', 'junk_crate_plastic', 'nd_crowbar', 'nd_polisher', 'nd_grinder', 'nd_charger', 'nd_first_aid', 'nd_coffee_pack', 'nd_seeds_watermelon', 'nd_pills', 'nd_mug', 'nd_plate'];
 const WORKS_FLOOR = ['junk_barrel', 'junk_crate_plastic', 'crate_junk', 'junk_trolley', 'junk_cone', 'nd_bucket', 'junk_jack', 'nd_chair_fold', 'junk_bucket_old', 'junk_bucket_paint', 'nd_tire_kit', 'pack_old'];
 const WORKS_YARD = ['junk_barrel', 'junk_cone', 'nd_shovel', 'crate_junk', 'junk_trolley', 'junk_jack', 'nd_tire_kit', 'fuel.jerrycan', 'nd_plate', 'junk_crate_plastic', 'junk_bucket_paint'];
 /** a shelving unit's spots (nd/_props.py shelving: its boards at 1.02 and 1.62, three to a board) */
 const shelfSpots = (k: number): string[] => ['102', '162'].flatMap((b) => [0, 1, 2].map((i) => `sh${k}_${b}_${i}`));
 const FACTORY1_FURNISH: readonly Furnish[] = [
-  ...Array.from({ length: 30 }, (_, k) => ({ spot: `f_${String(k).padStart(2, '0')}`, items: [...WORKS_FLOOR, 'nd_tire_kit', 'nd_engine_kit', 'crate_parts', 'nd_plate', 'nd_seeds_watermelon', 'nd_charger'], any: true, chance: 0.5 })),
+  ...Array.from({ length: 30 }, (_, k) => ({ spot: `f_${String(k).padStart(2, '0')}`, items: [...WORKS_FLOOR, 'nd_tire_kit', 'nd_engine_kit', ND_BAT_REPAIR, 'crate_parts', 'nd_plate', 'nd_seeds_watermelon', 'nd_charger'], any: true, chance: 0.5 })),
   ...Array.from({ length: 24 }, (_, k) => ({ spot: `g_${String(k).padStart(2, '0')}`, items: WORKS_YARD, any: true, chance: 0.4 })),
   ...['st0', 'st1'].flatMap((u) => ['102', '162'].flatMap((b) => [0, 1].map((i) => ({ spot: `${u}_${b}_${i}`, items: WORKS_SHELF, any: true, chance: 0.6 })))),
   ...'abcde'.split('').map((k) => ({ spot: `table_${k}`, items: ['nd_mug', 'nd_coffee_pack', 'nd_coffee_machine', 'nd_pills', 'junk_clockradio', 'nd_flashlight', 'nd_battery', 'nd_charger', 'nd_frame', 'junk_lamp'], any: true, chance: 0.6 })),
@@ -628,8 +628,8 @@ const FACTORY3_FURNISH: readonly Furnish[] = [
  * tries and 60 more; a shelf 4 and 6; in each nose two of its valuables; in the nacelles 4 and 6 market goods): a
  * technician's leavings about the towers, spares on the kiosks' shelves, a keepsake in each nose, a lunch up top.
  */
-const WIND_GROUND = ['nd_tire_kit', 'crate_parts', 'junk_barrel', 'nd_shovel', 'nd_metal_detector', 'junk_cone', 'fuel.jerrycan', 'nd_engine_kit', 'junk_crate_plastic', 'nd_battery', 'nd_plate'];
-const WIND_SHELF = ['nd_battery', 'nd_charger', 'nd_flashlight', 'nd_first_aid', 'crate_parts', 'fuel.oil', 'nd_tire_kit'];
+const WIND_GROUND = ['nd_tire_kit', 'crate_parts', 'junk_barrel', 'nd_shovel', 'nd_metal_detector', 'junk_cone', 'fuel.jerrycan', 'nd_engine_kit', ND_BAT_REPAIR, 'junk_crate_plastic', 'nd_battery', 'nd_plate'];
+const WIND_SHELF = ['nd_battery', 'nd_charger', ND_BAT_REPAIR, 'nd_flashlight', 'nd_first_aid', 'crate_parts', 'fuel.oil', 'nd_tire_kit'];
 const WIND_NOSE = ['nd_camera', 'nd_bobble_1', 'nd_bobble_2', 'nd_bobble_3', 'nd_bobble_4', 'junk_trumpet', 'nd_wooden_hand', 'nd_frame'];
 const WIND_NACELLE = ['food_chips', 'nd_chocolate_1', 'drink_cola', 'drink_water', 'nd_tuna', 'nd_baked_beans', 'drink_energy', 'nd_coffee_pack', 'food_nuts_old', 'nd_peanut_butter'];
 const WINDFARM_FURNISH: readonly Furnish[] = [
@@ -653,7 +653,7 @@ const FARM_SMALL = ['nd_seeds_apple', 'nd_seeds_potato', 'nd_seeds_tomato', 'nd_
 const FARM_ANY = [...FARM_SMALL, 'nd_shovel', 'nd_bucket', 'nd_water_can', 'nd_plant_pot', 'tyre.road'];
 const CAMP_MARKET = ['pack_hike', 'pack_old', 'kit_pot', 'kit_pan', 'nd_chair_fold', 'nd_flashlight', 'nd_first_aid', 'nd_baked_beans', 'nd_tuna', 'nd_tomato_soup', 'nd_cereal', 'food_chips', 'nd_coffee_pack', 'nd_coffee_machine', 'drink_water', 'drink_beer', 'nd_engine_kit', 'nd_tire_kit'];
 const SACRED = ['nd_metal_detector', 'nd_shovel', 'nd_frame', 'nd_wooden_hand', 'junk_candle', 'crate_junk', 'nd_pills', 'nd_tire_kit', ...ROAD_SMALL];
-const SCRAP_SMALL = ['nd_tape_01', 'nd_engine_kit', 'nd_tire_kit', 'nd_crowbar', 'junk_transceiver', 'fuel.oil', 'nd_plate', 'nd_first_aid', 'nd_charger', 'part.battery.1'];
+const SCRAP_SMALL = ['nd_tape_01', 'nd_engine_kit', 'nd_tire_kit', ND_BAT_REPAIR, 'nd_crowbar', 'junk_transceiver', 'fuel.oil', 'nd_plate', 'nd_first_aid', 'nd_charger', 'part.battery.1'];
 const SCRAP = [...SCRAP_SMALL, 'crate_parts', 'tyre.road', 'junk_clockradio', 'fuel.jerrycan', 'junk_jack'];
 /** spots named <prefix>_0…n−1 holding one of `items` with `chance` */
 const row = (prefix: string, n: number, items: readonly string[], chance: number): Furnish[] => Array.from({ length: n }, (_, i) => ({ spot: `${prefix}_${i}`, items, any: true, chance }));
@@ -915,6 +915,19 @@ export const ND_KIT_FROM_M_V9: Readonly<Record<string, number>> = {
   nd_metal_detector: 90_000,
 };
 
+/** World v10 (Compact Pacing 0 -> 60 km) prefab distance gates: aligns tools, furniture, vinyl turntable/records (31 km+), and 3-tier seeds (21/32/44 km). */
+export const ND_KIT_FROM_M_V10: Readonly<Record<string, number>> = {
+  nd_grinder: 8_000,
+  nd_polisher: 10_000,
+  kit_stove: 10_000,
+  nd_coffee_machine: 13_000,
+  nd_cot: 16_000,
+  nd_plant_pot: 20_000,
+  junk_record: 31_000,
+  nd_fridge: 33_000,
+  nd_metal_detector: 38_000,
+};
+
 const ND_RETIRED_V9: ReadonlySet<string> = new Set(['flare_gun', 'hammer_1', 'hammer_2', 'hammer_3', 'kit_board', 'kit_spice']);
 const ND_SEEDS_T2: ReadonlySet<string> = new Set(['nd_seeds_chili', 'nd_seeds_apple', 'nd_seeds_lemon']);
 const LOCKED_FIRST_AID_SPOT = /^(lk\d|store_b$|ut_a$|cl0$|cl1$)/;
@@ -928,8 +941,19 @@ function v9MinM(id: string): number {
   return ND_KIT_FROM_M_V9[id] ?? 0;
 }
 
+function v10MinM(id: string): number {
+  if (id.startsWith('nd_seeds_')) {
+    if (id === 'nd_seeds_watermelon') return 44_000;
+    if (ND_SEEDS_T2.has(id)) return 32_000;
+    return 21_000;
+  }
+  if (id === 'junk_vinyl' || id.startsWith('nd_vinyl_')) return 31_000;
+  return ND_KIT_FROM_M_V10[id] ?? 0;
+}
+
 /** the things a building's spots hold for a seed: the same every visit (`s`: how far along the road, for km-gated high-tier kits); nothing at the spots in `skip` */
 export function furnishOf(b: NdBuilding, seed: number, s: number, out: PrefabThing[], skip?: ReadonlySet<string>, worldVersion?: number): void {
+  const isV10 = (worldVersion ?? 0) >= 10;
   const isV9 = (worldVersion ?? 0) >= 9;
   const spots = new Map(b.geo.spots.map((sp) => [sp.name, sp]));
   b.furnish.forEach((f, i) => {
@@ -938,9 +962,15 @@ export function furnishOf(b: NdBuilding, seed: number, s: number, out: PrefabThi
     const r = new Rng(hash2(seed | 0, i, 0x7a5e));
     if (f.chance !== undefined && r.next() >= f.chance) return;
     // (the old game's kinds, with a dot, as they are: the places make them what they are in ModCar; km-gate high-tier ND kits)
-    const allowFirstAid = !isV9 || (LOCKED_FIRST_AID_SPOT.test(f.spot) && s >= 50_000 && (hash2(seed | 0, i, 0xfa1d) & 0xff) < 46);
+    const firstAidMinM = isV10 ? 22_000 : 50_000;
+    const allowFirstAid = !isV9 || (LOCKED_FIRST_AID_SPOT.test(f.spot) && s >= firstAidMinM && (hash2(seed | 0, i, 0xfa1d) & 0xff) < 46);
     const known = f.items.filter((id) => {
       if (!(id.includes('.') || hasItem(id))) return false;
+      if (isV10) {
+        if (ND_RETIRED_V9.has(id)) return false;
+        if (id === 'nd_first_aid' && !allowFirstAid) return false;
+        return v10MinM(id) <= s;
+      }
       if (isV9) {
         if (ND_RETIRED_V9.has(id)) return false;
         if (id === 'nd_first_aid' && !allowFirstAid) return false;

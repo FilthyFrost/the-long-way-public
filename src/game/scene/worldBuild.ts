@@ -906,12 +906,17 @@ export class MeadowSample {
 }
 const ms = new MeadowSample();
 
+/** (world version 11) how far either side of the road no grass stands under a gate's tunnel: its lid's half width (m) */
+const TUNNEL_BARE = 44;
+
 /** what the grass is at (x, z) (MeadowSample), as the grass of a tile has always read it */
 export function meadowSample(world: World, x: number, z: number, out: MeadowSample): MeadowSample {
   world.shape(x, z, tp);
   out.y = tp.bed;
   // (… nor on the sand of a sea beach or a sterile salt pan)
   out.bare = tp.bridge > 0.02 || tp.pan > 0.1 || tp.wl > tp.bed - (tp.wkind === 3 ? 1.3 : 0.45) || tp.site > 0.5 || (tp.plot > 0.999 && world.plotBare(x, z)) || world.sites.bareAt(x, z) ? 1 : 0;
+  // (world version 11: … nor under a gate's tunnel — its floor, and the cut behind the vault's walls under the lid)
+  if (!out.bare && world.rules.version >= 11 && tp.d < TUNNEL_BARE && tp.d > -TUNNEL_BARE && world.gates.tunnelAt(tp.s) > 0) out.bare = 1;
   // (V5: no grass on a geothermal field's springs and vents)
   if (!out.bare && world.earth) {
     const vents = ventsNear(world, tp.s, x, z, 0, ventTpOf(), ventSs);

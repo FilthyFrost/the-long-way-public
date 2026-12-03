@@ -53,8 +53,15 @@ export function regionsAlong(plan: RoadPlan, toM: number): RoadRegion[] {
   return out;
 }
 
-/** how far ahead of a place its wardrobe looks (m) */
-export const CLIMATE_AHEAD_M = 10_000;
+/** how far ahead of a place its wardrobe looks (m): 3.5 km (~2 v10 1.7 km biomes) */
+export const CLIMATE_AHEAD_M = 3_500;
+/** Legacy v7-v9 climate lookahead distance (m). */
+export const CLIMATE_AHEAD_M_V9 = 10_000;
+
+/** Version-aware climate lookahead distance (m): 3.5 km in v10 (1.7 km biomes), 10 km in legacy v7-v9. */
+export function climateAheadMFor(version: number): number {
+  return version >= 10 ? CLIMATE_AHEAD_M : CLIMATE_AHEAD_M_V9;
+}
 
 /**
  * What the road is like at a point of it and on from there: cold where it is in the cold or comes into it within

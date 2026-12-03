@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import type { World } from '../../core/world/terrain';
 import { TerrainPoint } from '../../core/world/terrain';
 import { SpineSample } from '../../core/world/spine';
-import { hasHeroPeak, heroPeakOf, type HeroPeak } from '../../core/world/earth/heroPeaks';
+import { HERO_SHOWN_AFTER, HERO_SHOWN_BEFORE, hasHeroPeak, heroFlankAt, heroPeakOf, type HeroPeak } from '../../core/world/earth/heroPeaks';
 import { rock } from '../../core/earth/rocks';
 import { BIOMES } from '../../core/world/biomes';
 import { hexOf, stoneColour } from '../../core/world/earth/palette';
@@ -185,7 +185,7 @@ export class HeroPeakView {
     this.planS = s;
     const keep = new Set<number>();
     for (const p of earth.pieces) {
-      if (p.end < s - 6000 || p.start > s + 12000 || !hasHeroPeak(p)) continue;
+      if (p.end < s - HERO_SHOWN_AFTER || p.start > s + HERO_SHOWN_BEFORE || !hasHeroPeak(p)) continue;
       keep.add(p.index);
       if (this.live.has(p.index)) continue;
       const peak = heroPeakOf(this.world, p, this.tp, this.st);
@@ -211,8 +211,20 @@ export class HeroPeakView {
       }
       this.live.delete(k);
     }
+    // (the last guard: a peak whose flank would stand over the road here, or a little way on, is not drawn — its
+    // placing keeps it under the road, core/world/earth/heroPeaks.ts, and this holds whatever a world may deal)
     let n = 0;
-    for (const l of this.live.values()) if (l.mesh) n++;
+    for (const l of this.live.values()) {
+      if (!l.mesh || !l.peak) continue;
+      let over = false;
+      for (const ahead of [0, 400, 1000]) {
+        this.world.spine.at(Math.max(0, s + ahead), this.st);
+        if (heroFlankAt(l.peak, Math.hypot(this.st.x - l.peak.x, this.st.z - l.peak.z)) > this.st.y - 15) over = true;
+      }
+      l.mesh.visible = !over;
+      if (l.steam) l.steam.visible = !over;
+      if (!over) n++;
+    }
     this.peaks = n;
   }
 

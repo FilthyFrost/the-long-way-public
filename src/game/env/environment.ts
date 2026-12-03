@@ -15,9 +15,9 @@ import { waterUniforms } from '../render/water';
 import { globals } from '../render/shaderlib';
 import { Look, computeLook } from './colorScript';
 import { Precipitation, type PrecipKind } from './precip';
-import { skyUniforms } from './sky';
+import { ensureNightSkyTexture, getNightSkyInfo, skyUniforms, type NightSkyBakeInfo } from './sky';
 import { Clouds } from './clouds';
-import { LightState, STYLE, lightAt, styleOf } from '../render/style';
+import { LightState, STYLE, lightAt, morningWeightAt, setMorningHourContext, styleOf } from '../render/style';
 import type { PlaceSky } from '../../core/world/earth/palette';
 import { mistAt, type Mist } from './mist';
 
@@ -77,6 +77,10 @@ export class Environment {
   private initCloudsStarted = false;
   private shotKey = '';
   private lastCover = 0.3;
+  private smoothedCover = NaN;
+  /** C1–C3 adjustable multiplier for cloud angular drift speed (1.0 ≈ 8–15°/min) */
+  cloudDriftRate = STYLE.clouds.driftRate ?? 1.0;
+  private readonly qualityTier: 'high' | 'med' | 'low';
   private readonly cloudDrift = new THREE.Vector2();
   private readonly moonUp = new THREE.Vector3();
   /** the layers above the heaps (V1b): how far their winds have carried them, the light at their heights */
@@ -96,18 +100,137 @@ export class Environment {
   constructor(
     private readonly core: RenderCore,
     readonly seed: number,
-    opts: { hour?: number; weather?: string; stage?: number; slow?: boolean; world?: number } = {},
+    opts: { hour?: number; weather?: string; stage?: number; slow?: boolean; world?: number; moon?: number | 'new' | 'half' | 'full' } = {},
   ) {
     // (the weather that only changes slowly, docs/V3/plan/finish.md §十二: asked for by the game; a world of version 7
     // has one sky's cloud for the whole of it; version 9 gates climate extremes by road distance)
     this.weather = new WeatherSystem(seed, { slow: !!opts.slow, oneSky: !!opts.slow && (opts.world ?? 0) >= 7, worldVersion: opts.world });
     this.state = this.weather.state;
     if (opts.hour !== undefined && Number.isFinite(opts.hour)) this.clock.setHour(opts.hour, 0);
+    if (opts.moon !== undefined) this.setMoonPhase(opts.moon);
+    else if (typeof location !== 'undefined' && location.search) {
+      const m = new URLSearchParams(location.search).get('moon');
+      if (m !== null && m !== '') {
+        if (m === 'new' || m === 'half' || m === 'full') this.setMoonPhase(m);
+        else {
+          const n = Number(m);
+          if (Number.isFinite(n)) this.setMoonPhase(n);
+        }
+      }
+    }
     if (opts.weather && (WEATHER_KINDS as readonly string[]).includes(opts.weather)) this.weather.force = opts.weather as WeatherKind;
     if (opts.stage !== undefined && Number.isFinite(opts.stage)) this.weather.stage = opts.stage;
     this.precip = new Precipitation(core.scene, core.quality.density);
     const q = core.quality.msaa >= 4 ? 'high' : core.quality.msaa >= 2 ? 'med' : 'low';
-    this.clouds = new Clouds(core.renderer, seed, { size: STYLE.clouds.cubeSize[q], steps: STYLE.clouds.steps[q] });
+    this.qualityTier = q;
+    this.clouds = new Clouds(core.renderer, seed, {
+      size: STYLE.clouds.cubeSize[q],
+      steps: STYLE.clouds.steps[q],
+      relayFadeS: STYLE.clouds.relayFadeS,
+    });
+    ensureNightSkyTexture(core.renderer, q);
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __rtSky?: unknown }).__rtSky = {
+        setMoon: (phase: number | 'new' | 'half' | 'full' | null) => this.setMoonPhase(phase),
+        setHour: (hour: number) => {
+          this.clock.setHour(hour, this.lastTime);
+          this.cloudsNow = true;
+          this.shotKey = '';
+        },
+        setCloudDriftRate: (rate: number) => this.setCloudDriftRate(rate),
+        redrawClouds: (instant = true) => {
+          if (!this.clouds) return;
+          this.clouds.drawAll(this.camX, this.camZ, this.lastCover, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, this.lastTime, instant);
+          this.syncCloudUniforms(true);
+        },
+        rebakeNightSky: (tier?: 'high' | 'med' | 'low') => ensureNightSkyTexture(this.core.renderer, tier ?? this.qualityTier, true),
+        state: () => this.skyDebugState(),
+      };
+    }
+  }
+
+  /** Set moon phase override for preview/screenshots ('new'=0, 'half'=0.25, 'full'=0.5, null=monthly cycle). */
+  setMoonPhase(phase: number | 'new' | 'half' | 'full' | null): void {
+    if (phase === null) this.clock.moonOverride = null;
+    else if (phase === 'new') this.clock.moonOverride = 0;
+    else if (phase === 'half') this.clock.moonOverride = 0.25;
+    else if (phase === 'full') this.clock.moonOverride = 0.5;
+    else if (Number.isFinite(phase)) this.clock.moonOverride = ((phase % 1) + 1) % 1;
+    this.shotKey = '';
+  }
+
+  /** Tune cloud angular drift speed multiplier (1.0 ≈ 8–15°/min). */
+  setCloudDriftRate(rate: number): void {
+    if (Number.isFinite(rate) && rate >= 0) this.cloudDriftRate = rate;
+  }
+
+  /** Diagnostic snapshot of sky, morning tint, moon phase, night sky bake, and dual-texture cloud relay. */
+  skyDebugState(): {
+    hour: number;
+    morningWeight: number;
+    moonPhase: number;
+    moonLit: number;
+    nightSky: NightSkyBakeInfo;
+    cloudCover: number;
+    cloudBlend: number;
+    cloudFading: boolean;
+    cloudDrift: [number, number];
+    cloudShiftA: [number, number];
+    cloudShiftB: [number, number];
+  } {
+    const mp = this.sky.moonPhase;
+    return {
+      hour: this.sky.hour,
+      morningWeight: morningWeightAt(this.sky.hour),
+      moonPhase: mp,
+      moonLit: 1 - Math.abs(mp * 2 - 1),
+      nightSky: getNightSkyInfo(this.core.renderer),
+      cloudCover: this.lastCover,
+      cloudBlend: this.clouds?.relayBlend ?? 0,
+      cloudFading: this.clouds?.isFading ?? false,
+      cloudDrift: [this.cloudDrift.x, this.cloudDrift.y],
+      cloudShiftA: [skyUniforms.uCloudShiftA.value.x, skyUniforms.uCloudShiftA.value.y],
+      cloudShiftB: [skyUniforms.uCloudShiftB.value.x, skyUniforms.uCloudShiftB.value.y],
+    };
+  }
+
+  private syncCloudUniforms(resolveAllCarFaces = false, resolveCar = true): void {
+    if (!this.clouds) return;
+    if (!this.clouds.isReady) {
+      skyUniforms.uCloudsOn.value = 0;
+      return;
+    }
+    const curAnchorX = this.camX - this.cloudDrift.x;
+    const curAnchorZ = this.camZ - this.cloudDrift.y;
+    const setShift = (out: THREE.Vector2, ax: number, az: number): void => {
+      let sx = curAnchorX - ax;
+      let sz = curAnchorZ - az;
+      const len = Math.hypot(sx, sz);
+      if (len > 1800) {
+        const s = 1800 / len;
+        sx *= s;
+        sz *= s;
+      }
+      out.set(sx, sz);
+    };
+    setShift(skyUniforms.uCloudShiftA.value, this.clouds.frontCentreAnchor.x, this.clouds.frontCentreAnchor.y);
+    setShift(skyUniforms.uCloudShiftB.value, this.clouds.nextCentreAnchor.x, this.clouds.nextCentreAnchor.y);
+    skyUniforms.tCloudsA.value = this.clouds.frontTexture;
+    skyUniforms.tCloudsB.value = this.clouds.nextTexture;
+    skyUniforms.uCloudBlend.value = this.clouds.relayBlend;
+    skyUniforms.tClouds.value = this.clouds.carTexture;
+    skyUniforms.uCloudsOn.value = 1;
+    if (resolveCar) {
+      this.clouds.stepCarReflection(
+        skyUniforms.uCloudShiftA.value,
+        skyUniforms.uCloudShiftB.value,
+        skyUniforms.uCloudHeight.value,
+        skyUniforms.uCloudNight.value.x,
+        skyUniforms.uCloudNight.value.y,
+        skyUniforms.uMoonDir.value,
+        resolveAllCarFaces,
+      );
+    }
   }
 
   /** Defer synchronous initial cloud cubemap draw until shader compilation finishes. */
@@ -132,18 +255,30 @@ export class Environment {
       this.cloudsNow = false;
       this.deferClouds = false;
       this.initCloudsStarted = false;
+      this.syncCloudUniforms(true);
     }
     return res;
   }
 
   /** Screenshot mode: draw the whole cloud cube if the camera, light or cover changed since the last one. */
   prepareShot(): void {
+    ensureNightSkyTexture(this.core.renderer, this.qualityTier);
     if (!this.clouds) return;
     const d = globals.uSunDir.value;
-    const key = [Math.round(this.camX / 50), Math.round(this.camZ / 50), d.x.toFixed(3), d.y.toFixed(3), d.z.toFixed(3), this.lastCover.toFixed(2), skyUniforms.uSunVis.value.toFixed(2)].join(',');
+    const key = [
+      Math.round(this.camX / 50),
+      Math.round(this.camZ / 50),
+      d.x.toFixed(3),
+      d.y.toFixed(3),
+      d.z.toFixed(3),
+      this.lastCover.toFixed(2),
+      skyUniforms.uSunVis.value.toFixed(2),
+      this.sky.moonPhase.toFixed(2),
+    ].join(',');
     if (key === this.shotKey) return;
     this.shotKey = key;
-    this.clouds.drawAll(this.camX, this.camZ, this.lastCover, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, this.lastTime);
+    this.clouds.drawAll(this.camX, this.camZ, this.lastCover, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, this.lastTime, true);
+    this.syncCloudUniforms(true);
   }
 
   /**
@@ -159,8 +294,26 @@ export class Environment {
     // (a cut of the clock — a night slept through, the hour set by hand: the weather is as the schedule has it at
     // once; one's eyes were shut. docs/V3/plan/finish.md §十二 7)
     const dh = Math.abs(sky.hour - this.lastHour);
-    if (Math.min(dh, 24 - dh) > 0.5) this.weather.cut();
+    const clockCut = !Number.isNaN(this.lastHour) && Math.min(dh, 24 - dh) > 0.5;
+    if (clockCut) {
+      this.weather.cut();
+      if (!this.shotMode && !this.deferClouds) this.cloudsNow = true;
+    }
     this.lastHour = sky.hour;
+    // (world version 11) in a gate between two belts the weather is the next country's as one comes out: under a
+    // tunnel one's eyes are shut on it (the sky's clouds laid afresh once past its crest); in a pass's cut, between
+    // its walls, it turns as fast as the ground does
+    if (world && roadS !== undefined && world.rules.version >= 11) {
+      const g = world.gates.near(roadS);
+      const inGate = g !== null && (g.kind === 'tunnel' ? roadS > g.s0 && roadS < g.s1 : g.kind === 'pass' && Math.abs(roadS - g.s) < 70);
+      if (inGate) {
+        this.weather.cutCountry();
+        if (g!.kind === 'tunnel' && roadS > g!.s + 60 && this.gateDone !== g!.chapter) {
+          this.gateDone = g!.chapter;
+          if (!this.shotMode && !this.deferClouds) this.cloudsNow = true;
+        }
+      }
+    }
 
     // weather advances in fixed steps so its slow state is reproducible (from the system's own state: the
     // dials' copy of it is made again each frame)
@@ -207,9 +360,14 @@ export class Environment {
     }
     skyUniforms.uBolt.value.w = this.flash;
 
-    // ---- light and sky
+    // ---- light and sky (C4: smooth morning tint fade-in/out across 01:00–04:00 and 10:30–14:30)
     const look = this.look;
-    computeLook(sky, w, BIOMES[ba].id, BIOMES[bb].id, bt, look);
+    setMorningHourContext(sky.hour);
+    try {
+      computeLook(sky, w, BIOMES[ba].id, BIOMES[bb].id, bt, look);
+    } finally {
+      setMorningHourContext(null);
+    }
     globals.uSunDir.value.copy(look.dir);
     globals.uSunColor.value.copy(look.sun);
     globals.uSkyColor.value.copy(look.amb);
@@ -308,7 +466,8 @@ export class Environment {
       skyUniforms.uBelt.value.set(l * 1.05, l * 0.62, l * 0.74, k);
       skyUniforms.uRise.value = THREE.MathUtils.clamp(0.015 - sky.sunY * 0.9, 0.012, 0.11);
     }
-    skyUniforms.uStars.value = look.stars * (1 - Math.min(1, w.cloud * 0.9 + w.fog + w.dust));
+    // C5: keep stars bright in open sky gaps between scattered fair-night clouds; only overcast/fog/dust masks the dome
+    skyUniforms.uStars.value = look.stars * (1 - Math.min(1, w.overcast * 0.92 + w.cloud * 0.22 + w.fog + w.dust));
     {
       // the night sky (V1): how clear the place's air is, the night's meteors (a shower one night in three, a few
       // strays on the rest), the moon's phase, the stars' turn about the pole through the night
@@ -334,18 +493,36 @@ export class Environment {
     skyUniforms.uStorm.value.set(Math.cos(w.windDir) * upwind, Math.sin(w.windDir) * upwind, w.front, Math.min(1, w.fall * 1.4));
     skyUniforms.uDeck.value.set(deck, w.rain * 0.7, this.cloudOff.x, this.cloudOff.y);
     skyUniforms.uDeckLit.value.copy(look.cloudMid);
-    // the far bank of cloud thins out as the deck closes over and is gone in rain, fog and dust
-    skyUniforms.uBank.value = 0.85 * (1 - deck) * (1 - Math.min(1, w.rain + w.fog + w.dust + w.snow));
+    // the far bank of cloud thins out as the deck closes over, fades away on clear nights for the Milky Way, and is gone in rain/fog/dust
+    skyUniforms.uBank.value = 0.85 * (1 - deck) * (1 - Math.min(1, w.rain + w.fog + w.dust + w.snow)) * (1 - sky.night * (1 - deck));
     skyUniforms.uBankLit.value.copy(look.cloudLit);
     skyUniforms.uBankShade.value.copy(look.cloudShade);
     skyUniforms.uDeckShade.value.copy(look.cloudUnder);
     if (this.clouds) {
       this.clouds.setStormDeck(stormDeck);
       this.clouds.setLight({ sunDir: sky.sunY > -0.05 ? globals.uSunDir.value : this.moonUp.set(sky.moonX, Math.max(sky.moonY, 0.1), sky.moonZ), lit: look.cloudLit, mid: look.cloudMid, shade: look.cloudShade, under: look.cloudUnder, haze: look.fog });
-      skyUniforms.tClouds.value = this.clouds.texture;
-      skyUniforms.uCloudsOn.value = 1;
-      this.cloudDrift.x += this.wind.x * dt * 0.9;
-      this.cloudDrift.y += this.wind.z * dt * 0.9;
+      // C1: real-time sky lighting color modulation on clouds every frame (no stale baked daylight tint)
+      skyUniforms.uCloudLit.value.copy(look.cloudLit);
+      skyUniforms.uCloudMid.value.copy(look.cloudMid);
+      skyUniforms.uCloudShade.value.copy(look.cloudShade);
+      skyUniforms.uCloudUnder.value.copy(look.cloudUnder);
+      skyUniforms.uCloudHaze.value.copy(look.fog);
+      const moonLit = 1 - Math.abs(sky.moonPhase * 2 - 1);
+      const moonUpVis = THREE.MathUtils.smoothstep(sky.moonY, -0.05, 0.22);
+      const nightCloudK = sky.night * (1 - Math.min(1, deck * 0.85 + w.rain * 0.7));
+      skyUniforms.uCloudNight.value.set(nightCloudK, moonLit * moonUpVis);
+      skyUniforms.uCloudHeight.value = this.cloudBase + 650;
+      // C1: the clouds drift so that one sees them go — a calm day's 14 m/s (some four times what they did when
+      // they looked dead, half the 28 m/s of world 10's first cut: with heaps their old size again, a sky
+      // re-projected between its redraws leans the less the less it has moved); adjustable via cloudDriftRate
+      const wLen = Math.hypot(this.wind.x, this.wind.z);
+      const wDirX = wLen > 1e-4 ? this.wind.x / wLen : Math.cos(w.windDir);
+      const wDirZ = wLen > 1e-4 ? this.wind.z / wLen : Math.sin(w.windDir);
+      const cloudSpeed = Math.max(14, wLen * 3.0) * this.cloudDriftRate;
+      const cVelX = wDirX * cloudSpeed;
+      const cVelZ = wDirZ * cloudSpeed;
+      this.cloudDrift.x += cVelX * dt;
+      this.cloudDrift.y += cVelZ * dt;
       // fair-weather heaps even on a clear day: the painted sky needs its clouds — but they are the day's heat's, as
       // real cumulus are: few in the cool of the morning, most of an afternoon, melting away after sunset (V1: the
       // night clear for its stars)
@@ -355,16 +532,30 @@ export class Environment {
       // (a fair night's own clouds thin too where its sky is the show; not a front's, nor rain's)
       const fair = 1 - Math.min(1, w.rain + w.snow + w.overcast * 1.4);
       // (the place's share of heaps rules all a fair sky's cover, the weather's own clouds too)
-      const cover = Math.min(1, 0.3 * diurnal * this.heapShare + w.cloud * 0.75 * (1 - 0.7 * this.nightShow * fair) * (1 + (this.heapShare - 1) * fair));
+      const targetCover = Math.min(1, 0.3 * diurnal * this.heapShare + w.cloud * 0.75 * (1 - 0.7 * this.nightShow * fair) * (1 + (this.heapShare - 1) * fair));
+      // C2: smooth weather-cover transitions (~3.5 s) so sudden weather changes never pop the whole sky
+      if (dt === 0 || Number.isNaN(this.smoothedCover) || this.cloudsNow || clockCut || this.shotMode) {
+        this.smoothedCover = targetCover;
+      } else {
+        this.smoothedCover += (targetCover - this.smoothedCover) * (1 - Math.exp(-dt / 3.5));
+      }
+      const cover = this.smoothedCover;
       this.lastCover = cover;
+      this.clouds.advanceRelay(dt);
+      let resolvedAll = false;
       if (this.shotMode || this.deferClouds) {
         // drawn in prepareShot() or sliced during startup barrier
       } else if (this.cloudsNow) {
-        this.clouds.drawAll(this.camX, this.camZ, cover, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, time);
+        this.clouds.drawAll(this.camX, this.camZ, cover, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, time, false);
         this.cloudsNow = false;
+        resolvedAll = true;
       } else if (dt > 0 && !this.skipCloudsUpdate) {
-        this.clouds.update(this.camX, this.camZ, cover, 600, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, time);
+        // Bake next relay cubemap 5.5 s ahead in wind & shape evolution; pass flushCoverJump=Infinity so
+        // live weather shifts always crossfade smoothly through the back cubemap with zero 5-face stalls.
+        this.clouds.update(this.camX, this.camZ, cover, 600, this.cloudDrift.x, this.cloudDrift.y, this.cloudBase, this.towerShare, time, cVelX * 5.5, cVelZ * 5.5, 5.5, Infinity);
       }
+      const canResolveCar = !this.shotMode && !this.deferClouds && (resolvedAll || (dt > 0 && !this.skipCloudsUpdate));
+      this.syncCloudUniforms(resolvedAll, canResolveCar);
     }
     this.updateLayers(dt, sky, w, ba, bb, bt, world);
     // cloud shadows drift with the same wind; they fade as the sky closes over or the light goes
@@ -422,6 +613,8 @@ export class Environment {
 
   /** the hour at the last update (a jump of it is a cut of the clock) */
   private lastHour = NaN;
+  /** (world version 11) the gate whose tunnel the sky's clouds were last laid afresh in (its chapter) */
+  private gateDone = -1;
   /** the heaps' share of the fair-weather cover (the place's, less when the night is the show) and how far they tower */
   private heapShare = 1;
   /** how much the night's sky is the show (stars, the Milky Way, an aurora, meteors): the fair weather's own clouds thin for it */
@@ -480,7 +673,7 @@ export class Environment {
     ld.w += this.wind.z * dt * 1.5;
     skyUniforms.uLayerDrift.value.copy(ld);
     // the light on them by their height: a high cloud still has the sun some minutes after the ground has lost it
-    lightAt(Math.min(70, elev + 2.6), !sky.afternoon, this.hiLight);
+    lightAt(Math.min(70, elev + 2.6), morningWeightAt(sky.hour), this.hiLight);
     skyUniforms.uHighLit.value.copy(look.cloudLit).lerp(this.hiLight.cloudLit.multiplyScalar(look.sunVis * 0.9 + 0.1), golden);
     skyUniforms.uMidLit.value.copy(look.cloudLit);
     skyUniforms.uLayerShade.value.copy(look.cloudShade);

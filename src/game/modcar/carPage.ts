@@ -12,6 +12,7 @@ import type { Build, Category } from '../../core/modcar/types';
 import { hasSystemModifier, isTextInputTarget } from '../input';
 import { getActiveKeybinds } from '../keybinds';
 import type { TabPage } from './kernel/context';
+import { playUiSfx } from './uiAudio';
 
 const CSS = `
 .mc-carpage { position: absolute; z-index: 6; left: 50%; top: 53%; transform: translate(-50%, -50%); width: 620px; max-height: 540px; padding: 16px 22px 12px; display: none; flex-direction: column; pointer-events: auto; font-size: 14px; }
@@ -100,15 +101,24 @@ export class CarPage {
     e.preventDefault();
     if (e.repeat) return;
     const kb = getActiveKeybinds();
-    if (e.code === 'Escape' || kb.matches(e.code, 'inventoryTab')) this.host.closeTab();
-    else if (kb.matches(e.code, 'moveLeft') || e.code === 'ArrowLeft') this.host.turnTab(-1);
-    else if (kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight') this.host.turnTab(1);
+    if (e.code === 'Escape' || kb.matches(e.code, 'inventoryTab')) {
+      playUiSfx('ui_close');
+      this.host.closeTab();
+    } else if (kb.matches(e.code, 'moveLeft') || e.code === 'ArrowLeft') {
+      playUiSfx('ui_tab');
+      this.host.turnTab(-1);
+    } else if (kb.matches(e.code, 'moveRight') || e.code === 'ArrowRight') {
+      playUiSfx('ui_tab');
+      this.host.turnTab(1);
+    }
   };
 
   private show(open: boolean): void {
+    const changed = this.open !== open;
     this.open = open;
     this.el.classList.toggle('open', open);
     this.drawn = '';
+    if (changed) playUiSfx(open ? 'ui_open' : 'ui_close');
     if (open) this.update();
   }
 

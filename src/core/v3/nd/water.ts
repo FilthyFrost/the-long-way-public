@@ -327,8 +327,7 @@ export function nonWaterToolWhy(t: Tool): string | null {
     return '里面装的是冷却液，不能浇花（长按 F 倒空）';
   }
   if (t.kind === 'jerrycan' && !t.water) {
-    const f = t.fuel === 'diesel' ? '柴油' : t.fuel === 'mix2t' ? '混合油' : '汽油';
-    return `油桶里装的是${f}，长按 F 倒空后再接水`;
+    return '油桶里装的是汽油，长按 F 倒空后再接水';
   }
   if (t.kind === 'oilcan') return '机油不能浇花';
   return null;
@@ -398,9 +397,9 @@ export function intoHands(held: Vessel, other: Vessel): boolean {
 
 /** liquid run from src into dst for dt at src's speed; preserves volumetric coolantRatio mixing; returns litres moved */
 export function pour(src: Vessel, dst: Vessel, dt: number): number {
-  if (dt <= 0 || flowWhy(src, dst) !== 'ok') return 0;
+  if (!(dt > 0) || flowWhy(src, dst) !== 'ok') return 0;
   const l = Math.min(src.flow * dt, src.litres, dst.holds - dst.litres);
-  if (l <= 0) return 0;
+  if (!(l > 0)) return 0;
   const q = src.liquid;
   const srcR = Math.max(0, Math.min(1, src.coolantRatio ?? 0));
   const dstL = dst.litres;
@@ -426,8 +425,8 @@ export function pourS(src: Vessel, dst: Vessel): number {
 /**
  * A vessel as it is found lying about (once: ItemState.found): a quarter to wholly full, a bucket now and then of
  * something else — by `seed` (a thing a place lays out is found the same every visit: its place's seed for it).
- * In World v8, callers pass `fillChance` from `V8_VESSEL_FILL(s) * supply` so large vessels (`nd_water_can`,
- * `nd_bucket`) default empty unless passing the roll (milk cartons always settle filled).
+ * In World v8/v9/v10, callers pass `fillChance` from `curvesFor(version).vesselFill` × supply so large vessels
+ * (`nd_water_can`, `nd_bucket`) default empty unless passing the roll (milk cartons always settle filled).
  * True when it was settled now.
  */
 export function foundFill(inst: ItemInstance, seed: number, fillChance = 1): boolean {
@@ -492,6 +491,7 @@ export function newCatcher(seed: number): Catcher {
  * `sheltered`: asked only when it would fill — whether anything is over its mouth.
  */
 export function catchRain(c: Catcher, v: Vessel, rainMin: number, rain: number, dt: number, out: boolean, sheltered: () => boolean): number {
+  if (!(dt > 0)) return 0;
   c.next -= dt;
   if (c.next > 0) return 0;
   // (a look every two seconds; the time since the last, never more than four of them)
@@ -537,6 +537,7 @@ export function newHandle(): Handle {
 
 /** the handle's dt: rocking while the pump gives (`pumping`), falling back to rest when it does not; its angle */
 export function handleStep(h: Handle, pumping: boolean, dt: number): number {
+  if (!(dt > 0)) return h.angle;
   const A = PUMP.strokeDeg;
   if (pumping !== h.pumping) {
     h.pumping = pumping;

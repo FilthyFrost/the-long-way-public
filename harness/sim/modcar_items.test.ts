@@ -58,12 +58,12 @@ describe('ModCar item cards', () => {
     }
   });
 
-  it('a can shows what is in it, by kind', () => {
+  it('a can shows what is in it, by kind (v10 unified petrol)', () => {
     const c = toolCard(newTool('jerrycan', { fuel: 'diesel', litres: 7.5 }));
-    expect(c.name).toContain('柴油');
+    expect(c.name).toContain('汽油');
     expect(c.bars[0].value).toBeCloseTo(7.5);
     expect(c.bars[0].max).toBe(TOOL_INFO.jerrycan.capacity);
-    expect(c.bars[0].parts?.[0].tone).toBe('diesel');
+    expect(c.bars[0].parts?.[0].tone).toBe('petrol');
     expect(toolCard(newTool('bottle', { litres: 2 })).bars[0].tone).toBe('water');
     expect(toolCard(newTool('oilcan', { litres: 1 })).bars[0].tone).toBe('oil');
   });
@@ -118,19 +118,24 @@ describe('ModCar fillers and liquids', () => {
     expect(siphonUse(newTool('jerrycan', { litres: 0 }), b).can).toBe(false);
   });
 
-  it('an empty can takes the fuel there is most of; one with petrol in it will not draw diesel', () => {
+  it('v10 unified petrol: siphoning merges any legacy diesel into petrol cleanly and conserves litres', () => {
     const b = stockBuild('pickup', { fuel: 0 });
     b.parts.fuelTank.fluids.fuel = { diesel: 6, petrol: 1 };
     const empty = newTool('jerrycan', { fuel: 'petrol', litres: 0 });
-    siphon(empty, b, 0.5);
-    expect(empty.fuel).toBe('diesel');
-    expect(b.parts.fuelTank.fluids.fuel.petrol).toBeCloseTo(1, 9);
+    const drawn1 = siphon(empty, b, 0.5);
+    expect(empty.fuel).toBe('petrol');
+    expect(drawn1).toBeGreaterThan(0);
+    expect(empty.litres).toBeCloseTo(drawn1, 9);
+    expect(b.parts.fuelTank.fluids.fuel.diesel).toBeUndefined();
+    expect((b.parts.fuelTank.fluids.fuel.petrol ?? 0) + empty.litres!).toBeCloseTo(7, 9);
     const petrol = newTool('jerrycan', { fuel: 'petrol', litres: 5 });
     b.parts.fuelTank.fluids.fuel = { diesel: 6 };
     const use = siphonUse(petrol, b);
-    expect(use.can).toBe(false);
-    expect(use.why?.zh).toContain('汽油');
-    expect(siphon(petrol, b, 1)).toBe(0);
+    expect(use.can).toBe(true);
+    const drawn2 = siphon(petrol, b, 1);
+    expect(drawn2).toBeGreaterThan(0);
+    expect(b.parts.fuelTank.fluids.fuel.diesel).toBeUndefined();
+    expect((b.parts.fuelTank.fluids.fuel.petrol ?? 0) + petrol.litres!).toBeCloseTo(11, 9);
   });
 
   it('water and oil go in and come back out', () => {

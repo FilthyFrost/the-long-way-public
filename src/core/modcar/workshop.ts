@@ -2,9 +2,9 @@
  * The workshop's machines as states and rules (docs/MODCAR.md §14), on Arctic Drive's numbers:
  *
  *   the petrol generator  its own tank (10 L); it burns the same whatever it powers (the garage's old one 0.001 L/s,
- *                         3 L for 50 minutes; the ones met down the road 0.005 L/s); pulled into life with its rope
- *                         (a cold engine may need a second pull, never more than three); diesel in it does what it
- *                         does in a petrol engine — from a 30 % share it coughs and dies, a little burns more
+ *                         3 L for 50 minutes; the ones met down the road 0.0025 L/s standby + per-job fuel); pulled
+ *                         into life with its rope (a cold engine may need a second pull, never more than three);
+ *                         runs on v10 unified petrol
  *   the recycler          each thing glides over the hopper for the first 30 % of 2.4 s and is ground down 0.3 m for
  *                         the rest, shrinking away; several at once; its materials counted up as it goes; with the
  *                         power off what is in the hopper waits
@@ -16,7 +16,7 @@
 import { addTo, type Cost, type Stock } from './crafting';
 import { MATERIAL_IDS } from './items';
 import { tankLitres, type FuelTank } from './tools';
-import type { FuelType, Text } from './types';
+import { CANONICAL_FUEL, normalizeFuelType, type FuelType, type Text } from './types';
 
 // ------------------------------------------------------------------ the generator
 
@@ -37,17 +37,15 @@ export const GEN_CRAFT_FUEL_L = 0.1;
 
 /** Consume process fuel from a running generator during a recycle or craft job; stops it if empty. */
 export function burnGeneratorProcess(g: GeneratorState, litres: number): boolean {
-  if (!g.on || litres <= 0) return false;
+  if (!g.on || !(litres > 0)) return false;
   const total = tankLitres(g.tank);
   if (total <= 0.005) {
     g.on = false;
     return false;
   }
-  const burn = Math.min(total, litres);
-  for (const k of Object.keys(g.tank.fuel) as FuelType[]) {
-    g.tank.fuel[k] = Math.max(0, (g.tank.fuel[k] ?? 0) - (burn * (g.tank.fuel[k] ?? 0)) / total);
-  }
-  if (tankLitres(g.tank) <= 0.005) g.on = false;
+  const rem = Math.max(0, total - Math.min(total, litres));
+  g.tank.fuel = rem > 1e-6 ? { [CANONICAL_FUEL]: rem } : {};
+  if (rem <= 0.005) g.on = false;
   return true;
 }
 
@@ -60,22 +58,18 @@ export interface GeneratorState {
   pulls: number;
 }
 
-export function newGenerator(spec: GeneratorSpec, litres = 0, fuel: FuelType = 'petrol'): GeneratorState {
-  return { tank: { capacity: spec.tankL, fuel: litres > 0 ? { [fuel]: litres } : {} }, on: false, cold: 1, pulls: 0 };
+export function newGenerator(spec: GeneratorSpec, litres = 0, fuel: FuelType = CANONICAL_FUEL): GeneratorState {
+  return { tank: { capacity: spec.tankL, fuel: litres > 0 ? { [normalizeFuelType(fuel)]: litres } : {} }, on: false, cold: 1, pulls: 0 };
 }
 
-/** how it gets on with what is in its tank: the wrong fuel's share, whether it runs at all, how much more it burns */
+/** how it gets on with what is in its tank (v10: 100% unified petrol, never wrong fuel) */
 export function generatorFuel(g: GeneratorState): { empty: boolean; runs: boolean; wrong: number; burnK: number; why?: Text } {
   const total = tankLitres(g.tank);
   if (total <= 0.005) return { empty: true, runs: false, wrong: 0, burnK: 1, why: { zh: '没油了', en: 'The tank is empty: bring the petrol can' } };
-  const wrong = ((g.tank.fuel.diesel ?? 0) + (g.tank.fuel.mix2t ?? 0)) / total;
-  if (wrong >= 0.3) return { empty: false, runs: false, wrong, burnK: 1, why: { zh: '请加汽油', en: 'Wrong fuel: use petrol' } };
-  // (Arctic Drive's mixtures: a little of the wrong one, a quarter more; more of it, half as much again)
-  const burnK = wrong <= 0.1 ? 1 : wrong <= 0.2 ? 1.25 : 1.5;
-  return { empty: false, runs: true, wrong, burnK };
+  return { empty: false, runs: true, wrong: 0, burnK: 1 };
 }
 
-/** one pull of the rope: it catches, it fires and dies (the wrong fuel), or it only turns over (no fuel) */
+/** one pull of the rope: it catches or only turns over (no fuel) */
 export function pullCord(g: GeneratorState, roll: number): 'caught' | 'cough' | 'turn' {
   if (g.on) return 'caught';
   const f = generatorFuel(g);
@@ -98,8 +92,9 @@ export function stopGenerator(g: GeneratorState): void {
   g.pulls = 0;
 }
 
-/** step it by dt: running, it burns its fuel (each kind by its share) and warms up; off, it cools. 'dry' when it ran out */
+/** step it by dt: running, it burns unified petrol and warms up; off, it cools. 'dry' when it ran out */
 export function stepGenerator(g: GeneratorState, spec: GeneratorSpec, dt: number): '' | 'dry' | 'choked' {
+  if (!(dt > 0)) return '';
   if (!g.on) {
     g.cold = Math.min(1, g.cold + dt / 1200);
     return '';
@@ -110,10 +105,10 @@ export function stepGenerator(g: GeneratorState, spec: GeneratorSpec, dt: number
     return f.empty ? 'dry' : 'choked';
   }
   const total = tankLitres(g.tank);
-  const burn = Math.min(total, spec.burn * f.burnK * dt);
-  for (const k of Object.keys(g.tank.fuel) as FuelType[]) g.tank.fuel[k] = Math.max(0, (g.tank.fuel[k] ?? 0) - (burn * (g.tank.fuel[k] ?? 0)) / total);
+  const rem = Math.max(0, total - Math.min(total, spec.burn * f.burnK * dt));
+  g.tank.fuel = rem > 1e-6 ? { [CANONICAL_FUEL]: rem } : {};
   g.cold = Math.max(0, g.cold - dt / 60);
-  if (tankLitres(g.tank) <= 0.005) {
+  if (rem <= 0.005) {
     g.on = false;
     return 'dry';
   }
@@ -159,7 +154,7 @@ export function newIngest(y: Cost): Ingest {
 export function stepIngests(list: Ingest[], dt: number, powered: boolean): { add: Cost; done: Ingest[] } {
   const add: Cost = {};
   const done: Ingest[] = [];
-  if (!powered) return { add, done };
+  if (!powered || !(dt > 0)) return { add, done };
   for (const g of list) {
     g.t = Math.min(1, g.t + dt / RECYCLE.ingestS);
     // counted up as it is ground

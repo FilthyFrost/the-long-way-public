@@ -1,10 +1,10 @@
 /**
- * AAA Context-Aware Keybind Editor Panel (Phase 3 & 5):
+ * Warm Hand-Drawn Cel-Ink Context-Aware Keybind Editor Panel (A3 canonical):
  *  - Displays all 27 actions grouped cleanly into On Foot / Driving / Interact & Items / Camera & UI
+ *  - Large legible 15px labels, 13.5px gamepad glyphs (zero 10.5px micro-text), >=38px keycap & reset hitboxes
  *  - Click-to-record ("请按键…"), ESC cancels recording, `pauseMenu` (ESC) permanently locked
- *  - Context-aware conflict auto-swap with instant status toast
- *  - Per-row reset (↺) and global Reset All button
- *  - Shared by both Settings -> Keybinds tab and Pause -> Keybinds page
+ *  - Real studio UI SFX on listen/confirm/cancel/locked-error/reset
+ *  - Embedded exclusively inside Settings -> Keybinds tab (single canonical entry)
  */
 import {
   BIND_SPECS,
@@ -18,6 +18,7 @@ import {
 } from '../keybinds';
 import { dict } from './i18n';
 import type { Lang } from './settings';
+import { playUiSfx } from './uiAudio';
 
 const GROUPS: readonly { ctx: BindContext; titleKey: 'keysGroupFoot' | 'keysGroupDrive' | 'keysGroupShared' | 'keysGroupUi' }[] = [
   { ctx: 'foot', titleKey: 'keysGroupFoot' },
@@ -70,10 +71,11 @@ export class MenuKeys {
     this.kb.resetAll();
     this.toast = dict(lang).keysResetToast;
     this.toastKind = 'info';
+    playUiSfx('ui_click');
     this.onRedraw();
   }
 
-  renderHtml(lang: Lang, standalone = false): string {
+  renderHtml(lang: Lang): string {
     const d = dict(lang);
     const groupsHtml = GROUPS.map((g) => {
       const items = BIND_SPECS.filter((s) => s.ctx === g.ctx);
@@ -103,16 +105,6 @@ export class MenuKeys {
       ? `<div class="kb-toast ${this.toastKind}">${esc(this.toast)}</div>`
       : `<div class="kb-toast muted">${esc(d.tipKeys)}</div>`;
 
-    if (standalone) {
-      return (
-        `<div class="mc-kb-card mc-frame">` +
-        `<div class="kb-hd"><h3>${esc(d.tabKeys)}</h3><button type="button" class="kb-all" data-kb-reset-all="1">${esc(d.keysResetAll)}</button></div>` +
-        `<div class="kb-scroll">${groupsHtml}</div>` +
-        `<div class="kb-ft">${toastHtml}<button type="button" class="mc-pill" data-act="main">${esc(d.back)}</button></div>` +
-        `</div>`
-      );
-    }
-
     return (
       `<div class="kb-embed">` +
       `<div class="kb-scroll">${groupsHtml}</div>` +
@@ -130,11 +122,14 @@ export class MenuKeys {
         this.listening = null;
         this.toast = d.keysLockedToast;
         this.toastKind = 'warn';
+        playUiSfx('ui_error');
         this.onRedraw();
         return true;
       }
-      this.listening = this.listening === id ? null : id;
+      const nextListen = this.listening === id ? null : id;
+      this.listening = nextListen;
       this.toast = '';
+      playUiSfx(nextListen ? 'ui_click' : 'ui_back');
       this.onRedraw();
       return true;
     }
@@ -148,6 +143,7 @@ export class MenuKeys {
       if (res.ok) {
         this.toast = this.formatRebindToast(id, prevCode, res, lang);
         this.toastKind = 'info';
+        playUiSfx('ui_click');
       }
       this.onRedraw();
       return true;
@@ -192,6 +188,7 @@ export class MenuKeys {
 
     if (e.code === 'Escape') {
       this.listening = null;
+      playUiSfx('ui_back');
       this.onRedraw();
       return true;
     }
@@ -203,9 +200,11 @@ export class MenuKeys {
     if (!res.ok) {
       this.toast = res.reason === 'locked' ? d.keysLockedToast : '';
       this.toastKind = 'warn';
+      playUiSfx('ui_error');
     } else {
       this.toast = this.formatRebindToast(id, prevCode, res, lang);
       this.toastKind = 'info';
+      playUiSfx('ui_confirm');
     }
     this.onRedraw();
     return true;

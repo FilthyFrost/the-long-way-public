@@ -19,6 +19,7 @@
 import type { Action } from './hudItems';
 import * as THREE from 'three';
 import { partDef } from '../../core/modcar/parts';
+import type { Selector } from '../../core/vehicle/sim';
 import { nearestMarked } from './aim';
 import type { MountDef } from '../../core/modcar/types';
 import type { ItemCard } from './itemInfo';
@@ -26,6 +27,150 @@ import type { Loose, LooseThings } from './loose';
 import { carryOfLoose, heldName, heldOf } from './player';
 import type { ModUI } from './ui';
 import type { ModVehicle } from './vehicle';
+
+/**
+ * Verified clip-free angular envelope (rad) for floor gear levers (`gl_stock`, `gl_short`) across all 13 car/truck
+ * frames (`tools/blender/parts/cockpit.py`): `LEVER.rotation.x` (lateral left/right) within ±0.28 rad and
+ * `LEVER.rotation.z` (fore/aft: negative = forward, positive = rearward) within ±0.38 rad.
+ * `gl_foot` (moto) stays strictly 1-axis `LEVER.rotation.z` ONLY (`rx === 0`).
+ */
+export const SHIFTER_LIMITS = { maxRx: 0.28, maxRz: 0.38 } as const;
+
+/** Live posed shifter telemetry for debug inspection & Wave 4D screenshots */
+export interface ShifterPose {
+  readonly rx: number;
+  readonly rz: number;
+  readonly mode: 'h' | 'foot';
+  readonly partId: string;
+  readonly selector: Selector;
+  readonly gear: number;
+  readonly shifting: boolean;
+  readonly progress: number;
+}
+
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+/**
+ * Target 2-axis H-pattern gate pose `(rx, rz)` in radians for floor gear levers (`gl_stock` / `gl_short`):
+ *   - `rx < 0`: left lane (1st / 2nd), `rx = 0`: center lane (N / 3rd / 4th), `rx > 0`: right lane (5th / R / P)
+ *   - `rz < 0`: forward throw (1st / 3rd / 5th / P), `rz = 0`: neutral cross-gate, `rz > 0`: rear throw (2nd / 4th / R)
+ * All gates stay strictly inside `SHIFTER_LIMITS` (`±0.28` × `±0.38` rad).
+ */
+export function shifterGatePose(selector: Selector, gear: number): { rx: number; rz: number } {
+  if (selector === 'P') return { rx: 0.26, rz: -0.36 };
+  if (selector === 'R') return { rx: 0.24, rz: 0.32 };
+  if (selector === 'N' || !Number.isFinite(gear) || gear <= 0) return { rx: 0, rz: 0 };
+  const g = Math.max(1, Math.round(gear));
+  if (g === 1) return { rx: -0.22, rz: -0.32 };
+  if (g === 2) return { rx: -0.22, rz: 0.32 };
+  if (g === 3) return { rx: 0, rz: -0.32 };
+  if (g === 4) return { rx: 0, rz: 0.32 };
+  if (g === 5) return { rx: 0.22, rz: -0.32 };
+  return { rx: 0.22, rz: 0.32 };
+}
+
+/**
+ * Evaluate a smooth 2-axis H-pattern shift trajectory from `(fromRx, fromRz)` to `(toRx, toRz)` at `t ∈ [0, 1]`.
+ * Same-lane shifts (e.g. `1→2`, `3→4`) glide straight along `rz` through neutral; cross-lane shifts
+ * (e.g. `2→3`, `4→5`, `P→D1`, `1→R`) travel cleanly out to the neutral cross-gate (`rz = 0`), slide laterally
+ * across neutral with C1-continuous quadratic corner fillets, and push into the target gear gate.
+ */
+export function evalHPatternPose(
+  fromRx: number,
+  fromRz: number,
+  toRx: number,
+  toRz: number,
+  t: number,
+  out: { rx: number; rz: number } = { rx: 0, rz: 0 },
+): { rx: number; rz: number } {
+  const fRx = Number.isFinite(fromRx) ? fromRx : 0;
+  const fRz = Number.isFinite(fromRz) ? fromRz : 0;
+  const tRx = Number.isFinite(toRx) ? toRx : 0;
+  const tRz = Number.isFinite(toRz) ? toRz : 0;
+  const u = clamp01(Number.isFinite(t) ? t : 1);
+  const s = u * u * (3 - 2 * u);
+  const dx = tRx - fRx;
+  let rx: number;
+  let rz: number;
+  if (Math.abs(dx) < 1e-4) {
+    rx = fRx + dx * s;
+    rz = fRz + (tRz - fRz) * s;
+  } else {
+    const l1 = Math.abs(fRz);
+    const l2 = Math.abs(dx);
+    const l3 = Math.abs(tRz);
+    const total = l1 + l2 + l3;
+    if (total < 1e-6) {
+      rx = tRx;
+      rz = tRz;
+    } else {
+      const sx = dx > 0 ? 1 : -1;
+      const sz0 = fRz > 0 ? 1 : fRz < 0 ? -1 : 0;
+      const sz1 = tRz > 0 ? 1 : tRz < 0 ? -1 : 0;
+      const r1 = l1 > 1e-4 && l2 > 1e-4 ? Math.min(0.055, l1 * 0.35, l2 * 0.35) : 0;
+      const r2 = l2 > 1e-4 && l3 > 1e-4 ? Math.min(0.055, l2 * 0.35, l3 * 0.35) : 0;
+      const d = s * total;
+      if (d <= l1 - r1 && l1 > 1e-4) {
+        rx = fRx;
+        rz = fRz - sz0 * d;
+      } else if (r1 > 0 && d < l1 + r1) {
+        const k = (d - (l1 - r1)) / (2 * r1);
+        const omt = 1 - k;
+        rx = fRx + sx * r1 * k * k;
+        rz = sz0 * r1 * omt * omt;
+      } else if (d <= l1 + l2 - r2) {
+        rx = fRx + sx * (d - l1);
+        rz = 0;
+      } else if (r2 > 0 && d < l1 + l2 + r2) {
+        const k = (d - (l1 + l2 - r2)) / (2 * r2);
+        const omt = 1 - k;
+        rx = tRx - sx * r2 * omt * omt;
+        rz = sz1 * r2 * k * k;
+      } else {
+        rx = tRx;
+        rz = sz1 * Math.min(l3, Math.max(0, d - l1 - l2));
+      }
+    }
+  }
+  out.rx = clamp(rx, -SHIFTER_LIMITS.maxRx, SHIFTER_LIMITS.maxRx);
+  out.rz = clamp(rz, -SHIFTER_LIMITS.maxRz, SHIFTER_LIMITS.maxRz);
+  return out;
+}
+
+/**
+ * Evaluate 1-axis motorcycle foot shifter (`gl_foot`) toe-tap deflection about local Z only (rad).
+ * `dir > 0` lifts the toe peg upward (upshift); `dir < 0` presses down (downshift); returns cleanly to 0.
+ */
+export function evalFootShifterAngle(dir: number, t: number): number {
+  if (!Number.isFinite(dir) || dir === 0) return 0;
+  const u = clamp01(Number.isFinite(t) ? t : 1);
+  if (u >= 1) return 0;
+  const peak = 0.26;
+  const attack = 0.28;
+  const env = u <= attack ? Math.sin((u / attack) * (Math.PI * 0.5)) : Math.pow(1 - (u - attack) / (1 - attack), 1.6);
+  return clamp(dir * peak * env, -SHIFTER_LIMITS.maxRz, SHIFTER_LIMITS.maxRz);
+}
+
+interface ShifterAnim {
+  vehUid: string;
+  partId: string;
+  node: THREE.Object3D | null;
+  mode: 'h' | 'foot';
+  curRx: number;
+  curRz: number;
+  startRx: number;
+  startRz: number;
+  targetRx: number;
+  targetRz: number;
+  targetSel: Selector;
+  targetGear: number;
+  t: number;
+  duration: number;
+  footDir: number;
+  footStartRz: number;
+  lastSeq: number;
+}
 
 /** what the mark finds from the driver's seat (gear lever is decorative; steering wheel is not horn — H or horn pad is) */
 const CONTROL_CATS = new Set(['handbrake', 'ignition', 'radio', 'horn', 'door']);
@@ -317,16 +462,189 @@ export class Cockpit {
   }
 
   private readonly lever = new Map<string, number>();
+  private shifter: ShifterAnim | null = null;
+  private readonly poseScratch = { rx: 0, rz: 0 };
+  private readonly shifterDebug: {
+    rx: number;
+    rz: number;
+    mode: 'h' | 'foot';
+    partId: string;
+    selector: Selector;
+    gear: number;
+    shifting: boolean;
+    progress: number;
+  } = { rx: 0, rz: 0, mode: 'h', partId: '', selector: 'N', gear: 0, shifting: false, progress: 1 };
+  private hasShifterDebug = false;
+
+  /** Read-only snapshot of the active vehicle's posed gear lever (null when no gear lever is fitted). */
+  get shifterPose(): ShifterPose | null {
+    return this.hasShifterDebug ? this.shifterDebug : null;
+  }
+
+  /** Step cockpit control animations directly (exposed for Wave 4D screenshot capture & unit tests). */
+  poseControls(v: ModVehicle, dt: number): void {
+    this.pose(v, dt);
+  }
+
+  private footTapDir(fromSel: Selector, fromGear: number, toSel: Selector, toGear: number): number {
+    if (toSel === 'D' && fromSel === 'D') {
+      if (toGear > fromGear) return 1;
+      if (toGear < fromGear) return -1;
+      return 0;
+    }
+    if (toSel === 'D') return toGear <= 1 ? -1 : 1;
+    if (toSel === 'N' && fromSel === 'D') return fromGear <= 1 ? 0.55 : -0.55;
+    if (toSel === 'R') return -0.8;
+    if (toSel === 'P') return 0.6;
+    return 0;
+  }
+
+  private poseShifter(v: ModVehicle, gl: { node: THREE.Object3D; id: string } | null, stepDt: number): void {
+    if (!gl) {
+      this.shifter = null;
+      this.hasShifterDebug = false;
+      return;
+    }
+    const lever = gl.node.getObjectByName('LEVER') ?? gl.node;
+    const mode: 'h' | 'foot' = gl.id === 'gl_foot' || !!v.view.frame.balance ? 'foot' : 'h';
+    const st = v.sys?.shiftState;
+    const hasGb = !v.sys?.derived || !!v.sys.derived.gearbox;
+    const sel: Selector = hasGb ? v.sim.selector : 'N';
+    const gear = !hasGb ? 0 : sel === 'D' ? Math.max(1, v.sim.gear) : sel === 'R' ? -1 : 0;
+    const stMatches = !!st && st.selector === sel && st.gear === gear;
+    const rawDur = stMatches && Number.isFinite(st.duration) && st.duration > 0.05 ? st.duration : 0.3;
+    const dur = mode === 'foot' ? 0.22 : gl.id === 'gl_short' ? clamp(rawDur, 0.16, 0.36) : clamp(rawDur, 0.22, 0.46);
+    const vehUid = v.build.uid;
+
+    let anim = this.shifter;
+    const fresh = !anim || anim.vehUid !== vehUid || anim.partId !== gl.id || anim.node !== lever || anim.mode !== mode;
+    if (fresh) {
+      if (mode === 'foot') {
+        const midShift = stMatches && st.shifting && st.progress < 0.99;
+        const dir = midShift ? this.footTapDir(st.fromSelector, st.fromGear, sel, gear) : 0;
+        const prog = midShift ? clamp01(st.progress) : 1;
+        const rz = evalFootShifterAngle(dir, prog);
+        anim = {
+          vehUid,
+          partId: gl.id,
+          node: lever,
+          mode,
+          curRx: 0,
+          curRz: rz,
+          startRx: 0,
+          startRz: 0,
+          targetRx: 0,
+          targetRz: 0,
+          targetSel: sel,
+          targetGear: gear,
+          t: prog,
+          duration: dur,
+          footDir: dir,
+          footStartRz: 0,
+          lastSeq: stMatches ? st.seq : -1,
+        };
+      } else {
+        const target = shifterGatePose(sel, gear);
+        const midShift = stMatches && st.shifting && st.progress < 0.99;
+        const from = midShift ? shifterGatePose(st.fromSelector, st.fromGear) : target;
+        const prog = midShift ? clamp01(st.progress) : 1;
+        evalHPatternPose(from.rx, from.rz, target.rx, target.rz, prog, this.poseScratch);
+        anim = {
+          vehUid,
+          partId: gl.id,
+          node: lever,
+          mode,
+          curRx: this.poseScratch.rx,
+          curRz: this.poseScratch.rz,
+          startRx: from.rx,
+          startRz: from.rz,
+          targetRx: target.rx,
+          targetRz: target.rz,
+          targetSel: sel,
+          targetGear: gear,
+          t: prog,
+          duration: dur,
+          footDir: 0,
+          footStartRz: 0,
+          lastSeq: stMatches ? st.seq : -1,
+        };
+      }
+      this.shifter = anim;
+    } else if (anim) {
+      if (stMatches && anim.lastSeq < 0) anim.lastSeq = st.seq;
+      const changed = sel !== anim.targetSel || gear !== anim.targetGear || (stMatches && anim.lastSeq >= 0 && st.seq !== anim.lastSeq);
+      if (changed) {
+        if (mode === 'foot') {
+          anim.footStartRz = anim.curRz;
+          anim.footDir = this.footTapDir(anim.targetSel, anim.targetGear, sel, gear);
+          anim.t = 0;
+          anim.duration = dur;
+        } else {
+          const target = shifterGatePose(sel, gear);
+          anim.startRx = anim.curRx;
+          anim.startRz = anim.curRz;
+          anim.targetRx = target.rx;
+          anim.targetRz = target.rz;
+          anim.t = 0;
+          anim.duration = dur;
+        }
+        anim.targetSel = sel;
+        anim.targetGear = gear;
+        if (stMatches) anim.lastSeq = st.seq;
+      }
+      if (anim.t < 1 && stepDt > 0) {
+        anim.t = Math.min(1, anim.t + stepDt / Math.max(0.05, anim.duration));
+      }
+      if (mode === 'foot') {
+        const decay = (1 - anim.t) * (1 - anim.t);
+        anim.curRx = 0;
+        anim.curRz = clamp(
+          anim.footStartRz * decay + evalFootShifterAngle(anim.footDir, anim.t),
+          -SHIFTER_LIMITS.maxRz,
+          SHIFTER_LIMITS.maxRz,
+        );
+      } else {
+        evalHPatternPose(anim.startRx, anim.startRz, anim.targetRx, anim.targetRz, anim.t, this.poseScratch);
+        anim.curRx = this.poseScratch.rx;
+        anim.curRz = this.poseScratch.rz;
+      }
+    }
+
+    const active = this.shifter!;
+    if (mode === 'foot') {
+      // Strictly 1-axis LEVER.rotation.z ONLY on gl_foot (never rotate X on motorcycle foot shifter)
+      lever.rotation.x = 0;
+      lever.rotation.y = 0;
+      lever.rotation.z = active.curRz;
+    } else {
+      lever.rotation.x = active.curRx;
+      lever.rotation.y = 0;
+      lever.rotation.z = active.curRz;
+    }
+
+    this.shifterDebug.rx = active.curRx;
+    this.shifterDebug.rz = active.curRz;
+    this.shifterDebug.mode = mode;
+    this.shifterDebug.partId = gl.id;
+    this.shifterDebug.selector = sel;
+    this.shifterDebug.gear = gear;
+    this.shifterDebug.shifting = active.t < 1;
+    this.shifterDebug.progress = active.t;
+    this.hasShifterDebug = true;
+  }
+
   /**
    * What moves on the controls (the parts' movers, docs/MODCAR.md §6): the handbrake's LEVER comes up
-   * (a drift lever goes back), the gear lever's LEVER leans with the gear, the KEY turns, a start
-   * button's guard flips up and the BUTTON goes in. A stand-in part with no movers turns as a whole.
+   * (a drift lever goes back), the gear lever's LEVER animates smoothly through the 2-axis H-pattern neutral
+   * gate (`gl_stock`, `gl_short`) or 1-axis Z toe tap (`gl_foot`), the KEY turns, a start button's guard flips
+   * up and the BUTTON goes in. A stand-in part with no movers turns as a whole.
    * (The cassette deck's lid, cassette slide, and KNOB_L are driven solely by NdTape.pose.)
    */
   private pose(v: ModVehicle, dt: number): void {
+    const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
     const ease = (key: string, target: number): number => {
       const now = this.lever.get(key) ?? target;
-      const next = now + (target - now) * Math.min(1, dt * 14);
+      const next = now + (target - now) * Math.min(1, stepDt * 14);
       this.lever.set(key, next);
       return next;
     };
@@ -345,13 +663,7 @@ export class Cockpit {
       if (lever) lever.rotation.z = a;
       else hb.node.rotation.z = -a;
     }
-    const gl = part('gearLever');
-    if (gl) {
-      const sel = s.selector;
-      const g = sel === 'P' ? -0.32 : sel === 'R' ? -0.18 : sel === 'N' ? 0 : 0.14 + 0.06 * Math.min(4, s.gear - 1);
-      const a = ease('gl', g);
-      (gl.node.getObjectByName('LEVER') ?? gl.node).rotation.z = a;
-    }
+    this.poseShifter(v, part('gearLever'), stepDt);
     const ig = part('ignition');
     if (ig) {
       const on = v.sys.cranking || v.sys.running;

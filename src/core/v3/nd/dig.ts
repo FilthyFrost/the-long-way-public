@@ -24,6 +24,7 @@
 import { hash2, Rng } from '../../math/rng';
 import { hasItem, itemDef, itemsOf, type ItemDef } from '../../modcar/items';
 import { curvesFor, v8Curve } from '../../modcar/v8Curves';
+import { ND_BAT_REPAIR } from './items';
 
 export const ND_SHOVEL = 'nd_shovel';
 export const ND_DETECTOR = 'nd_metal_detector';
@@ -267,8 +268,16 @@ export interface ChestLootV8 {
   supply?: number;
   /** dynamic needs factors (optional) */
   factors?: { food: number; water: number; tyres: number; meds: number; engines?: number };
-  /** world version (v9: uses V9 survival curves and 3-tier seed gating) */
+  /** world version (v9: uses V9 survival curves and 3-tier seed gating; v10: uses BUNDLE_V10 chestKeep/batRepairKeep, 21/32/44 km seeds & vinyl lock) */
   version?: number;
+}
+
+/** World v10 minimum road distance (m) before buried chests may yield turntable or vinyl keepsakes (after 28-31 km vinyl kit unlock). */
+export const CHEST_VINYL_FROM_M_V10 = 31_000;
+
+/** Whether buried chest keepsake dealers may emit vinyl records (`nd_vinyl_*`) or turntables (`junk_record`) at road distance `sM`. */
+export function chestVinylAllowed(sM: number, version = 10): boolean {
+  return version < 10 || sM >= CHEST_VINYL_FROM_M_V10;
 }
 
 /** Milestone 3 §3.1 scarce buried-chest first-aid box target drop probability (~22%) */
@@ -278,28 +287,34 @@ export const CHEST_FIRST_AID_CHANCE = 0.22;
 export function chestLoot(seed: number, rare = false, v8?: ChestLootV8): string[] {
   const r = new Rng(hash2(seed | 0, 0xc4e5, 0x2b));
   const n = (rare ? 4 : 3) + (r.next() < 0.5 ? 1 : 0);
-  const isV9 = (v8?.version ?? 0) >= 9;
-  const sM = v8?.s ?? 0;
+  const ver = v8 ? (v8.version ?? 8) : 0;
+  const isV9 = ver >= 9;
+  const isV10 = ver >= 10;
+  const sM = v8?.s !== undefined && Number.isFinite(v8.s) ? Math.max(0, v8.s) : 0;
+  const vinylOk = chestVinylAllowed(sM, ver);
+  const notBlockedVinyl = (id: string): boolean => vinylOk || (id !== 'junk_record' && id !== 'junk_vinyl' && !id.startsWith('nd_vinyl_'));
   // (Nomad Drive's classes: food, water, medicine, power, utility, valuable, comfort — common and uncommon)
   const pools: (() => string[])[] = [
-    () => ofCat('food', 2),
-    () => ofCat('drink', 2),
+    () => ofCat('food', 2).filter(notBlockedVinyl),
+    () => ofCat('drink', 2).filter(notBlockedVinyl),
     // Milestone 3 §3.1: remove legacy nd_first_aid exclusion filter so chests participate in scarce first-aid supply
-    () => ofCat('med', 3),
+    () => ofCat('med', 3).filter(notBlockedVinyl),
     () => ['nd_battery'],
-    () => ['nd_flashlight', 'nd_compass', 'nd_tire_kit', 'nd_engine_kit', 'nd_charger', 'nd_crowbar'],
-    // (Nomad Drive's wooden hand is only ever a chest's filler: among its valuables; v9 respects 3-tier seed gating)
+    () =>
+      ['nd_flashlight', 'nd_compass', 'nd_tire_kit', 'nd_engine_kit', ...(hasItem(ND_BAT_REPAIR) ? [ND_BAT_REPAIR] : []), 'nd_charger', 'nd_crowbar'].filter(
+        (id) => hasItem(id),
+      ),
+    // (Nomad Drive's wooden hand is only ever a chest's filler: among its valuables; v9 gates seeds at 15/60/85 km, v10 at 21/32/44 km)
     () =>
       [
         'nd_film_pack',
         'nd_coffee_pack',
-        'nd_seeds_tomato',
-        'nd_seeds_potato',
-        ...(!isV9 || sM >= 60_000 ? ['nd_seeds_apple'] : []),
-        ...(!isV9 || sM >= 85_000 ? ['nd_seeds_watermelon'] : []),
+        ...(!isV10 || sM >= 21_000 ? ['nd_seeds_tomato', 'nd_seeds_potato'] : []),
+        ...(!isV9 || sM >= (isV10 ? 32_000 : 60_000) ? ['nd_seeds_apple'] : []),
+        ...(!isV9 || sM >= (isV10 ? 44_000 : 85_000) ? ['nd_seeds_watermelon'] : []),
         'nd_wooden_hand',
-      ].filter((id) => hasItem(id)),
-    () => ofCat('wear', 2),
+      ].filter((id) => hasItem(id) && notBlockedVinyl(id)),
+    () => ofCat('wear', 2).filter(notBlockedVinyl),
   ];
   const order = pools.map((_, i) => i);
   for (let i = order.length - 1; i > 0; i--) {
@@ -314,21 +329,25 @@ export function chestLoot(seed: number, rare = false, v8?: ChestLootV8): string[
   }
   let res = out;
   if (v8) {
-    // Layer 6 buried chest gate: food/drink by chestKeep, repair kits by chestKitMult, standard meds by medKeep (nd_first_aid exempt from double attenuation)
-    const curves = curvesFor(v8.version ?? 8);
-    const sup = v8.supply ?? 1;
-    const chestKeep = v8Curve(curves.chestKeep, v8.s);
-    const medKeep = curves.medKeep(v8.s);
+    // Layer 6 buried chest gate: food/drink by chestKeep (V10_CHEST_KEEP peaks at 35 km), repair kits by chestKitMult,
+    // battery repair kit by batRepairKeep * chestKitMult, standard meds by medKeep (nd_first_aid exempt from double attenuation)
+    const curves = curvesFor(ver);
+    const sup = v8.supply !== undefined && Number.isFinite(v8.supply) ? Math.max(0, v8.supply) : 1;
+    const fac = (v?: number): number => (v !== undefined && Number.isFinite(v) ? Math.max(0, v) : 1);
+    const chestKeep = v8Curve(curves.chestKeep, sM);
+    const medKeep = curves.medKeep(sM);
     res = out.filter((id, i) => {
+      if (!notBlockedVinyl(id)) return false;
       if (id === 'nd_first_aid') return true;
       const ri = new Rng(hash2(seed | 0, i, 0x32));
-      if (id === 'nd_engine_kit') return ri.chance(Math.min(1, v8Curve(curves.engKitKeep, v8.s) * sup * (v8.factors?.engines ?? 1) * curves.chestKitMult));
-      if (id === 'nd_tire_kit') return ri.chance(Math.min(1, v8Curve(curves.tireKitKeep, v8.s) * sup * (v8.factors?.tyres ?? 1) * curves.chestKitMult));
+      if (id === 'nd_engine_kit') return ri.chance(Math.min(1, v8Curve(curves.engKitKeep, sM) * sup * fac(v8.factors?.engines) * curves.chestKitMult));
+      if (id === 'nd_tire_kit') return ri.chance(Math.min(1, v8Curve(curves.tireKitKeep, sM) * sup * fac(v8.factors?.tyres) * curves.chestKitMult));
+      if (id === ND_BAT_REPAIR) return ri.chance(Math.min(1, v8Curve(curves.batRepairKeep, sM) * sup * curves.chestKitMult));
       if (!hasItem(id)) return true;
       const d = itemDef(id);
-      if (d.cat === 'med') return ri.chance(Math.min(1, medKeep * sup * (v8.factors?.meds ?? 1)));
-      if ((d.eat && d.eat.food > 0) || d.tags?.includes('ingredient')) return ri.chance(Math.min(1, chestKeep * sup * (v8.factors?.food ?? 1)));
-      if (d.drink && !d.drink.empty) return ri.chance(Math.min(1, chestKeep * sup * (v8.factors?.water ?? 1)));
+      if (d.cat === 'med') return ri.chance(Math.min(1, medKeep * sup * fac(v8.factors?.meds)));
+      if ((d.eat && d.eat.food > 0) || d.tags?.includes('ingredient')) return ri.chance(Math.min(1, chestKeep * sup * fac(v8.factors?.food)));
+      if (d.drink && !d.drink.empty) return ri.chance(Math.min(1, chestKeep * sup * fac(v8.factors?.water)));
       return true;
     });
   }

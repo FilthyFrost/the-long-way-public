@@ -73,7 +73,7 @@ describe('ModCar systems', () => {
     expect(r2.sys.dash.message?.code).toBe('battery_flat');
   });
 
-  it('diesel in a petrol engine catches, coughs and dies', () => {
+  it('legacy diesel in tank merges cleanly into unified petrol without stalling', () => {
     const b = stockBuild('sedan');
     b.parts.fuelTank.fluids.fuel = { diesel: 25 };
     const r = rig(b);
@@ -81,7 +81,7 @@ describe('ModCar systems', () => {
     run(r, 1.5);
     r.sys.crank(false);
     run(r, 4, { throttle: 0.3 });
-    expect(r.sys.running).toBe(false);
+    expect(r.sys.running).toBe(true);
   });
 
   it('a water-cooled V8 without a radiator overheats to 95% and locks out immediately (unlocking <= 55%); a worn-out engine still limps; an air-cooled six does not care', () => {
@@ -134,7 +134,7 @@ describe('ModCar systems', () => {
     expect(r.sim.kmh).toBeLessThan(1);
   });
 
-  it('lamps drain a parked battery; the alternator puts it back', () => {
+  it('lamps drain a parked battery; the alternator puts it back (v10 B7 slow-charge curve)', () => {
     const r = rig(stockBuild('sedan'));
     r.sys.lights = 'high';
     const c0 = r.sys.dash.battery || r.sys.build.parts.battery.fluids.charge!;
@@ -143,7 +143,12 @@ describe('ModCar systems', () => {
     expect(c1).toBeLessThan(c0);
     r.sys.lights = 'off';
     start(r);
+    const cAfterCrank = r.sys.build.parts.battery.fluids.charge!;
+    expect(cAfterCrank).toBeLessThan(c1);
     run(r, 120, { throttle: 0.1 });
+    expect(r.sys.build.parts.battery.fluids.charge!).toBeGreaterThan(cAfterCrank);
+    // Over 10 minutes daytime cruising (+0.8%/min), alternator recovers past the crank draw above c1
+    run(r, 480, { throttle: 0.1 });
     expect(r.sys.build.parts.battery.fluids.charge!).toBeGreaterThan(c1);
   });
 

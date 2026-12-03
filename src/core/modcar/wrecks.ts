@@ -26,22 +26,8 @@ import { aboardOf } from './aboard';
 import { sprayFound } from './paint';
 import { keepInsideClean, partDef, PARTS } from './parts';
 import { newTool, type Tool } from './tools';
-import type { Build, FrameDef, MountDef, PartDef, PartInstance } from './types';
-import {
-  V8_FOOD_KEEP,
-  V8_MED_KEEP,
-  V8_READY_SHARE,
-  V8_WATER_KEEP,
-  V8_WRECK_TYRE_FLAT,
-  V8_WRECK_TYRE_MAX_TREAD,
-  V9_FLAT_RATE,
-  V9_FOOD_KEEP,
-  V9_MED_KEEP,
-  V9_READY_RATIO,
-  V9_WATER_KEEP,
-  V9_WRECK_TREAD_MAX,
-  v8Curve,
-} from './v8Curves';
+import { batteryCapShare, CANONICAL_FUEL, type Build, type FrameDef, type MountDef, type PartDef, type PartInstance, type UnifiedFuelType } from './types';
+import { curvesFor, v8Curve } from './v8Curves';
 
 /** the panels and the lamps: most of them still on a wreck */
 const SHELL: ReadonlySet<string> = new Set(['door', 'hood', 'trunk', 'bumperFront', 'bumperRear', 'mirror', 'headlight', 'taillight']);
@@ -233,10 +219,43 @@ const WRECK_FRAMES: Record<number, readonly (readonly [string, number])[]> = {
   3: [['rv', 1], ['snail', 0.5], ['rhino', 0.35]],
 };
 
-/** which frame a wreck of the world's kind is (0 a saloon's size, 1 a pick-up's, 2 a tall van's, 3 a bus's) */
-export function wreckFrame(type: number, seed: number): string {
+/** World v10 B10 minimum road distance (m) before each vehicle frame may appear on a roadside drivable wreck. */
+export const WRECK_FRAME_MIN_M: Readonly<Record<string, number>> = {
+  sedan: 0,
+  wagon: 0,
+  fox: 0,
+  pickup: 7_000,
+  goat: 7_000,
+  buffalo: 10_000,
+  van: 16_000,
+  moto: 20_000,
+  snail: 25_000,
+  rhino: 30_000,
+  turtle: 36_000,
+  rv: 50_000,
+  elephant: 75_000,
+  camel: 75_000,
+};
+
+/**
+ * Which frame a wreck of the world's kind is (0 a saloon's size, 1 a pick-up's, 2 a tall van's, 3 a bus's).
+ * When road distance `s` (m) is provided (B10 / World v10), gates larger frames monotonically via `WRECK_FRAME_MIN_M`
+ * and falls back down the size ladder so any roadside wreck is drivable without breaking progression.
+ */
+export function wreckFrame(type: number, seed: number, s?: number): string {
   const u = (hash2(seed | 0, 0xf4a3e, 0x3c) & 0xffff) / 65536;
-  const list = WRECK_FRAMES[type] ?? WRECK_FRAMES[0];
+  let list: readonly (readonly [string, number])[] = WRECK_FRAMES[type] ?? WRECK_FRAMES[0];
+  if (s !== undefined) {
+    let gated: (readonly [string, number])[] = [];
+    for (let t = Math.max(0, Math.min(3, type | 0)); t >= 0; t--) {
+      const cand = (WRECK_FRAMES[t] ?? WRECK_FRAMES[0]).filter(([id]) => (WRECK_FRAME_MIN_M[id] ?? 0) <= s);
+      if (cand.length) {
+        gated = cand;
+        break;
+      }
+    }
+    list = gated.length ? gated : [['sedan', 1]];
+  }
   const sum = list.reduce((a, [, w]) => a + w, 0);
   let acc = 0;
   for (const [id, w] of list) {
@@ -246,16 +265,9 @@ export function wreckFrame(type: number, seed: number): string {
   return list[list.length - 1][0];
 }
 
-/** the fuel a found vehicle's tank has the dregs of: its engine's, or its frame's factory engine's */
-function dregsType(b: Build): 'petrol' | 'diesel' | 'mix2t' {
-  for (const inst of Object.values(b.parts)) {
-    const e = partDef(inst.part).engine;
-    if (e) return e.fuel;
-  }
-  const f = frameDef(b.frame);
-  const m = f.mounts.find((x) => x.cat === 'engine');
-  const id = m ? stockPartFor(f, m) : null;
-  return id ? (partDef(id).engine?.fuel ?? 'petrol') : 'petrol';
+/** The fuel a found vehicle's tank has the dregs of: 100% unified canonical petrol (`'petrol'`). */
+function dregsType(_b?: Build): UnifiedFuelType {
+  return CANONICAL_FUEL;
 }
 
 /** a found part's state: worn, dirty, rusty, caked over */
@@ -286,17 +298,23 @@ function swapIn(b: Build, f: FrameDef, mount: string, id: string): PartInstance 
  * metres down the road (its finds). A vehicle to find (`find`: one of the plan's, docs/V3/plan/growth.md §六 2) keeps its
  * driver's seat — one gets into it to make it one's own — and is otherwise the same.
  */
-/** Retired items excluded from World v9 wreck boot/glovebox rolls (§4.1 / §6.1). */
+/** Retired items excluded from World v9/v10 wreck boot/glovebox rolls (§4.1 / §6.1). */
 const RETIRED_WRECK_V9: ReadonlySet<string> = new Set(['flare_gun', 'hammer_1', 'hammer_2', 'hammer_3', 'kit_board', 'kit_spice']);
 const V9_BOOT_GEAR: readonly string[] = ['nd_battery', 'nd_compass', 'nd_crowbar'];
+/** World v10 road distance (m) before wild turntable/vinyl items may appear in wreck boot loot (after 28-31 km vinyl kit unlock). */
+const WRECK_VINYL_FROM_M_V10 = 31_000;
 
 export function rollWreck(seed: number, type: number, stripped: boolean, s: number, find = false, rules: FindRules = FIND_RULES): WreckRoll {
   const r = new Rng(hash2(seed | 0, 0x5eed, 0x3c));
-  const isV8 = (rules.version ?? 0) >= 8;
-  const isV9 = (rules.version ?? 0) >= 9;
+  const ver = rules.version ?? 0;
+  const isV8 = ver >= 8;
+  const isV9 = ver >= 9;
+  const isV10 = ver >= 10;
+  const curves = curvesFor(isV8 ? ver : 8);
   // (the best a part may be this far down the road: a world of version 7 has no ★3 before its 20th kilometre)
   const cap = rules.top(s);
-  const frameId = wreckFrame(type, seed);
+  // B10 / World v10: gate roadside wreck frames by road distance `s` so every wreck is drivable while keeping progression monotonic
+  const frameId = isV10 ? wreckFrame(type, seed, s) : wreckFrame(type, seed);
   const f = frameDef(frameId);
   const b = stockBuild(frameId, { fuel: 0 });
   b.uid = newUid('b');
@@ -313,7 +331,7 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     } else if (CHASSIS_KEEP[m.cat] !== undefined) {
       if (!r.chance(CHASSIS_KEEP[m.cat] * (stripped ? 0.6 : 1))) removePart(b, m.id);
     } else if (isV9 && m.cat === 'engine') {
-      // World v9 (§7.1): independent engine retention (70% intact / 25% stripped -> ~43% overall)
+      // World v9+ (§7.1): independent engine retention (70% intact / 25% stripped -> ~43% overall)
       if (!r.chance(stripped ? 0.25 : 0.7)) removePart(b, m.id);
     } else works.push(m.id);
   }
@@ -336,30 +354,34 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     if (!was) continue;
     const stock = stockPartFor(f, m);
     let id = was.part;
-    if (isV9 && m.cat === 'engine' && stock) {
-      // World v9 (§7.1): preserve chassis fuel type on star downgrade + 0-20 km 80% 4T petrol bias (excluding mix2t)
+    if (isV10 && m.cat === 'engine' && stock) {
+      // World v10 unified petrol: star-capped engine selection, avoiding tiny lawnmower/2T swap on early cars unless natural
       const allEng = candsOf(m);
-      const stockFuel = partDef(stock).engine?.fuel;
+      const non2t = s < 8_000 ? allEng.filter((c) => c.id !== 'eng_2t') : allEng;
+      const pool = non2t.length ? non2t : allEng;
+      id = partStars(stock) > cap
+        ? (pickOfGrade(r, cap, pool) ?? id)
+        : plainPart(r, plain(), stock, () => pool);
+    } else if (isV9 && m.cat === 'engine' && stock) {
+      // World v9 (§7.1): unified petrol star-downgrade + 0-20 km 4T bias (excluding eng_2t)
+      const allEng = candsOf(m);
+      const stockIs2t = stock === 'eng_2t';
       if (s < 20_000) {
-        const no2t = allEng.filter((c) => partDef(c.id).engine?.fuel !== 'mix2t');
-        const petrol4t = no2t.filter((c) => partDef(c.id).engine?.fuel === 'petrol');
-        if (petrol4t.length && r.chance(0.8)) {
-          id = stockFuel === 'petrol' && partStars(stock) <= cap
-            ? plainPart(r, plain(), stock, () => petrol4t)
-            : (pickOfGrade(r, plain(), petrol4t) ?? petrol4t[0].id);
+        const no2t = allEng.filter((c) => c.id !== 'eng_2t');
+        const pool = no2t.length ? no2t : allEng;
+        if (pool.length && r.chance(0.8)) {
+          id = !stockIs2t && partStars(stock) <= cap
+            ? plainPart(r, plain(), stock, () => pool)
+            : (pickOfGrade(r, plain(), pool) ?? pool[0].id);
         } else {
-          const sameFuel = stockFuel && stockFuel !== 'mix2t' ? no2t.filter((c) => partDef(c.id).engine?.fuel === stockFuel) : [];
-          const pool = sameFuel.length ? sameFuel : no2t.length ? no2t : allEng;
-          id = partStars(stock) <= cap && stockFuel !== 'mix2t'
+          id = partStars(stock) <= cap && !stockIs2t
             ? plainPart(r, plain(), stock, () => pool)
             : (pickOfGrade(r, Math.min(cap, plain()), pool) ?? pool[0]?.id ?? id);
         }
       } else {
-        const sameFuel = stockFuel ? allEng.filter((c) => partDef(c.id).engine?.fuel === stockFuel) : [];
-        const pool = sameFuel.length ? sameFuel : allEng;
         id = partStars(stock) > cap
-          ? (pickOfGrade(r, cap, pool) ?? id)
-          : plainPart(r, plain(), stock, () => pool);
+          ? (pickOfGrade(r, cap, allEng) ?? id)
+          : plainPart(r, plain(), stock, () => allEng);
       }
     } else if (stock && m.cat === 'rim') {
       id = rimFor.get(stock) ?? plainPart(r, plain(), stock, () => candsOf(m));
@@ -370,9 +392,7 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     // v8+: clamp over-star factory parts on wrecks (e.g. rv/rhino ★3-4 engines or ★5 roofs) to chapter star cap
     if (isV8 && partStars(id) > cap) {
       const under = candsOf(m);
-      const stockFuel = isV9 && m.cat === 'engine' && stock ? partDef(stock).engine?.fuel : undefined;
-      const fuelUnder = stockFuel ? under.filter((c) => partDef(c.id).engine?.fuel === stockFuel) : [];
-      const downgraded = pickOfGrade(r, cap, fuelUnder.length ? fuelUnder : under);
+      const downgraded = pickOfGrade(r, cap, under);
       if (downgraded) id = downgraded;
     }
     const inst = swapIn(b, f, m.id, id);
@@ -425,15 +445,7 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
       finds.push({ mount: on, part: tid, sub: 'tire' });
       return true;
     }
-    let candPool = candsOf(m).filter((c) => partStars(c.id) === g && (!inst || g > partStars(inst.part)));
-    if (isV9 && m.cat === 'engine') {
-      const stockId = stockPartFor(f, m);
-      const stockFuel = stockId ? partDef(stockId).engine?.fuel : undefined;
-      if (stockFuel) {
-        const fuelMatched = candPool.filter((c) => partDef(c.id).engine?.fuel === stockFuel);
-        if (fuelMatched.length) candPool = fuelMatched;
-      }
-    }
+    const candPool = candsOf(m).filter((c) => partStars(c.id) === g && (!inst || g > partStars(inst.part)));
     const id = pickExact(r, candPool);
     if (!id) return false;
     if (m.cat === 'rim') {
@@ -461,8 +473,8 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     const t = inst.sub.tire;
     if (t) {
       weatherPart(t, r);
-      const maxTread = isV9 ? v8Curve(V9_WRECK_TREAD_MAX, s) : isV8 ? v8Curve(V8_WRECK_TYRE_MAX_TREAD, s) : 0.7;
-      const flatP = isV9 ? v8Curve(V9_FLAT_RATE, s) : isV8 ? v8Curve(V8_WRECK_TYRE_FLAT, s) : 0.28;
+      const maxTread = isV8 ? v8Curve(curves.wreckTreadMax, s) : 0.7;
+      const flatP = isV8 ? v8Curve(curves.wreckFlatRate, s) : 0.28;
       t.tread = 0.05 + Math.max(0.05, maxTread - 0.05) * r.next();
       t.flat = r.chance(flatP);
       syncTireCond(t);
@@ -471,10 +483,14 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
     if (SHELL.has(m.cat) && r.chance(0.5)) inst.paint = r.int(PALETTE.length);
     if (d.engine && d.engine.oilL > 0) inst.fluids.oilL = d.engine.oilL * (isV9 ? 0.35 + 0.45 * r.next() : 0.1 + 0.6 * r.next());
     if (d.radiator) inst.fluids.coolantL = d.radiator.coolantL * 0.5 * r.next();
-    if (d.battery) inst.fluids.charge = 0.02 + 0.38 * r.next();
+    if (d.battery) {
+      const ch = 0.02 + 0.38 * r.next();
+      inst.fluids.charge = isV10 ? Math.min(ch, batteryCapShare(inst.cond)) : ch;
+    }
   }
-  // World v9 (§7.1): 0-35 km intact wreck guarantees >=1 part among engine and wheels has cond >= 0.65
-  if (isV9 && !stripped && s < 35_000) {
+  // World v9 (§7.1: 0-35 km) / World v10 (0-16 km): intact wreck guarantees >=1 part among engine and wheels has cond >= 0.65
+  const earlyGoodUntil = isV10 ? 16_000 : 35_000;
+  if (isV9 && !stripped && s < earlyGoodUntil) {
     const checkParts: { kind: 'engine' | 'tire'; inst: PartInstance }[] = [];
     for (const m of f.mounts) {
       const inst = b.parts[m.id];
@@ -493,10 +509,16 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
       }
     }
   }
-  // (the dregs in the tank, four times in ten)
+  // (the dregs in the tank: unified petrol — v10 25% chance / 0.8-3.5 L; legacy 40% / 1-8 L)
   for (const inst of Object.values(b.parts)) {
     const t = partDef(inst.part).fuelTank;
-    if (t) inst.fluids.fuel = r.chance(0.4) ? { [dregsType(b)]: Math.min(t.litres, Math.round((1 + 7 * r.next()) * 10) / 10) } : {};
+    if (t) {
+      if (isV10) {
+        inst.fluids.fuel = r.chance(0.25) ? { [CANONICAL_FUEL]: Math.min(t.litres, Math.round((0.8 + 2.7 * r.next()) * 10) / 10) } : {};
+      } else {
+        inst.fluids.fuel = r.chance(0.4) ? { [dregsType(b)]: Math.min(t.litres, Math.round((1 + 7 * r.next()) * 10) / 10) } : {};
+      }
+    }
   }
   b.cond = 0.3 + 0.5 * r.next();
   b.dirt = 0.55 + 0.4 * r.next();
@@ -513,7 +535,14 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
       const cat = cats[r.weighted(w)];
       // (the better things further on, like the parts)
       const top = Math.min(isV8 ? cap : 5, r.chance(fo.mean / 3) ? 3 + r.weighted(fo.grades) : plain());
-      let list = BASE_ITEMS.filter((it) => it.cat === cat && it.stars <= top && it.carry !== 'large' && (!isV9 || !RETIRED_WRECK_V9.has(it.id)));
+      let list = BASE_ITEMS.filter(
+        (it) =>
+          it.cat === cat &&
+          it.stars <= top &&
+          it.carry !== 'large' &&
+          (!isV9 || !RETIRED_WRECK_V9.has(it.id)) &&
+          (!isV10 || s >= WRECK_VINYL_FROM_M_V10 || (it.id !== 'junk_record' && it.id !== 'junk_vinyl' && !it.id.startsWith('nd_vinyl_'))),
+      );
       if (isV9 && cat === 'gear') {
         list = V9_BOOT_GEAR.filter((id) => hasItem(id)).map((id) => itemDef(id));
       } else if (isV9 && cat === 'wear' && hasItem('wear_raincoat')) {
@@ -523,17 +552,17 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
       if (!list.length) continue;
       const picked = r.pick(list);
       if (isV8) {
-        // Layer 5 wreck boot/glovebox consumable attenuation & ready->raw transition (v8 / v9)
+        // Layer 5 wreck boot/glovebox consumable attenuation & ready->raw transition (v8 / v9 / v10)
         const pKeep =
           picked.cat === 'food'
-            ? v8Curve(isV9 ? V9_FOOD_KEEP : V8_FOOD_KEEP, s)
+            ? v8Curve(curves.foodKeep, s)
             : picked.cat === 'drink'
-              ? v8Curve(isV9 ? V9_WATER_KEEP : V8_WATER_KEEP, s)
+              ? v8Curve(curves.waterKeep, s)
               : picked.cat === 'med'
-                ? (isV9 ? (picked.id === 'nd_first_aid' ? 1 : v8Curve(V9_MED_KEEP, s)) : V8_MED_KEEP)
+                ? (isV9 ? (picked.id === 'nd_first_aid' ? 1 : curves.medKeep(s)) : curves.medKeep(s))
                 : 1;
         if (pKeep < 1 && !r.chance(pKeep)) continue;
-        if (picked.cat === 'food' && !picked.tags?.includes('ingredient') && !r.chance(v8Curve(isV9 ? V9_READY_RATIO : V8_READY_SHARE, s))) {
+        if (picked.cat === 'food' && !picked.tags?.includes('ingredient') && !r.chance(v8Curve(curves.readyShare, s))) {
           const raws = ITEMS.filter((it) => it.tags?.includes('ingredient') && it.stars <= cap && it.carry !== 'large' && !it.tags?.includes('cut'));
           if (raws.length) {
             items.push(r.pick(raws).id);
@@ -543,13 +572,13 @@ export function rollWreck(seed: number, type: number, stripped: boolean, s: numb
       }
       items.push(picked.id);
     }
-    // a spray can rolled under a seat, a jerrycan with a drop in it
+    // a spray can rolled under a seat, a jerrycan with a drop of unified petrol in it
     if (r.chance(0.14)) {
       const tier = r.chance(0.8) ? 1 : 2;
       const colour = tier === 1 ? r.pick(BASIC_PAINTS) : r.int(PALETTE.length);
       tools.push(newTool('spray', { tier, colour, paint: sprayFound(tier, r.next()) }));
     }
-    if (r.chance(0.08)) tools.push(newTool('jerrycan', { fuel: dregsType(b) === 'diesel' ? 'diesel' : 'petrol', litres: Math.round(4 * r.next() * 10) / 10 }));
+    if (r.chance(0.08)) tools.push(newTool('jerrycan', { fuel: CANONICAL_FUEL, litres: Math.round((isV10 ? 2.5 : 4) * r.next() * 10) / 10 }));
   }
   // (a vehicle to find: its driver's seat back in if it went, worn as the rest — nothing else of it changed)
   if (find) {
@@ -600,13 +629,104 @@ export function foundLayout(frameId: string, seed: number): { r: Rng; without: s
   return { r, without, beside, missing };
 }
 
+/** World v10 Clean Showcase Vehicle wear & health bounds (direct bare-ground placement, zero tarp/pallet, sharp contrast with dirty roadside wrecks). */
+export const SHOWCASE_V10 = {
+  dirt: [0.05, 0.15] as const,
+  rust: [0, 0.06] as const,
+  crust: 0,
+  cond: [0.72, 0.9] as const,
+  tankPetrolFrac: [0.2, 0.25] as const,
+  engineOilFrac: 0.6,
+  radiatorCoolantFrac: 0.5,
+  batteryChargeFrac: 0.55,
+  tyreTread: [0.72, 0.85] as const,
+} as const;
+
 export function rollFound(frameId: string, seed: number, tier: number, v8?: { s: number; version?: number }): FoundRoll {
   const { r, without, beside, missing } = foundLayout(frameId, seed);
   const f = frameDef(frameId);
   const b = stockBuild(frameId, { fuel: 0, without });
   b.uid = newUid('b');
-  const isV9 = (v8?.version ?? 0) >= 9;
-  // (the frame and what is on it: worn as a wreck's, a little less)
+  const ver = v8?.version ?? 0;
+  const isV9 = ver >= 9;
+  const isV10 = ver >= 10;
+
+  if (isV10) {
+    // Clean Showcase Vehicle (World v10): bright, lightly dusted body placed directly on bare ground (no tarp/pallet),
+    // with 20-25% unified petrol in tank and healthy core parts (72-90% cond) scattered directly on the ground beside it.
+    const cleanWear = (inst: PartInstance): void => {
+      inst.cond = SHOWCASE_V10.cond[0] + (SHOWCASE_V10.cond[1] - SHOWCASE_V10.cond[0]) * r.next();
+      inst.dirt = SHOWCASE_V10.dirt[0] + (SHOWCASE_V10.dirt[1] - SHOWCASE_V10.dirt[0]) * r.next();
+      inst.rust = SHOWCASE_V10.rust[0] + (SHOWCASE_V10.rust[1] - SHOWCASE_V10.rust[0]) * r.next();
+      inst.crust = SHOWCASE_V10.crust;
+      if (inst.sub.tire) {
+        const t = inst.sub.tire;
+        t.tread = SHOWCASE_V10.tyreTread[0] + (SHOWCASE_V10.tyreTread[1] - SHOWCASE_V10.tyreTread[0]) * r.next();
+        t.flat = false;
+        t.dirt = SHOWCASE_V10.dirt[0] + (SHOWCASE_V10.dirt[1] - SHOWCASE_V10.dirt[0]) * r.next();
+        t.rust = 0;
+        t.crust = 0;
+        syncTireCond(t);
+      }
+      keepInsideClean(inst);
+    };
+    for (const inst of Object.values(b.parts)) cleanWear(inst);
+    const paint = r.int(PALETTE.length);
+    const paint2 = r.int(PALETTE.length);
+    if (!aboardOf(frameId)?.aft) {
+      b.paint = paint;
+      b.paint2 = paint2;
+    }
+    b.cond = 0.78 + 0.12 * r.next();
+    b.dirt = SHOWCASE_V10.dirt[0] + (SHOWCASE_V10.dirt[1] - SHOWCASE_V10.dirt[0]) * r.next();
+    b.rust = SHOWCASE_V10.rust[0] + (SHOWCASE_V10.rust[1] - SHOWCASE_V10.rust[0]) * r.next();
+    b.crust = SHOWCASE_V10.crust;
+
+    const tyre = stockTireFor(f) ?? 'tire_road';
+    const parts = beside.map(({ mount, id }) => {
+      const d = partDef(id);
+      const cond = SHOWCASE_V10.cond[0] + (SHOWCASE_V10.cond[1] - SHOWCASE_V10.cond[0]) * r.next();
+      const inst = newInstance(id, {
+        charge: d.battery ? Math.min(SHOWCASE_V10.batteryChargeFrac, batteryCapShare(cond)) : undefined,
+        oil: d.engine ? SHOWCASE_V10.engineOilFrac : undefined,
+        coolant: d.radiator ? SHOWCASE_V10.radiatorCoolantFrac : 0,
+      });
+      if (d.radiator) inst.fluids.coolantMix = 1;
+      inst.cond = cond;
+      inst.dirt = SHOWCASE_V10.dirt[0] + (SHOWCASE_V10.dirt[1] - SHOWCASE_V10.dirt[0]) * r.next();
+      inst.rust = SHOWCASE_V10.rust[0] + (SHOWCASE_V10.rust[1] - SHOWCASE_V10.rust[0]) * r.next();
+      inst.crust = SHOWCASE_V10.crust;
+      if (d.rim?.tire) {
+        const t = newInstance(tyre);
+        t.tread = SHOWCASE_V10.tyreTread[0] + (SHOWCASE_V10.tyreTread[1] - SHOWCASE_V10.tyreTread[0]) * r.next();
+        t.flat = false;
+        t.dirt = SHOWCASE_V10.dirt[0] + (SHOWCASE_V10.dirt[1] - SHOWCASE_V10.dirt[0]) * r.next();
+        t.rust = 0;
+        t.crust = 0;
+        syncTireCond(t);
+        fitSub(inst, 'tire', t);
+      }
+      keepInsideClean(inst);
+      return { mount, inst };
+    });
+
+    if (!f.towed) {
+      for (const inst of Object.values(b.parts)) {
+        const d = partDef(inst.part);
+        if (d.fuelTank) {
+          const frac = SHOWCASE_V10.tankPetrolFrac[0] + (SHOWCASE_V10.tankPetrolFrac[1] - SHOWCASE_V10.tankPetrolFrac[0]) * r.next();
+          inst.fluids.fuel = { [CANONICAL_FUEL]: Math.max(0.5, Math.round(d.fuelTank.litres * frac * 10) / 10) };
+        }
+        if (d.radiator) {
+          inst.fluids.coolantL = d.radiator.coolantL * SHOWCASE_V10.radiatorCoolantFrac;
+          inst.fluids.coolantMix = 1;
+        }
+      }
+    }
+    return { build: b, beside: parts, missing };
+  }
+
+  // (the frame and what is on it: worn as a wreck's, a little less — v1..v9 preserved)
   for (const inst of Object.values(b.parts)) {
     weatherPart(inst, r);
     inst.cond = Math.max(inst.cond, 0.4 + 0.3 * r.next());
@@ -630,8 +750,9 @@ export function rollFound(frameId: string, seed: number, tier: number, v8?: { s:
   const lo = tier >= 3 ? 0.7 : 0.55;
   const span = tier >= 3 ? 0.25 : 0.25;
   const tyre = stockTireFor(f) ?? 'tire_road';
-  const v8MaxTread = v8 ? Math.min(0.9, v8Curve(isV9 ? V9_WRECK_TREAD_MAX : V8_WRECK_TYRE_MAX_TREAD, v8.s) + 0.08) : 0;
-  const v8FlatP = v8 ? v8Curve(isV9 ? V9_FLAT_RATE : V8_WRECK_TYRE_FLAT, v8.s) * 0.7 : 0;
+  const curves = curvesFor(v8?.version ?? 8);
+  const v8MaxTread = v8 ? Math.min(0.9, v8Curve(curves.wreckTreadMax, v8.s) + 0.08) : 0;
+  const v8FlatP = v8 ? v8Curve(curves.wreckFlatRate, v8.s) * 0.7 : 0;
   const parts = beside.map(({ mount, id }) => {
     const d = partDef(id);
     const inst = newInstance(id, {
@@ -657,14 +778,13 @@ export function rollFound(frameId: string, seed: number, tier: number, v8?: { s:
     keepInsideClean(inst);
     return { mount, inst };
   });
-  // World v9 (§2.3): wild swap vehicles spawn with 15-22% matching fuel in tank & 40% coolant (coolantMix=0.6) in any mounted radiator
+  // World v9 (§2.3): wild swap vehicles spawn with 15-22% unified petrol in tank & 40% coolant (coolantMix=0.6) in any mounted radiator
   if (isV9 && !f.towed) {
-    const fuelType = dregsType(b);
     for (const inst of Object.values(b.parts)) {
       const d = partDef(inst.part);
       if (d.fuelTank) {
         const frac = 0.15 + 0.07 * r.next();
-        inst.fluids.fuel = { [fuelType]: Math.max(0.5, Math.round(d.fuelTank.litres * frac * 10) / 10) };
+        inst.fluids.fuel = { [CANONICAL_FUEL]: Math.max(0.5, Math.round(d.fuelTank.litres * frac * 10) / 10) };
       }
       if (d.radiator) {
         inst.fluids.coolantL = d.radiator.coolantL * 0.4;

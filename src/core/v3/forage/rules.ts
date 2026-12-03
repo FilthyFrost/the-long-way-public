@@ -36,9 +36,35 @@ export function forageShows(kind: ForageKind, hidden: boolean, cond: ForageCond)
   return true;
 }
 
-/** has a plant picked on `pickedDay` borne again by `today` (whole game days)? */
-export function regrown(kind: ForageKind, pickedDay: number, today: number): boolean {
-  return today - pickedDay >= kind.regrowDays;
+/** Sentinel regrow span (days) for D1 permanently depleted wild plants — safe inside Int32Array saves without overflowing */
+export const PERMANENT_DEPLETE_DAYS = 1_000_000;
+
+/**
+ * D1: depleted wild plants NEVER regenerate once picked bare.
+ * Retained for backward-compatible signature with existing callers/tests.
+ */
+export function regrown(_kind: ForageKind, _pickedDay: number, _today: number): boolean {
+  return false;
+}
+
+/**
+ * Deterministic WYSIWYG initial fruit/item count borne by a wild plant (D1):
+ * anchored to `kind.yield` ([lo, hi]) and scaled by plant `size` (flora.ts default 0.75..1.20)
+ * plus an unbiased deterministic key hash — deliberately avoiding `vary`, which is already
+ * truncated to `[0, bears.share)` by `bearsAt()` and would otherwise starve upper counts (`hi`).
+ */
+export function fruitCountAt(kind: ForageKind, key: number, _vary: number, size = 1, seed = 0): number {
+  const lo = Math.max(1, kind.yield[0]);
+  const hi = Math.max(lo, kind.yield[1]);
+  if (lo === hi) return lo;
+  const keyLo = key | 0;
+  const keyHi = Math.floor(key / 4294967296) | 0;
+  const h = hash2(keyLo, keyHi, (seed | 0) ^ 0x51a7);
+  const u = ((h >>> 0) & 0xffff) / 65536;
+  const s = Number.isFinite(size) ? size : 1;
+  const sizeT = Math.max(0, Math.min(1, (s - 0.75) / 0.45));
+  const mix = Math.min(0.999999, 0.5 * sizeT + 0.5 * u);
+  return lo + Math.floor((hi - lo + 1) * mix);
 }
 
 /** what the picker brings: the tools in the hotbar, the forage skill's level (1 … 20), its perks, and lucky buff chance */
@@ -47,10 +73,11 @@ export interface PickBonus {
   readonly trowel: boolean;
   readonly sickle: boolean;
   readonly level: number;
-  /** the perk "a chance of twice as much" and "now and then a star more" */
+  /** D1: `forage_double` ("手熟") speeds up picking and grants a chance of +1★ quality (never spawns phantom extra fruits) */
   readonly double: boolean;
+  /** `forage_star` ("老行家") grants an additional chance of +1★ quality */
   readonly star: boolean;
-  /** extra double-yield chance granted by the Lucky meal buff (0 … 0.6) */
+  /** extra +1★ quality chance granted by the Lucky meal buff (0 … 0.6) */
   readonly luckyChance?: number;
 }
 
@@ -61,39 +88,59 @@ export const PICK_XP: Readonly<Record<Rarity, number>> = { common: 1, uncommon: 
 /** the first pick ever of a kind is worth this many times as much */
 export const FIRST_PICK_XP = 5;
 
-/** the chance of twice as much, with the perk: a quarter, growing a little with the level */
+/**
+ * `forage_double` ("手熟") quality-upgrade chance under D1: a quarter at level 10, growing by 1% per level.
+ * (No longer spawns phantom extra fruits beyond visible count.)
+ */
 export function doubleChance(level: number): number {
-  return 0.25 + 0.01 * Math.max(0, level - 10);
+  const lv = Number.isFinite(level) ? level : 10;
+  return 0.25 + 0.01 * Math.max(0, lv - 10);
+}
+
+/** D1 picking speed multiplier granted by `forage_double` ("手熟"): 1.35× faster picking, 1.0× otherwise. */
+export function pickSpeedFactor(b: PickBonus): number {
+  return b.double ? 1.35 : 1;
+}
+
+/** Combined chance (0..0.85) of +1★ quality on a single-fruit pick from `forage_double`, `forage_star`, and Lucky buff. */
+export function bonusStarChance(b: PickBonus): number {
+  const lucky = b.luckyChance !== undefined && Number.isFinite(b.luckyChance) ? Math.max(0, b.luckyChance) : 0;
+  const raw = (b.star ? 0.2 : 0) + (b.double ? doubleChance(b.level) : 0) + lucky;
+  return raw > 0 ? Math.min(0.85, raw) : 0;
 }
 
 export interface PickResult {
-  /** portions */
+  /** portions: strictly 1 fruit/item per pick under D1 WYSIWYG harvesting */
   n: number;
-  /** quality in stars: 2 as it comes, 3 with the right tool or now and then with the perk, never more than 4 */
+  /** quality in stars: 3 bare-hand base, up to 4 with `forage_double` / `forage_star` / Lucky buff */
   q: number;
   xp: number;
 }
 
 /**
- * What a pick gives. `key` is the point's own key and `day` the game day: together with the seed they throw
- * the dice, so a point's yield is the same however often it is looked at, and differs from one bearing to the
- * next.
+ * What a single pick gives (D1): ALWAYS 1 fruit/item matching visible fruit count (no phantom doubles),
+ * with deterministic quality hash per `(key, pickIndex, day, seed)`. `forage_double` ("手熟") speeds up
+ * picking (`pickSpeedFactor`) and grants a chance of +1★ quality (`bonusStarChance`).
  */
-export function pickResult(kind: ForageKind, seed: number, key: number, day: number, vary: number, b: PickBonus, out: PickResult): PickResult {
-  const h = hash2(key | 0, day | 0, (seed | 0) ^ 0x0f0a);
-  const u1 = (h & 0xffff) / 65536;
-  const u2 = ((h >>> 16) & 0xff) / 256;
+export function pickResult(
+  kind: ForageKind,
+  seed: number,
+  key: number,
+  day: number,
+  _vary: number,
+  b: PickBonus,
+  out: PickResult,
+  pickIndex = 0,
+): PickResult {
+  const keyLo = key | 0;
+  const keyHi = Math.floor(key / 4294967296) | 0;
+  const keyMix = (keyLo ^ Math.imul(keyHi, 0x85ebca6b)) | 0;
+  const h = hash2(keyMix, ((day | 0) ^ Math.imul(pickIndex | 0, 0x9e3779b1)) | 0, (seed | 0) ^ 0x0f0a);
   const u3 = ((h >>> 24) & 0xff) / 256;
-  // how many: a little more than half the plant's own (a good bush is a good bush every time), the rest the day's luck
-  const lo = kind.yield[0];
-  const hi = kind.yield[1];
-  let n = lo + Math.floor((hi - lo + 1) * Math.min(0.999, 0.55 * vary + 0.45 * u1));
-  const dblChance = (b.double ? doubleChance(b.level) : 0) + (b.luckyChance ?? 0);
-  if (dblChance > 0 && u2 < Math.min(0.85, dblChance)) n *= 2;
-  // Former foraging-knife quality bonus is merged directly into bare-hand harvest (base 3★, up to 4★ with Old Hand perk)
   let q = 3;
-  if (b.star && u3 < 0.2) q += 1;
-  out.n = n;
+  const starChance = bonusStarChance(b);
+  if (starChance > 0 && u3 < starChance) q += 1;
+  out.n = 1;
   out.q = q > 4 ? 4 : q;
   out.xp = PICK_XP[kind.rarity];
   return out;

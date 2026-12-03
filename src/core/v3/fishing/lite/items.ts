@@ -5,8 +5,8 @@
  * touches the page.
  *
  *   fish_<id>        each of the 110 fish (fish.ts), one thing a catch: its own length, weight, medal and colour
- *                    are on the thing (ItemState.fish), for two carp are not the same. It goes off in a day, as the
- *                    kitchen's fish do, into the kitchen's spoiled food; it does not stack.
+ *                    are on the thing (ItemState.fish), for two carp are not the same. It goes off in 18 game hours,
+ *                    into the kitchen's spoiled food; it does not stack.
  *   rod_<id>         the five rods (gear.ts RODS). A rod holds its bait: one stack of one kind (it accepts
  *                    '#bait'), so the bait rides on the rod and takes no slot of the hotbar. A small fish put on
  *                    its hook alive is on the rod itself (ItemState.rod.live), not a thing in it: a fish picked up
@@ -15,7 +15,9 @@
  *   bait_<id>        the four baits, one to each rarity from common to epic, and the star bait (gear.ts BAITS): they
  *                    stack, a tin of worms, a spoon or two. A bait retired since a save was written is read back as
  *                    the bait of its rarity, one of no kind there is as the worm (baitItemNow).
- *   fishing_creel    holds the fish one catches (ten, fifteen kilograms), and keeps them a little longer.
+ *   fishing_creel    enlarged 52×36×48 cm hinged-LID deep creel (D7): holds up to 5 small/medium fish (25 kg, 0.35×
+ *                    decay, maxCarry 'medium'); opens physically via Lids + NdStore (no list modal) and rejects large
+ *                    trophy/lord fish.
  *   fishing_bottle   a drift bottle: a note in it (F reads it), now and then the star bait.
  *   fishing_crate    a crate off a wreck, nailed shut for years: things in it (Tab, as any box lying about).
  *   fishing_pearl, fishing_boot, fishing_can   what else comes up.
@@ -23,7 +25,7 @@
  * A fish is drawn with a model of its own made in three.js (the module's fishModel.ts): `fish_<id>`, and for a fish
  * of a colour `fish_<id>@<variant>` (itemModelOf).
  */
-import type { ItemInstance, ItemRow } from '../../../modcar/items';
+import { countOf, hasItem, itemMass, type ItemInstance, type ItemRow } from '../../../modcar/items';
 import type { Ingredient } from '../../cooking/types';
 import { SPOILED } from '../../kitchen/items';
 import { FISH, kgOf } from './fish';
@@ -145,6 +147,19 @@ export const TACKLE_CAT = { id: 'tackle', name: { zh: '渔具', en: 'Tackle' }, 
 export const FLOTSAM_CAT = { id: 'flotsam', name: { zh: '水里捞上来的', en: 'Out of the water' }, order: 11 } as const;
 
 export const CREEL = 'fishing_creel';
+/** Fresh caught fish open-air shelf life (game hours). */
+export const FISH_FRESH_HOURS = 18;
+/** Enlarged 52×36×48 cm deep hinged-LID creel contract (D7, shared with NdStore / Lids / save migration). */
+export const CREEL_SLOTS = 5;
+export const CREEL_MAX_KG = 25;
+export const CREEL_DECAY = 0.35;
+export const CREEL_MAX_CARRY = 'medium' as const;
+/** Prompt shown when a giant/lord fish (`carry === 'large'`) is rejected by the creel (D7). */
+export const GIANT_FISH_CREEL_HINT = '鱼太大装不进鱼篓，按 Q 扔出或按 R 摆放';
+export const GIANT_FISH_GROUND_HINT = '鱼太大装不进鱼篓，已放在脚边（空手拾起后按 Q 扔出或按 R 摆放）';
+export const CREEL_FULL_HINT = '鱼篓装满了（最多 5 条）';
+export const CREEL_FULL_HAND_HINT = '鱼篓已满（最多 5 条），先拿在手里';
+export const CREEL_FULL_GROUND_HINT = '鱼篓已满（最多 5 条），已放在脚边';
 export const BOTTLE = 'fishing_bottle';
 export const CRATE = 'fishing_crate';
 export const PEARL = 'fishing_pearl';
@@ -234,12 +249,63 @@ export function typicalKg(def: FishDef): number {
   return kgOf(def, Math.sqrt(def.cm[0] * def.cm[1]));
 }
 
+/** Carry size class of a fish species by its maximum length weight (`>= 12 kg` -> `'large'`, rejected by creel). */
+export function fishCarryOf(def: FishDef): 'small' | 'medium' | 'large' {
+  const top = kgOf(def, def.cm[1]);
+  return top >= 12 ? 'large' : top >= 3 ? 'medium' : 'small';
+}
+
+/** True when `item` (item id or instance) is a giant/lord fish (`carry === 'large'`) that cannot fit in a creel (D7). */
+export function isLargeFish(item: string | ItemInstance): boolean {
+  const id = typeof item === 'string' ? item : item.item;
+  const idx = fishOfItem(id);
+  return idx >= 0 && fishCarryOf(FISH[idx]) === 'large';
+}
+
+export type CreelRejectReason = 'not_fish' | 'too_large' | 'full' | null;
+
 // ------------------------------------------------------------------ the rows
 
 const round = (x: number, d = 2): number => Math.round(x * 10 ** d) / 10 ** d;
 
+function fishCatalogueMass(def: FishDef): number {
+  const mid = typicalKg(def);
+  return Math.max(0.02, round(mid, mid < 1 ? 3 : 1));
+}
+
+function entryMassKg(inst: ItemInstance): number {
+  if (hasItem(inst.item)) return itemMass(inst);
+  const fi = fishOfItem(inst.item);
+  const n = Math.max(1, countOf(inst));
+  return (fi >= 0 ? fishCatalogueMass(FISH[fi]) : 0.1) * n;
+}
+
+/**
+ * Pure D7 creel acceptance check (shared by fishing/system.ts & Wave 2C nd-store/system.ts):
+ * returns why `item` cannot be stored in `creel`, or `null` when it fits.
+ * Checks `'not_fish'` -> `'too_large'` (`carry === 'large'`) -> `'full'` (5-fish slot cap or 25 kg weight cap).
+ */
+export function creelRejectReason(creel: ItemInstance, item: ItemInstance): CreelRejectReason {
+  if (creel === item) return 'not_fish';
+  if (item.inside !== undefined && item.inside.length > 0) return 'not_fish';
+  const carried = (item.state as { carried?: readonly unknown[] } | undefined)?.carried;
+  if (carried !== undefined && carried.length > 0) return 'not_fish';
+  const idx = fishOfItem(item.item);
+  if (idx < 0) return 'not_fish';
+  if (fishCarryOf(FISH[idx]) === 'large') return 'too_large';
+  if (countOf(item) <= 0) return 'full';
+  const inside = creel.inside;
+  let usedKg = 0;
+  if (inside && inside.length > 0) {
+    if (inside.includes(item)) return 'full';
+    if (inside.length >= CREEL_SLOTS) return 'full';
+    for (let i = 0; i < inside.length; i++) usedKg += entryMassKg(inside[i]);
+  }
+  if (usedKg + entryMassKg(item) > CREEL_MAX_KG + 1e-9) return 'full';
+  return null;
+}
+
 const FISH_ITEMS: readonly ItemRow[] = FISH.map((f): ItemRow => {
-  const top = kgOf(f, f.cm[1]);
   const mid = typicalKg(f);
   const kf = fishKitchenFood(f.tier, mid);
   return {
@@ -248,8 +314,8 @@ const FISH_ITEMS: readonly ItemRow[] = FISH.map((f): ItemRow => {
     name: { zh: f.zh, en: f.en },
     stars: TIER_STARS[f.tier],
     blurb: f.note,
-    mass: Math.max(0.02, round(mid, mid < 1 ? 3 : 1)),
-    carry: top >= 12 ? 'large' : top >= 3 ? 'medium' : 'small',
+    mass: fishCatalogueMass(f),
+    carry: fishCarryOf(f),
     salvage: {},
     model: `fish_${f.id}`,
     paint: f.look.c[1],
@@ -257,7 +323,7 @@ const FISH_ITEMS: readonly ItemRow[] = FISH.map((f): ItemRow => {
     matte: 0.35,
     tags: ['fish', ...(LIVE.has(f.id) ? [LIVE_TAG] : [])],
     eat: { food: kf.food, hp: 0, sec: 3.0, effect: 'sick1' },
-    perish: { hours: 24, into: SPOILED },
+    perish: { hours: FISH_FRESH_HOURS, into: SPOILED },
   };
 });
 
@@ -359,14 +425,14 @@ const OTHER_ITEMS: readonly ItemRow[] = [
     cat: TACKLE_CAT.id,
     name: { zh: '鱼篓', en: 'Creel' },
     stars: 1,
-    blurb: '柳条编的鱼篓，斜挎着走。捡起来的鱼直接进篓，放在里面坏得慢一半。',
-    mass: 0.8,
-    carry: 'small',
+    blurb: '加大加深柳条鱼篓（52×36×48 cm），最多装 5 条中小型鱼，篓内鲜鱼腐坏降至 0.35×。放地上可掀开盖子直接拿取里面的鱼；巨型鱼与湖主装不下。',
+    mass: 1.6,
+    carry: 'medium',
     salvage: { scrap: 8 },
     model: 'fishing_creel',
     paint: 0xc8a05a,
     paint2: 0x5a3a2a,
-    holds: { slots: 10, accepts: [FISH_CAT.id], maxKg: 15, decay: 0.5 },
+    holds: { slots: CREEL_SLOTS, accepts: [FISH_CAT.id], maxKg: CREEL_MAX_KG, decay: CREEL_DECAY, maxCarry: CREEL_MAX_CARRY },
   },
   {
     id: BOTTLE,

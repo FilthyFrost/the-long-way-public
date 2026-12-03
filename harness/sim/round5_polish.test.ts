@@ -465,8 +465,8 @@ describe('Round 5 · Phase 3: Responsive Loading Screen Scaling & Cleanup', () =
     for (const f of files) {
       const src = readFileSync(f.path, 'utf8');
       expect(src, `${f.name} --u`).toContain('--u: clamp(0.7px, min(100vw / 1280, 100vh / 720), 3px)');
-      expect(src, `${f.name} box width`).toContain('calc(440 * var(--u))');
-      expect(src, `${f.name} bar height`).toContain('calc(18 * var(--u))');
+      expect(src, `${f.name} box width`).toContain('calc(620 * var(--u))');
+      expect(src, `${f.name} bar height`).toContain('height: calc(3 * var(--u))');
       expect(src, `${f.name} zero #boot`).not.toMatch(/id=["']boot["']|#boot\b/);
     }
     // Specifically verify .mc-load / #mc-load rules never reference undefined var(--grain) or var(--smoke)
@@ -754,10 +754,10 @@ describe('Round 5 · Phase 6: Repair Kits & 3-Domain Mechanical Wear', () => {
     }
   });
 
-  it('mendPart accepts engine/radiator/turbo/gearbox, rejects door/rim, and refreshes visuals to spotless', () => {
-    expect([...ENGINE_KIT_CATS].sort()).toEqual(['engine', 'gearbox', 'radiator', 'turbo']);
+  it('mendPart accepts engine/turbo/gearbox, rejects radiator (B8 non-repairable consumable)/door/rim, and refreshes visuals to spotless', () => {
+    expect([...ENGINE_KIT_CATS].sort()).toEqual(['engine', 'gearbox', 'turbo']);
 
-    for (const partId of ['eng_i4', 'rad_std', 'turbo_small', 'gb_4']) {
+    for (const partId of ['eng_i4', 'turbo_small', 'gb_4']) {
       const inst = newInstance(partId, { cond: 0.25, dirt: 0.65, rust: 0.55, crust: 0.6 });
       inst.grime = true;
       inst.polish = 0;
@@ -770,8 +770,8 @@ describe('Round 5 · Phase 6: Repair Kits & 3-Domain Mechanical Wear', () => {
       expect(inst.grime, partId).toBe(false);
     }
 
-    // Engine repair kit strictly rejects exterior bodywork & rims
-    for (const badId of ['door_stock', 'rim_steel13', 'tire_road', 'bat_std']) {
+    // Engine repair kit strictly rejects non-repairable radiators (B8), exterior bodywork, rims, tires & batteries
+    for (const badId of ['rad_std', 'door_stock', 'rim_steel13', 'tire_road', 'bat_std']) {
       const inst = newInstance(badId, { cond: 0.25, dirt: 0.6, rust: 0.5 });
       expect(mendPart(inst, 'engine', 0.5), `${badId} rejected`).toBe(false);
       expect(inst.cond).toBeCloseTo(0.25, 4);

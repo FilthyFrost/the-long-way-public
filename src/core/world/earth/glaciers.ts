@@ -34,11 +34,18 @@ const STEP = 25;
 function plan(world: World, p: EarthPiece, tp: TerrainPoint, st: SpineSample): Glacier[] {
   const out: Glacier[] = [];
   const key = (world.seed | 0) ^ Math.imul(p.index + 17, 0x165667b1);
-  const n = Math.floor((p.end - p.start) / TRY);
+  const compact = world.rules.version >= 10 && p.end - p.start < 4500;
+  const tryStep = compact ? 450 : TRY;
+  const skipAbove = compact ? 0.92 : 0.8;
+  const minRise = compact ? 180 : 260;
+  const minLen = compact ? 450 : 700;
+  const minPts = compact ? 18 : 28;
+  const minSep = compact ? 420 : 600;
+  const n = Math.floor((p.end - p.start) / tryStep);
   for (let i = 0; i < n; i++) {
     const q = (j: number): number => hash(key, i * 13 + j);
-    if (q(0) > 0.8) continue;
-    const s = p.start + (i + 0.5 + 0.5 * (q(1) - 0.5)) * TRY;
+    if (q(0) > skipAbove) continue;
+    const s = p.start + (i + 0.5 + 0.5 * (q(1) - 0.5)) * tryStep;
     world.spine.at(s, st);
     const roadY = st.y;
     let best: Glacier | null = null;
@@ -65,7 +72,7 @@ function plan(world: World, p: EarthPiece, tp: TerrainPoint, st: SpineSample): G
         }
         const rise = hs[k1] - hs[k0];
         const len = (k1 - k0) * STEP;
-        if (rise < 260 || len < 700 || rise <= bestRise) continue;
+        if (rise < minRise || len < minLen || rise <= bestRise) continue;
         // the ice's way down: from its source downhill as the land falls, keeping a little of its way each step (so it
         // follows its valley round, not a straight line up the slope), to the height of its snout
         const path: number[] = [];
@@ -94,13 +101,13 @@ function plan(world: World, p: EarthPiece, tp: TerrainPoint, st: SpineSample): G
           x += vx * STEP;
           z += vz * STEP;
         }
-        if (path.length / 3 < 28) continue;
+        if (path.length / 3 < minPts) continue;
         bestRise = rise;
         best = { s, path, w0: 420 + 380 * q(2), w1: 150 + 140 * q(3), seed: q(4) };
       }
     }
     // (two glaciers never side by side: one a try)
-    if (best && !out.some((g) => Math.hypot(g.path[g.path.length - 3] - best!.path[best!.path.length - 3], g.path[g.path.length - 1] - best!.path[best!.path.length - 1]) < 600)) out.push(best);
+    if (best && !out.some((g) => Math.hypot(g.path[g.path.length - 3] - best!.path[best!.path.length - 3], g.path[g.path.length - 1] - best!.path[best!.path.length - 1]) < minSep)) out.push(best);
   }
   return out;
 }

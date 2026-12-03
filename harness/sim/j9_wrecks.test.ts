@@ -151,7 +151,7 @@ describe('J9: wrecks for their parts, vehicles found by the plan', () => {
   // (a world of version 5 — a save's from before Nomad Drive's buildings came in — one of version 6, with them: a
   // vehicle to find at one of theirs stands in its yard, clear of its footprint and of what of it stands low — and a
   // new game's, of version 7: the same plan of vehicles, a motel's yard among the places it may stand at)
-  for (const version of [5, 6, NEWEST_WORLD] as const) it(`over real worlds of version ${version}: each find of the plan at a big place, on its levelled ground clear of what is there; the wrecks by the road for their parts`, () => {
+  for (const version of [5, 6, 9, NEWEST_WORLD] as const) it(`over real worlds of version ${version}: each find of the plan at a big place, on its levelled ground clear of what is there; the wrecks by the road for their parts`, () => {
     const firsts: number[] = [];
     let finds = 0;
     let wrecks = 0;
@@ -168,12 +168,16 @@ describe('J9: wrecks for their parts, vehicles found by the plan', () => {
       const plan = vehiclePlan(seed, 150, version);
       finds += spots.length;
       firsts.push(spots.length ? spots[0].s / 1000 : Infinity);
-      // (v5/v6: in exact plan order; v9: independent moto/side vehicles may interleave on narrow yards, while main T1->T5 ladder stays strictly monotonic)
+      // (v5/v6: in exact plan order; v9: T1->T5 monotonic; v10: 0-100 km compact ladder pickup->van->snail->turtle->rv->elephant->camel, endless rotation after 100 km)
       if (version < 9) {
         expect(spots.map((x) => x.find!.frame)).toEqual(plan.slice(0, spots.length).map((v) => v.frame));
-      } else {
+      } else if (version === 9) {
         const mainOrder = ['pickup', 'van', 'snail', 'rhino', 'turtle', 'rv'];
         const placedMain = spots.map((x) => x.find!.frame).filter((f) => mainOrder.includes(f));
+        expect(placedMain).toEqual(mainOrder.slice(0, placedMain.length));
+      } else {
+        const mainOrder = ['pickup', 'van', 'snail', 'turtle', 'rv', 'elephant', 'camel'];
+        const placedMain = spots.filter((x) => x.s < 100_000).map((x) => x.find!.frame).filter((f) => mainOrder.includes(f));
         expect(placedMain).toEqual(mainOrder.slice(0, placedMain.length));
       }
       const sites: Site[] = [];
@@ -209,13 +213,14 @@ describe('J9: wrecks for their parts, vehicles found by the plan', () => {
     }
     console.info(`six worlds of version ${version}, 150 km each: ${finds} vehicles to find (${JSON.stringify(sorts)}; ${atNd} at Nomad Drive's buildings), ${wrecks} wrecks for their parts; the first find at ${firsts.map((k) => k.toFixed(1)).join(', ')} km`);
     for (const k of firsts) {
-      expect(k).toBeGreaterThanOrEqual(12);
-      expect(k).toBeLessThan(25);
+      expect(k).toBeGreaterThanOrEqual(version >= 10 ? 7 : 12);
+      expect(k).toBeLessThan(version >= 10 ? 18 : 25);
     }
-    // (v5/v6: five by 100 km, 6–9 per 150 km; v9: monotonic T1–T5 + moto + trailer + SIDE_VEHICLES = 10–15 per 150 km)
-    expect(finds).toBeGreaterThanOrEqual(SEEDS.length * (version >= 9 ? 10 : 6));
-    expect(finds).toBeLessThanOrEqual(SEEDS.length * (version >= 9 ? 16 : 9));
-    expect(sorts.trailer).toBe(SEEDS.length);
+    // (v5/v6: 6–9 per 150 km; v9: 10–16 per 150 km; v10: compact 0-60 + elephant/camel + side + 100+ endless = 14–22 per 150 km)
+    expect(finds).toBeGreaterThanOrEqual(SEEDS.length * (version >= 10 ? 14 : version >= 9 ? 10 : 6));
+    expect(finds).toBeLessThanOrEqual(SEEDS.length * (version >= 10 ? 22 : version >= 9 ? 16 : 9));
+    if (version >= 10) expect(sorts.trailer).toBeGreaterThanOrEqual(SEEDS.length);
+    else expect(sorts.trailer).toBe(SEEDS.length);
   });
 });
 

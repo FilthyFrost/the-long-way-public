@@ -201,31 +201,103 @@ def build_hb_stock(P):
 
 
 def build_gl_stock(P):
-    """A floor gear lever: bellows boot on a bezel ring, a chrome lever with a slight bend towards the driver
-    and a black knob (LEVER: origin on the ball pivot under the floor)."""
+    """A floor gear lever with a skirted console bezel and a tight concentric spherical ball-socket
+    gaiter turret: the static housing (PART) wraps the lower socket with a 52 deg aperture and
+    a -18 mm contoured skirt that seats flush onto every vehicle's console/tunnel mound, while
+    LEVER (origin at the ball centre z = +0.026 m) carries the concentric spherical rubber
+    dome (phi 21..88 deg so it stays sealed inside the cup yet never dips below z = 0 into the
+    frame mound), pleated upper sleeve, classic rear-cranked chrome rod and shift knob — zero
+    self-clipping AND zero cab-interior collisions across all 13 cars/trucks over full 2-axis
+    H-pattern rotation (rx in [-0.28, +0.28], rz in [-0.38, +0.38])."""
     P.ao_distance = 0.04
-    P.cyl('bezel', 0.07, 0.008, (0, 0, 0.004), 'trim', segs=24, bev=0.003, bsegs=1)
-    P.bolts([(0.058 * math.cos(a), 0.058 * math.sin(a), 0.008) for a in (0.8, 2.4, 3.9, 5.5)], normal=(0, 0, 1),
-            r=0.0045, h=0.003, washer=False, material='chrome')
-    prof = [(0.06, 0.008)]
-    for i in range(6):
-        z = 0.012 + i * 0.016
-        r = 0.058 - i * 0.0075
-        prof += [(r, z), (r - 0.006, z + 0.008)]
-    prof += [(0.012, 0.11), (0.0105, 0.115)]
-    P.lathe('boot', prof, material='rubber', segs=20, sharp=60.0)
-    piv = V((0, 0, -0.04))
-    path = [piv, V((0, 0, 0.12)), V((-0.02, 0, 0.22)), V((-0.03, 0, 0.29))]
-    rod = P.tube('rod', path, 0.0075, 'chrome', segs=10, bend=0.08)
-    knob = P.sphere('knob', 0.026, (-0.033, 0, 0.312), 'trim', u=16, v=10, scale=(1, 1, 0.92))
-    disc = P.cyl('pattern', 0.016, 0.002, (-0.033, 0, 0.336), 'gauge', segs=14, bev=None)
+    z_piv = 0.026
+    r_ball = 0.0445
+    r_cup = 0.0457
+    alpha = math.radians(52.0)
+
+    # Static skirted baseplate (-18 mm .. +8.5 mm): seats cleanly into all 13 car/truck consoles
+    # while clearing the thinnest tunnel underside (-24 mm on rv). Inner bore (r = 0.052) mates
+    # cleanly around socket_cup without overlapping walls.
+    bezel_prof = [
+        (0.0, -0.018),
+        (0.065, -0.018),
+        (0.066, -0.016),
+        (0.066, 0.0055),
+        (0.063, 0.0085),
+        (0.052, 0.0085),
+        (0.052, -0.014),
+        (0.0, -0.014),
+    ]
+    P.lathe('bezel', bezel_prof, material='trim', segs=32, sharp=42.0)
+    P.bolts([(0.0585 * math.cos(a), 0.0585 * math.sin(a), 0.0085) for a in (0.785, 2.356, 3.927, 5.498)],
+            normal=(0, 0, 1), r=0.0042, h=0.0028, washer=False, material='chrome')
+
+    # Outer spherical ball-socket turret cup (static, concentric with z_piv, 52 deg mouth, 1.2 mm tight clearance)
+    lip_r = r_cup * math.sin(alpha)
+    lip_z = z_piv + r_cup * math.cos(alpha)
+    cup_prof = [(0.0525, 0.006), (0.0535, 0.014), (0.0530, 0.026), (0.0498, 0.039),
+                (0.0445, 0.0495), (lip_r + 0.0048, lip_z + 0.0010), (lip_r + 0.0005, lip_z + 0.0004)]
+    for i in range(8):
+        phi = alpha + (math.radians(96.0) - alpha) * i / 7.0
+        cup_prof.append((r_cup * math.sin(phi), z_piv + r_cup * math.cos(phi)))
+    cup_prof += [(r_cup, -0.013), (0.0515, -0.013), (0.0515, 0.006)]
+    P.lathe('socket_cup', cup_prof, material='rubber', segs=32, loop=True, sharp=55.0)
+    # Retaining collar ring strictly outside the 52 deg mouth cone
+    ring_prof = [
+        (lip_r + 0.0008, lip_z + 0.0004),
+        (lip_r + 0.0056, lip_z + 0.0014),
+        (lip_r + 0.0066, lip_z - 0.0020),
+        (lip_r + 0.0042, lip_z - 0.0044),
+        (lip_r + 0.0008, lip_z - 0.0024),
+    ]
+    P.lathe('socket_ring', ring_prof, material='trim', segs=32, loop=True, sharp=42.0)
+
+    # Moving LEVER: concentric spherical rubber boot dome (phi 21..88 deg: stays >= 4 mm above z = 0
+    # even at 32 deg tilt so it NEVER clips frame mounds, while sealing >= 9 deg inside the 52 deg
+    # socket cup across full H-pattern tilt) + pleated upper sleeve + classic rear-cranked rod + knob.
+    piv = V((0.0, 0.0, z_piv))
+    phi_bot = math.radians(88.0)
+    z_bot = z_piv + r_ball * math.cos(phi_bot)
+    dome_prof = [(0.0, z_bot)]
+    n_arc = 18
+    for i in range(n_arc + 1):
+        phi = phi_bot + (math.radians(21.0) - phi_bot) * (i / n_arc)
+        groove = 0.0
+        for gp in (math.radians(46.0), math.radians(32.0)):
+            d = abs(phi - gp)
+            if d < 0.09:
+                groove = max(groove, 0.0013 * (1.0 - d / 0.09))
+        rr = r_ball - groove
+        dome_prof.append((rr * math.sin(phi), z_piv + rr * math.cos(phi)))
+    # Upper compact pleated rubber sleeve riding on LEVER (strictly inside 21 deg cone above z_piv)
+    dome_prof += [
+        (0.0160, z_piv + 0.044),
+        (0.0130, z_piv + 0.049),
+        (0.0154, z_piv + 0.055),
+        (0.0122, z_piv + 0.061),
+        (0.0140, z_piv + 0.067),
+        (0.0112, z_piv + 0.074),
+        (0.0122, z_piv + 0.081),
+        (0.0100, z_piv + 0.087),
+        (0.0074, z_piv + 0.089),
+        (0.0, z_piv + 0.089),
+    ]
+    boot_dome = P.lathe('boot_dome', dome_prof, material='rubber', segs=32, sharp=58.0)
+
+    # Classic manual-gearbox cranked chrome stalk: straight vertical past z = 0.155 so rear throw
+    # (rz = +0.38) clears snail's doghouse, then rearward crank so forward throw (rz = -0.38) clears
+    # pickup/rv/buffalo dashboards — 0 collisions across all 13 car/truck cabs.
+    path = [V((0.0, 0.0, z_piv + 0.036)), V((0.0, 0.0, 0.155)), V((-0.024, 0.0, 0.212)), V((-0.054, 0.0, 0.264))]
+    rod = P.tube('rod', path, 0.0075, 'chrome', segs=12, bend=0.05)
+    knob_x, knob_z = -0.058, 0.286
+    knob = P.sphere('knob', 0.025, (knob_x, 0.0, knob_z), 'trim', u=18, v=10, scale=(1, 1, 0.92))
+    disc = P.cyl('pattern', 0.015, 0.002, (knob_x, 0.0, knob_z + 0.023), 'gauge', segs=16, bev=None)
     bm = bmesh.new()
-    for (y0, y1, x) in ((-0.008, 0.008, -0.033),):
-        K.bm_cube(bm, (0.0016, 0.016, 0.0012), mat4((x, 0, 0.3375)))
-    for dy in (-0.006, 0.0, 0.006):
-        K.bm_cube(bm, (0.014, 0.0016, 0.0012), mat4((-0.033, dy, 0.3375)))
+    K.bm_cube(bm, (0.0016, 0.015, 0.0012), mat4((knob_x, 0.0, knob_z + 0.0245)))
+    for dy in (-0.0056, 0.0, 0.0056):
+        K.bm_cube(bm, (0.013, 0.0016, 0.0012), mat4((knob_x, dy, knob_z + 0.0245)))
     lines = P.mesh('pattern_lines', bm, 'trim', sharp=60)
-    P.mover('LEVER', [rod, knob, disc, lines], tuple(piv))
+    P.mover('LEVER', [boot_dome, rod, knob, disc, lines], tuple(piv))
     P.views = [('a', 200, 22), ('b', 120, 22)]
 
 
@@ -523,20 +595,97 @@ def build_hb_drift(P):
 
 
 def build_gl_short(P):
-    """A short-throw shifter: stubby lever, a big billet knob, a leather gaiter with a chrome ring
-    (LEVER: origin on the ball pivot under the floor)."""
+    """A short-throw sport shifter with a skirted billet chrome bezel and tight concentric spherical
+    leather ball-socket gaiter: static housing (PART) wraps the lower socket with a 52 deg
+    chrome retaining collar and a -18 mm contoured skirt, while LEVER (origin at z = +0.024 m)
+    carries the concentric stitched-leather spherical dome (phi 20.5..88 deg so it stays sealed
+    inside the cup yet never dips below z = 0 into the frame mound), moving chrome lock collar,
+    stubby steel shaft and billet alloy knob — zero self-clipping AND zero cab-interior collisions
+    across all 13 cars/trucks over full 2-axis H-pattern rotation."""
     P.ao_distance = 0.04
-    P.cyl('bezel', 0.065, 0.008, (0, 0, 0.004), 'chrome', segs=24, bev=0.003, bsegs=1)
-    prof = [(0.058, 0.008), (0.055, 0.02), (0.045, 0.04), (0.035, 0.05), (0.03, 0.058), (0.02, 0.07),
-            (0.012, 0.075), (0.011, 0.08)]
-    P.lathe('gaiter', prof, material='leather', segs=20, sharp=60.0)
-    P.torus('gaiter_ring', 0.013, 0.0035, loc=(0, 0, 0.077), segs=14, rsegs=5, material='chrome')
-    piv = V((0, 0, -0.04))
-    rod = P.tube('rod', [piv, V((0, 0, 0.14))], 0.008, 'steel', segs=10)
-    knob = P.lathe('knob', [(0.0, 0.135), (0.012, 0.136), (0.024, 0.145), (0.03, 0.16), (0.031, 0.175),
-                            (0.026, 0.19), (0.015, 0.197), (0.0, 0.198)], material='alu', segs=20, sharp=50.0)
-    grooves = P.torus('knob_groove', 0.0312, 0.002, loc=(0, 0, 0.168), segs=20, rsegs=4, material='trim')
-    P.mover('LEVER', [rod, knob, grooves], tuple(piv))
+    z_piv = 0.024
+    r_ball = 0.0410
+    r_cup = 0.0422
+    alpha = math.radians(52.0)
+
+    # Lower contoured dark mounting skirt (-18 mm .. 0 mm) seating flush into console/tunnel mounds
+    skirt_prof = [
+        (0.0, -0.018),
+        (0.063, -0.018),
+        (0.064, -0.016),
+        (0.064, 0.001),
+        (0.0485, 0.001),
+        (0.0485, -0.014),
+        (0.0, -0.014),
+    ]
+    P.lathe('bezel_skirt', skirt_prof, material='trim', segs=32, sharp=42.0)
+    # Machined billet chrome bezel ring sitting on z = 0..0.009 with 6 steel Allen bolts
+    bezel_prof = [
+        (0.0485, 0.0),
+        (0.064, 0.0),
+        (0.064, 0.006),
+        (0.061, 0.009),
+        (0.050, 0.009),
+        (0.0485, 0.006),
+    ]
+    P.lathe('bezel', bezel_prof, material='chrome', segs=32, loop=True, sharp=40.0)
+    P.bolts([(0.0565 * math.cos(math.tau * i / 6.0), 0.0565 * math.sin(math.tau * i / 6.0), 0.009) for i in range(6)],
+            normal=(0, 0, 1), r=0.0036, h=0.0024, washer=False, material='steel')
+
+    # Static outer leather-wrapped turret socket cup concentric with z_piv (52 deg aperture, 1.2 mm clearance)
+    lip_r = r_cup * math.sin(alpha)
+    lip_z = z_piv + r_cup * math.cos(alpha)
+    cup_prof = [(0.0490, 0.006), (0.0498, 0.015), (0.0490, 0.026), (0.0458, 0.037),
+                (lip_r + 0.0052, lip_z + 0.0004), (lip_r + 0.0005, lip_z + 0.0004)]
+    for i in range(8):
+        phi = alpha + (math.radians(96.0) - alpha) * i / 7.0
+        cup_prof.append((r_cup * math.sin(phi), z_piv + r_cup * math.cos(phi)))
+    cup_prof += [(r_cup, -0.013), (0.0480, -0.013), (0.0480, 0.006)]
+    P.lathe('socket_cup', cup_prof, material='leather', segs=32, loop=True, sharp=55.0)
+    # Polished chrome billet retaining ring strictly outside the 52 deg opening cone
+    ring_prof = [
+        (lip_r + 0.0008, lip_z + 0.0005),
+        (lip_r + 0.0062, lip_z + 0.0015),
+        (lip_r + 0.0074, lip_z - 0.0022),
+        (lip_r + 0.0046, lip_z - 0.0044),
+        (lip_r + 0.0008, lip_z - 0.0024),
+    ]
+    P.lathe('socket_ring', ring_prof, material='chrome', segs=32, loop=True, sharp=38.0)
+
+    # Moving LEVER: concentric spherical stitched-leather dome (phi 20.5..88 deg) + chrome lock collar + rod + billet knob
+    piv = V((0.0, 0.0, z_piv))
+    phi_bot = math.radians(88.0)
+    z_bot = z_piv + r_ball * math.cos(phi_bot)
+    dome_prof = [(0.0, z_bot)]
+    n_arc = 18
+    for i in range(n_arc + 1):
+        phi = phi_bot + (math.radians(20.5) - phi_bot) * (i / n_arc)
+        crease = 0.0
+        for gp in (math.radians(44.0), math.radians(30.0)):
+            d = abs(phi - gp)
+            if d < 0.08:
+                crease = max(crease, 0.0011 * (1.0 - d / 0.08))
+        rr = r_ball - crease
+        dome_prof.append((rr * math.sin(phi), z_piv + rr * math.cos(phi)))
+    # Tapered leather gaiter neck riding on LEVER (strictly inside 21 deg cone)
+    dome_prof += [
+        (0.0145, z_piv + 0.041),
+        (0.0126, z_piv + 0.049),
+        (0.0112, z_piv + 0.057),
+        (0.0080, z_piv + 0.059),
+        (0.0, z_piv + 0.059),
+    ]
+    gaiter = P.lathe('gaiter_dome', dome_prof, material='leather', segs=32, sharp=58.0)
+    collar = P.torus('gaiter_ring', 0.0120, 0.0028, loc=(0.0, 0.0, z_piv + 0.056), segs=18, rsegs=6, material='chrome')
+    # Short-throw sport billet stalk (slight +8 mm forward stance + crisp 54 mm billet sphere so it clears
+    # snail's rear doghouse even at extreme rear throw rz = +0.38 AND clears all dashboards at rz = -0.38)
+    kx = 0.008
+    rod = P.tube('rod', [V((0.0, 0.0, z_piv + 0.032)), V((0.0, 0.0, 0.084)), V((kx, 0.0, 0.160))], 0.0078, 'steel', segs=12, bend=0.04)
+    knob = P.lathe('knob', [(0.0, 0.155), (0.011, 0.156), (0.021, 0.164), (0.0265, 0.177), (0.0272, 0.190),
+                            (0.023, 0.203), (0.013, 0.210), (0.0, 0.211)], loc=(kx, 0.0, 0.0), material='alu', segs=24, sharp=50.0)
+    grooves = P.torus('knob_groove', 0.0274, 0.0018, loc=(kx, 0.0, 0.184), segs=24, rsegs=5, material='trim')
+    cap = P.cyl('knob_cap', 0.012, 0.0018, (kx, 0.0, 0.2105), 'trim', segs=16, bev=None)
+    P.mover('LEVER', [gaiter, collar, rod, knob, grooves, cap], tuple(piv))
     P.views = [('a', 200, 22), ('b', 120, 22)]
 
 

@@ -26,6 +26,9 @@ AO in 'Col'. `paint` and `paint_b` take the item's two colours (src/core/v3/fish
 """
 import math
 
+import bmesh
+from mathutils import Matrix
+
 from parts import _kit as K
 
 OUT = 'public/models/modcar/items'
@@ -200,17 +203,186 @@ def bait_lure(P):
 # ------------------------------------------------------------------------------------------------ the creel and what comes up
 
 def fishing_creel(P):
-    """A wicker creel: woven bands round it, a lid with a hole to slip a fish through, a strap over the top."""
-    P.ao_distance = 0.04
-    w, d, h = 0.34, 0.2, 0.22
-    P.pillow('basket', (w, d, h), (0, 0, h / 2), 'paint', r=0.035, puff=0.004)
+    """A large, deep, hollow handcrafted woven willow fishing creel (52 x 36 x 48 cm, D7) matching
+    CREEL_FLOOR in src/core/v3/nd/store.ts: outer 0.36 m depth (X: front latch +X, hinged LID back
+    -X along Z) x 0.52 m width (Y, game Z) x 0.48 m height (Z, game Y); rounded hollow interior
+    0.326 x 0.486 m with slatted bamboo floor at z = 0.031 m (1 mm under CREEL_FLOOR y = 0.032) and
+    0.412 m clear under the hinged LID (pivot at (-0.194, 0.0, 0.444), swings +150 deg about game
+    +Z cleanly revealing 5 visible fish inside with zero collisions)."""
+    P.ao_distance = 0.07
+    dx, wy = 0.36, 0.52
+    r_out = 0.026           # smooth basket corner radius
+    z_base = 0.012          # hardwood bottom runners rest strictly on z = 0.000
+    z_top = 0.444           # rim top / lid underside (0.412 m clear above CREEL_FLOOR y = 0.032)
+    hl = 0.036              # lid height -> total height 0.480 m
+    z_floor = 0.031         # interior slatted bamboo floor top face (1 mm under CREEL_FLOOR y = 0.032)
+    t_liner = 0.003         # inner bamboo liner wall thickness
+    cx, cy = 0.332, 0.492   # rounded boolean cavity -> clear inside 0.326 x 0.486 m (> 0.31 x 0.47 m)
+    r_in = 0.016
+
+    def hollow():
+        """Rounded interior cavity cut cleanly out of the basket shell (open at top)."""
+        bm = bmesh.new()
+        hh = z_top - (z_floor - 0.004) + 0.06
+        K.bm_prism(bm, K.rounded_rect(cx, cy, r_in, seg=2), hh,
+                   matrix=Matrix.Translation((0.0, 0.0, (z_floor - 0.004) + hh / 2.0)))
+        return bm
+
+    # ---- 1. Hardwood bottom skids / runners (resting strictly on z = 0.000) ----
+    for sy in (-1, 1):
+        P.box(f'skid{sy}', (dx - 0.056, 0.044, z_base + 0.002),
+              (0.0, sy * (wy / 2.0 - 0.088), (z_base + 0.002) / 2.0), 'wood', bev=0.003, segs=1)
+    for sx in (-1, 1):
+        P.box(f'batten{sx}', (0.034, wy - 0.15, 0.008),
+              (sx * (dx / 2.0 - 0.072), 0.0, z_base - 0.001), 'wood', bev=None)
+
+    # ---- 2. Main hollowed rounded-corner wicker basket tub + lower leather cuff ----
+    h_body = z_top - z_base - 0.010
+    P.cut(P.prism('basket', K.rounded_rect(dx, wy, r_out, seg=2), h_body,
+                  (0.0, 0.0, z_base + h_body / 2.0), 'paint', bev=None), hollow())
+    P.cut(P.prism('base_band', K.rounded_rect(dx + 0.008, wy + 0.008, r_out + 0.003, seg=2), 0.022,
+                  (0.0, 0.0, z_base + 0.011), 'paint_b', bev=None), hollow())
+
+    # ---- 3. Handcrafted interior slatted bamboo floor (top at z = 0.031) & inner rattan liner ----
+    P.prism('subfloor', K.rounded_rect(cx - 0.002, cy - 0.002, r_in, seg=2), 0.004,
+            (0.0, 0.0, z_floor - 0.004), 'paint_b', bev=None)
+    n_planks = 7
+    pw = (cx - 0.016) / n_planks
+    for k in range(n_planks):
+        xk = -((n_planks - 1) / 2.0) * pw + k * pw
+        P.box(f'floor_slat{k}', (pw - 0.003, cy - 0.014, 0.003), (xk, 0.0, z_floor - 0.0015), 'wood', bev=None)
+    dz_in = z_top - 0.008 - z_floor
+    bm_lin = bmesh.new()
+    outer_in = K.rounded_rect(cx - 0.0005, cy - 0.0005, r_in, seg=2)
+    inner_in = K.rounded_rect(cx - 2.0 * t_liner, cy - 2.0 * t_liner, max(0.008, r_in - t_liner), seg=2)
+    K.bm_prism(bm_lin, outer_in, dz_in, matrix=Matrix.Translation((0.0, 0.0, z_floor + dz_in / 2.0)))
+    bm_hole = bmesh.new()
+    K.bm_prism(bm_hole, inner_in, dz_in + 0.02, matrix=Matrix.Translation((0.0, 0.0, z_floor + dz_in / 2.0)))
+    P.cut(P.mesh('liner_wall', bm_lin, 'wood', sharp=55.0), bm_hole)
+
+    # ---- 4. Authentic horizontal woven willow courses + recessed vertical willow stakes ----
+    weave_pts_base = K.rounded_rect(dx + 0.002, wy + 0.002, r_out + 0.001, seg=2)
+    for k in range(9):
+        zb = 0.052 + k * 0.044
+        swell = 0.0020 * math.sin(math.pi * (k / 8.0))
+        r_reed = 0.0074 if k % 2 == 0 else 0.0062
+        pts = [(x * (1.0 + swell / (dx / 2.0)), y * (1.0 + swell / (wy / 2.0)), zb) for (x, y) in weave_pts_base]
+        mat = 'paint' if k % 2 == 0 else 'wood'
+        P.tube(f'weave{k}', pts, r_reed, mat, segs=5, bend=0.0, closed=True, sharp=60.0)
+    # Subtle vertical willow ribs tucked slightly behind the horizontal weave so wicker reads horizontally
+    stave_h = z_top - z_base - 0.040
+    stave_z = z_base + 0.020 + stave_h / 2.0
+    for sx in (-1, 1):
+        for k in range(7):
+            yk = -0.186 + k * 0.062
+            P.box(f'stave_fb{sx}_{k}', (0.0036, 0.010, stave_h), (sx * (dx / 2.0 + 0.0014), yk, stave_z),
+                  'paint_b', bev=None)
+    for sy in (-1, 1):
+        for k in range(5):
+            xk = -0.112 + k * 0.056
+            P.box(f'stave_lr{sy}_{k}', (0.010, 0.0036, stave_h), (xk, sy * (wy / 2.0 + 0.0014), stave_z),
+                  'paint_b', bev=None)
+    # Contoured vertical leather corner ribs tucked snugly along the 4 rounded corners
+    c_off_x = dx / 2.0 - r_out
+    c_off_y = wy / 2.0 - r_out
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cx_c = sx * (c_off_x + (r_out + 0.002) * 0.7071)
+            cy_c = sy * (c_off_y + (r_out + 0.002) * 0.7071)
+            P.cyl(f'corner{sx}{sy}', 0.0105, stave_h + 0.010, (cx_c, cy_c, stave_z), 'leather', segs=8, bev=None)
+    # Lush braided woven top rim wrapping the mouth cleanly (top at z_top - 0.0005 -> 2 mm reveal under lid)
+    rim_pts = [(x, y, z_top - 0.009) for (x, y) in K.rounded_rect(dx - 0.004, wy - 0.004, r_out - 0.001, seg=2)]
+    P.tube('rim_braid', rim_pts, 0.0085, 'paint_b', segs=7, bend=0.0, closed=True, sharp=55.0)
+
+    # ---- 5. Side leather-wrapped carry handles with enclosed brass ferrules (strictly below rim) ----
+    for sy in (-1, 1):
+        yb = sy * (wy / 2.0 + 0.004)
+        yh = sy * (wy / 2.0 + 0.018)
+        for sx in (-1, 1):
+            # Leather mounting patch + raised brass collar socket completely enclosing handle ends
+            P.box(f'hdl_tab{sy}_{sx}', (0.028, 0.010, 0.042), (sx * 0.095, yb, z_top - 0.072), 'leather', bev=0.003, segs=1)
+            P.cyl(f'hdl_socket{sy}_{sx}', 0.0125, 0.018, (sx * 0.095, yb + sy * 0.011, z_top - 0.070), 'cap_oil', axis='Y', segs=10, bev=0.002)
+            P.sphere(f'hdl_cap{sy}_{sx}', 0.0105, (sx * 0.095, yh + sy * 0.004, z_top - 0.070), 'cap_oil', u=8, v=5)
+        P.tube(f'handle{sy}', [(-0.095, yh, z_top - 0.070), (-0.086, yh + sy * 0.012, z_top - 0.148),
+                               (0.086, yh + sy * 0.012, z_top - 0.148), (0.095, yh, z_top - 0.070)],
+               0.0085, 'leather', segs=8, bend=0.024)
+        # Wrapped center leather grip on each side bail handle
+        P.cyl(f'handle_grip{sy}', 0.0112, 0.092, (0.0, yh + sy * 0.012, z_top - 0.148), 'paint_b', axis='X', segs=10, bev=0.003)
+
+    # ---- 6. Front leather catch patch + toggle peg (+X) & rear interleaved brass hinges (-X) ----
+    # Front catch on PART: leather plate (front face x = 0.187) + brass keeper stud at z = z_top - 0.040
+    P.box('catch_plate', (0.007, 0.054, 0.056), (dx / 2.0 + 0.0035, 0.0, z_top - 0.044), 'leather', bev=0.002, segs=1)
+    P.cyl('catch_post', 0.0072, 0.013, (dx / 2.0 + 0.011, 0.0, z_top - 0.040), 'cap_oil', axis='X', segs=10, bev=0.002)
+    P.cyl('catch_knob', 0.0100, 0.0048, (dx / 2.0 + 0.0175, 0.0, z_top - 0.040), 'cap_oil', axis='X', segs=10, bev=0.0015)
+
+    # Rear hinge pivot on -X (hinge_x = -0.194): true concentric interleaved knuckle hinge clearing rim_braid (-0.1865)!
+    hinge_x = -dx / 2.0 - 0.014
+    for sy in (-1, 1):
+        hy = sy * 0.145
+        P.box(f'hinge_low{sy}', (0.008, 0.018, 0.036), (-dx / 2.0 - 0.004, hy, z_top - 0.026), 'leather', bev=0.002, segs=1)
+        P.box(f'hinge_low_arm{sy}', (0.011, 0.015, 0.008), (hinge_x + 0.0055, hy, z_top - 0.006), 'cap_oil', bev=0.001, segs=1)
+        # Center lower brass knuckle barrel + coaxial steel pin centered exactly on LID pivot (hinge_x, hy, z_top)
+        P.cyl(f'hinge_barrel{sy}', 0.0056, 0.015, (hinge_x, hy, z_top), 'cap_oil', axis='Y', segs=12, bev=0.0008)
+        P.cyl(f'hinge_pin{sy}', 0.0030, 0.038, (hinge_x, hy, z_top), 'steel', axis='Y', segs=8, bev=None)
+
+    # ---- 7. Hinged woven LID child node (pivot at (-0.194, 0.0, 0.444)) ----
+    # Every lid piece clears rim_braid, hinge_barrel, hinge_pin, and catch_plate/post across full 0..150 deg swing!
+    lid_w = dx + 0.010
+    lid_cx = 0.000
+    lid_parts = []
+    # Main rounded wicker lid frame & crowned woven top panel (bottom strictly at z_top + 0.0015)
+    lid_parts.append(P.prism('lid_frame', K.rounded_rect(lid_w, wy + 0.012, r_out + 0.003, seg=2), 0.024,
+                             (lid_cx, 0.0, z_top + 0.0135), 'paint', bev=0.005, segs=1))
+    lid_parts.append(P.prism('lid_crown', K.rounded_rect(dx - 0.034, wy - 0.040, max(0.012, r_out - 0.010), seg=2), 0.012,
+                             (lid_cx, 0.0, z_top + hl - 0.0055), 'wood', bev=0.0035, segs=1))
+    # Horizontal woven willow reeds across lid top
     for k in range(5):
-        P.box(f'weave{k}', (w + 0.006, d + 0.006, 0.012), (0, 0, 0.03 + k * 0.042), 'wood', bev=0.004)
-    P.box('lid', (w + 0.01, d + 0.01, 0.025), (0, 0, h + 0.006), 'paint', bev=0.01, segs=2)
-    P.cyl('hole', 0.035, 0.004, (0.06, 0.0, h + 0.02), 'trim', segs=12, bev=None)
-    P.tube('strap', [(-w / 2 + 0.02, 0.0, h - 0.02), (-0.08, 0.0, h + 0.17), (0.08, 0.0, h + 0.17), (w / 2 - 0.02, 0.0, h - 0.02)], 0.009, 'paint_b', segs=6, bend=0.08)
-    P.box('latch', (0.02, 0.012, 0.04), (0.0, d / 2 + 0.008, h - 0.01), 'steel', bev=0.003)
-    P.views = [('a', 35, 30)]
+        xk = -0.112 + k * 0.056
+        lid_parts.append(P.box(f'lid_weave{k}', (0.014, wy - 0.056, 0.0035), (xk, 0.0, z_top + hl - 0.0005),
+                               'paint', bev=None))
+    # Crafted underside stiffener frame & wooden battens (proud 0.8 mm below lid_frame, 1.2 mm above rim_braid!)
+    for sy in (-1, 1):
+        lid_parts.append(P.box(f'lid_in_rail{sy}', (dx - 0.056, 0.022, 0.0030),
+                               (lid_cx, sy * (wy / 2.0 - 0.044), z_top + 0.0022), 'wood', bev=None))
+    for sx in (-1, 1):
+        lid_parts.append(P.box(f'lid_in_batten{sx}', (0.022, wy - 0.068, 0.0030),
+                               (sx * 0.095, 0.0, z_top + 0.0022), 'wood', bev=None))
+    lid_parts.append(P.box('lid_in_slot_back', (0.090, 0.168, 0.0028), (0.024, 0.0, z_top + 0.0021), 'leather', bev=None))
+
+    # Dual saddle-leather lid straps + interleaved coaxial hollow brass upper knuckle rings (0 collisions 0..150 deg!)
+    for sy in (-1, 1):
+        hy = sy * 0.145
+        lid_parts.append(P.box(f'lid_strap{sy}', (lid_w - 0.006, 0.032, 0.007), (lid_cx, hy, z_top + hl - 0.0015),
+                               'leather', bev=0.002, segs=1))
+        lid_parts.append(P.box(f'hinge_up{sy}', (0.009, 0.034, 0.018), (-dx / 2.0 - 0.0015, hy, z_top + 0.018),
+                               'leather', bev=0.0015, segs=1))
+        for ear_s in (-1, 1):
+            ey = hy + ear_s * 0.0135
+            # Hollow knuckle ring (r_in = 0.0040 > pin 0.0030, r_out = 0.0056 -> clears rim_braid -0.1865 by 1.9 mm!)
+            ear_prof = [(0.0040, -0.0032), (0.0056, -0.0032), (0.0056, 0.0032), (0.0040, 0.0032)]
+            lid_parts.append(P.lathe(f'hinge_ear{sy}_{ear_s}', ear_prof, loc=(hinge_x, ey, z_top),
+                                     material='cap_oil', axis='Y', segs=12, loop=True, sharp=45.0))
+            # Upper arm linking hollow ear straight up into lid_frame above z_top + 0.006 (clears rim_braid & barrel!)
+            lid_parts.append(P.box(f'hinge_lug{sy}_{ear_s}', (0.010, 0.0062, 0.007),
+                                   (hinge_x + 0.007, ey, z_top + 0.0085), 'cap_oil', bev=0.0008, segs=1))
+
+    # Prominent unmistakable traditional creel fish-drop slot on top center of lid
+    lid_parts.append(P.prism('drop_frame', K.rounded_rect(0.104, 0.186, 0.026, seg=3), 0.008,
+                             (0.024, 0.0, z_top + hl + 0.0015), 'leather', bev=0.0025, segs=1))
+    lid_parts.append(P.prism('drop_slot', K.rounded_rect(0.068, 0.146, 0.018, seg=3), 0.007,
+                             (0.024, 0.0, z_top + hl + 0.0032), 'trim', bev=0.0015, segs=1))
+
+    # Front lift tab + leather clasp tongue (back face x = 0.1895 > catch_plate 0.187; bottom z = z_top - 0.028 > post top -0.0328)
+    lid_parts.append(P.box('lid_grip', (0.028, 0.114, 0.014), (dx / 2.0 - 0.006, 0.0, z_top + 0.028),
+                           'paint_b', bev=0.004, segs=1))
+    lid_parts.append(P.box('latch_tongue', (0.008, 0.034, 0.044), (dx / 2.0 + 0.0135, 0.0, z_top + 0.002),
+                           'leather', bev=0.002, segs=1))
+    lid_parts.append(P.box('latch_buckle', (0.010, 0.028, 0.013), (dx / 2.0 + 0.0155, 0.0, z_top - 0.0215),
+                           'cap_oil', bev=0.0018, segs=1))
+
+    P.mover('LID', lid_parts, (hinge_x, 0.0, z_top))
+    P.empty('M_food', (0.0, 0.0, 0.032))
+    P.views = [('a', 35, 30), ('b', 215, 28)]
 
 
 def fishing_bottle(P):

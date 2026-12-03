@@ -14,9 +14,9 @@ import { newTool, pourTank, siphonTank, tankLitres } from '../../src/core/modcar
 import { flushIngests, GARAGE_GENERATOR, generatorFuel, generatorLeft, ingestPose, newGenerator, newIngest, pullCord, RECYCLE, ROADSIDE_GENERATOR, stepGenerator, stepIngests, stopGenerator } from '../../src/core/modcar/workshop';
 
 describe('ModCar workshop', () => {
-  it('the recycler gives scrap for every part — an old engine 20, a V8 180; a wheel its rim and its tyre — and components for those with a motor or a board in them; the liquids in a part give nothing', () => {
-    expect(partSalvage(newInstance('eng_mower'))).toEqual({ scrap: 20, components: 2 });
-    expect(partSalvage(newInstance('eng_v8'))).toEqual({ scrap: 180, components: 16 });
+  it('the recycler gives v10 wear-scaled scrap for every part — an old engine 13, a V8 117 (0.65x at pristine); a wheel its rim and its tyre — and components for those with a motor or a board in them; the liquids in a part give nothing', () => {
+    expect(partSalvage(newInstance('eng_mower'))).toEqual({ scrap: 13, components: 1 });
+    expect(partSalvage(newInstance('eng_v8'))).toEqual({ scrap: 117, components: 10 });
     const rim = newInstance('rim_steel13');
     const bare = partSalvage(rim).scrap ?? 0;
     fitSub(rim, 'tire', newInstance('tire_road'));
@@ -34,7 +34,7 @@ describe('ModCar workshop', () => {
     // (a battery, a radio, a house battery, a solar panel: a few)
     expect(partSalvage(newInstance('bat_std')).components).toBeGreaterThan(0);
     expect(partSalvage(newInstance('bat_house')).components).toBeGreaterThan(0);
-    expect(partSalvage(newInstance('roof_solar')).components).toBe(5);
+    expect(partSalvage(newInstance('roof_solar')).components).toBe(3);
     expect(partStars('eng_v8')).toBe(5);
   });
 
@@ -126,15 +126,15 @@ describe('ModCar workshop', () => {
     const dry = newGenerator(GARAGE_GENERATOR, 0);
     expect(pullCord(dry, 0)).toBe('turn');
     expect(dry.on).toBe(false);
-    const wrong = newGenerator(GARAGE_GENERATOR, 2, 'diesel');
-    expect(pullCord(wrong, 0)).toBe('cough');
-    expect(generatorFuel(wrong).runs).toBe(false);
-    expect(generatorFuel(wrong).why?.zh).toBe('请加汽油');
-    // a little diesel in the petrol: it runs, and burns a quarter more
+    // v10 unified petrol: legacy diesel input normalizes cleanly to petrol with zero cough or penalty
+    const legacyDiesel = newGenerator(GARAGE_GENERATOR, 2, 'diesel');
+    expect(pullCord(legacyDiesel, 0)).toBe('caught');
+    expect(generatorFuel(legacyDiesel).runs).toBe(true);
+    expect(generatorFuel(legacyDiesel).burnK).toBe(1);
     const mixed = newGenerator(GARAGE_GENERATOR, 9);
     mixed.tank.fuel.diesel = 1.5;
     expect(generatorFuel(mixed).runs).toBe(true);
-    expect(generatorFuel(mixed).burnK).toBe(1.25);
+    expect(generatorFuel(mixed).burnK).toBe(1);
     stopGenerator(mixed);
     expect(mixed.on).toBe(false);
   });

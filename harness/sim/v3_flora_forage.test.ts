@@ -78,8 +78,8 @@ describe('in the world', () => {
       const perHa = bearing.length / ha;
       console.log(`${biome}: ${perHa.toFixed(1)} plants to pick per hectare, ${kinds.size} kinds in ${ha.toFixed(0)} ha`);
       // enough to make a stop worth it, far from one at every step (a hectare is a hundred metres square)
-      // Inland Fiordland can have no gathering sites in this strip; shores are sampled separately below.
-      if (biome !== 'lakes') expect(perHa, biome).toBeGreaterThan(biome === 'desert' ? 2 : 6);
+      // D2 fruiting density (35% bushes/trees, 40% ground herbs/mushrooms); inland Fiordland shores sampled separately below.
+      if (biome !== 'lakes') expect(perHa, biome).toBeGreaterThan(biome === 'desert' ? 2 : 3.5);
       expect(perHa, biome).toBeLessThan(90);
       if (biome !== 'lakes') expect(kinds.size, biome).toBeGreaterThanOrEqual(biome === 'alpine' ? 3 : biome === 'desert' ? 4 : 8);
     }

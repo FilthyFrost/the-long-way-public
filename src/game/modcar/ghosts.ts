@@ -17,11 +17,16 @@ interface Ghost {
   key: string;
   obj: THREE.Group;
   kind: GhostKind;
+  /** half axle spacing for paired axle parts (brakes / suspension), undefined when single */
+  pair?: number;
   /** the model is in (it loads on first use) */
   model: THREE.Object3D | null;
   /** drawn as the one aimed at */
   focused: boolean;
 }
+
+/** Hysteresis window (s) before the dim replaceable-slot highlight switches to a newly nearer occupied slot (B3). */
+export const REPLACE_HYSTERESIS_S = 0.15;
 
 export interface GhostSpec {
   /** where it hangs: a mount's scene node (CarView.mountNode) or a loose rim's object */
@@ -48,14 +53,38 @@ function pairOf(c: THREE.Object3D, pair: number): THREE.Group {
   return g;
 }
 
+const ORIGIN_VEC = new THREE.Vector3(0, 0, 0);
+
 export class GhostLayer {
   private ghosts = new Map<string, Ghost>();
   selected = '';
   /** the one ghost drawn (docs/V3/plan/hands.md §三: only one at a time); '': none */
   only = '';
+  /** B3: dim replaceable-slot fallback key shown when no empty matching slot exists nearby ('' when none) */
+  private fallbackKey = '';
+  private pendingFallbackKey = '';
+  private pendingFallbackT = 0;
+  /** true once `fallbackKey` was acquired using a calibrated viewer position (or explicit aim); allows instant re-snap on first real viewer pos */
+  private fallbackCalibrated = false;
+  /** latest viewer eye position in render space (updated via setViewer / update / castShown / cast) */
+  private readonly viewerPos = new THREE.Vector3();
+  private hasViewerPos = false;
+
+  /** the currently active dim replaceable-slot fallback key ('' when empty slots exist or none nearby) */
+  get fallback(): string {
+    return this.fallbackKey;
+  }
+
+  /** update viewer reference point in render space for nearest occupied-slot selection */
+  setViewer(pos: THREE.Vector3): void {
+    this.viewerPos.copy(pos);
+    this.hasViewerPos = true;
+  }
 
   /** the ghost a ray (render space) meets first, by its own meshes, drawn or not, within far */
   cast(origin: THREE.Vector3, dir: THREE.Vector3, far: number): { key: string; dist: number } | null {
+    this.viewerPos.copy(origin);
+    this.hasViewerPos = true;
     let best: { key: string; dist: number } | null = null;
     const rc = this.rc;
     rc.set(origin, dir);
@@ -76,32 +105,80 @@ export class GhostLayer {
 
   private readonly rc = new THREE.Raycaster();
 
+  /** test one object's expanded box against `this.ray` */
+  private hitBox(obj: THREE.Object3D, origin: THREE.Vector3, far: number, pad: number): { dist: number; mid: number } | null {
+    const box = this.box.setFromObject(obj, true);
+    if (box.isEmpty()) return null;
+    box.expandByScalar(pad);
+    const at = this.ray.intersectBox(box, this.hit);
+    if (!at) return null;
+    const dist = at.distanceTo(origin);
+    if (dist > far) return null;
+    const mid = box.getCenter(this.hit).sub(origin).dot(this.ray.direction);
+    return { dist, mid };
+  }
+
   /**
    * The nearest visible ghost met by its box grown by `pad` (m): every compatible empty slot within 15 m is shown at
    * once (as in Nomad Drive), so any shown hologram can be aimed at directly without waiting for a single-ghost lock.
+   * Paired axle ghosts (brakes / suspension) test their left and right ends individually so aiming at either wheel
+   * hits cleanly without creating a giant car-spanning box across the centerline.
    */
   castShown(origin: THREE.Vector3, dir: THREE.Vector3, far: number, pad: number): { key: string; dist: number; mid: number } | null {
+    this.viewerPos.copy(origin);
+    this.hasViewerPos = true;
     let best: { key: string; dist: number; mid: number } | null = null;
     const ray = this.ray.set(origin, dir);
     for (const g of this.ghosts.values()) {
       if (!g.obj.visible || !g.model) continue;
       g.obj.updateWorldMatrix(true, true);
-      const box = this.box.setFromObject(g.model, true);
-      if (box.isEmpty()) continue;
-      box.expandByScalar(pad);
-      const at = ray.intersectBox(box, this.hit);
-      if (!at) continue;
-      const dist = at.distanceTo(origin);
-      if (dist > far || (best && dist >= best.dist)) continue;
-      const mid = box.getCenter(this.hit).sub(origin).dot(ray.direction);
-      best = { key: g.key, dist, mid };
+      if (g.pair !== undefined && g.model.children.length === 2) {
+        for (let i = 0; i < 2; i++) {
+          const h = this.hitBox(g.model.children[i], origin, far, pad);
+          if (h && (!best || h.dist < best.dist)) best = { key: g.key, dist: h.dist, mid: h.mid };
+        }
+      } else {
+        const h = this.hitBox(g.model, origin, far, pad);
+        if (h && (!best || h.dist < best.dist)) best = { key: g.key, dist: h.dist, mid: h.mid };
+      }
     }
+    void ray;
     return best;
   }
 
   private readonly box = new THREE.Box3();
   private readonly ray = new THREE.Ray();
   private readonly hit = new THREE.Vector3();
+  private readonly probeA = new THREE.Vector3();
+  private readonly probeB = new THREE.Vector3();
+
+  /** squared distance in render space from `viewer` to ghost `g` (min of both ends for paired axle slots) */
+  private distSqTo(g: Ghost, viewer: THREE.Vector3): number {
+    g.obj.updateWorldMatrix(true, false);
+    if (g.pair !== undefined) {
+      this.probeA.set(0, 0, -g.pair).applyMatrix4(g.obj.matrixWorld);
+      this.probeB.set(0, 0, g.pair).applyMatrix4(g.obj.matrixWorld);
+      return Math.min(this.probeA.distanceToSquared(viewer), this.probeB.distanceToSquared(viewer));
+    }
+    g.obj.getWorldPosition(this.probeA);
+    return this.probeA.distanceToSquared(viewer);
+  }
+
+  private clearFallback(): void {
+    this.fallbackKey = '';
+    this.pendingFallbackKey = '';
+    this.pendingFallbackT = 0;
+    this.fallbackCalibrated = false;
+  }
+
+  private isVisible(k: string, g: Ghost): boolean {
+    return (
+      g.kind === 'empty' ||
+      k === this.selected ||
+      (this.only !== '' && k === this.only) ||
+      (this.only === '' && k === this.fallbackKey)
+    );
+  }
 
   /** show exactly these ghosts (others go away) */
   show(list: GhostSpec[]): void {
@@ -111,6 +188,19 @@ export class GhostLayer {
       g.obj.removeFromParent();
       this.ghosts.delete(k);
     }
+    if (list.length === 0) {
+      this.clearFallback();
+      this.hasViewerPos = false;
+      return;
+    }
+    if (this.fallbackKey !== '' && !keep.has(this.fallbackKey)) {
+      this.fallbackKey = '';
+      this.fallbackCalibrated = false;
+    }
+    if (this.pendingFallbackKey !== '' && !keep.has(this.pendingFallbackKey)) {
+      this.pendingFallbackKey = '';
+      this.pendingFallbackT = 0;
+    }
     for (const s of list) {
       const was = this.ghosts.get(s.key);
       if (was) {
@@ -119,13 +209,14 @@ export class GhostLayer {
           was.kind = s.kind;
           if (was.model) applyGhost(was.model, was.kind, was.focused);
         }
+        was.pair = s.mount?.pair;
         continue;
       }
       const obj = new THREE.Group();
       obj.name = `ghost:${s.key}`;
-      obj.visible = s.kind === 'empty' || s.key === this.selected || (this.only !== '' && s.key === this.only);
+      const g: Ghost = { key: s.key, obj, kind: s.kind, pair: s.mount?.pair, model: null, focused: false };
+      obj.visible = this.isVisible(s.key, g);
       s.node.add(obj);
-      const g: Ghost = { key: s.key, obj, kind: s.kind, model: null, focused: false };
       this.ghosts.set(s.key, g);
       if (s.make) {
         const c = s.make();
@@ -187,9 +278,76 @@ export class GhostLayer {
     return n;
   }
 
-  update(_dt: number): void {
+  /**
+   * Step ghost visibility and focus state.
+   * Keeps all `'empty'` slots lit simultaneously; when NO `'empty'` slot exists in `this.ghosts` (and `this.only === ''`),
+   * selects the nearest occupied (`'replace'` / `'blocked'`) slot as a dim fallback highlight with `REPLACE_HYSTERESIS_S`
+   * (0.15 s) anti-flicker hysteresis.
+   */
+  update(dt: number, viewer?: THREE.Vector3): void {
+    if (viewer) {
+      this.viewerPos.copy(viewer);
+      this.hasViewerPos = true;
+    }
+    const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    let hasEmpty = false;
+    for (const g of this.ghosts.values()) {
+      if (g.kind === 'empty') {
+        hasEmpty = true;
+        break;
+      }
+    }
+    if (hasEmpty || this.only !== '' || this.ghosts.size === 0) {
+      this.clearFallback();
+    } else if (this.selected !== '' && this.ghosts.has(this.selected)) {
+      this.fallbackKey = this.selected;
+      this.fallbackCalibrated = true;
+      this.pendingFallbackKey = '';
+      this.pendingFallbackT = 0;
+    } else {
+      const eye = this.hasViewerPos ? this.viewerPos : ORIGIN_VEC;
+      let nearestKey = '';
+      let nearestD2 = Infinity;
+      for (const [k, g] of this.ghosts) {
+        if (g.kind !== 'replace' && g.kind !== 'blocked') continue;
+        const d2 = this.distSqTo(g, eye);
+        if (d2 < nearestD2) {
+          nearestD2 = d2;
+          nearestKey = k;
+        }
+      }
+      if (nearestKey === '') {
+        this.clearFallback();
+      } else if (
+        this.fallbackKey === '' ||
+        !this.ghosts.has(this.fallbackKey) ||
+        (this.hasViewerPos && !this.fallbackCalibrated)
+      ) {
+        // Immediate acquisition when no fallback is currently shown, prior slot vanished, or first calibrated viewer pos arrives
+        this.fallbackKey = nearestKey;
+        this.fallbackCalibrated = this.hasViewerPos;
+        this.pendingFallbackKey = '';
+        this.pendingFallbackT = 0;
+      } else if (nearestKey === this.fallbackKey) {
+        this.pendingFallbackKey = '';
+        this.pendingFallbackT = 0;
+      } else {
+        if (nearestKey === this.pendingFallbackKey) {
+          this.pendingFallbackT += stepDt;
+        } else {
+          this.pendingFallbackKey = nearestKey;
+          this.pendingFallbackT = stepDt;
+        }
+        if (this.pendingFallbackT >= REPLACE_HYSTERESIS_S - 1e-9) {
+          this.fallbackKey = nearestKey;
+          this.fallbackCalibrated = this.hasViewerPos;
+          this.pendingFallbackKey = '';
+          this.pendingFallbackT = 0;
+        }
+      }
+    }
     for (const [k, g] of this.ghosts) {
-      g.obj.visible = g.kind === 'empty' || k === this.selected || (this.only !== '' && k === this.only);
+      g.obj.visible = this.isVisible(k, g);
       const focused = k === this.selected;
       if (focused === g.focused || !g.model) continue;
       g.focused = focused;

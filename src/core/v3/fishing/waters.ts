@@ -28,6 +28,30 @@ export const POND_HALF = 90;
 /** water shallower than this (m) is a margin: no fish worth the name stand in it */
 export const MARGIN_DEPTH = 0.35;
 
+/**
+ * The nine inland (freshwater) fish tables from the ten fishing spots, in road-progression order
+ * (spot 7, Qingye Bay, is coastal sea water: `wkind === 3`).
+ */
+export const WILD_FRESH_TABLES: readonly number[] = Object.freeze([0, 1, 2, 3, 4, 5, 6, 8, 9]);
+/** Coastal sea fish table index (Qingye Bay). */
+export const WILD_SEA_TABLE = 7;
+/**
+ * Road-distance step (m) between consecutive freshwater fish tables in wild waters:
+ * 7,500 m × 8 steps = 60,000 m, so all 9 freshwater tiers span 0–60 km.
+ */
+export const WILD_STEP = 7_500;
+
+/**
+ * Which of the ten fishing spot tables a wild water at road distance `s` (m) uses:
+ * sea (`wkind === 3`) uses `WILD_SEA_TABLE` (7); inland waters step through all 9 freshwater tables
+ * every `WILD_STEP` (7,500 m) across 0–60 km.
+ */
+export function wildWaterTable(s: number, wkind: number): number {
+  if (wkind === 3) return WILD_SEA_TABLE;
+  const idx = Number.isNaN(s) ? 0 : Math.floor(s / WILD_STEP);
+  return WILD_FRESH_TABLES[Math.max(0, Math.min(WILD_FRESH_TABLES.length - 1, idx))];
+}
+
 /** what a point of water is to an angler (waterAt fills one of these) */
 export class WaterAt {
   /** null: not water (or too shallow to fish) */

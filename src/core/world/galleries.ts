@@ -13,6 +13,7 @@
  */
 import { hash2 } from '../math/rng';
 import { BIOMES } from './biomes';
+import type { Gate } from './gates';
 import { LAND_SLOT } from './landform';
 import { routeOffset } from './routeProfiles';
 import { BiomeBlend, SpineSample } from './spine';
@@ -30,6 +31,11 @@ export interface Gallery {
   side: number;
   kind: GalleryKind;
   seed: number;
+  /**
+   * (world version 11) The gate whose ridge it goes under (gates.ts): a tunnel closed on both hands, the ridge's own
+   * ground over it, from one country into the next. Absent: a shelf road's gallery, its rock on its one side.
+   */
+  gate?: Gate;
 }
 
 /** the face of its inner wall, the inner and the outer face of its outer wall (m from the road's centre line) */
@@ -64,7 +70,8 @@ export class GalleryPlan {
     out.length = 0;
     if (this.world.rules.version < 5) return out;
     const k0 = Math.max(1, Math.floor(sMin / LAND_SLOT));
-    const k1 = Math.floor(sMax / LAND_SLOT);
+    // (… and the stretch after: a gate's tunnel begins before the stretch it is its own)
+    const k1 = Math.floor(sMax / LAND_SLOT) + 1;
     for (let k = k0; k <= k1; k++) {
       const g = this.at(k);
       if (g && g.s1 >= sMin && g.s0 <= sMax) out.push(g);
@@ -86,6 +93,9 @@ export class GalleryPlan {
   private make(k: number): Gallery | null {
     const w = this.world;
     const sp = w.spine;
+    // (world version 11: the tunnel under the gate at this stretch's start, before any gallery of its own road's)
+    const gate = w.gates.ofSlot(k);
+    if (gate && gate.kind === 'tunnel') return { slot: k, s0: gate.s0, s1: gate.s1, side: 1, kind: 'tunnel', seed: gate.seed, gate };
     sp.biomeAt((k + 0.5) * LAND_SLOT, bl);
     const region = BIOMES[bl.t < 0.5 ? bl.a : bl.b];
     if (!region.galleries || !region.gallery) return null;
@@ -97,8 +107,10 @@ export class GalleryPlan {
     const kind = region.gallery;
     const len = kind === 'tunnel' ? 110 + 130 * r(1) : kind === 'shed' ? 140 + 160 * r(1) : 150 + 170 * r(1);
     // within the stretch's own shelf, clear of its blends (210 m either side of its ends), where the road bends least
-    const lo = k * LAND_SLOT + 260;
-    const hi = (k + 1) * LAND_SLOT - 260 - len;
+    // (and clear of a gate's ridge at either end of it)
+    const lo = k * LAND_SLOT + (gate ? gate.top + gate.flank + 40 : 260);
+    const next = w.gates.ofSlot(k + 1);
+    const hi = (k + 1) * LAND_SLOT - (next ? next.top + next.flank + 40 : 260) - len;
     if (hi <= lo) return null;
     let best = -1;
     let bestBend = Infinity;

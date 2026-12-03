@@ -63,6 +63,8 @@ export class BiomeBlend {
  * docs/V3/plan/finish.md §十二 4: 4 to 6 km — the ground's own band is under two)
  */
 export const SKY_BAND = 5000;
+/** (world version 11) a border whose ground blends over no more than this is a gate's (earth/road.ts GATE_BLEND_M, GATE_SOFT_M): the sky changes over the same length there */
+const SKY_GATE_MOST = 600;
 
 export class SpineSample {
   x = 0;
@@ -649,9 +651,22 @@ export class RoadSpine implements DrivePath {
     this.plan.blend(s < 0 ? 0 : s, out);
   }
 
-  /** the mix the sky and the weather take at arc length s: over a band SKY_BAND wide about each border */
+  /** the mix the sky and the weather take at arc length s: over a band SKY_BAND wide about each border (v10: scaled to 1.7 km chapters) */
   skyAt(s: number, out: BiomeBlend): void {
-    this.plan.blendWide(s < 0 ? 0 : s, SKY_BAND, out);
+    const at = s < 0 ? 0 : s;
+    if (this.rules.version >= 11) {
+      // (world version 11: at a gate between two belts the sky changes with the ground, within the gate — its ridge
+      // hides it; between two places of one belt, over the two and a half kilometres about their border)
+      const plan = this.plan;
+      const c = plan.chapterAt(at);
+      plan.biomeOf(c + 1);
+      const border = plan.starts[c + 1] - at < at - plan.starts[c] ? c + 1 : c;
+      const ground = plan.transitionAt(border);
+      plan.blendWide(at, border > 0 && ground <= SKY_GATE_MOST ? Math.max(120, ground) : 2500, out);
+      return;
+    }
+    const band = this.rules.version >= 10 ? Math.min(SKY_BAND, 1000 * Math.max(0.1, Math.min(1, this.plan.scale))) : SKY_BAND;
+    this.plan.blendWide(at, band, out);
   }
 
   /** FNV-style hash of the first n stations: equal hashes ⇒ identical roads */

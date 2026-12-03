@@ -270,6 +270,19 @@ export function floraOfPlace(sc: Scene, road?: RoadType): FloraTable {
   // meeting over the road (core/earth/roads.ts RoadType.avenue)
   const avenue = road?.avenue ?? 0;
   if (avenue > 0 && first && !salt0(m)) trees.push({ plant: first.plant, perHa: 640 * avenue, road: b(7.7, 10.6), size: b(1.15, 1.45) });
+  // Regional bearing host trees absent from generic FORM_PLANTS (`walnut_tree`, `pinyon`, `pepper_tree`)
+  // added directly inside `earthFlora` so all 43 forage species are reachable while keeping `FLORA[id].trees` intact.
+  if (!salt0(m) && e.struct !== 'ice' && e.struct !== 'bare') {
+    if (!warm && (e.struct === 'closed_forest' || e.struct === 'open_forest' || e.struct === 'woodland')) {
+      trees.push({ plant: 'walnut_tree', perHa: 2.8, canopy: b(0.15, 0.55) });
+    }
+    if (!warm && w < 0.35 && (e.struct === 'desert' || e.struct === 'shrubland' || e.struct === 'woodland' || e.struct === 'savanna')) {
+      trees.push({ plant: 'pinyon', perHa: 5.5, relief: b(8, 180), moisture: b(0, 0.45) });
+    }
+    if (karstFloor(sc) > 0 || (warm && e.struct === 'farmland')) {
+      trees.push({ plant: 'pepper_tree', perHa: 3.5, canopy: b(0.15, 0.55) });
+    }
+  }
   const shrubs = [...low.shrubs, ...high.shrubs];
   // the waters' own: willows and poplars by fresh water where the card stands no trees of the bank, reeds, mangroves by a tropical sea
   if (m.water !== 'none' && m.water !== 'salt' && e.struct !== 'ice') {
@@ -285,6 +298,8 @@ export function floraOfPlace(sc: Scene, road?: RoadType): FloraTable {
   const rows = e.herbs.some((f) => f === 'crop_wheat' || f === 'crop_lavender' || f === 'crop_tulip' || f === 'crop_rape') ? { spacing: e.herbs.includes('crop_lavender') ? 1.6 : 2.2, share: 0.55, maxSlope: 0.18 } : undefined;
   // (on the salt itself — a pan, a crust — hardly a blade: the white shows)
   const salt = rock(m.rock).fertile < 0.03;
+  // (world version 11: under a belt's snow nothing is in flower — an alpine meadow's poppies stood red on the white)
+  const snowed = sc.look.sig.snow && sc.belt !== undefined;
   const grass = salt ? 0.04 : e.struct === 'ice' ? 0 : e.struct === 'bare' ? 0.06 : e.struct === 'desert' ? 0.12 : e.struct === 'tundra' ? 0.5 : e.struct === 'shrubland' ? 0.55 : e.struct === 'closed_forest' ? 0.6 : 0.95;
   return {
     earth: true,
@@ -309,14 +324,14 @@ export function floraOfPlace(sc: Scene, road?: RoadType): FloraTable {
     ground: [
       ...(e.struct === 'closed_forest' || e.struct === 'open_forest' ? [{ plant: 'log', perHa: 8, canopy: b(0.5, 1) }] : []),
       // (G3: its stones are the ground field's, laid where its rock comes through — none thrown about here; its flower clumps in drifts)
-      ...(fl.length && grass > 0.3 ? [{ plant: 'flower_clump', perHa: 260, canopy: b(0, 0.3), clump: { every: 58, share: 0.4, r: [7, 18] as const } }] : []),
+      ...(fl.length && grass > 0.3 && !snowed ? [{ plant: 'flower_clump', perHa: 260, canopy: b(0, 0.3), clump: { every: 58, share: 0.4, r: [7, 18] as const } }] : []),
     ],
     cover: {
       grass,
       // (V4: the meadows a little taller, as Painted Valley's: knee high)
       height: e.struct === 'savanna' ? 0.9 : e.struct === 'tundra' ? 0.15 : e.struct === 'farmland' ? 0.55 : e.struct === 'desert' ? 0.2 : 0.52,
       // (V4: the open country's wild flowers half as many again — a meadow in bloom a sprinkle all over, as Painted Valley's)
-      flowers: Math.min(0.5, (e.struct === 'grassland' || e.struct === 'savanna' || e.struct === 'woodland' || e.struct === 'open_forest' || e.struct === 'shrubland' || e.struct === 'tundra' ? 0.065 : 0.04) * fl.length + (e.code === 'T7.1f' ? 0.4 : e.code === 'T7.1l' ? 0.35 : 0)),
+      flowers: snowed ? 0 : Math.min(0.5, (e.struct === 'grassland' || e.struct === 'savanna' || e.struct === 'woodland' || e.struct === 'open_forest' || e.struct === 'shrubland' || e.struct === 'tundra' ? 0.065 : 0.04) * fl.length + (e.code === 'T7.1f' ? 0.4 : e.code === 'T7.1l' ? 0.35 : 0)),
       hues: [...crops, ...fl].slice(0, 4).length ? [...crops, ...fl].slice(0, 4) : [0xf4f0e6],
       ...(rows ? { rows } : {}),
       bare: salt ? 0.96 : e.struct === 'ice' ? 1 : e.struct === 'bare' ? 0.9 : e.struct === 'desert' ? 0.75 : e.struct === 'tundra' ? 0.25 : e.struct === 'shrubland' ? 0.2 : 0,

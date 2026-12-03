@@ -58,7 +58,7 @@ try {
     loadText: document.getElementById('mc-load')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
   }));
   ok(
-    !bootState.hasBoot && bootState.hasMcLoad && bootState.loadVisible && bootState.loadText.includes('公路旅行'),
+    !bootState.hasBoot && bootState.hasMcLoad && bootState.loadVisible && bootState.loadText.includes('驶向风的那头'),
     `Phase 1 single loading screen (#mc-load visible, zero #boot): ${JSON.stringify(bootState)}`,
   );
   await shot('01_loading.png');

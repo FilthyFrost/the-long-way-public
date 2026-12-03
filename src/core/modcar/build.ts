@@ -8,7 +8,21 @@
 import { frameDef } from './frames';
 import { FACTORY_PAINT } from './palette';
 import { hasPart, normalizePartId, partDef, PARTS } from './parts';
-import { SUB_CATEGORIES, type Build, type Category, type FrameDef, type MountDef, type PartDef, type PartInstance, type Text } from './types';
+import {
+  batteryCapShare,
+  CANONICAL_FUEL,
+  normalizeFuelType,
+  SUB_CATEGORIES,
+  type Build,
+  type Category,
+  type FrameDef,
+  type FuelType,
+  type MountDef,
+  type PartDef,
+  type PartInstance,
+  type Text,
+  type UnifiedFuelType,
+} from './types';
 
 let counter = 0;
 
@@ -32,10 +46,11 @@ export interface InstanceOpts {
   dirt?: number;
   rust?: number;
   crust?: number;
-  /** tanks: litres of petrol (or `fuelType`) in it; default empty */
+  /** tanks: litres of unified petrol in it; default empty */
   fuelL?: number;
-  fuelType?: 'petrol' | 'diesel' | 'mix2t';
-  /** batteries: charge 0…1 (default 0.8) */
+  /** accepted for legacy callers/saves; always normalized to canonical petrol */
+  fuelType?: FuelType;
+  /** batteries: charge 0…1 (clamped to batteryCapShare(cond); default 0.8) */
   charge?: number;
   /** engines: oil as a share of full (default full); radiators: coolant share (default full) */
   oil?: number;
@@ -53,10 +68,11 @@ export function syncTireCond(t: PartInstance): void {
 export function newInstance(partId: string, o: InstanceOpts = {}): PartInstance {
   const id = normalizePartId(partId);
   const p = partDef(id);
+  const rawCond = o.cond !== undefined && Number.isFinite(o.cond) ? Math.max(0, Math.min(1, o.cond)) : 1;
   const inst: PartInstance = {
     uid: newUid('p'),
     part: id,
-    cond: o.cond ?? 1,
+    cond: rawCond,
     paint: o.paint ?? -1,
     dirt: o.dirt ?? 0,
     rust: o.rust ?? 0,
@@ -66,10 +82,14 @@ export function newInstance(partId: string, o: InstanceOpts = {}): PartInstance 
   };
   if (p.engine && p.engine.oilL > 0) inst.fluids.oilL = p.engine.oilL * (o.oil ?? 1);
   if (p.radiator) inst.fluids.coolantL = p.radiator.coolantL * (o.coolant ?? 1);
-  if (p.battery) inst.fluids.charge = o.charge ?? 0.8;
+  if (p.battery) {
+    const cap = batteryCapShare(inst.cond);
+    const rawCharge = o.charge !== undefined && Number.isFinite(o.charge) ? o.charge : 0.8;
+    inst.fluids.charge = Math.max(0, Math.min(cap, rawCharge));
+  }
   if (p.fuelTank) {
     const l = Math.min(p.fuelTank.litres, o.fuelL ?? 0);
-    inst.fluids.fuel = l > 0 ? { [o.fuelType ?? 'petrol']: l } : {};
+    inst.fluids.fuel = l > 0 ? { [normalizeFuelType(o.fuelType)]: l } : {};
   }
   if (p.tire) {
     const raw = o.tread ?? o.cond ?? 1;
@@ -82,8 +102,22 @@ export function newInstance(partId: string, o: InstanceOpts = {}): PartInstance 
 /** what a tyre repair kit gives back of the tread (docs/V3/plan/growth.md §五: unified single truth with cond) */
 export const TYRE_KIT_TREAD = 0.5;
 
-/** categories mended by an engine repair kit (powertrain & cooling) */
-export const ENGINE_KIT_CATS: ReadonlySet<Category> = new Set(['engine', 'radiator', 'turbo', 'gearbox']);
+/** permanent durability restored by one battery repair kit (`nd_bat_repair`, B7) */
+export const BAT_REPAIR_COND = 0.5;
+
+/** categories mended by an engine repair kit (powertrain only — radiators are non-repairable consumables under B8) */
+export const ENGINE_KIT_CATS: ReadonlySet<Category> = new Set(['engine', 'turbo', 'gearbox']);
+
+/** part categories that are strictly non-repairable consumables (must swap/scavenge, B8) */
+export const NON_REPAIRABLE_CATS: ReadonlySet<Category> = new Set(['radiator']);
+
+/** true when a part or category can be repaired with kits (radiators are non-repairable under B8) */
+export function isRepairablePart(partOrCat: string | Category | PartDef): boolean {
+  const cat = typeof partOrCat === 'string' ? (hasPart(partOrCat) ? partDef(partOrCat).cat : (partOrCat as Category)) : partOrCat.cat;
+  return !NON_REPAIRABLE_CATS.has(cat);
+}
+
+export type MendKind = 'engine' | 'tire' | 'battery' | 'batteryRepair';
 
 /** restore a repaired mechanical part's visual finish to clean, refurbished condition */
 export function refreshPartVisual(inst: PartInstance): void {
@@ -95,24 +129,53 @@ export function refreshPartVisual(inst: PartInstance): void {
 }
 
 /**
- * A one-use mending kit on what it mends (Nomad Drive's engine repair kit, tyre repair kit and battery charger:
- * v3/nd-kit; docs/V3/plan/growth.md §五): powertrain/cooling condition up by the amount, a battery's charge, a tyre's
- * tread (+TYRE_KIT_TREAD, clearing flat & flatKm and syncing cond = tread), refreshing visual finish on success.
+ * Refurbish a battery with `nd_bat_repair` (B7): restores permanent durability ceiling `cond` (+50% default),
+ * clamps charge inside the updated ceiling, and refreshes dirty/rusty exterior finish.
+ * Returns false for non-battery parts.
+ */
+export function repairBattery(inst: PartInstance, amount = BAT_REPAIR_COND): boolean {
+  if (partDef(inst.part).cat !== 'battery') return false;
+  const base = Number.isFinite(inst.cond) ? Math.max(0, Math.min(1, inst.cond)) : 1;
+  const delta = Number.isFinite(amount) ? Math.max(0, amount) : BAT_REPAIR_COND;
+  inst.cond = Math.max(0, Math.min(1, base + delta));
+  inst.fluids ??= {};
+  if (inst.fluids.charge !== undefined) {
+    const curCh = Number.isFinite(inst.fluids.charge) ? inst.fluids.charge : 0;
+    inst.fluids.charge = Math.max(0, Math.min(batteryCapShare(inst.cond), curCh));
+  }
+  refreshPartVisual(inst);
+  return true;
+}
+
+/**
+ * A one-use mending kit on what it mends (engine repair kit, tyre repair kit, battery charger, and battery repair kit):
+ *   - 'engine': powertrain (engine/turbo/gearbox; radiators rejected under B8) condition up by `amount` + visual refresh.
+ *   - 'tire': clears flat & flatKm, tread +TYRE_KIT_TREAD, syncs cond = tread + visual refresh.
+ *   - 'battery': charger adds charge up to permanent ceiling `batteryCapShare(cond)` (never raises `cond`, B7).
+ *   - 'batteryRepair': `nd_bat_repair` restores permanent `cond` (+`amount`, default +50%) + visual refresh (B7).
  * False: not what it mends.
  */
-export function mendPart(inst: PartInstance, cat: 'engine' | 'tire' | 'battery', amount: number): boolean {
+export function mendPart(inst: PartInstance, cat: MendKind, amount: number): boolean {
+  if (cat === 'batteryRepair') return repairBattery(inst, amount);
   const partCat = partDef(inst.part).cat;
   if (cat === 'engine' ? !ENGINE_KIT_CATS.has(partCat) : partCat !== cat) return false;
+  const add = Number.isFinite(amount) ? Math.max(0, amount) : 0;
   if (cat === 'battery') {
-    inst.fluids.charge = Math.min(1, (inst.fluids.charge ?? 0) + amount);
-  } else if (cat === 'tire') {
+    const cap = batteryCapShare(inst.cond);
+    inst.fluids ??= {};
+    const curCh = Number.isFinite(inst.fluids.charge) ? inst.fluids.charge! : 0;
+    inst.fluids.charge = Math.min(cap, Math.max(0, curCh + add));
+    return true;
+  }
+  if (cat === 'tire') {
     inst.flat = false;
     delete inst.flatKm;
     const base = Number.isFinite(inst.tread) ? inst.tread! : 1;
     inst.tread = Math.min(1, Math.max(0, base + TYRE_KIT_TREAD));
     syncTireCond(inst);
   } else {
-    inst.cond = Math.min(1, inst.cond + amount);
+    const base = Number.isFinite(inst.cond) ? Math.max(0, Math.min(1, inst.cond)) : 0;
+    inst.cond = Math.min(1, base + add);
   }
   refreshPartVisual(inst);
   return true;
@@ -271,11 +334,9 @@ export function stockBuild(frameId: string, o: BuildOpts = {}): Build {
   return build;
 }
 
-/** the fuel the factory engine of a frame burns */
-function stockFuelType(frame: FrameDef): 'petrol' | 'diesel' | 'mix2t' {
-  const eng = frame.mounts.find((m) => m.cat === 'engine');
-  const id = eng ? stockPartFor(frame, eng) : null;
-  return id ? (partDef(id).engine?.fuel ?? 'petrol') : 'petrol';
+/** all vehicles burn unified petrol (v10) */
+function stockFuelType(_frame: FrameDef): UnifiedFuelType {
+  return CANONICAL_FUEL;
 }
 
 // ------------------------------------------------------------------ text form
@@ -323,9 +384,8 @@ export function decodeBuild(text: string, o: BuildOpts = {}): Build {
   return build;
 }
 
-function guessFuel(build: Build): 'petrol' | 'diesel' | 'mix2t' {
-  const eng = Object.values(build.parts).find((i) => partDef(i.part).engine);
-  return eng ? (partDef(eng.part).engine?.fuel ?? 'petrol') : 'petrol';
+function guessFuel(_build: Build): UnifiedFuelType {
+  return CANONICAL_FUEL;
 }
 
 export function encodeBuild(build: Build): string {

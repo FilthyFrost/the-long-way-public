@@ -1853,7 +1853,7 @@ describe('ModCar tyres and wrecks foley', () => {
     }
   });
 
-  it('keys the sting by its tier, a whole one from 1 to 5 (none the middle one), and nothing else by it', () => {
+  it('keys the sting by its tier, a whole one from 0 to 5 (none the middle one), and nothing else by it', () => {
     const p = player();
     const renders = (go: () => void): number => {
       const a = p.count();
@@ -1867,6 +1867,7 @@ describe('ModCar tyres and wrecks foley', () => {
     expect(renders(() => p.f.play('loot_reveal', { tier: 5 }))).toBe(1);
     expect(renders(() => p.f.play('loot_reveal', { tier: 12 }))).toBe(0);
     expect(renders(() => p.f.play('loot_reveal', { tier: 1 }))).toBe(1);
+    expect(renders(() => p.f.play('loot_reveal', { tier: 0 }))).toBe(1);
     expect(renders(() => p.f.play('loot_reveal', { tier: -2 }))).toBe(0);
     expect(renders(() => p.f.play('loot_reveal', { tier: 2 }))).toBe(1);
     // the other sounds take no notice of it

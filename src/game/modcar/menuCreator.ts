@@ -1,12 +1,11 @@
 /**
- * AAA 4-Step New Game Wizard & Live 3D Character Creator (Phase 4 & 5):
- *  - Step 01 · Slot Select (4 slots, clean horizontal cards, overwrite badge, 2-click delete)
+ * Arctic Drive 3A 4-Step New Game Wizard & Live 3D Character Creator:
+ *  - Step 01 · Slot Select (4 clean horizontal Arctic Drive rows, overwrite badge, 2-click delete)
  *  - Step 02 · Live 3D Character Creator (65%+ unobstructed 3D garage viewport, 360° drag orbit,
- *              wheel zoom, 4 camera presets, 3 poses, 3 preview outfits, 6 visual customization rows)
+ *              wheel zoom, 4 camera presets, 3 poses, 3 preview outfits, 6 sharp >=36px swatch rows)
  *  - Step 03 · Driver Profile (live bust close-up backdrop, name input 0/18, random name, optional seed)
- *  - Step 04 · Difficulty Select (3 real difficulties: relaxed / standard / hard, visual pip bars, Start!)
- *
- * Strictly uses native cel-ink warm-glass aesthetic (`.mc-frame`, `--ink`, `--rim`, `--gold`).
+ *  - Step 04 · Difficulty Select (3 real difficulties: relaxed / standard / hard, crisp pip bars, Start!)
+ *  - Wired with 100% real studio UI SFX (`ui_tab`, `ui_click`, `ui_confirm`, `ui_back`, `ui_error`, `ui_chime`)
  */
 import { DIFFICULTIES, DIFFICULTY, type Difficulty } from '../../core/modcar/difficulty';
 import { formatDistance } from '../../core/modcar/units';
@@ -29,6 +28,7 @@ import { dict, formatDifficultyBadge } from './i18n';
 import type { CreatorCamPreset } from './menuCamera';
 import type { Lang } from './settings';
 import type { SlotMeta } from './slots';
+import { playUiSfx } from './uiAudio';
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -148,6 +148,7 @@ export class MenuCreator {
   }
 
   goStep(s: WizardStep): void {
+    const changed = this.step !== s;
     this.step = s;
     if (s > this.maxStep) this.maxStep = s;
     this.armedDel = -1;
@@ -156,10 +157,8 @@ export class MenuCreator {
       this.camPreset = 'full';
     } else if (s === 3) {
       this.camPreset = 'bust';
-      if (!this.driverName.trim()) {
-        // Leave empty so player can type or click dice, but focus automatically after draw
-      }
     }
+    if (changed) playUiSfx('ui_tab');
     this.sync();
     this.host.onRedraw();
   }
@@ -176,6 +175,7 @@ export class MenuCreator {
 
   /** Launch the new game with current wizard state. */
   submit(): void {
+    playUiSfx('ui_chime');
     const lang = this.host.lang();
     const fallbackName = lang === 'en' ? 'Drifter' : '旅人';
     const cleanName = this.driverName.trim().slice(0, 18) || fallbackName;
@@ -206,15 +206,15 @@ export class MenuCreator {
     ];
     const stepper =
       `<div class="wiz-top">` +
-      `<button type="button" class="mc-pill ghost wiz-exit" data-wiz-exit="1">← ${esc(d.back)}</button>` +
-      `<div class="wiz-steps mc-frame">` +
+      `<button type="button" class="ad-back wiz-exit" data-wiz-exit="1"><span>${esc(d.back)}</span><b>ESC</b></button>` +
+      `<div class="wiz-steps ad-panel">` +
       steps
         .map(([n, lbl], idx) => {
           const done = n < this.step;
           const active = n === this.step;
           const clickable = n <= this.maxStep && !active;
           return (
-            (idx > 0 ? '<span class="wiz-sep">›</span>' : '') +
+            (idx > 0 ? '<span class="wiz-sep">/</span>' : '') +
             `<button type="button" class="wiz-step${active ? ' on' : ''}${done ? ' done' : ''}"${clickable ? ` data-wiz-step="${n}"` : ' disabled'}>${esc(lbl)}</button>`
           );
         })
@@ -253,7 +253,7 @@ export class MenuCreator {
             ? `<button type="button" class="wslot-del${this.armedDel === c.i ? ' arm' : ''}" data-wiz-del="${c.i}">${esc(this.armedDel === c.i ? d.slotDeleteArm : d.slotDelete)}</button>`
             : '';
         return (
-          `<div class="wslot mc-frame${c.i === this.slot ? ' on' : ''}${c.has ? ' used' : ''}" data-wiz-slot="${c.i}">` +
+          `<div class="wslot ad-panel${c.i === this.slot ? ' on' : ''}${c.has ? ' used' : ''}" data-wiz-slot="${c.i}">` +
           `<div class="wslot-id">${esc(d.slotTitle(c.i))}</div>` +
           shot +
           metaTxt +
@@ -315,13 +315,13 @@ export class MenuCreator {
       `<div class="cr-stage" data-cr-stage="1">` +
       `<div class="cr-drag-hint">${esc(d.dragHint)}</div>` +
       `<div class="cr-dock">` +
-      `<div class="cr-pills mc-frame">${camBtns.map(([id, lbl]) => `<button type="button" class="${id === this.camPreset ? 'on' : ''}" data-cr-cam="${id}">${esc(lbl)}</button>`).join('')}</div>` +
-      `<div class="cr-pills mc-frame">${poseBtns.map(([id, lbl]) => `<button type="button" class="${id === this.pose ? 'on' : ''}" data-cr-pose="${id}">${esc(lbl)}</button>`).join('')}</div>` +
-      `<div class="cr-pills mc-frame">${wearBtns.map(([id, lbl]) => `<button type="button" class="${id === this.previewWear ? 'on' : ''}" data-cr-wear="${id}">${esc(lbl)}</button>`).join('')}</div>` +
+      `<div class="cr-pills ad-panel">${camBtns.map(([id, lbl]) => `<button type="button" class="${id === this.camPreset ? 'on' : ''}" data-cr-cam="${id}">${esc(lbl)}</button>`).join('')}</div>` +
+      `<div class="cr-pills ad-panel">${poseBtns.map(([id, lbl]) => `<button type="button" class="${id === this.pose ? 'on' : ''}" data-cr-pose="${id}">${esc(lbl)}</button>`).join('')}</div>` +
+      `<div class="cr-pills ad-panel">${wearBtns.map(([id, lbl]) => `<button type="button" class="${id === this.previewWear ? 'on' : ''}" data-cr-wear="${id}">${esc(lbl)}</button>`).join('')}</div>` +
       `</div></div>`;
 
     const panel =
-      `<div class="cr-panel mc-frame">` +
+      `<div class="cr-panel ad-panel">` +
       `<div class="cr-sec"><label>${esc(d.skinLabel)}<em>${esc(lang === 'en' ? SKINS[l.skin].en : SKINS[l.skin].name)}</em></label><div class="cr-sw">${skins}</div></div>` +
       `<div class="cr-sec"><label>${esc(d.helmetLabel)}<em>${esc(lang === 'en' ? HELMETS[l.helmet].en : HELMETS[l.helmet].name)}</em></label><div class="cr-sw">${helmets}</div></div>` +
       `<div class="cr-sec"><label>${esc(d.stripeColorLabel)}<em>${esc(lang === 'en' ? STRIPES[l.stripe].en : STRIPES[l.stripe].name)}</em></label><div class="cr-sw">${stripes}</div></div>` +
@@ -329,8 +329,8 @@ export class MenuCreator {
       `<div class="cr-sec"><label>${esc(d.visorLabel)}<em>${esc(lang === 'en' ? VISORS[l.visor].en : VISORS[l.visor].name)}</em></label><div class="cr-sw">${visors}</div></div>` +
       `<div class="cr-sec"><label>${esc(d.outfitLabel)}<em>${esc(lang === 'en' ? OUTFITS[l.outfit].en : OUTFITS[l.outfit].name)}</em></label><div class="cr-sw">${outfits}</div></div>` +
       `<div class="cr-acts">` +
-      `<button type="button" class="mc-pill ghost" data-cr-act="random">🎲 ${esc(d.randomize)}</button>` +
-      `<button type="button" class="mc-pill ghost" data-cr-act="reset">↺ ${esc(d.reset)}</button>` +
+      `<button type="button" class="mc-pill ghost" data-cr-act="random">${esc(d.randomize)}</button>` +
+      `<button type="button" class="mc-pill ghost" data-cr-act="reset">${esc(d.reset)}</button>` +
       `<button type="button" class="mc-pill primary" data-cr-act="next">${esc(d.nextStep)}</button>` +
       `</div></div>`;
 
@@ -347,7 +347,7 @@ export class MenuCreator {
     return (
       `<div class="cr-wrap">` +
       `<div class="cr-stage" data-cr-stage="1"></div>` +
-      `<div class="cr-panel cr-name-panel mc-frame">` +
+      `<div class="cr-panel cr-name-panel ad-panel">` +
       `<div class="nm-hd"><h3>${esc(d.nameTitle)}</h3>` +
       `<div class="nm-chip"><span class="d" style="background:${skinCss}"></span><span class="h" style="background:${helCss}"><i style="background:${strCss}"></i></span></div></div>` +
       `<div class="nm-field">` +
@@ -378,7 +378,7 @@ export class MenuCreator {
       const pips = DIFF_PIPS[id];
       const rec = id === 'standard' ? `<span class="diff-rec">${esc(d.diffRecommended)}</span>` : '';
       return (
-        `<div class="diff-card mc-frame${id === this.difficulty ? ' on' : ''}" data-wiz-diff="${id}">` +
+        `<div class="diff-card ad-panel${id === this.difficulty ? ' on' : ''}" data-wiz-diff="${id}">` +
         `<div class="diff-hd"><h4>${esc(spec.name[lang])}</h4>${rec}</div>` +
         `<div class="diff-tag">${esc(spec.line[lang])}</div>` +
         `<div class="diff-bars">` +
@@ -451,6 +451,7 @@ export class MenuCreator {
 
   handleClick(target: HTMLElement): boolean {
     if (target.closest('[data-wiz-exit]')) {
+      playUiSfx('ui_back');
       this.host.onCancel();
       return true;
     }
@@ -461,6 +462,7 @@ export class MenuCreator {
       if (n === 4 && !this.driverName.trim()) {
         this.nameErr = true;
         this.step = 3;
+        playUiSfx('ui_error');
         this.host.onRedraw();
         return true;
       }
@@ -474,8 +476,10 @@ export class MenuCreator {
       if (this.armedDel === i) {
         this.host.deleteSlot?.(i);
         this.armedDel = -1;
+        playUiSfx('ui_back');
       } else {
         this.armedDel = i;
+        playUiSfx('ui_click');
       }
       this.host.onRedraw();
       return true;
@@ -484,6 +488,7 @@ export class MenuCreator {
     const pickBtn = target.closest('[data-wiz-pick]') as HTMLElement | null;
     if (pickBtn) {
       this.slot = Number(pickBtn.dataset.wizPick);
+      playUiSfx('ui_confirm');
       this.goStep(2);
       return true;
     }
@@ -491,6 +496,7 @@ export class MenuCreator {
     const slotCard = target.closest('[data-wiz-slot]') as HTMLElement | null;
     if (slotCard) {
       this.slot = Number(slotCard.dataset.wizSlot);
+      playUiSfx('ui_confirm');
       this.goStep(2);
       return true;
     }
@@ -499,6 +505,7 @@ export class MenuCreator {
     const camBtn = target.closest('[data-cr-cam]') as HTMLElement | null;
     if (camBtn) {
       this.camPreset = camBtn.dataset.crCam as CreatorCamPreset;
+      playUiSfx('ui_tab');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -506,6 +513,7 @@ export class MenuCreator {
     const poseBtn = target.closest('[data-cr-pose]') as HTMLElement | null;
     if (poseBtn) {
       this.pose = poseBtn.dataset.crPose as CreatorPose;
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -513,6 +521,7 @@ export class MenuCreator {
     const wearBtn = target.closest('[data-cr-wear]') as HTMLElement | null;
     if (wearBtn) {
       this.previewWear = wearBtn.dataset.crWear as PreviewWear;
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -521,6 +530,7 @@ export class MenuCreator {
     const skinBtn = target.closest('[data-cr-skin]') as HTMLElement | null;
     if (skinBtn) {
       this.look.skin = Number(skinBtn.dataset.crSkin);
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -528,6 +538,7 @@ export class MenuCreator {
     const helBtn = target.closest('[data-cr-helmet]') as HTMLElement | null;
     if (helBtn) {
       this.look.helmet = Number(helBtn.dataset.crHelmet);
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -536,6 +547,7 @@ export class MenuCreator {
     if (strBtn) {
       this.look.stripe = Number(strBtn.dataset.crStripe);
       if (this.look.stripeStyle === 0) this.look.stripeStyle = 1;
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -543,6 +555,7 @@ export class MenuCreator {
     const styleBtn = target.closest('[data-cr-style]') as HTMLElement | null;
     if (styleBtn) {
       this.look.stripeStyle = Number(styleBtn.dataset.crStyle) as StripeStyle;
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -550,6 +563,7 @@ export class MenuCreator {
     const visBtn = target.closest('[data-cr-visor]') as HTMLElement | null;
     if (visBtn) {
       this.look.visor = Number(visBtn.dataset.crVisor);
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -557,6 +571,7 @@ export class MenuCreator {
     const outBtn = target.closest('[data-cr-outfit]') as HTMLElement | null;
     if (outBtn) {
       this.look.outfit = Number(outBtn.dataset.crOutfit);
+      playUiSfx('ui_click');
       this.sync();
       this.host.onRedraw();
       return true;
@@ -567,10 +582,12 @@ export class MenuCreator {
       const a = crAct.dataset.crAct;
       if (a === 'random') {
         this.look = randomLook();
+        playUiSfx('ui_click');
         this.sync();
         this.host.onRedraw();
       } else if (a === 'reset') {
         this.look = { ...DEFAULT_LOOK };
+        playUiSfx('ui_back');
         this.sync();
         this.host.onRedraw();
       } else if (a === 'next') {
@@ -583,17 +600,20 @@ export class MenuCreator {
     if (target.closest('[data-wiz-randname]')) {
       this.driverName = this.randomName();
       this.nameErr = false;
+      playUiSfx('ui_click');
       this.host.onRedraw();
       return true;
     }
     if (target.closest('[data-wiz-seedtog]')) {
       this.seedOpen = !this.seedOpen;
+      playUiSfx(this.seedOpen ? 'ui_toggle_on' : 'ui_toggle_off');
       this.host.onRedraw();
       return true;
     }
     if (target.closest('[data-wiz-name-next]')) {
       if (!this.driverName.trim()) {
         this.nameErr = true;
+        playUiSfx('ui_error');
         this.host.onRedraw();
         return true;
       }
@@ -605,6 +625,7 @@ export class MenuCreator {
     const diffCard = target.closest('[data-wiz-diff]') as HTMLElement | null;
     if (diffCard) {
       this.difficulty = diffCard.dataset.wizDiff as Difficulty;
+      playUiSfx('ui_click');
       this.host.onRedraw();
       return true;
     }
@@ -634,7 +655,10 @@ export class MenuCreator {
 
   handleBack(): void {
     if (this.step > 1) this.goStep((this.step - 1) as WizardStep);
-    else this.host.onCancel();
+    else {
+      playUiSfx('ui_back');
+      this.host.onCancel();
+    }
   }
 
   handleEnter(): boolean {
@@ -645,6 +669,7 @@ export class MenuCreator {
     if (this.step === 3) {
       if (!this.driverName.trim()) {
         this.nameErr = true;
+        playUiSfx('ui_error');
         this.host.onRedraw();
         return true;
       }

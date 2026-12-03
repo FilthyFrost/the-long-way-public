@@ -14,23 +14,23 @@ import type { ItemInstance } from '../../modcar/items';
 import { CROP_INFO, ND_FRUIT, ND_PLANTER, ND_POT, ND_SEEDS, RETIRED_CROPS, type CropId } from './items';
 
 export const POT = {
-  /** what the soil holds (L), and how long a litre of it lasts a growing plant (M3 §6.6: 1750 s -> 25% compression, all 11 crops remain strictly net water negative) */
+  /** what the soil holds (L), and how long a litre of it lasts a growing plant (v10: 800 s, slightly longer than quick/mid cycles; all 11 crops remain strictly net water negative) */
   holds: 1,
-  lastsS: 1750,
+  lastsS: 800,
   /** picked bare, the plant resets to 25% grown before bearing again */
   again: 0.25,
 } as const;
 
-/** 3-bed planter box evaporates 25% faster than a single clay pot (effective lastsS = 1400 s) */
+/** 3-bed planter box evaporates 25% faster than a single clay pot (effective lastsS = 640 s) */
 export const PLANTER_EVAP_MULT = 1.25;
 
 /** what a growing plant drinks (L/s) */
 export const DRINKS = POT.holds / POT.lastsS;
 
-/** seconds of daylight a crop grows through from sown to ripe (M3 §6.6: 25% compressed to 1100 / 1350 / 1600 s) */
-const QUICK = 1100;
-const MIDDLING = 1350;
-const SLOW = 1600;
+/** seconds of daylight a crop grows through from sown to ripe (v10 compact pace: 480 / 660 / 840 s) */
+const QUICK = 480;
+const MIDDLING = 660;
+const SLOW = 840;
 
 const SPEED: Readonly<Record<CropId, number>> = {
   tomato: QUICK,

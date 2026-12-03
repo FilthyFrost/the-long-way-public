@@ -23,7 +23,9 @@ import * as THREE from 'three';
 import { recipeOfBlueprint } from '../../core/modcar/crafting';
 import { itemDef, itemMass, itemModelOf, itemPaint, type ItemInstance } from '../../core/modcar/items';
 import { partDef } from '../../core/modcar/parts';
-import { toolModelId } from '../../core/modcar/tools';
+import { toolModelId, type Tool } from '../../core/modcar/tools';
+import type { PartInstance } from '../../core/modcar/types';
+import { boardsOf, isOpenStore, spotOf, standing, type Board, type Spot } from '../../core/v3/nd/store';
 import { coverageOf, easeWeight, samplePattern, segmentHitsBox, targetWeight, VIEW_FADE, viewFadeScale } from '../../core/v3/nd/viewFade';
 import type { CarLook } from '../render/carMaterials';
 import type { RenderCore } from '../render/core';
@@ -34,11 +36,42 @@ import { cloneModel, itemGlb, partModel, seatTyres, toolGlb } from './assets';
 import { itemStandIn, partLook, toolLook, toolModel } from './loose';
 import { applyMaterials, CarMaterials } from './materials';
 import { LIQUID } from './nd/vessel';
-import type { Held } from './player';
+import { carriedMassOf, type Held } from './player';
 import { BP_SHEET_PREFIX } from './v3/blueprints/blueprintVisual';
 
 
 const OWNER = 'held';
+const HELD_UP = new THREE.Vector3(0, 1, 0);
+const HELD_AX_X = new THREE.Vector3(1, 0, 0);
+const HELD_AX_Z = new THREE.Vector3(0, 0, 1);
+
+interface HeldCarriedEntry {
+  part?: PartInstance;
+  tool?: Tool;
+  item?: ItemInstance;
+  at: [number, number, number];
+  yaw: number;
+  lie?: 'x' | 'z';
+  q?: [number, number, number, number];
+  spot?: number[];
+}
+
+function heldContentsSig(it: ItemInstance): string {
+  const carried = (it.state?.carried as readonly HeldCarriedEntry[] | undefined) ?? [];
+  const ins = it.inside ?? [];
+  const showInside = ins.length > 0 && isOpenStore(it.item);
+  if (!showInside && !carried.length) return '';
+  const parts: string[] = [];
+  if (showInside) {
+    for (const x of ins) parts.push(`i:${x.uid}:${x.item}:${x.n ?? 1}`);
+  }
+  for (const c of carried) {
+    if (c.tool) parts.push(`t:${c.tool.uid}:${c.tool.kind}:${c.tool.colour ?? ''}`);
+    else if (c.part) parts.push(`p:${c.part.uid}:${c.part.part}:${c.part.sub.tire?.part ?? ''}`);
+    else if (c.item) parts.push(`ci:${c.item.uid}:${c.item.item}:${c.item.n ?? 1}`);
+  }
+  return parts.join(',');
+}
 
 /** where the spout's tip is on each can's model (its own frame, m: the spout end is +z, the top +y) */
 const SPOUT: Partial<Record<string, [number, number, number]>> = {
@@ -182,6 +215,7 @@ export class HeldThing {
   private litPieces = false;
   /** per-item cloned lit materials for zero-alloc center-view semi-transparency without mutating shared cached GLB materials */
   private litClones: { mat: THREE.Material; origOpacity: number; origTransparent: boolean; origDepthWrite: boolean }[] = [];
+  private litOwners: { mesh: THREE.Mesh; orig: THREE.Material | THREE.Material[] }[] = [];
   private lastLitK = -1;
   /** the layer it is drawn into while seen through (render/frame.ts), given to the frame then */
   private readonly layer: SeeLayer = {
@@ -236,6 +270,17 @@ export class HeldThing {
   private readonly liftP = new THREE.Vector3();
   /** what a system hangs on the model, in the model's own frame (a photo coming out of a camera's slot) */
   private hung: THREE.Object3D | null = null;
+  /** D5: visible carried contents (items/tools/parts) attached inside held open crates and stocked shelves/racks */
+  private contentsGroup: THREE.Group | null = null;
+  private readonly contentEntries: { owner: string; group: THREE.Group }[] = [];
+  private readonly cqa = new THREE.Quaternion();
+  private readonly cqb = new THREE.Quaternion();
+  private readonly cbox = new THREE.Box3();
+
+  /** D5: number of visible carried content items currently attached to the held container/furniture */
+  get contentCount(): number {
+    return this.contentEntries.length;
+  }
 
   /** what is being done with it (the player's use), every frame */
   setUse(u: { kind: 'eat' | 'pill' | 'drink'; t: number; dur?: number } | null): void {
@@ -263,7 +308,13 @@ export class HeldThing {
 
   /** what to show (null = empty hands); a new thing loads its model */
   set(held: Held): void {
-    const key = !held ? '' : held.kind === 'part' ? `p:${held.inst.uid}:${held.inst.part}:${held.inst.paint}:${held.inst.sub.tire?.part ?? ''}` : held.kind === 'item' ? `i:${held.item.uid}:${held.item.item}:${held.item.tint ?? ''}` : `t:${held.tool.kind}:${held.tool.colour ?? ''}:${held.tool.fuel ?? ''}:${held.tool.tier ?? ''}`;
+    const key = !held
+      ? ''
+      : held.kind === 'part'
+        ? `p:${held.inst.uid}:${held.inst.part}:${held.inst.paint}:${held.inst.sub.tire?.part ?? ''}`
+        : held.kind === 'item'
+          ? `i:${held.item.uid}:${held.item.item}:${held.item.tint ?? ''}:${heldContentsSig(held.item)}`
+          : `t:${held.tool.kind}:${held.tool.colour ?? ''}:${held.tool.fuel ?? ''}:${held.tool.tier ?? ''}`;
     if (key === this.key) return;
     if (held !== null) this.clearLearnAnim();
     this.key = key;
@@ -301,6 +352,7 @@ export class HeldThing {
     this.kitWorkB = 0;
     this.kitWorkT = 0;
     this.clearLitClones();
+    this.clearContents();
     this.inner.clear();
     this.mats.drop(OWNER);
     this.mats.drop(`${OWNER}+tire`);
@@ -312,7 +364,7 @@ export class HeldThing {
       const obj = itemStandIn(it);
       applyMaterials(obj, look);
       this.large = d.carry === 'large';
-      this.mass = itemMass(it);
+      this.mass = itemMass(it) + carriedMassOf(it);
       if (!bpRecipe) this.fit(obj);
       const want = key;
       const modelName = bpRecipe ? `${BP_SHEET_PREFIX}${bpRecipe.id}` : itemModelOf(it);
@@ -323,6 +375,7 @@ export class HeldThing {
           return;
         }
         this.clearLitClones();
+        this.clearContents();
         this.inner.clear();
         const real = cloneModel(m);
         applyMaterials(real, look);
@@ -410,7 +463,214 @@ export class HeldThing {
     this.inner.add(obj);
     if (this.hung) obj.add(this.hung);
     this.attachLiquid(obj);
+    this.attachContents(obj);
     this.piecesStale = true;
+  }
+
+  /** Remove visible carried contents and release their material owners. */
+  private clearContents(): void {
+    if (this.contentsGroup) {
+      this.contentsGroup.removeFromParent();
+      this.contentsGroup = null;
+    }
+    for (let i = 0; i < this.contentEntries.length; i++) {
+      const owner = this.contentEntries[i].owner;
+      this.mats.drop(owner);
+      this.mats.drop(`${owner}+tire`);
+    }
+    this.contentEntries.length = 0;
+  }
+
+  /** D5: Render `inside[]` and `state.carried[]` contents visibly inside held open crates and stocked shelves/racks. */
+  private attachContents(obj: THREE.Object3D): void {
+    this.clearContents();
+    const it = this.heldItem;
+    if (!it) return;
+    const boards = boardsOf(it.item);
+    const openCrate = isOpenStore(it.item);
+    const ins = it.inside ?? [];
+    const showInside = ins.length > 0 && openCrate;
+    const carried = (it.state?.carried as readonly HeldCarriedEntry[] | undefined) ?? [];
+    if (!showInside && !carried.length) return;
+    const group = new THREE.Group();
+    group.name = 'held:contents';
+    obj.add(group);
+    this.contentsGroup = group;
+    const want = this.key;
+    const prepMesh = (o: THREE.Object3D): void => {
+      o.traverse((n) => {
+        n.layers.disable(LAYER_SHADOW_FAR);
+        n.layers.disable(LAYER_SHADOW_NEAR);
+        n.frustumCulled = false;
+      });
+    };
+    const localBoxOf = (detached: THREE.Object3D, out: THREE.Box3): THREE.Box3 => {
+      // Measure while detached (parent === null) so root/camera world transforms never contaminate local bounds.
+      detached.updateMatrixWorld(true);
+      return out.setFromObject(detached);
+    };
+    const poseSpot = (child: THREE.Group, box3: THREE.Box3, board: Board, s: Spot): void => {
+      const st = standing({ minX: box3.min.x, maxX: box3.max.x, minY: box3.min.y, maxY: box3.max.y, minZ: box3.min.z, maxZ: box3.max.z }, s);
+      child.position.set(s.x, board.y + (s.up ?? 0) + st.lift, s.z);
+      this.cqa.setFromAxisAngle(HELD_UP, -s.r);
+      if (s.lie === 'z') this.cqb.setFromAxisAngle(HELD_AX_Z, Math.PI / 2);
+      else if (s.lie === 'x') this.cqb.setFromAxisAngle(HELD_AX_X, -Math.PI / 2);
+      else this.cqb.identity();
+      child.quaternion.copy(this.cqa).multiply(this.cqb);
+    };
+    const poseCarried = (child: THREE.Group, c: HeldCarriedEntry): void => {
+      child.position.set(c.at[0], c.at[1], c.at[2]);
+      if (c.q) {
+        child.quaternion.set(c.q[0], c.q[1], c.q[2], c.q[3]);
+      } else {
+        this.cqa.setFromAxisAngle(HELD_UP, -(c.yaw ?? 0));
+        if (c.lie === 'z') this.cqb.setFromAxisAngle(HELD_AX_Z, Math.PI / 2);
+        else if (c.lie === 'x') this.cqb.setFromAxisAngle(HELD_AX_X, -Math.PI / 2);
+        else this.cqb.identity();
+        child.quaternion.copy(this.cqa).multiply(this.cqb);
+      }
+    };
+    let idx = 0;
+    const addItemChild = (item: ItemInstance, spot: Spot | null, board: Board | null, carriedPos: HeldCarriedEntry | null): void => {
+      const owner = `${OWNER}:c:${idx++}`;
+      const child = new THREE.Group();
+      child.name = owner;
+      const look = this.mats.look(owner, itemPaint(item));
+      const standIn = itemStandIn(item);
+      applyMaterials(standIn, look);
+      prepMesh(standIn);
+      if (spot && board) {
+        localBoxOf(standIn, this.cbox);
+        poseSpot(child, this.cbox, board, spot);
+      } else if (carriedPos) {
+        poseCarried(child, carriedPos);
+      }
+      child.add(standIn);
+      group.add(child);
+      this.contentEntries.push({ owner, group: child });
+      void itemGlb(itemModelOf(item)).then((m) => {
+        if (!m || this.key !== want || child.parent !== group) return;
+        const real = cloneModel(m);
+        applyMaterials(real, look);
+        prepMesh(real);
+        if (spot && board) {
+          localBoxOf(real, this.cbox);
+          poseSpot(child, this.cbox, board, spot);
+        }
+        standIn.removeFromParent();
+        child.add(real);
+        this.piecesStale = true;
+      });
+    };
+    if (showInside) {
+      const spots = it.state?.spots;
+      const b0 = boards[0] ?? null;
+      const bw = b0 ? b0.x[1] - b0.x[0] : 0;
+      const bd = b0 ? b0.z[1] - b0.z[0] : 0;
+      for (let i = 0; i < ins.length; i++) {
+        const x = ins[i];
+        const fallback = b0
+          ? {
+              b: 0,
+              x: b0.x[0] + bw * (0.25 + 0.5 * ((i % 2) / 1)),
+              z: b0.z[0] + bd * (0.25 + 0.5 * (Math.floor((i % 4) / 2) / 1)),
+              r: 0,
+            }
+          : null;
+        const sp = spotOf(spots?.[x.uid], boards.length) ?? fallback;
+        const board = sp ? boards[sp.b] ?? b0 : null;
+        addItemChild(x, sp, board, null);
+      }
+    }
+    for (let i = 0; i < carried.length; i++) {
+      const c = carried[i];
+      const sp = openCrate && boards.length && c.spot ? spotOf(c.spot, boards.length) : null;
+      const board = sp ? boards[sp.b] ?? boards[0] : null;
+      if (c.item) {
+        addItemChild(c.item, sp, board, c);
+        continue;
+      }
+      if (c.tool) {
+        const tool = c.tool;
+        const owner = `${OWNER}:c:${idx++}`;
+        const child = new THREE.Group();
+        child.name = owner;
+        const look = this.mats.look(owner, toolLook(tool));
+        const standIn = toolModel(tool);
+        applyMaterials(standIn, look);
+        prepMesh(standIn);
+        if (sp && board) {
+          localBoxOf(standIn, this.cbox);
+          poseSpot(child, this.cbox, board, sp);
+        } else {
+          poseCarried(child, c);
+        }
+        child.add(standIn);
+        group.add(child);
+        this.contentEntries.push({ owner, group: child });
+        void toolGlb(toolModelId(tool)).then((m) => {
+          if (!m || this.key !== want || child.parent !== group) return;
+          const real = cloneModel(m);
+          applyMaterials(real, look);
+          prepMesh(real);
+          if (sp && board) {
+            localBoxOf(real, this.cbox);
+            poseSpot(child, this.cbox, board, sp);
+          }
+          standIn.removeFromParent();
+          child.add(real);
+          this.piecesStale = true;
+        });
+        continue;
+      }
+      if (c.part) {
+        const inst = c.part;
+        const def = partDef(inst.part);
+        const owner = `${OWNER}:c:${idx++}`;
+        const child = new THREE.Group();
+        child.name = owner;
+        const look = this.mats.look(owner, partLook(inst));
+        poseCarried(child, c);
+        group.add(child);
+        this.contentEntries.push({ owner, group: child });
+        const partBox = new THREE.Box3();
+        void partModel(inst.part).then((m) => {
+          if (this.key !== want || child.parent !== group) return;
+          const real = cloneModel(m);
+          applyMaterials(real, look);
+          if (def.cat === 'rim' || def.cat === 'tire') {
+            real.rotation.x = Math.PI / 2;
+            real.position.y = (def.rim?.width ?? def.tire?.width ?? 0.15) / 2;
+          }
+          prepMesh(real);
+          localBoxOf(real, partBox);
+          if (sp && board) {
+            poseSpot(child, partBox, board, sp);
+          }
+          child.add(real);
+          const t = inst.sub.tire;
+          if (t && def.rim?.tire) {
+            void partModel(t.part, inst.part).then((tm) => {
+              if (this.key !== want || child.parent !== group) return;
+              const to = seatTyres(m, tm, def.rim!, partDef(t.part).tire!.sidewall, !!t.flat);
+              applyMaterials(to, this.mats.look(`${owner}+tire`, { paint: 0x222222, paint2: 0xeeeeee, dirt: t.dirt, wear: 1 - (t.tread ?? 1) }));
+              const wrap = new THREE.Group();
+              wrap.add(to);
+              wrap.rotation.x = Math.PI / 2;
+              wrap.position.y = (def.rim?.width ?? 0.15) / 2;
+              prepMesh(wrap);
+              partBox.union(localBoxOf(wrap, this.cbox));
+              if (sp && board) {
+                poseSpot(child, partBox, board, sp);
+              }
+              child.add(wrap);
+              this.piecesStale = true;
+            });
+          }
+          this.piecesStale = true;
+        });
+      }
+    }
   }
 
   /** build live liquid fill geometry inside held open/glass vessels (coffee pot, mug, bucket) */
@@ -893,6 +1153,11 @@ export class HeldThing {
     }
     this.root.updateMatrixWorld(true);
     this.mats.setFrameOf(OWNER, this.root.matrixWorld);
+    for (let i = 0; i < this.contentEntries.length; i++) {
+      const e = this.contentEntries[i];
+      this.mats.setFrameOf(e.owner, e.group.matrixWorld);
+      this.mats.setFrameOf(`${e.owner}+tire`, e.group.matrixWorld);
+    }
     this.seeThrough(dt, cam);
   }
 
@@ -909,8 +1174,13 @@ export class HeldThing {
     this.frameH = Math.max(1, h);
   }
 
-  /** dispose cloned lit materials created for bulky held-item transparency and reset tracking */
+  /** restore original materials on live meshes, dispose cloned lit materials, and reset tracking */
   private clearLitClones(): void {
+    for (let i = 0; i < this.litOwners.length; i++) {
+      const o = this.litOwners[i];
+      o.mesh.material = o.orig;
+    }
+    this.litOwners.length = 0;
     for (let i = 0; i < this.litClones.length; i++) this.litClones[i].mat.dispose();
     this.litClones.length = 0;
     this.lastLitK = -1;
@@ -936,6 +1206,7 @@ export class HeldThing {
   /** release cloned materials, liquid meshes, and scene graph bindings */
   dispose(): void {
     this.clearLitClones();
+    this.clearContents();
     this.clearLearnAnim();
     if (this.liquidMesh) {
       this.liquidMesh.removeFromParent();
@@ -1030,15 +1301,23 @@ export class HeldThing {
         const mesh = this.pieces[i].mesh;
         if (Array.isArray(mesh.material)) {
           let changed = false;
-          const next = mesh.material.map((m) => {
+          const orig = mesh.material;
+          const next = orig.map((m) => {
             const c = cloneLit(m);
             if (c !== m) changed = true;
             return c;
           });
-          if (changed) mesh.material = next;
+          if (changed) {
+            this.litOwners.push({ mesh, orig });
+            mesh.material = next;
+          }
         } else if (mesh.material) {
-          const c = cloneLit(mesh.material);
-          if (c !== mesh.material) mesh.material = c;
+          const orig = mesh.material;
+          const c = cloneLit(orig);
+          if (c !== orig) {
+            this.litOwners.push({ mesh, orig });
+            mesh.material = c;
+          }
         }
       }
     }

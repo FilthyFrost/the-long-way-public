@@ -150,6 +150,13 @@ const LOCAL: Readonly<Record<string, readonly string[]>> = {
  * berry bushes, mushroom clusters, herbs and greens right outside the fence without hiking deep off-road.
  */
 const ROADSIDE_BAND: Band = [7.5, 22];
+/**
+ * How many of the roadside band's forage plants there are against what there were (the play-test of 2026-12-03: "路边能
+ * 采的东西太多" — 82 to 117 forage plants of 11 to 18 kinds within 140 m of five stops): two in five, which with the plants of the woods and fields beyond the band leaves about half. A plant's own yield and
+ * the share of its kind that bears are as they were (plants.ts). The emergent Earth's places only — every place of a
+ * journey of world version 4 on; the regions written by hand (the worlds before, the tests' fixtures) keep their band.
+ */
+export const ROADSIDE_SHARE = 0.4;
 
 /** species allowed on dry open roadside shoulders without requiring deep canopy or water */
 const ROADSIDE_GROUND_OK: ReadonlySet<string> = new Set([
@@ -172,6 +179,24 @@ const ROADSIDE_GROUND_OK: ReadonlySet<string> = new Set([
 
 const ROADSIDE_SHRUB_OK: ReadonlySet<string> = new Set(['berry_bush', 'rose_bush', 'prickly_pear', 'grape_vine']);
 
+/** Map emergent Earth routeProfileId values onto their closest ecological forage region in LOCAL/ROWS. */
+const EARTH_PROFILE_REGION: Readonly<Record<string, string>> = {
+  'karst-river': 'karst_peaks',
+  'south-china-paddy': 'terraces',
+  fiordland: 'lakes',
+  appalachian: 'forest',
+  'shenandoah-farm': 'maple',
+  redrock: 'red_canyon',
+  sonoran: 'desert',
+  'sierra-high': 'alpine',
+  'eglinton-grass': 'plains',
+  'blue-meadow': 'plains',
+  'sierra-valley': 'plains',
+};
+
+/** Sea-only coastal forage rows (`waterKinds: SEA` guarantees zero inland spawn; active on every coastal chapter). */
+const COASTAL_FORAGE_PLANTS: ReadonlySet<string> = new Set(['kelp_plant', 'clam_plant', 'mussel_plant', 'crab_plant']);
+
 export function withForage(region: string, table: FloraTable, kin?: string): FloraTable {
   const profileId = routeProfileId(region);
   // Emergent Earth regions (5 km+, table.earth === true) resolve their forage suite from their aliased
@@ -179,25 +204,46 @@ export function withForage(region: string, table: FloraTable, kin?: string): Flo
   if (table.earth) {
     // Pure ice or salt pans remain barren
     if (table.cover.bare >= 0.95) return table;
-    const matchRegion = LOCAL[profileId] ? profileId : kin && LOCAL[kin] ? kin : 'plains';
+    const matchRegion =
+      LOCAL[profileId]
+        ? profileId
+        : EARTH_PROFILE_REGION[profileId]
+          ? EARTH_PROFILE_REGION[profileId]
+          : kin && LOCAL[kin]
+            ? kin
+            : 'plains';
     const arid = table.cover.bare >= 0.55 || table.eco.moist < 0.22;
     const wooded = table.eco.wood >= 0.14;
     const moist = table.eco.moist >= 0.32;
 
     const shrubs: FloraRule[] = [...table.shrubs];
     const ground: FloraRule[] = [...table.ground];
+    const hasShrubAny = (p: string): boolean => shrubs.some((r) => r.plant === p);
     const hasShrub = (p: string): boolean => shrubs.some((r) => r.plant === p && !!r.road);
+    const hasGroundAny = (p: string): boolean => ground.some((r) => r.plant === p);
     const hasGround = (p: string): boolean => ground.some((r) => r.plant === p && !!r.road);
 
-    // 1. Native biome ground rows (forest floor, meadow, stream banks)
+    // 1. Native biome ground rows (forest floor, meadow, stream banks, karst/terrace specialties)
     const matched = ROWS.filter((row) => row.regions.includes(matchRegion));
     for (const row of matched) {
       ground.push({ plant: row.plant, perHa: row.perHa, grove: row.grove, ...row.niche });
     }
+    // 1b. Sea-shore rows (`kelp`, `clam`, `mussel`, `crab`): strictly gated on `waterKinds: SEA`,
+    //     so they appear naturally on every coastal Earth chapter and nowhere inland.
+    for (const row of ROWS) {
+      if (COASTAL_FORAGE_PLANTS.has(row.plant) && !hasGroundAny(row.plant)) {
+        ground.push({ plant: row.plant, perHa: row.perHa, grove: row.grove, ...row.niche });
+      }
+    }
+    // 1c. Regional arid forage shrub (`fibre_tuft`) — note: trees stay strictly in `earth/flora.ts`
+    //     so `floraTableOf(id).trees` always equals `FLORA[id].trees` (e2_earth_land invariant).
+    if ((arid || matchRegion === 'desert' || matchRegion === 'red_canyon') && !hasShrubAny('fibre_tuft')) {
+      shrubs.push({ plant: 'fibre_tuft', perHa: 14, ...N.dryOpen, grove: 45 });
+    }
 
     // 2. Climate-appropriate conspicuous roadside & building-perimeter clusters (7.5–22 m from road)
     if (arid) {
-      if (!hasShrub('prickly_pear')) shrubs.push({ plant: 'prickly_pear', perHa: 24, road: ROADSIDE_BAND, slope: b(0, 0.45) });
+      if (!hasShrub('prickly_pear')) shrubs.push({ plant: 'prickly_pear', perHa: 24 * ROADSIDE_SHARE, road: ROADSIDE_BAND, slope: b(0, 0.45) });
       for (const [plant, perHa] of [
         ['purslane_plant', 22],
         ['dandelion_plant', 16],
@@ -205,11 +251,11 @@ export function withForage(region: string, table: FloraTable, kin?: string): Flo
         ['chamomile_plant', 14],
         ['burdock_plant', 10],
       ] as const) {
-        if (!hasGround(plant)) ground.push({ plant, perHa, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
+        if (!hasGround(plant)) ground.push({ plant, perHa: perHa * ROADSIDE_SHARE, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
       }
     } else {
-      if (!hasShrub('berry_bush')) shrubs.push({ plant: 'berry_bush', perHa: 30, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 45 });
-      if (!hasShrub('rose_bush')) shrubs.push({ plant: 'rose_bush', perHa: 16, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 50 });
+      if (!hasShrub('berry_bush')) shrubs.push({ plant: 'berry_bush', perHa: 30 * ROADSIDE_SHARE, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 45 });
+      if (!hasShrub('rose_bush')) shrubs.push({ plant: 'rose_bush', perHa: 16 * ROADSIDE_SHARE, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 50 });
       const vergeGreens: readonly [string, number][] = [
         ['dandelion_plant', 20],
         ['shepherds_purse_plant', 16],
@@ -221,7 +267,7 @@ export function withForage(region: string, table: FloraTable, kin?: string): Flo
         ['coriander_plant', 12],
       ];
       for (const [plant, perHa] of vergeGreens) {
-        if (!hasGround(plant)) ground.push({ plant, perHa, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
+        if (!hasGround(plant)) ground.push({ plant, perHa: perHa * ROADSIDE_SHARE, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
       }
       if (wooded || moist) {
         for (const [plant, perHa] of [
@@ -230,7 +276,7 @@ export function withForage(region: string, table: FloraTable, kin?: string): Flo
           ['fly_agaric_plant', 10],
           ['nettle_plant', 12],
         ] as const) {
-          if (!hasGround(plant)) ground.push({ plant, perHa, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
+          if (!hasGround(plant)) ground.push({ plant, perHa: perHa * ROADSIDE_SHARE, road: ROADSIDE_BAND, slope: b(0, 0.45), grove: 36 });
         }
       }
     }

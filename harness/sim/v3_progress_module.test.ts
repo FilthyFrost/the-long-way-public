@@ -62,14 +62,15 @@ describe('progress module: what it brings', () => {
 describe('progress module: skills', () => {
   it('experience is said every time; a level gained is said once, with a line that names the perk it grants', async () => {
     const { game, ctx, heard } = await play();
-    expect(gainXp(ctx, 'tp_cook', 5)).toBe(0);
-    expect(heard).toEqual(['xp tp_cook +5 = 5 (level 1)']);
+    const sub = Math.max(1, xpForLevel(2) - 1);
+    expect(gainXp(ctx, 'tp_cook', sub)).toBe(0);
+    expect(heard).toEqual([`xp tp_cook +${sub} = ${sub} (level 1)`]);
     expect(game.said).toEqual([]);
-    // from 5 to what level 5 takes: four levels at once, one event, one line, the perk named
+    // from sub to what level 5 takes: four levels at once, one event, one line, the perk named
     const before = progressRev();
-    expect(gainXp(ctx, 'tp_cook', xpForLevel(5) - 5)).toBe(4);
+    expect(gainXp(ctx, 'tp_cook', xpForLevel(5) - sub)).toBe(4);
     expect(progress.level('tp_cook')).toBe(5);
-    expect(heard.slice(1)).toEqual([`xp tp_cook +${xpForLevel(5) - 5} = ${xpForLevel(5)} (level 5)`, 'level tp_cook 1 -> 5']);
+    expect(heard.slice(1)).toEqual([`xp tp_cook +${xpForLevel(5) - sub} = ${xpForLevel(5)} (level 5)`, 'level tp_cook 1 -> 5']);
     expect(game.said).toEqual(['试验厨艺升到 5 级 · 学会了「手快」']);
     expect(progress.hasPerk('tp_cook_quick')).toBe(true);
     expect(progress.hasPerk('tp_cook_taste')).toBe(false);

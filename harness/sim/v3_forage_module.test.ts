@@ -17,7 +17,7 @@ import { cleanItem, countOf, hasItem, hasItemCat, itemCatalogueProblems, itemDef
 import { eat, has, newVitals, stepVitals } from '../../src/core/modcar/vitals';
 import { ForagePoint } from '../../src/core/v3/forage/field';
 import { FORAGE_INDEX, FORAGE_KINDS, forageItemId, forageKind } from '../../src/core/v3/forage/kinds';
-import { NO_BONUS, pickResult, PICK_XP, FIRST_PICK_XP, type PickResult } from '../../src/core/v3/forage/rules';
+import { NO_BONUS, PERMANENT_DEPLETE_DAYS, pickResult, PICK_XP, FIRST_PICK_XP, type PickResult } from '../../src/core/v3/forage/rules';
 import { FORAGE_CATS } from '../../src/core/v3/forage/types';
 import { skillDef, xpForLevel } from '../../src/core/v3/progress/progress';
 import { plantIndex } from '../../src/core/world/plants';
@@ -82,7 +82,7 @@ describe('forage module: looking about', () => {
     const r = await forageRig();
     r.settle();
     const shown = r.shown();
-    expect(shown.length).toBeGreaterThan(20);
+    expect(shown.length).toBeGreaterThan(12);
     expect(new Set(shown.map((p) => p.kind)).size).toBeGreaterThanOrEqual(6);
     expect(new Set(shown.map((p) => p.layer))).toEqual(new Set(['ground', 'shrub', 'tree']));
     for (const p of shown) expect(p.dist).toBeLessThanOrEqual(70 + 6);
@@ -157,13 +157,16 @@ describe('forage module: looking about', () => {
 });
 
 describe('forage module: the pick', () => {
-  it('E on the point under the mark: bare-hand immediate harvest with real name, single-item slots; point gone; said, heard, counted', async () => {
+  it('E on the point under the mark: D1 single-fruit bare-hand harvest with real name; depleting all visible fruits removes point permanently', async () => {
     const r = await forageRig({ pack: 4 });
     r.settle();
     const pt = r.shown().find((p) => p.layer === 'ground' && p.kind === 'nettle')!;
     expect(pt).toBeTruthy();
     const kind = forageKind(pt.kind);
     const want = pickResult(kind, WORLD.seed, pt.key, r.ctx.clock.day, pt.vary, NO_BONUS, { n: 0, q: 0, xp: 0 });
+    expect(want.n).toBe(1);
+    expect(pt.fruits).toBeGreaterThanOrEqual(kind.yield[0]);
+    expect(pt.fruits).toBeLessThanOrEqual(kind.yield[1]);
     // Round 4 #11: real Chinese name shown immediately (no unknown-plant veil)
     expect(r.aim(pt)).toBe(`device:forage:${pt.key}`);
     expect(r.seen.acts.map((a) => a.text)).toContain('采 <b>荨麻</b>');
@@ -173,25 +176,27 @@ describe('forage module: the pick', () => {
     const got = r.item(0)!;
     expect(got).toMatchObject({ item: 'nettle', q: want.q, t0: r.ctx.clock.worldSeconds, fresh: 1 });
     expect(countOf(got)).toBe(1);
-    const totalHeld = r.player.slots.filter((s) => s?.kind === 'item' && s.item.item === 'nettle').length + r.lying.filter((l) => l.item.item === 'nettle').length;
-    expect(totalHeld).toBe(want.n);
-    expect(want.n).toBeGreaterThanOrEqual(kind.yield[0]);
-    expect(want.n).toBeLessThanOrEqual(kind.yield[1]);
+    const countNettles = (): number =>
+      r.player.slots.filter((s) => s?.kind === 'item' && s.item.item === 'nettle').length + r.lying.filter((l) => l.item.item === 'nettle').length;
+    expect(countNettles()).toBe(1);
     expect(want.q).toBe(3);
-    expect(r.heard).toEqual([`picked nettle x${want.n} q${want.q} key ${pt.key}`, 'met forage/nettle', `xp forage +${PICK_XP.common * FIRST_PICK_XP}`]);
-    expect(r.game.said[0]).toMatch(new RegExp(`^\\+${want.n} 荨麻 · 第一次采到`));
+    expect(r.heard).toEqual([`picked nettle x1 q${want.q} key ${pt.key}`, 'met forage/nettle', `xp forage +${PICK_XP.common * FIRST_PICK_XP}`]);
+    expect(r.game.said[0]).toMatch(/^\+1 荨麻 · 第一次采到/);
     expect(r.game.sounds).toEqual(['pickup']);
-    expect(progress.entry('forage', 'nettle')).toMatchObject({ state: 1, count: want.n });
-    // gone from what shows, from under the mark, and remembered
+    expect(progress.entry('forage', 'nettle')).toMatchObject({ state: 1, count: 1 });
+    // Pick remaining visible fruits to deplete permanently
+    for (let k = 1; k < pt.fruits; k++) r.pressE();
+    expect(countNettles()).toBe(pt.fruits);
+    // gone from what shows, from under the mark, and remembered permanently
     expect(r.shown().length).toBe(before - 1);
     expect(r.shown().some((p) => p.key === pt.key)).toBe(false);
     r.frames(1);
     expect(r.player.telemetry().target).toBe('');
     expect(forage.picked.size).toBe(1);
-    expect(forage.picked.get(pt.key)).toBe(r.ctx.clock.day + kind.regrowDays);
+    expect(forage.picked.get(pt.key)).toBe(PERMANENT_DEPLETE_DAYS);
     // E again does nothing more
     r.pressE();
-    expect(r.player.slots.filter((s) => s?.kind === 'item' && s.item.item === 'nettle').length + r.lying.filter((l) => l.item.item === 'nettle').length).toBe(want.n);
+    expect(countNettles()).toBe(pt.fruits);
     expect(r.game.reports).toEqual([]);
   });
 
@@ -207,12 +212,14 @@ describe('forage module: the pick', () => {
     r.heard.length = 0;
     r.pick(pts[1]);
     const n1 = countItems() - n0;
-    expect(n1).toBeGreaterThan(0);
+    expect(n1).toBe(1);
     expect(r.heard).toEqual([`picked pine_needle x${n1} q3 key ${pts[1].key}`, `xp forage +${PICK_XP.common}`]);
     expect(r.game.said).toEqual([]);
-    // (the line waits its turn behind the first one, which is still up: no wall of them)
-    r.frames(120);
-    expect(r.game.said[0]).toMatch(new RegExp(`^\\+${n1} 松针`));
+    // (lines wait their turn behind the first one & v10 3x XP level-up line: no wall of them)
+    r.frames(300);
+    expect(r.game.said).toHaveLength(2);
+    expect(r.game.said[0]).toBe('采集升到 2 级');
+    expect(r.game.said[1]).toMatch(new RegExp(`^\\+${n1} 松针`));
   });
 
   it('bare-hand harvest gives full quality without any knife and works with skill perks (Round 4 #11)', async () => {
@@ -266,8 +273,8 @@ describe('forage module: the pick', () => {
     expect(forage.picked.size).toBe(1);
   });
 
-  it('multi-portion bare-hand picks distribute cleanly across single-item slots and drop overflow (unified ing_potato)', async () => {
-    const r = await forageRig({ pack: 4 });
+  it('multi-fruit bare-hand D1 picks distribute cleanly across single-item slots and drop overflow (unified ing_potato)', async () => {
+    const r = await forageRig({ pack: 2 });
     r.settle();
     setSkillLevel(r.ctx, 'forage', 20);
     const out: PickResult = { n: 0, q: 0, xp: 0 };
@@ -278,40 +285,35 @@ describe('forage module: the pick', () => {
     const bonus = { knife: false, trowel: false, sickle: false, level: 20, double: true, star: true };
     const w = r.player.walker;
     const p = new ForagePoint();
-    Object.assign(p, { kind: FORAGE_INDEX.potato, plant: plantIndex('potato_plant'), x: w.x + 1, y: w.y, z: w.z, vary: 0.9, key: 1 });
-    pickResult(kind, WORLD.seed, p.key, r.ctx.clock.day, p.vary, bonus, out);
-    const want = out.n;
-    expect(want).toBeGreaterThanOrEqual(2);
-    expect(forage.pick(p)).toBe(true);
+    Object.assign(p, { kind: FORAGE_INDEX.potato, plant: plantIndex('potato_plant'), x: w.x + 1, y: w.y, z: w.z, vary: 0.9, key: 1, fruits: 4 });
+    pickResult(kind, WORLD.seed, p.key, r.ctx.clock.day, p.vary, bonus, out, 0);
+    expect(out.n).toBe(1);
+    for (let k = 0; k < p.fruits; k++) expect(forage.pick(p)).toBe(true);
     const inSlots = r.player.slots.filter((h) => h?.kind === 'item' && h.item.item === itemId).map((h) => (h?.kind === 'item' ? h.item : null)!);
     const onGround = r.lying.filter((l) => l.item.item === itemId);
     expect(inSlots.every((x) => countOf(x) === 1)).toBe(true);
-    expect(inSlots.length + onGround.length).toBe(1 + want);
-    expect(r.heard[0]).toBe(`picked potato x${want} q${out.q} key ${p.key}`);
+    expect(inSlots.length + onGround.length).toBe(1 + p.fruits);
+    expect(onGround.length).toBeGreaterThanOrEqual(1);
+    expect(r.heard[0]).toBe(`picked potato x1 q${out.q} key ${p.key}`);
     expect(forage.pick(p)).toBe(false);
   });
 
-  it('a picked point bears again after its kind’s days, and the table lets go of it at that midnight', async () => {
+  it('D1 permanent depletion: a depleted wild point never regrows across day changes (regrowDays = PERMANENT_DEPLETE_DAYS)', async () => {
     const r = await forageRig();
     r.settle();
     const pt = r.shown().find((p) => p.kind === 'nettle')!;
-    const days = forageKind('nettle').regrowDays;
-    expect(days).toBe(2);
-    r.pick(pt);
+    expect(forageKind('nettle').regrowDays).toBe(PERMANENT_DEPLETE_DAYS);
+    for (let k = 0; k < pt.fruits; k++) r.pick(pt);
     r.settle();
     expect(r.shown().some((p) => p.key === pt.key)).toBe(false);
-    passDays(r.game, 1);
+    passDays(r.game, 10);
     r.settle();
     expect(r.shown().some((p) => p.key === pt.key)).toBe(false);
     expect(forage.picked.size).toBe(1);
-    passDays(r.game, 1);
+    // Manual dev reset restores it cleanly
+    expect(forage.regrowAll()).toBe(1);
     r.settle();
     expect(r.shown().some((p) => p.key === pt.key)).toBe(true);
-    expect(forage.picked.size).toBe(0);
-    // and the next bearing is another throw of the dice, picked like the first
-    r.heard.length = 0;
-    r.pick(r.shown().find((p) => p.key === pt.key)!);
-    expect(r.heard[0]).toMatch(/^picked nettle x\d q3/);
   });
 });
 
@@ -372,9 +374,11 @@ describe('forage module: what the player knows', () => {
       for (let i = 0; i < 60 * 60; i++) stepVitals(body, { dt: 1 / 60, sprinting: false, jumped: false, ambientC: 22, warmth: 0, rain: false });
       return body;
     };
+    // D3: raw wild_berry triggers mild sick1 (2 HP sap over 60s), while fly_agaric preserves severe sick2 (>= 8 HP loss)
     const well = digest('wild_berry');
-    expect(well.hp).toBe(100);
-    expect(has(well, 'sick1') || has(well, 'sick2')).toBe(false);
+    expect(well.hp).toBe(98);
+    expect(has(well, 'sick1')).toBe(true);
+    expect(has(well, 'sick2')).toBe(false);
     expect(itemDef('fly_agaric').eat).toMatchObject({ effect: 'sick2' });
     const bad = digest('fly_agaric');
     expect(100 - bad.hp).toBeGreaterThanOrEqual(8);
@@ -429,11 +433,11 @@ describe('forage module: the starter kit', () => {
 });
 
 describe('forage module: the save', () => {
-  it('picked points, the rain and the kit come back; picked points stay picked; a point is dropped when it bears again', async () => {
+  it('D1 picked points, the rain and the kit come back; depleted points stay permanently depleted across days', async () => {
     const r = await forageRig({ start: 'garage' });
     r.settle();
     const pts = r.shown().filter((p) => p.layer === 'ground' && !forageKind(p.kind).when).slice(0, 3);
-    for (const p of pts) r.pick(p);
+    for (const p of pts) for (let k = 0; k < p.fruits; k++) r.pick(p);
     r.weather.rain = 1;
     r.frames(2);
     r.weather.rain = 0;
@@ -443,11 +447,10 @@ describe('forage module: the save', () => {
     expect(slice.d.kit).toBe(true);
     expect(slice.d.rain).toBe(Math.round(r.ctx.clock.worldSeconds));
     expect(slice.d.p).toHaveLength(6);
-    const day = r.ctx.clock.day;
     const sorted = [...pts].sort((a, b) => a.key - b.key);
-    expect(slice.d.p).toEqual(sorted.flatMap((p) => [p.key, day + forageKind(p.kind).regrowDays]));
-    // (about twenty bytes a point)
-    expect(JSON.stringify(slice.d.p).length / 3).toBeLessThan(26);
+    expect(slice.d.p).toEqual(sorted.flatMap((p) => [p.key, PERMANENT_DEPLETE_DAYS]));
+    // (compact per-point serialization)
+    expect(JSON.stringify(slice.d.p).length / 3).toBeLessThan(30);
 
     const again = await forageRig({ save });
     again.settle();
@@ -457,13 +460,13 @@ describe('forage module: the save', () => {
     expect(forage.telemetry().sinceRainH).toBeLessThan(0.1);
     expect(again.game.saved().slices!.forage).toEqual(save.slices!.forage);
     expect(again.lying).toEqual([]);
-    // days on: each is forgotten at the midnight it bears again from, and shows
-    const longest = Math.max(...pts.map((p) => forageKind(p.kind).regrowDays));
-    const shortest = Math.min(...pts.map((p) => forageKind(p.kind).regrowDays));
-    passDays(again.game, shortest);
-    expect(forage.picked.size).toBe(pts.filter((p) => forageKind(p.kind).regrowDays > shortest).length);
-    passDays(again.game, longest - shortest);
-    expect(forage.picked.size).toBe(0);
+    // D1: days passing NEVER regrow permanently depleted plants
+    passDays(again.game, 10);
+    expect(forage.picked.size).toBe(3);
+    again.settle();
+    for (const p of pts) expect(again.shown().some((q) => q.key === p.key)).toBe(false);
+    // manual dev regrowAll clears them cleanly
+    expect(forage.regrowAll()).toBe(3);
     again.settle();
     for (const p of pts) expect(again.shown().some((q) => q.key === p.key)).toBe(true);
     expect((again.game.saved().slices!.forage as { d: { p: number[] } }).d.p).toEqual([]);

@@ -83,7 +83,60 @@ export const SUB_CATEGORIES: Readonly<Partial<Record<Category, Category>>> = { t
 /** the panels: their shape belongs to the frame's opening, the part brings only its style */
 export const PANEL_CATEGORIES: ReadonlySet<Category> = new Set(['door', 'hood', 'trunk']);
 
-export type FuelType = 'petrol' | 'diesel' | 'mix2t';
+/**
+ * Legacy fuel kinds kept strictly for lossless save migration (`save.ts` / `worldSave.ts`) and
+ * Wave 1–3 staged elimination of `'diesel'` and `'mix2t'`.
+ * Once Wave 1D / 2A / 2B / 2E / 3A clear all legacy fuel literals, `FuelType` narrows directly to `UnifiedFuelType`.
+ */
+export type LegacyFuelType = 'petrol' | 'diesel' | 'mix2t';
+
+/** Canonical v10 unified fuel type across all engines, jerrycans, gas stations, and generators. */
+export type UnifiedFuelType = 'petrol';
+
+/** Active fuel type (transitional alias of `LegacyFuelType` during Wave 1–3; narrows to `UnifiedFuelType` at Wave 3 completion). */
+export type FuelType = LegacyFuelType;
+
+/** The single canonical v10 fuel id (`'petrol'`). */
+export const CANONICAL_FUEL: UnifiedFuelType = 'petrol';
+
+/** All active fuel kinds in v10 unified-petrol mode. */
+export const ACTIVE_FUELS: readonly UnifiedFuelType[] = ['petrol'];
+
+/** All legacy fuel keys recognized during lossless save migration (`diesel` & `mix2t` -> `petrol`). */
+export const LEGACY_FUELS: readonly LegacyFuelType[] = ['petrol', 'diesel', 'mix2t'];
+
+/** Normalize any fuel id (including legacy `'diesel'` / `'mix2t'`) to canonical `'petrol'`. */
+export function normalizeFuelType(_fuel?: string): UnifiedFuelType {
+  return CANONICAL_FUEL;
+}
+
+/**
+ * Losslessly merge any legacy `diesel` / `mix2t` litres in a fuel map into `{ petrol }`,
+ * optionally clamping to `maxL` (e.g. tank capacity) when provided.
+ * Pure (does not mutate input); returns `{}` when total litres <= 0.
+ */
+export function mergeLegacyFuel(
+  fuel?: Partial<Record<LegacyFuelType, number>> | null,
+  maxL?: number,
+): Partial<Record<UnifiedFuelType, number>> {
+  if (!fuel) return {};
+  const raw =
+    Math.max(0, Number.isFinite(fuel.petrol) ? fuel.petrol! : 0) +
+    Math.max(0, Number.isFinite(fuel.diesel) ? fuel.diesel! : 0) +
+    Math.max(0, Number.isFinite(fuel.mix2t) ? fuel.mix2t! : 0);
+  const total = maxL !== undefined && Number.isFinite(maxL) && maxL >= 0 ? Math.min(raw, maxL) : raw;
+  return total > 0 ? { petrol: total } : {};
+}
+
+/** Minimum battery capacity ceiling fraction when battery condition reaches 0 (B7: `max(0.10, cond)`). */
+export const BATTERY_MIN_CAP_SHARE = 0.10;
+
+/** Effective battery capacity ceiling share from part condition `cond` (`max(0.10, cond)`, clamped to `[0.10, 1]`; absent/NaN defaults to 1). */
+export function batteryCapShare(cond?: number): number {
+  const c = cond !== undefined && Number.isFinite(cond) ? cond : 1;
+  return Math.max(BATTERY_MIN_CAP_SHARE, Math.min(1, c));
+}
+
 export type FrameKind = 'sedan' | 'pickup' | 'moto' | 'rv' | 'van' | 'offroad' | 'wagon' | 'sports' | 'truck' | 'trailer';
 
 export interface V3 {
@@ -143,6 +196,8 @@ export interface RadiatorStats {
 export interface BatteryStats {
   /** stored energy (kWh): starter, lamps, radio */
   kWh: number;
+  /** deep-cycle battery (half cycle-wear rate on permanent durability ceiling, B7) */
+  deepCycle?: boolean;
 }
 
 export interface TankStats {

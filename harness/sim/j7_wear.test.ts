@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeBuild, mendPart, newInstance, TYRE_KIT_TREAD } from '../../src/core/modcar/build';
 import { partDef } from '../../src/core/modcar/parts';
-import { engineCoolantScale, ModSystems, type ModEnv } from '../../src/core/modcar/systems';
+import { ModSystems, type ModEnv } from '../../src/core/modcar/systems';
 import type { Build } from '../../src/core/modcar/types';
 import { VehicleSim, type VehicleInput } from '../../src/core/vehicle/sim';
 import type { VehicleSpec } from '../../src/core/vehicle/spec';
@@ -46,17 +46,18 @@ function start(r: ReturnType<typeof rig>): void {
 }
 
 describe('J7: the car wears', () => {
-  it('the engine: v9 hybrid wear (0.10/h idling + distance), elevated wear multiplier faster; oil burn scales with wear (0.08 -> 1.0 L/h)', () => {
+  it('the engine: v10 hybrid wear (0.06/h idling + 0.0055/km), elevated wear multiplier faster; B6 oil burn scales as sump percentage (1.1->2.5%/min, 0.5x idling)', () => {
     const r = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const eng = r.sys.build.parts.engine;
+    const sumpL = partDef(eng.part).engine!.oilL;
     eng.cond = 1;
     start(r);
     const oil0 = eng.fluids.oilL!;
     run(r, 600);
-    // (ten minutes idling: 0.10/6 = 0.0167; a sound engine burns ~0.08 L/h)
-    expect(1 - eng.cond).toBeCloseTo(0.10 / 6, 3);
-    expect(oil0 - eng.fluids.oilL!).toBeCloseTo(0.08 / 6, 2);
-    // a worn one: up to a litre an hour (x wearK)
+    // (ten minutes idling: 0.06/6 = 0.01; a sound engine burns ~1.1%/min * 0.5 idle * 10 min = 5.5% of sump)
+    expect(1 - eng.cond).toBeCloseTo(0.06 / 6, 3);
+    expect(oil0 - eng.fluids.oilL!).toBeCloseTo(sumpL * 0.011 * 0.5 * 10, 2);
+    // a worn one: faster sump-% oil burn (x wearK)
     const w = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const we = w.sys.build.parts.engine;
     we.cond = 0.45;
@@ -64,21 +65,22 @@ describe('J7: the car wears', () => {
     start(w);
     const o1 = we.fluids.oilL!;
     run(w, 600);
-    expect(0.45 - we.cond).toBeCloseTo((0.10 / 6) * 1.3, 3);
+    expect(0.45 - we.cond).toBeCloseTo((0.06 / 6) * 1.3, 3);
     const burnt = o1 - we.fluids.oilL!;
-    expect(burnt * 6).toBeGreaterThan(0.55 * 1.3 * 0.95);
-    expect(burnt * 6).toBeLessThan(0.65 * 1.3 * 1.05);
+    const expectedWorn = sumpL * (0.011 + (0.025 - 0.011) * (1 - 0.4435)) * 0.5 * 10 * 1.3;
+    expect(burnt).toBeGreaterThan(expectedWorn * 0.9);
+    expect(burnt).toBeLessThan(expectedWorn * 1.1);
   });
 
-  it('the radiator: water goes running (displacement-scaled 0.38 L/h), coolant slower (0.08 L/h); pouring coolant makes a mix', () => {
+  it('the radiator: B8 capacity-% evaporation (water 3.2%/min vs coolant 1.4%/min); pouring coolant makes a mix', () => {
     const r = rig(decodeBuild('stock:sedan', { fuel: 1 }));
     const rad = r.sys.build.parts.radiator;
-    const ed = partDef(r.sys.build.parts.engine.part).engine!;
-    const engScale = engineCoolantScale(ed.oilL, ed.cylinders, ed.heat);
-    rad.fluids.coolantL = 5;
+    const radCapL = partDef(rad.part).radiator!.coolantL;
+    rad.fluids.coolantL = radCapL;
     start(r);
+    const l0 = rad.fluids.coolantL!;
     run(r, 600);
-    expect(5 - rad.fluids.coolantL!).toBeCloseTo((0.38 * engScale) / 6, 3);
+    expect(l0 - rad.fluids.coolantL!).toBeCloseTo(radCapL * 0.032 * 10, 2);
     // half the water out, coolant poured in: a mix
     rad.fluids.coolantL = 2.5;
     const jug = newTool('bottle', { litres: 5 });
@@ -89,7 +91,7 @@ describe('J7: the car wears', () => {
     expect(rad.fluids.coolantMix).toBeCloseTo(0.5, 6);
     const l = rad.fluids.coolantL!;
     run(r, 600);
-    expect(l - rad.fluids.coolantL!).toBeCloseTo(((0.38 * 0.5 + 0.08 * 0.5) * engScale) / 6, 3);
+    expect(l - rad.fluids.coolantL!).toBeCloseTo(radCapL * (0.032 * 0.5 + 0.014 * 0.5) * 10, 2);
   });
 
   it('dirt by the ground: 0.024 a kilometre on asphalt; the rain washes it', () => {

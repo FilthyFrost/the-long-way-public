@@ -33,10 +33,10 @@ describe('levels', () => {
     expect(levelShare(xpForLevel(4))).toBe(0);
     expect(levelShare((xpForLevel(4) + xpForLevel(5)) / 2)).toBeCloseTo(0.5, 1);
     expect(levelShare(1e9)).toBe(1);
-    // the first perk within a few stops of picking, the last after a long journey
-    expect(xpForLevel(5)).toBeLessThan(120);
-    expect(xpForLevel(SKILL_MAX_LEVEL)).toBeGreaterThan(4000);
-    expect(xpForLevel(SKILL_MAX_LEVEL)).toBeLessThan(9000);
+    // the first perk within a few stops of picking, the last reachable in a v10 3h journey (3x compressed XP)
+    expect(xpForLevel(5)).toBeLessThan(60);
+    expect(xpForLevel(SKILL_MAX_LEVEL)).toBeGreaterThan(1500);
+    expect(xpForLevel(SKILL_MAX_LEVEL)).toBeLessThan(3000);
   });
 });
 

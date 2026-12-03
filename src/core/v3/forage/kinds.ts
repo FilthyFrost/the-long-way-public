@@ -4,7 +4,9 @@
  * `ing_*` item via `itemId` so picking them puts the exact kitchen ingredient into your hands
  * or foraging basket with zero duplicate items.
  */
+import { RAW_EXEMPT_IDS, rawUnsafeEffect } from '../../modcar/items';
 import type { Rarity, Text } from '../contracts/base';
+import { PERMANENT_DEPLETE_DAYS } from './rules';
 import type { ForageCat, ForageKind, ForageWhen, ItemFamily } from './types';
 
 /** what a category's kinds have in common unless a row says otherwise (global zero-stacking: stack = 1) */
@@ -47,6 +49,10 @@ function K(id: string, cat: ForageCat, zh: string, en: string, rarity: Rarity, f
   const perish = o.perish !== undefined ? o.perish : c.perish;
   const tool = o.tool === null ? undefined : (o.tool ?? c.tool);
   const eats = food > 0 || (o.hp ?? 0) !== 0 || o.effect !== undefined;
+  const outId = o.itemId ?? id;
+  const rawUnsafe = eats && !RAW_EXEMPT_IDS.has(outId);
+  const eatEffect: More['effect'] = rawUnsafe ? (rawUnsafeEffect(o.effect) === 'sick2' ? 'sick2' : 'sick1') : o.effect;
+  const eatHp = rawUnsafe ? Math.min(0, o.hp ?? 0) : (o.hp ?? 0);
   const name: Text = { zh, en };
   ALL.push({
     id,
@@ -56,7 +62,8 @@ function K(id: string, cat: ForageCat, zh: string, en: string, rarity: Rarity, f
     rarity,
     ...(o.when ? { when: o.when } : {}),
     yield: [lo, hi],
-    regrowDays: o.regrow ?? c.regrow,
+    // D1: wild plants never regenerate once picked bare
+    regrowDays: PERMANENT_DEPLETE_DAYS,
     ...(tool ? { tool } : {}),
     ...(o.twin ? { twin: o.twin } : {}),
     item: {
@@ -64,7 +71,7 @@ function K(id: string, cat: ForageCat, zh: string, en: string, rarity: Rarity, f
       stack: 1,
       stars: STARS[rarity],
       ...(perish ? { perishHours: perish } : {}),
-      ...(eats ? { eat: { food, hp: o.hp ?? 0, ...(o.effect ? { effect: o.effect } : {}) } } : {}),
+      ...(eats ? { eat: { food, hp: eatHp, ...(eatEffect ? { effect: eatEffect } : {}) } } : {}),
       ...(o.tags ? { tags: o.tags } : {}),
     },
     look: { item: o.item ?? c.item, colours, ...(o.glow ? { glow: true } : {}) },

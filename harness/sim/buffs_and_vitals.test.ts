@@ -86,13 +86,13 @@ describe('18 rebalanced packaged foods & burst buff durations', () => {
       const e = itemDef(id).eat;
       expect(e, id).toBeDefined();
       expect(e!.food, id).toBeGreaterThanOrEqual(16);
-      expect(e!.food, id).toBeLessThanOrEqual(45); // no packaged tin beats a ★3 home-cooked meal!
+      expect(e!.food, id).toBeLessThanOrEqual(34); // v10: no packaged tin beats a 45–95 home-cooked meal!
       for (const bf of e!.buffs ?? []) {
         expect(bf.sec, `${id}.${bf.id}`).toBeGreaterThanOrEqual(15);
         expect(bf.sec, `${id}.${bf.id}`).toBeLessThanOrEqual(35);
       }
     }
-    expect(itemDef('food_fish_can').eat?.food).toBe(44);
+    expect(itemDef('food_fish_can').eat?.food).toBe(34);
     expect(itemDef('food_fish_can').eat?.buffs?.[0].id).toBe('sturdy');
     expect(itemDef('nd_chocolate_1').eat?.buffs?.[0].id).toBe('speed');
     expect(itemDef('food_licorice').eat?.buffs?.[0].id).toBe('lucky');

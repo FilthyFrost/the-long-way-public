@@ -20,13 +20,13 @@ export const DONE_UNDER = 0.6;
 export const DONE_BURNT = 1.4;
 export const DONE_RIGHT: readonly [number, number] = [0.85, 1.15];
 const FAIL_FOOD = { mess: 10, burnt: 4, raw: 8, empty: 0 } as const;
-export const FOOD_CAP = 100;
+export const FOOD_CAP = 95;
 
-/** short-burst buff duration & strength by star tier (user locked: 45s -> 90s burst pacing!) */
-export const STAR_BUFF_SEC: readonly number[] = [0, 45, 55, 65, 75, 90];
+/** cooked meal buff duration & strength by star tier (90–150 s normal, 108–180 s perfect) */
+export const STAR_BUFF_SEC: readonly number[] = [0, 90, 105, 120, 135, 150];
 export const STAR_BUFF_STR: readonly number[] = [0, 1.0, 1.1, 1.25, 1.35, 1.5];
-/** default hunger value by star tier (also used for DevPanel-spawned dishes so hunger is NEVER 0!) */
-export const STAR_DEFAULT_FOOD: readonly number[] = [10, 35, 52, 72, 88, 100];
+/** default hunger value by star tier (45–95 hunger, strictly rewarding over 16–34 canned goods) */
+export const STAR_DEFAULT_FOOD: readonly number[] = [10, 45, 58, 72, 84, 95];
 
 export interface Pot {
   readonly way: Way;
@@ -503,12 +503,25 @@ export function cook(pot: Pot, classOf?: ClassOf): Outcome {
       : rightHeat && tossedOrStirred && uniqueCount >= 2;
   const servings = items.length >= 4 && rawSum >= 44 ? 2 : 1;
 
-  // FIX-5 (v8): strict rawSum * (1.35 + 0.10 * uniqueCount) cap prevents 1-clove garlic -> 44-food alchemy
-  const totalCap = rawSum * (1.35 + 0.1 * uniqueCount);
-  const perServingCap = Math.min(FOOD_CAP, Math.round(totalCap / servings));
-  const computed = (rawSum * way.gain * (0.95 + 0.1 * stars)) / servings;
-  const baseFood = Math.max(1, Math.min(perServingCap, Math.round(computed)));
-  const food = Math.min(FOOD_CAP, Math.round(baseFood * (perfect ? 1.25 : 1)));
+  // Calibrated for 3× compact survival (45–95 satiety on all real cooked meals vs 16–34 canned goods):
+  //   - Smooth quadratic ease-in from rawPerServ 4 -> 10 preserves strict FIX-5 anti-alchemy on tiny
+  //     single aromatics (1 garlic/chili <= 8 even if perfect) without a discontinuous cliff.
+  //   - Concave ingredient mass scaling + star-tier culinary bonus spreads ★1–★5 cleanly across 45–95
+  //     so ★5 feasts outshine ★3 staples and boiled soups reward their 0.25 L water investment.
+  const rawPerServ = rawSum / servings;
+  const mealRamp = Math.max(0, Math.min(1, (rawPerServ - 4) / 6));
+  const mealT = mealRamp * mealRamp;
+  const effMass = Math.min(rawPerServ, 24) + Math.max(0, rawPerServ - 24) * 0.45;
+  const massGain = pot.way === 'boil' ? 1.15 : pot.way === 'fry' ? 1.1 : 1.0;
+  const baseBonus =
+    mealT *
+    ((way.heats ? 27 : 20) +
+      stars * (way.heats ? 7.0 : 5.5) +
+      Math.min(3, uniqueCount - 1) * 3.0 +
+      (pot.way === 'boil' ? 2 : 0));
+  const cap = rawPerServ <= 4 ? Math.round(rawPerServ * 2) : FOOD_CAP;
+  const baseFood = Math.max(1, Math.min(cap, Math.round(effMass * massGain + baseBonus)));
+  const food = Math.min(cap, Math.round(baseFood * (perfect ? 1.12 : 1)));
 
   // Strict volumetric water conservation: soups hydrate solely from real water added (0.25 L = 25 pts) + ingredient moisture;
   // cold bowls hydrate solely from ingredient moisture (dry garlic/bread/cheese = 0); frying yields 0.

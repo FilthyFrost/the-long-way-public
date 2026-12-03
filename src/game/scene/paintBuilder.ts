@@ -96,6 +96,11 @@ export class PaintBuilder {
     this.tri(a, c, d);
   }
 
+  /** the frame parts are being placed in now (a column-major 4×4; null: none) — for what is laid on the parts by another builder (scene/wallStains.ts) */
+  get frame(): readonly number[] | null {
+    return this.xf;
+  }
+
   /** run `fn` with every part it adds placed by `m`, inside the frame already in force */
   within(m: THREE.Matrix4, fn: () => void): this {
     const prev = this.xf;

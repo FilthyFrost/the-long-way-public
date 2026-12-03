@@ -5,7 +5,7 @@
  *   kit_*       the 12 cookware items (3 core vessels: kit_pan, kit_pot, kit_bowl)
  *   dish_<id>   signature & emergent dishes with REAL star-tier default hunger/water/buffs (never +0!)
  */
-import type { ItemRow } from '../../modcar/items';
+import { RAW_EXEMPT_IDS, rawUnsafeEffect, type ItemRow } from '../../modcar/items';
 import type { Text } from '../../modcar/types';
 import type { BuffGrant } from '../cooking/types';
 import { defaultDishBuffs, STAR_DEFAULT_FOOD } from './cook';
@@ -116,34 +116,34 @@ const KG: Readonly<Record<string, number>> = {
 };
 
 const BLURB: Readonly<Record<string, string>> = {
-  tomato: '熟透的番茄，生吃酸甜补水，煎炒炖汤百搭。',
-  potato: '土豆。耐饿顶饱，煎炒炖煮样样行。',
-  onion: '洋葱，炒出来甜香浓郁，牛肉绝配。',
-  cabbage: '一整颗卷心菜，耐放又脆甜。',
-  lettuce: '清爽嫩生菜，沙拉和三明治的灵魂。',
-  garlic: '大蒜。爆锅奇香，生吃也能微微暖身。',
-  chili: '魔法配料·红辣椒！入菜强效暖身抗寒，生咬瞬间喷火。',
-  porcini: '肥厚的牛肝菌，山珍美味，入菜触发幸运星！',
+  tomato: '熟透的番茄，入锅煎炒炖汤或拌沙拉酸甜补水，直接生吃会闹肚子。',
+  potato: '土豆。耐饿顶饱，煎炒炖煮样样行，生吃会闹肚子。',
+  onion: '洋葱，炒出来甜香浓郁，牛肉绝配，生吃会闹肚子。',
+  cabbage: '一整颗卷心菜，耐放又脆甜，入锅或拌沙拉更佳。',
+  lettuce: '清爽嫩生菜，进搅拌碗做沙拉和三明治的灵魂。',
+  garlic: '大蒜。爆锅奇香，入菜提鲜暖胃，直接生啃会闹肚子。',
+  chili: '魔法配料·红辣椒！入菜强效暖身抗寒，直接生吃会闹肚子。',
+  porcini: '肥厚的牛肝菌，山珍美味，入菜触发幸运星！生吃会闹肚子。',
   chanterelle: '金灿灿的鸡油菌，黄油煎一下满屋飘香，自带幸运星。',
-  apple: '红苹果，生吃清脆补水，入碗做奶昔沙拉绝佳。',
-  watermelon: '魔法配料·大西瓜！生吃和入菜都能强效冰爽降温解渴。',
-  lemon: '魔法配料·黄柠檬！酸爽降温，配蜂蜜或刺身都是神品。',
+  apple: '红苹果，进搅拌碗做奶昔沙拉或炖果汤清甜补水，生吃会闹肚子。',
+  watermelon: '魔法配料·大西瓜！进搅拌碗榨汁或拌沙拉强效冰爽降温解渴，生吃会闹肚子。',
+  lemon: '魔法配料·黄柠檬！配蜂蜜或刺身强效降温，直接生吃会闹肚子。',
   rice: '一袋大米。炒饭煮粥耐饿持久，也能在花盆里种稻穗。',
   noodle: '干面条，炒面汤面几分钟就是一顿管饱热饭。',
-  bread: '一条面包，配培根奶酪做三明治，也能掰碎当鱼饵。',
+  bread: '一条面包，可直接吃，配培根奶酪做三明治，也能掰碎当鱼饵。',
   egg: '万能鸡蛋，随便搭什么都能炒出好菜。',
   milk: '一瓶鲜牛奶，直接喝补水补饱，还能入锅做奶汤奶昔。',
-  butter: '一块黄油，煎牛排龙虾必放的提香升星神器！',
-  cheese: '魔法配料·奶酪！高能芝士，入菜触发强效大力士！',
+  butter: '一块黄油，可直接吃，也是煎牛排龙虾必放的提香升星神器！',
+  cheese: '魔法配料·奶酪！可直接吃，入菜触发强效大力士！',
   chicken: '一只鸡腿肉，炖菌菇汤或配蜂蜜香煎都超赞。',
   pork: '五花肉，香煎炖煮都能带来大力士与饱腹感。',
-  bacon: '烟熏培根，可直接生吃，配蛋或面包就是招牌早饭。',
+  bacon: '烟熏培根，可直接吃，配蛋或面包就是招牌早饭。',
   beef: '魔法配料·雪花牛排！平底锅一煎即成「香煎牛排」，强效大力士！',
   salmon: '橙红三文鱼，煎排炖汤或搅拌碗做冰爽刺身，自带幸运星！',
   shrimp: '鲜甜大虾，蒜蓉爆炒或煮粥，触发幸运星。',
   crab: '肥美大螃蟹，海鲜面与海皇锅主力，强效幸运星！',
   lobster: '★5 稀世波士顿龙虾！下锅直升五星大餐，传说级幸运与满饱食！',
-  honey: '魔法配料·蜂蜜！直接舔或入菜都能触发疾风加速！',
+  honey: '魔法配料·蜂蜜！可直接吃，入菜更能触发强效疾风加速！',
 };
 
 const FOOD_GLOSS = 0.22;
@@ -163,22 +163,27 @@ export function keepHours(id: string): number | null {
   return id in KEEP ? KEEP[id] : KEEP_GROUP[f.group];
 }
 
-/** exact raw eat definitions for all 28 golden ingredients (shared identically by cut_*; FIX-7b crop water balanced!) */
+/**
+ * Nominal raw eat definitions for all 28 golden ingredients (shared identically by cut_*):
+ *   - D3: all non-exempt raw ingredients carry unified `sick1` and ZERO free raw buffs/healing;
+ *     `food` remains nominal so ModGame.consume() / itemInfo.ts applies `rawUnsafeFood` (30%) once.
+ *   - Exempt ready-to-eat items (`RAW_EXEMPT_IDS`: bread, cheese, butter, honey, bacon, milk) stay safe.
+ */
 const RAW_EAT_DEF: Readonly<Record<string, NonNullable<ItemRow['eat']>>> = {
-  tomato: { food: 10, hp: 1, water: 6, sec: 2.6 },
-  potato: { food: 12, hp: 0, water: -2, sec: 2.8 },
-  onion: { food: 8, hp: 0, water: 2, sec: 2.6 },
-  cabbage: { food: 10, hp: 0, water: 4, sec: 2.6 },
-  lettuce: { food: 8, hp: 0, water: 6, sec: 2.4 },
-  garlic: { food: 4, hp: 0, temp: 1.0, sec: 2.2, buffs: [{ id: 'warm', sec: 15, strength: 0.8, slot: 'meal' }] },
-  chili: { food: 4, hp: 0, water: -8, temp: 2.0, sec: 2.2, buffs: [{ id: 'warm', sec: 20, strength: 1.0, slot: 'meal' }] },
-  porcini: { food: 12, hp: 1, sec: 2.6 },
-  chanterelle: { food: 12, hp: 1, sec: 2.6 },
-  apple: { food: 12, hp: 2, water: 8, sec: 2.6 },
-  watermelon: { food: 14, hp: 2, water: 25, temp: -2.0, sec: 2.8, buffs: [{ id: 'cool', sec: 20, strength: 1.0, slot: 'meal' }] },
-  lemon: { food: 8, hp: 1, water: 8, temp: -1.5, sec: 2.4, buffs: [{ id: 'cool', sec: 20, strength: 1.0, slot: 'meal' }] },
-  rice: { food: 8, hp: 0, water: -4, sec: 2.8 },
-  noodle: { food: 8, hp: 0, water: -4, sec: 2.8 },
+  tomato: { food: 10, hp: 0, water: 6, sec: 2.6, effect: 'sick1' },
+  potato: { food: 12, hp: 0, water: -2, sec: 2.8, effect: 'sick1' },
+  onion: { food: 8, hp: 0, water: 2, sec: 2.6, effect: 'sick1' },
+  cabbage: { food: 10, hp: 0, water: 4, sec: 2.6, effect: 'sick1' },
+  lettuce: { food: 8, hp: 0, water: 6, sec: 2.4, effect: 'sick1' },
+  garlic: { food: 4, hp: 0, sec: 2.2, effect: 'sick1' },
+  chili: { food: 4, hp: 0, water: -8, sec: 2.2, effect: 'sick1' },
+  porcini: { food: 12, hp: 0, sec: 2.6, effect: 'sick1' },
+  chanterelle: { food: 12, hp: 0, sec: 2.6, effect: 'sick1' },
+  apple: { food: 12, hp: 0, water: 8, sec: 2.6, effect: 'sick1' },
+  watermelon: { food: 14, hp: 0, water: 25, sec: 2.8, effect: 'sick1' },
+  lemon: { food: 8, hp: 0, water: 8, sec: 2.4, effect: 'sick1' },
+  rice: { food: 8, hp: 0, water: -4, sec: 2.8, effect: 'sick1' },
+  noodle: { food: 8, hp: 0, water: -4, sec: 2.8, effect: 'sick1' },
   bread: { food: 20, hp: 1, sec: 3.0 },
   egg: { food: 10, hp: 0, sec: 2.5, effect: 'sick1' },
   milk: { food: 12, hp: 0, sec: 2.5, buffs: [{ id: 'sturdy', sec: 20, strength: 0.9, slot: 'drink' }] },
@@ -195,13 +200,21 @@ const RAW_EAT_DEF: Readonly<Record<string, NonNullable<ItemRow['eat']>>> = {
   honey: { food: 12, hp: 1, sec: 2.5, buffs: [{ id: 'speed', sec: 20, strength: 1.0, slot: 'meal' }] },
 };
 
+function eatDefFor(id: string, f: Food): NonNullable<ItemRow['eat']> {
+  const base = RAW_EAT_DEF[f.id] ?? { food: f.food, hp: 0, sec: 2.8 };
+  if (RAW_EXEMPT_IDS.has(id)) return base;
+  const { buffs: _dropBuffs, temp: _dropTemp, cure: _dropCure, ...safe } = base;
+  return { ...safe, hp: Math.min(0, safe.hp), effect: rawUnsafeEffect(safe.effect) };
+}
+
 function ingRow(f: Food): ItemRow {
+  const id = ingItem(f.id);
   const look = FOOD_LOOK[f.id];
   const kg = KG[f.id] ?? GROUP_KG[f.group];
   const keep = keepHours(f.id);
-  const eat = RAW_EAT_DEF[f.id] ?? { food: f.food, hp: 0, sec: 2.8 };
+  const eat = eatDefFor(id, f);
   return {
-    id: ingItem(f.id),
+    id,
     cat: INGREDIENT_CAT.id,
     name: { zh: f.zh, en: f.en },
     stars: f.star,
@@ -222,18 +235,20 @@ function ingRow(f: Food): ItemRow {
 function cutRow(f: Food): ItemRow | null {
   const look = FOOD_LOOK[f.id];
   if (!look.chop || !look.prep) return null;
+  const id = cutItem(f.id);
   const kg = KG[f.id] ?? GROUP_KG[f.group];
   const keep = keepHours(f.id);
-  const eat = RAW_EAT_DEF[f.id] ?? { food: f.food, hp: 0, sec: 2.8 };
+  const eat = eatDefFor(id, f);
+  const exempt = RAW_EXEMPT_IDS.has(id);
   return {
-    id: cutItem(f.id),
+    id,
     cat: INGREDIENT_CAT.id,
     name: { zh: `切好的${f.zh}`, en: `${f.en}, cut` },
     stars: f.star,
     mass: kg,
     carry: 'small',
     salvage: {},
-    blurb: `切好的${f.zh}：熟得快，下锅更入味，也可直接吃。`,
+    blurb: exempt ? `切好的${f.zh}：熟得快，下锅更入味，也可直接吃。` : `切好的${f.zh}：熟得快，下锅更入味；直接生吃会闹肚子。`,
     model: `prep_${look.prep}`,
     paint: look.flesh,
     paint2: look.skin,

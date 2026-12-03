@@ -49,12 +49,12 @@ describe('ModCar tyre wear (Drive Beyond Horizons)', () => {
     expect([1, 0.8, 0.76, 0.75, 0.6, 0.5, 0.3, 0.25, 0.1, 0].map(tyreStage)).toEqual([0, 0, 0, 1, 1, 2, 2, 3, 3, 3]);
   });
 
-  it('a road tyre lasts 55 km of asphalt (M3 §8.1); rough ground wears it faster, an off-road tyre slower, a slick fastest', () => {
+  it('a road tyre lasts 38 km of asphalt (v10); rough ground wears it faster, an off-road tyre slower, a slick fastest', () => {
     const road = partDef('tire_road').tire!;
     const off = partDef('tire_offroad').tire!;
     const slick = partDef('tire_slick').tire!;
-    expect(1 / (wearPerMetre(road, Surface.Asphalt) * 1000)).toBeCloseTo(55, 6);
-    // (a stage is a quarter of 55 km = 13.75 km of asphalt)
+    expect(1 / (wearPerMetre(road, Surface.Asphalt) * 1000)).toBeCloseTo(38, 6);
+    // (a stage is a quarter of 38 km = 9.5 km of asphalt)
     let tread = 1;
     let km = 0;
     const at: number[] = [];
@@ -64,14 +64,14 @@ describe('ModCar tyre wear (Drive Beyond Horizons)', () => {
       const st = tyreStage(tread);
       if (at.length < st) at.push(km);
     }
-    expect(at.map((x) => Math.round(x))).toEqual([14, 28, 41]);
-    expect(Math.round(km)).toBe(55);
+    expect(at.map((x) => Math.round(x))).toEqual([9, 19, 29]);
+    expect(Math.round(km)).toBe(38);
     expect(wearPerMetre(road, Surface.Gravel)).toBeGreaterThan(wearPerMetre(road, Surface.Asphalt));
     expect(wearPerMetre(off, Surface.Gravel)).toBeLessThan(wearPerMetre(off, Surface.Asphalt));
     expect(wearPerMetre(off, Surface.Gravel)).toBeLessThan(wearPerMetre(road, Surface.Gravel) / 2);
     expect(wearPerMetre(slick, Surface.Asphalt)).toBeGreaterThan(2 * wearPerMetre(road, Surface.Asphalt));
     expect(SLIDE_WEAR).toBe(6);
-    expect(kmLeft(road, 0.5)).toEqual({ bald: 27.5, lastStage: 13.75 });
+    expect(kmLeft(road, 0.5)).toEqual({ bald: 19, lastStage: 9.5 });
   });
 
   it('only a tyre in its last stage may blow, the balder the likelier, more on rough ground', () => {

@@ -5,7 +5,7 @@
  * food and drink in a kitchen, snacks, drinks and oil at a till, clothes in a wardrobe, spray cans, scrapers and
  * small parts in a toolbox, engines, wheels and radiators on a garage's shelves — and the things lying about in
  * plain sight at a place become junk to recycle, a tyre, a jerrycan. Better things the further down the road, as
- * the wrecks' finds (wrecks.ts findOdds). A filling station's pumps hold petrol and diesel.
+ * the wrecks' finds (wrecks.ts findOdds). A filling station's pumps share one underground petrol tank.
  *
  * A roll is a pure function of its seed: the same cupboard holds the same things for every player. Pure data
  * and maths.
@@ -19,34 +19,14 @@ import { BASIC_PAINTS, PALETTE } from './palette';
 import { sprayFound } from './paint';
 import { keepInsideClean, PARTS, partDef } from './parts';
 import { newTool, type Tool, type ToolKind } from './tools';
-import type { PartDef, PartInstance, FuelType } from './types';
+import { batteryCapShare, CANONICAL_FUEL, type FuelType, type PartDef, type PartInstance } from './types';
 import { findOdds, type FindRules } from './wrecks';
 import type { ScheduledThing } from './schedule';
 import { needOf, type Stocks } from './needs';
-import {
-  V8_COLD_MULT,
-  V8_ENG_KIT_KEEP,
-  V8_FOOD_KEEP,
-  V8_LOOSE_TYRE_KEEP,
-  V8_MED_KEEP,
-  V8_READY_SHARE,
-  V8_TIRE_KIT_KEEP,
-  V8_WATER_KEEP,
-  V9_COLD_MULT,
-  V9_ENG_KIT_KEEP,
-  V9_FLAT_RATE,
-  V9_FOOD_KEEP,
-  V9_FUEL_DECAY,
-  V9_LOOSE_TYRE_KEEP,
-  V9_MED_KEEP,
-  V9_READY_RATIO,
-  V9_TIRE_KIT_KEEP,
-  V9_WATER_KEEP,
-  V9_WRECK_TREAD_MAX,
-  v8Curve,
-} from './v8Curves';
+import { curvesFor, v8Curve } from './v8Curves';
 import { durabilitySpec, rollFoundDurability } from './durability';
 import { GAS_FULL } from '../v3/kitchen/items';
+import { ND_BAT_REPAIR } from '../v3/nd/items';
 
 /**
  * A thing found: an item (its id), a tool, or a part. An item may be found as a stack of `n`, of a quality `q`
@@ -274,6 +254,22 @@ const SEEDS_T3: readonly string[] = ['watermelon'].map((id) => `nd_seeds_${id}`)
 const SEEDS_T2_SET = new Set<string>(SEEDS_T2);
 const SEEDS_T3_SET = new Set<string>(SEEDS_T3);
 
+/** World v10 minimum road distance (m) before the scheduled vinyl turntable kit begins (28-31 km). */
+export const VINYL_TURNTABLE_FROM_M_V10 = 28_000;
+/** World v10 minimum road distance (m) before wild turntables (`junk_record`) and physical vinyl records (`nd_vinyl_*`) may drop. */
+export const VINYL_RECORD_FROM_M_V10 = 31_000;
+
+/** True when `id` is the portable turntable (`junk_record`) or any physical/retired vinyl record (`nd_vinyl_*` / `junk_vinyl`). */
+export function isVinylItem(id: string): boolean {
+  return id === 'junk_record' || id === 'junk_vinyl' || id.startsWith('nd_vinyl_');
+}
+
+/** World v10 vinyl/turntable early-leak seal: blocks all wild `junk_record` and `nd_vinyl_*` prior to 31 km (after the 28-31 km vinyl kit unlock). */
+export function vinylAllowedAt(id: string, s: number, version: number): boolean {
+  if (version < 10) return true;
+  return !isVinylItem(id) || s >= VINYL_RECORD_FROM_M_V10;
+}
+
 /** Minimum road distance (m) before a seed packet may spawn in World v9. */
 export function v9SeedMinM(id: string): number {
   if (SEEDS_T3_SET.has(id)) return 85_000;
@@ -287,6 +283,27 @@ export function v9AllowedSeeds(s: number): readonly string[] {
   if (s < 60_000) return SEEDS_T1;
   if (s < 85_000) return [...SEEDS_T1, ...SEEDS_T2];
   return SEEDS;
+}
+
+/** Minimum road distance (m) before a seed packet may spawn in World v10 (compressed 21 / 32 / 44 km tiers; pot first at 20-22 km). */
+export function v10SeedMinM(id: string): number {
+  if (SEEDS_T3_SET.has(id)) return 44_000;
+  if (SEEDS_T2_SET.has(id)) return 32_000;
+  return 21_000;
+}
+
+/** Seed packets unlocked at road distance `s` (m) in World v10 (empty before 21 km). */
+export function v10AllowedSeeds(s: number): readonly string[] {
+  if (s < 21_000) return [];
+  if (s < 32_000) return SEEDS_T1;
+  if (s < 44_000) return [...SEEDS_T1, ...SEEDS_T2];
+  return SEEDS;
+}
+
+function seedMinM(id: string, version: number): number {
+  if (version >= 10) return v10SeedMinM(id);
+  if (version >= 9) return v9SeedMinM(id);
+  return 0;
 }
 
 /**
@@ -405,6 +422,134 @@ const LOOT_TABLES_V9: Partial<Record<ContainerKind, Table>> = {
   },
 };
 
+/**
+ * World v10 (Compact Pacing · 0 -> 60 km 3-hour arc + endless) container tables:
+ * - Adds `nd_bat_repair` drops to garage/toolbox/counter/workshop crates (gated by `curves.batRepairKeep`);
+ * - Compresses 3-tier seeds to 21 / 32 / 44 km (pot first at 20-22 km);
+ * - Compresses 5-bait topology & fishing larder to match 24-26 km rod unlock & 7.5 km wild fish steps;
+ * - Compresses fridge/coolbox fresh/meat larder to 8 km (ahead of 10-12 km stove) & gamebag meat to 16 km.
+ */
+const LOOT_TABLES_V10: Partial<Record<ContainerKind, Table>> = {
+  garage: {
+    ...LOOT_TABLES_V8.garage!,
+    entries: [...LOOT_TABLES_V8.garage!.entries, E({ part: ['trunk'] }, 0.35), E({ one: [ND_BAT_REPAIR] }, 0.55)],
+  },
+  toolbox: {
+    ...LOOT_TABLES_V8.toolbox!,
+    entries: [...LOOT_TABLES_V8.toolbox!.entries, E({ part: ['horn'] }, 0.35), E({ one: [ND_BAT_REPAIR] }, 0.45)],
+  },
+  counter: {
+    ...LOOT_TABLES_V8.counter!,
+    entries: [...LOOT_TABLES_V8.counter!.entries, E({ one: [ND_BAT_REPAIR] }, 0.35)],
+  },
+  tacklebox: {
+    picks: [1, 3],
+    empty: 0.1,
+    entries: [
+      E({ one: ['bait_worm'] }, 3.0, 24_000),
+      E({ one: ['bait_bread'] }, 1.4, 24_000),
+      E({ one: ['bait_spoon'] }, 1.6, 30_000),
+      E({ one: ['bait_shrimp'] }, 2.2, 36_000),
+      E({ one: ['bait_squid_strip'] }, 2.0, 44_000),
+      E({ larder: 'sea' }, 2.8, 24_000, ['jetty', 'lighthouse']),
+      E({ one: ['junk_rod'] }, 1.2),
+      E({ one: ['food_fish_can', 'food_nuts_old'] }, 1.3),
+      E({ one: ['drink_beer', 'drink_water'] }, 0.9),
+      E({ cat: 'lamp' }, 0.3),
+    ],
+  },
+  crate: {
+    picks: [1, 3],
+    empty: 0.15,
+    entries: [
+      E({ junk: true }, 3),
+      E({ cat: 'crate' }, 2.5),
+      E({ cat: 'food' }, 1.5),
+      E({ cat: 'drink' }, 1.2),
+      E({ cat: 'wear' }, 0.8),
+      E({ tool: 'spray' }, 0.5),
+      E({ one: ['nd_battery', 'nd_compass', 'nd_crowbar'] }, 0.25),
+      E({ one: [ND_BAT_REPAIR] }, 0.2, 8_000, ['garage', 'works', 'station']),
+      E({ tool: 'bottle' }, 0.3),
+      E({ larder: 'sea' }, 2.0, 24_000, ['jetty', 'lighthouse']),
+      E({ one: ['bait_worm'] }, 1.6, 24_000, ['jetty', 'lighthouse']),
+      E({ one: ['bait_worm'] }, 1.0, 24_000, ['camp']),
+      E({ one: ['bait_bread'] }, 0.6, 24_000, ['camp', 'jetty']),
+      E({ one: ['bait_spoon'] }, 0.7, 30_000, ['camp', 'jetty', 'lighthouse']),
+      E({ one: ['bait_shrimp'] }, 1.4, 36_000, ['jetty', 'lighthouse']),
+      E({ one: ['bait_squid_strip'] }, 1.3, 44_000, ['jetty', 'lighthouse']),
+      E({ one: ['rod_willow'] }, 0.35, 28_000, ['house', 'camp']),
+    ],
+  },
+  coolbox: {
+    picks: [1, 3],
+    empty: 0.18,
+    entries: [
+      E({ cat: 'drink' }, 2.4),
+      E({ larder: 'fresh' }, 2.4, 8_000),
+      E({ larder: 'meat' }, 1.2, 8_000),
+      E({ cat: 'food' }, 1.2),
+      E({ larder: 'sea' }, 4.5, 24_000, ['jetty', 'lighthouse']),
+      E({ larder: 'sea' }, 1.2, 24_000, ['camp']),
+      E({ one: ['bait_worm'] }, 1.4, 24_000, ['camp']),
+      E({ one: ['bait_shrimp'] }, 1.8, 36_000, ['camp']),
+      E({ one: ['bait_squid_strip'] }, 1.4, 44_000, ['camp']),
+    ],
+  },
+  shelf: {
+    ...LOOT_TABLES.shelf,
+    entries: [
+      ...LOOT_TABLES.shelf.entries,
+      E({ one: ['bait_worm'] }, 0.8, 24_000, ['shop']),
+      E({ one: ['bait_bread'] }, 0.9, 24_000, ['shop']),
+      E({ one: ['bait_spoon'] }, 0.6, 30_000, ['shop']),
+    ],
+    also: [{ pick: { one: SEEDS }, chance: 0.18, from: 21_000 }],
+  },
+  cupboard: {
+    ...LOOT_TABLES.cupboard,
+    entries: [
+      ...LOOT_TABLES.cupboard.entries,
+      E({ one: ['kit_plate'] }, 0.65, undefined, ['house', 'cabin', 'motel']),
+      E({ one: ['bait_worm'] }, 0.6, 24_000, ['house', 'cabin', 'lighthouse', 'camp']),
+      E({ one: ['bait_bread'] }, 0.8, 24_000, ['house', 'cabin', 'motel', 'lighthouse']),
+    ],
+    also: [{ pick: { one: SEEDS }, chance: 0.24, from: 21_000 }],
+  },
+  desk: {
+    ...LOOT_TABLES.desk,
+    also: [{ pick: { one: SEEDS }, chance: 0.18, from: 21_000 }],
+  },
+  fridge: {
+    picks: [2, 4],
+    empty: 0.12,
+    entries: [
+      E({ larder: 'fresh' }, 4.5, 8_000),
+      E({ larder: 'meat' }, 2.4, 8_000),
+      E({ larder: 'sea' }, 1.4, 24_000, ['shop', 'lighthouse', 'house', 'cabin']),
+      E({ cat: 'drink' }, 2.0),
+      E({ cat: 'food' }, 1.2),
+      E({ one: ['bait_shrimp'] }, 2.0, 36_000, ['shop', 'station']),
+      E({ one: ['bait_squid_strip'] }, 1.7, 44_000, ['shop', 'station']),
+    ],
+  },
+  medicine: {
+    ...LOOT_TABLES.medicine,
+    also: [{ pick: { one: ['nd_first_aid'] }, chance: 0.14, from: 0 }],
+  },
+  gamebag: {
+    picks: [1, 2],
+    empty: 0.1,
+    entries: [
+      E({ cat: 'food' }, 2),
+      E({ cat: 'wear' }, 1.5),
+      E({ one: ['drink_spirit', 'drink_water'] }, 1),
+      E({ cat: 'lamp' }, 0.5),
+      E({ larder: 'game' }, 1.6, 16_000),
+    ],
+  },
+};
+
 /** from where a garden gone wild behind a house still has something in its bed (m: the garden's chapter, crafting.ts CHAPTER_KM[4]) */
 export const BED_FROM_M = 50_000;
 
@@ -458,7 +603,7 @@ export const LOOT_V8: LootRules = {
   top: (s) => (s < 20_000 ? 2 : s < 60_000 ? 3 : s < 140_000 ? 4 : 5),
   larderTop: (s) => (s < 35_000 ? 1 : s < 70_000 ? 2 : s < 120_000 ? 3 : s < 170_000 ? 4 : 5),
   thickFromM: 60_000,
-  ready: (s) => v8Curve(V8_READY_SHARE, s),
+  ready: (s) => v8Curve(curvesFor(8).readyShare, s),
   tables: LOOT_TABLES_V8,
 };
 
@@ -475,13 +620,31 @@ export const LOOT_V9: LootRules = {
   top: (s) => (s < 14_000 ? 2 : s < 45_000 ? 3 : s < 95_000 ? 4 : 5),
   larderTop: (s) => (s < 14_000 ? 1 : s < 35_000 ? 2 : s < 60_000 ? 3 : s < 90_000 ? 4 : 5),
   thickFromM: 35_000,
-  ready: (s) => v8Curve(V9_READY_RATIO, s),
+  ready: (s) => v8Curve(curvesFor(9).readyShare, s),
   tables: LOOT_TABLES_V9,
+};
+
+/**
+ * World v10 (Compact Pacing · 0 -> 60 km 3-hour arc + endless) loot rules:
+ * - Part star caps: 0-8 km ★2, 8-26 km ★3, 26-48 km ★4, 48+ km ★5;
+ * - Ingredient tiers: 0-8 km ★1, 8-16 km ★2, 16-26 km ★3, 26-36 km ★4, 36+ km ★5;
+ * - Ready-to-eat scissor-cross follows `curvesFor(10).readyShare` (`V10_READY_RATIO`);
+ * - Thick clothes unlock at 15 km (matching 4/15/28 km temperature envelope, or earlier ahead of cold);
+ * - Unified petrol, `nd_bat_repair` drops, 21/32/44 km 3-tier seeds, and full vinyl/turntable early-leak sealing.
+ */
+export const LOOT_V10: LootRules = {
+  version: 10,
+  farM: 60_000,
+  top: (s) => (s < 8_000 ? 2 : s < 26_000 ? 3 : s < 48_000 ? 4 : 5),
+  larderTop: (s) => (s < 8_000 ? 1 : s < 16_000 ? 2 : s < 26_000 ? 3 : s < 36_000 ? 4 : 5),
+  thickFromM: 15_000,
+  ready: (s) => v8Curve(curvesFor(10).readyShare, s),
+  tables: LOOT_TABLES_V10,
 };
 
 /** the rules of a world by its version */
 export function lootRules(worldVersion: number): LootRules {
-  return worldVersion >= 9 ? LOOT_V9 : worldVersion >= 8 ? LOOT_V8 : worldVersion >= 7 ? LOOT_V7 : LOOT_V6;
+  return worldVersion >= 10 ? LOOT_V10 : worldVersion >= 9 ? LOOT_V9 : worldVersion >= 8 ? LOOT_V8 : worldVersion >= 7 ? LOOT_V7 : LOOT_V6;
 }
 
 /** what the road is like where a place stands and a little way on, for what its wardrobe holds (docs/V3/plan/finish.md §二 4: 衣柜里的衣服看前方的气候) */
@@ -603,6 +766,7 @@ function itemOf(r: Rng, cat: ItemCat, top: number, rules: LootRules = LOOT_V6, s
     for (const it of BASE_ITEMS) {
       if (it.cat !== cat || it.carry === 'large') continue;
       if (isV9 && RETIRED_V9.has(it.id)) continue;
+      if (!vinylAllowedAt(it.id, s, rules.version)) continue;
       if (allWear ? it.stars <= maxS || (it.wear?.warmth ?? 0) >= THICK_WARMTH : it.stars <= maxS) out.push(it);
     }
     // World v9 (§9.3): include externally registered wear_raincoat (outside BASE_ITEMS so v3_items.test stays green)
@@ -653,7 +817,7 @@ function shelfWeight(p: PartDef, v9 = false, climate: Climate = 'mild', heavyVeh
   if (v9) {
     if (climate === 'cold' && (p.id === 'tire_snow' || p.id === 'tire_studded' || p.id === 'bf_plow')) w *= 2.8;
     if (climate === 'hot' && p.id === 'rad_big') w *= 2.5;
-    if (heavyVehicle && (p.engine?.fuel === 'diesel' || p.id === 'rad_big' || p.id === 'tire_truck' || p.id === 'susp_leaf')) w *= 1.8;
+    if (heavyVehicle && ((p.cat === 'engine' && p.mass >= 180) || p.id === 'rad_big' || p.id === 'tire_truck' || p.id === 'susp_leaf')) w *= 1.8;
   }
   return w;
 }
@@ -689,6 +853,9 @@ export function foundPart(r: Rng, cats: readonly string[], s: number, rules: Loo
   if (!pick) return null;
   const inst = newInstance(pick.id, { charge: 0.1 + 0.5 * r.next(), oil: 0.2 + 0.7 * r.next(), coolant: 0.5 * r.next(), tread: 0.25 + 0.65 * r.next() });
   inst.cond = 0.35 + 0.55 * r.next();
+  if (rules.version >= 10 && pick.battery && inst.fluids.charge !== undefined) {
+    inst.fluids.charge = Math.min(inst.fluids.charge, batteryCapShare(inst.cond));
+  }
   inst.dirt = 0.15 + 0.45 * r.next();
   inst.rust = 0.05 + 0.35 * r.next();
   inst.crust = r.chance(0.4) ? 0.25 * r.next() : 0;
@@ -719,7 +886,7 @@ export function foundTool(r: Rng, kind: ToolKind, s: number, rules: LootRules = 
       return newTool('scraper', { tier: g >= 5 ? 3 : g >= 3 ? 2 : 1, life: 0.35 + 0.6 * r.next() });
     }
     case 'jerrycan':
-      return newTool('jerrycan', { fuel: r.chance(0.35) ? 'diesel' : 'petrol', litres: Math.round(8 * r.next() * r.next() * 10) / 10 });
+      return newTool('jerrycan', { fuel: CANONICAL_FUEL, litres: Math.round(8 * r.next() * r.next() * 10) / 10 });
     case 'oilcan':
       return newTool('oilcan', { litres: Math.round((0.3 + 3.2 * r.next()) * 10) / 10 });
     case 'bottle':
@@ -739,7 +906,8 @@ export function foundTool(r: Rng, kind: ToolKind, s: number, rules: LootRules = 
 export function stampWildFound(f: Found, r: Rng, s: number, rules: LootRules, opts?: { firstDetector?: boolean }): Found {
   if (rules.version < 9 || !('item' in f)) return f;
   if (f.item === 'kit_gas' && f.state?.kit?.gas === undefined) {
-    const frac = s < 60_000 ? 0.6 + 0.3 * r.next() : 0.4 + 0.35 * r.next();
+    const cutoff = rules.version >= 10 ? 26_000 : 60_000;
+    const frac = s < cutoff ? 0.6 + 0.3 * r.next() : 0.4 + 0.35 * r.next();
     return { ...f, state: { ...(f.state ?? {}), kit: { ...(f.state?.kit ?? {}), gas: Math.round(GAS_FULL * frac) } } };
   }
   if (f.item === 'nd_crowbar' && f.state?.pries === undefined) {
@@ -753,7 +921,7 @@ export function stampWildFound(f: Found, r: Rng, s: number, rules: LootRules, op
 }
 
 /**
- * A thing of the plan (schedule.ts) as it is found: an item, a can of petrol/diesel or coolant or oil as much in it as the
+ * A thing of the plan (schedule.ts) as it is found: an item, a can of petrol or coolant or oil as much in it as the
  * plan says, a spray can as one finds it, a part used but sound
  */
 export function foundScheduled(t: ScheduledThing, seed: number, s: number, rules: LootRules = LOOT_V6): Found {
@@ -780,7 +948,7 @@ export function foundScheduled(t: ScheduledThing, seed: number, s: number, rules
     return { part: inst };
   }
   if (t.tool === 'spray') return { tool: foundTool(r, 'spray', s, rules) };
-  const tool = t.tool === 'jerrycan' ? newTool('jerrycan', { fuel: t.fuel ?? 'petrol', litres: t.litres ?? 15 }) : newTool(t.tool, { litres: t.litres ?? 3 });
+  const tool = t.tool === 'jerrycan' ? newTool('jerrycan', { fuel: CANONICAL_FUEL, litres: t.litres ?? 15 }) : newTool(t.tool, { litres: t.litres ?? 3 });
   if (t.tool === 'bottle' && t.coolant) tool.coolant = true;
   return { tool };
 }
@@ -858,36 +1026,37 @@ export function foundKey(f: Found): string {
  * returns `null` when the thing is not gated by v8 consumable/wear curves (e.g. non-tyre parts, junk,
  * furniture, clothing, seeds, blueprints, coolant bottles, empty/large water vessels gated at fill time).
  */
-export function v8KeepProb(f: Found, s: number, supplyScale: number, isColdBox: boolean, factors?: Stocks, fuelType: FuelType = 'petrol'): number | null {
-  const coldMult = isColdBox ? V8_COLD_MULT : 1;
+export function v8KeepProb(f: Found, s: number, supplyScale: number, isColdBox: boolean, factors?: Stocks, _fuelType: FuelType = CANONICAL_FUEL): number | null {
+  const curves = curvesFor(8);
+  const coldMult = isColdBox ? curves.coldMult : 1;
   if ('part' in f) {
-    if (partDef(f.part.part).cat === 'tire') return Math.min(1, v8Curve(V8_LOOSE_TYRE_KEEP, s) * supplyScale);
+    if (partDef(f.part.part).cat === 'tire') return Math.min(1, v8Curve(curves.looseTyreKeep, s) * supplyScale);
     return null;
   }
   if ('tool' in f) {
     if (f.tool.kind === 'bottle') {
       if (f.tool.coolant) return null;
-      return Math.min(1, v8Curve(V8_WATER_KEEP, s) * supplyScale * (factors?.water ?? 1));
+      return Math.min(1, v8Curve(curves.waterKeep, s) * supplyScale * (factors?.water ?? 1));
     }
     if (f.tool.kind === 'jerrycan') {
-      const match = (f.tool.fuel ?? 'petrol') === (fuelType === 'diesel' ? 'diesel' : 'petrol');
-      return Math.min(1, PLACES_KEEP * supplyScale * (match ? (factors?.petrol ?? 1) : 1));
+      return Math.min(1, PLACES_KEEP * supplyScale * (factors?.petrol ?? 1));
     }
     if (f.tool.kind === 'oilcan') return Math.min(1, PLACES_KEEP * supplyScale);
     return null;
   }
   if (!hasItem(f.item)) return null;
-  if (f.item === 'nd_engine_kit') return Math.min(1, v8Curve(V8_ENG_KIT_KEEP, s) * supplyScale);
-  if (f.item === 'nd_tire_kit') return Math.min(1, v8Curve(V8_TIRE_KIT_KEEP, s) * supplyScale * (factors?.tyres ?? 1));
+  if (f.item === 'nd_engine_kit') return Math.min(1, v8Curve(curves.engKitKeep, s) * supplyScale);
+  if (f.item === 'nd_tire_kit') return Math.min(1, v8Curve(curves.tireKitKeep, s) * supplyScale * (factors?.tyres ?? 1));
+  if (f.item === ND_BAT_REPAIR) return Math.min(1, v8Curve(curves.batRepairKeep, s) * supplyScale);
   // Large reusable water containers stay physically present; their initial water fill is gated by V8_VESSEL_FILL.
   if (f.item === 'nd_water_can' || f.item === 'nd_bucket' || f.item === 'nd_hand_pump') return null;
   const d = ITEMS_BY_ID(f.item);
-  if (d.cat === 'med') return Math.min(1, V8_MED_KEEP * supplyScale * (factors?.meds ?? 1));
+  if (d.cat === 'med') return Math.min(1, curves.medKeep(s) * supplyScale * (factors?.meds ?? 1));
   if (d.tags?.includes('ingredient') || (d.eat && d.eat.food > 0)) {
-    return Math.min(1, v8Curve(V8_FOOD_KEEP, s) * coldMult * supplyScale * (factors?.food ?? 1));
+    return Math.min(1, v8Curve(curves.foodKeep, s) * coldMult * supplyScale * (factors?.food ?? 1));
   }
   if (d.drink && !d.drink.empty) {
-    return Math.min(1, v8Curve(V8_WATER_KEEP, s) * coldMult * supplyScale * (factors?.water ?? 1));
+    return Math.min(1, v8Curve(curves.waterKeep, s) * coldMult * supplyScale * (factors?.water ?? 1));
   }
   return null;
 }
@@ -899,12 +1068,14 @@ export function v8KeepProb(f: Found, s: number, supplyScale: number, isColdBox: 
  * Never attenuates rescues (`need:*`), lookahead safety drops (`ahead:*`), fuel, coolant, oil, gas, novelties, kits, or blueprints.
  */
 export function plannedKeptV8(entry: string, s: number, seed: number, supplyScale = 1, factors?: Stocks): boolean {
+  const curves = curvesFor(8);
   let p = 1;
-  if (entry === 'food') p = v8Curve(V8_FOOD_KEEP, s) * 2.5 * supplyScale * (factors?.food ?? 1);
-  else if (entry === 'water') p = v8Curve(V8_WATER_KEEP, s) * 2.5 * supplyScale * (factors?.water ?? 1);
-  else if (entry === 'engine_kit') p = v8Curve(V8_ENG_KIT_KEEP, s) * supplyScale;
-  else if (entry === 'tyre_kit') p = v8Curve(V8_TIRE_KIT_KEEP, s) * supplyScale * (factors?.tyres ?? 1);
-  else if (entry === 'painkillers' || entry === 'bandage' || entry === 'stomach') p = V8_MED_KEEP * supplyScale * (factors?.meds ?? 1);
+  if (entry === 'food') p = v8Curve(curves.foodKeep, s) * 2.5 * supplyScale * (factors?.food ?? 1);
+  else if (entry === 'water') p = v8Curve(curves.waterKeep, s) * 2.5 * supplyScale * (factors?.water ?? 1);
+  else if (entry === 'engine_kit') p = v8Curve(curves.engKitKeep, s) * supplyScale;
+  else if (entry === 'tyre_kit') p = v8Curve(curves.tireKitKeep, s) * supplyScale * (factors?.tyres ?? 1);
+  else if (entry === 'bat_repair') p = v8Curve(curves.batRepairKeep, s) * supplyScale;
+  else if (entry === 'painkillers' || entry === 'bandage' || entry === 'stomach') p = curves.medKeep(s) * supplyScale * (factors?.meds ?? 1);
   else if (entry === 'charger') p = 0.35 * supplyScale;
   else return true;
   if (p >= 1) return true;
@@ -915,37 +1086,38 @@ export function plannedKeptV8(entry: string, s: number, seed: number, supplyScal
  * World v9 (Milestone 3 · §3.1, §3.2) single-pass attenuation probability:
  * uses V9_* curves, V9_COLD_MULT = 1.40, 6th `engines` need dimension, and exempts scarce `nd_first_aid`.
  */
-export function v9KeepProb(f: Found, s: number, supplyScale: number, isColdBox: boolean, factors?: Stocks, fuelType: FuelType = 'petrol'): number | null {
-  const coldMult = isColdBox ? V9_COLD_MULT : 1;
+export function v9KeepProb(f: Found, s: number, supplyScale: number, isColdBox: boolean, factors?: Stocks, _fuelType: FuelType = CANONICAL_FUEL): number | null {
+  const curves = curvesFor(9);
+  const coldMult = isColdBox ? curves.coldMult : 1;
   if ('part' in f) {
-    if (partDef(f.part.part).cat === 'tire') return Math.min(1, v8Curve(V9_LOOSE_TYRE_KEEP, s) * supplyScale);
+    if (partDef(f.part.part).cat === 'tire') return Math.min(1, v8Curve(curves.looseTyreKeep, s) * supplyScale);
     return null;
   }
   if ('tool' in f) {
     if (f.tool.kind === 'bottle') {
       if (f.tool.coolant) return null;
-      return Math.min(1, v8Curve(V9_WATER_KEEP, s) * supplyScale * (factors?.water ?? 1));
+      return Math.min(1, v8Curve(curves.waterKeep, s) * supplyScale * (factors?.water ?? 1));
     }
     if (f.tool.kind === 'jerrycan') {
-      const match = (f.tool.fuel ?? 'petrol') === (fuelType === 'diesel' ? 'diesel' : 'petrol');
-      return Math.min(1, PLACES_KEEP * supplyScale * (match ? (factors?.petrol ?? 1) : 1));
+      return Math.min(1, PLACES_KEEP * supplyScale * (factors?.petrol ?? 1));
     }
     if (f.tool.kind === 'oilcan') return Math.min(1, PLACES_KEEP * supplyScale);
     return null;
   }
   if (!hasItem(f.item)) return null;
-  if (f.item === 'nd_engine_kit') return Math.min(1, v8Curve(V9_ENG_KIT_KEEP, s) * supplyScale * (factors?.engines ?? 1));
-  if (f.item === 'nd_tire_kit') return Math.min(1, v8Curve(V9_TIRE_KIT_KEEP, s) * supplyScale * (factors?.tyres ?? 1));
+  if (f.item === 'nd_engine_kit') return Math.min(1, v8Curve(curves.engKitKeep, s) * supplyScale * (factors?.engines ?? 1));
+  if (f.item === 'nd_tire_kit') return Math.min(1, v8Curve(curves.tireKitKeep, s) * supplyScale * (factors?.tyres ?? 1));
+  if (f.item === ND_BAT_REPAIR) return Math.min(1, v8Curve(curves.batRepairKeep, s) * supplyScale);
   if (f.item === 'nd_water_can' || f.item === 'nd_bucket' || f.item === 'nd_hand_pump') return null;
   // Scarce first-aid kit is gated by its dedicated source channels (medicine 14%, locked 18%, chest 22%); never double-attenuate.
   if (f.item === 'nd_first_aid') return null;
   const d = ITEMS_BY_ID(f.item);
-  if (d.cat === 'med') return Math.min(1, v8Curve(V9_MED_KEEP, s) * supplyScale * (factors?.meds ?? 1));
+  if (d.cat === 'med') return Math.min(1, curves.medKeep(s) * supplyScale * (factors?.meds ?? 1));
   if (d.tags?.includes('ingredient') || (d.eat && d.eat.food > 0)) {
-    return Math.min(1, v8Curve(V9_FOOD_KEEP, s) * coldMult * supplyScale * (factors?.food ?? 1));
+    return Math.min(1, v8Curve(curves.foodKeep, s) * coldMult * supplyScale * (factors?.food ?? 1));
   }
   if (d.drink && !d.drink.empty) {
-    return Math.min(1, v8Curve(V9_WATER_KEEP, s) * coldMult * supplyScale * (factors?.water ?? 1));
+    return Math.min(1, v8Curve(curves.waterKeep, s) * coldMult * supplyScale * (factors?.water ?? 1));
   }
   return null;
 }
@@ -956,24 +1128,117 @@ export function v9KeepProb(f: Found, s: number, supplyScale: number, isColdBox: 
  * never attenuating rescues, lookahead drops, rainwear, scarce first_aid, fuel, coolant, oil, gas, baits, novelties, kits, or blueprints.
  */
 export function plannedKeptV9(entry: string, s: number, seed: number, supplyScale = 1, factors?: Stocks): boolean {
+  const curves = curvesFor(9);
   let p = 1;
-  if (entry === 'food') p = v8Curve(V9_FOOD_KEEP, s) * 2.5 * supplyScale * (factors?.food ?? 1);
-  else if (entry === 'water') p = v8Curve(V9_WATER_KEEP, s) * 2.5 * supplyScale * (factors?.water ?? 1);
-  else if (entry === 'engine_kit') p = v8Curve(V9_ENG_KIT_KEEP, s) * supplyScale * (factors?.engines ?? 1);
-  else if (entry === 'tyre_kit') p = v8Curve(V9_TIRE_KIT_KEEP, s) * supplyScale * (factors?.tyres ?? 1);
-  else if (entry === 'painkillers' || entry === 'bandage' || entry === 'stomach') p = v8Curve(V9_MED_KEEP, s) * supplyScale * (factors?.meds ?? 1);
+  if (entry === 'food') p = v8Curve(curves.foodKeep, s) * 2.5 * supplyScale * (factors?.food ?? 1);
+  else if (entry === 'water') p = v8Curve(curves.waterKeep, s) * 2.5 * supplyScale * (factors?.water ?? 1);
+  else if (entry === 'engine_kit') p = v8Curve(curves.engKitKeep, s) * supplyScale * (factors?.engines ?? 1);
+  else if (entry === 'tyre_kit') p = v8Curve(curves.tireKitKeep, s) * supplyScale * (factors?.tyres ?? 1);
+  else if (entry === 'bat_repair') p = v8Curve(curves.batRepairKeep, s) * supplyScale;
+  else if (entry === 'painkillers' || entry === 'bandage' || entry === 'stomach') p = curves.medKeep(s) * supplyScale * (factors?.meds ?? 1);
   else if (entry === 'charger') p = 0.35 * supplyScale;
   else return true;
   if (p >= 1) return true;
   return new Rng(hash2(seed | 0, 0x71b8, entry.length * 37 + entry.charCodeAt(0))).next() < Math.max(0, p);
 }
 
-/** Apply v8/v9 per-item independent RNG attenuation across a container/furniture list (SIM-2). */
-function thinOutV8(found: Found[], seed: number, s: number, keep: number, isColdBox: boolean, factors?: Stocks, salt = 0x31, fuelType: FuelType = 'petrol', version = 8): Found[] {
+/**
+ * World v10 (Compact Pacing · 0 -> 60 km + endless) single-pass attenuation probability:
+ * consumes `curvesFor(10)` (`BUNDLE_V10`, including `batRepairKeep` for `nd_bat_repair`),
+ * 8-dimension `Stocks` (unified petrol, `oil`, `coolant`, `engines`), and exempts scarce `nd_first_aid`.
+ */
+export function v10KeepProb(f: Found, s: number, supplyScale: number, isColdBox: boolean, factors?: Stocks, _fuelType: FuelType = CANONICAL_FUEL): number | null {
+  const curves = curvesFor(10);
+  const safeS = Number.isFinite(s) ? Math.max(0, s) : 0;
+  const safeScale = Number.isFinite(supplyScale) ? Math.max(0, supplyScale) : 1;
+  const fac = (v?: number): number => (v !== undefined && Number.isFinite(v) ? Math.max(0, v) : 1);
+  const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
+  const coldMult = isColdBox ? curves.coldMult : 1;
+  if ('part' in f) {
+    if (partDef(f.part.part).cat === 'tire') return clamp01(v8Curve(curves.looseTyreKeep, safeS) * safeScale);
+    return null;
+  }
+  if ('tool' in f) {
+    const hasCoolant = !!f.tool.coolant || (f.tool.coolantRatio ?? 0) > 1e-4;
+    if (f.tool.kind === 'bottle') {
+      if (hasCoolant) {
+        const cf = factors?.coolant;
+        return cf !== undefined && Number.isFinite(cf) && cf < 1 ? clamp01(cf) : null;
+      }
+      return clamp01(v8Curve(curves.waterKeep, safeS) * safeScale * fac(factors?.water));
+    }
+    if (f.tool.kind === 'jerrycan') {
+      if (f.tool.water) {
+        if (hasCoolant) {
+          const cf = factors?.coolant;
+          return cf !== undefined && Number.isFinite(cf) && cf < 1 ? clamp01(cf) : null;
+        }
+        return clamp01(v8Curve(curves.waterKeep, safeS) * safeScale * fac(factors?.water));
+      }
+      return clamp01(PLACES_KEEP * safeScale * fac(factors?.petrol));
+    }
+    if (f.tool.kind === 'oilcan') {
+      return clamp01(0.35 * safeScale * fac(factors?.oil));
+    }
+    return null;
+  }
+  if (!hasItem(f.item)) return null;
+  if (f.item === 'nd_engine_kit') return clamp01(v8Curve(curves.engKitKeep, safeS) * safeScale * fac(factors?.engines));
+  if (f.item === 'nd_tire_kit') return clamp01(v8Curve(curves.tireKitKeep, safeS) * safeScale * fac(factors?.tyres));
+  if (f.item === ND_BAT_REPAIR) return clamp01(v8Curve(curves.batRepairKeep, safeS) * safeScale);
+  if (f.item === 'nd_water_can' || f.item === 'nd_bucket' || f.item === 'nd_hand_pump') return null;
+  if (f.item === 'nd_first_aid') return null;
+  const d = ITEMS_BY_ID(f.item);
+  if (d.cat === 'med') return clamp01(curves.medKeep(safeS) * safeScale * fac(factors?.meds));
+  if (d.tags?.includes('ingredient')) {
+    const baseKeep = v8Curve(curves.foodKeep, safeS) * coldMult;
+    // Cold boxes (fridge / coolbox / nd_fridge) preserve raw cooking ingredients (meat, dairy, eggs, seafood)
+    // rather than starving them down to the packaged ready-to-eat scarcity tail.
+    const coldFloor = isColdBox ? 0.58 : 0;
+    return clamp01(Math.max(baseKeep, coldFloor) * safeScale * fac(factors?.food));
+  }
+  if (d.eat && d.eat.food > 0) {
+    return clamp01(v8Curve(curves.foodKeep, safeS) * coldMult * safeScale * fac(factors?.food));
+  }
+  if (d.drink && !d.drink.empty) {
+    return clamp01(v8Curve(curves.waterKeep, safeS) * coldMult * safeScale * fac(factors?.water));
+  }
+  return null;
+}
+
+/**
+ * World v10 L1 planned-supply gate:
+ * attenuates recurring consumables & repair kits (`engine_kit`, `tyre_kit`, `bat_repair`) along `curvesFor(10)`,
+ * never attenuating rescues, lookahead drops, rainwear, scarce first_aid, fuel, coolant, oil, gas, baits, novelties, kits, or blueprints.
+ */
+export function plannedKeptV10(entry: string, s: number, seed: number, supplyScale = 1, factors?: Stocks): boolean {
+  const curves = curvesFor(10);
+  const safeS = Number.isFinite(s) ? Math.max(0, s) : 0;
+  const safeScale = Number.isFinite(supplyScale) ? Math.max(0, supplyScale) : 1;
+  const fac = (v?: number): number => (v !== undefined && Number.isFinite(v) ? Math.max(0, v) : 1);
+  let p = 1;
+  if (entry === 'food') p = v8Curve(curves.foodKeep, safeS) * 2.5 * safeScale * fac(factors?.food);
+  else if (entry === 'water') p = v8Curve(curves.waterKeep, safeS) * 2.5 * safeScale * fac(factors?.water);
+  else if (entry === 'engine_kit') p = v8Curve(curves.engKitKeep, safeS) * safeScale * fac(factors?.engines);
+  else if (entry === 'tyre_kit') p = v8Curve(curves.tireKitKeep, safeS) * safeScale * fac(factors?.tyres);
+  else if (entry === 'bat_repair') p = v8Curve(curves.batRepairKeep, safeS) * safeScale;
+  else if (entry === 'painkillers' || entry === 'bandage' || entry === 'stomach') p = curves.medKeep(safeS) * safeScale * fac(factors?.meds);
+  else if (entry === 'charger') p = 0.35 * safeScale;
+  else return true;
+  if (p >= 1) return true;
+  return new Rng(hash2(seed | 0, 0x71b8, entry.length * 37 + entry.charCodeAt(0))).next() < Math.max(0, p);
+}
+
+/** Apply v8/v9/v10 per-item independent RNG attenuation across a container/furniture list (SIM-2). */
+function thinOutV8(found: Found[], seed: number, s: number, keep: number, isColdBox: boolean, factors?: Stocks, salt = 0x31, fuelType: FuelType = CANONICAL_FUEL, version = 8): Found[] {
   if (keep >= 0.999 && !factors) return found;
   const supplyScale = keep >= 0.999 ? 1 : keep / PLACES_KEEP;
   return found.filter((f, i) => {
-    const p = version >= 9 ? v9KeepProb(f, s, supplyScale, isColdBox, factors, fuelType) : v8KeepProb(f, s, supplyScale, isColdBox, factors, fuelType);
+    const p = version >= 10
+      ? v10KeepProb(f, s, supplyScale, isColdBox, factors, fuelType)
+      : version >= 9
+        ? v9KeepProb(f, s, supplyScale, isColdBox, factors, fuelType)
+        : v8KeepProb(f, s, supplyScale, isColdBox, factors, fuelType);
     if (p === null) return true;
     return p >= 1 || new Rng(hash2(seed | 0, i, salt)).next() < p;
   });
@@ -1150,25 +1415,55 @@ const INSIDE: Readonly<Record<string, Readonly<Record<string, Table>>>> = {
  * thing of the plan's before its first). Null: this piece holds nothing of its own at a place of this sort (every
  * piece of a world made before version 7).
  */
-export function insideFound(item: string, sort: string, seed: number, s: number, rules: LootRules, keep: number, withheld?: (key: string) => boolean, factors?: Stocks, fuelType: FuelType = 'petrol'): Found[] | null {
+export function insideFound(item: string, sort: string, seed: number, s: number, rules: LootRules, keep: number, withheld?: (key: string) => boolean, factors?: Stocks, fuelType: FuelType = CANONICAL_FUEL): Found[] | null {
   const t = rules.version >= 7 ? INSIDE[sort]?.[item] : undefined;
   if (!t) return null;
   const r = new Rng(hash2(seed | 0, 0x9157, 0x4d));
   if (r.chance(t.empty)) return [];
   const n = t.picks[0] + r.int(t.picks[1] - t.picks[0] + 1);
+  const isV10 = rules.version >= 10;
   const isV9 = rules.version >= 9;
-  const entries = isV9 && item === 'nd_fridge'
-    ? t.entries.map((e) => ('larder' in e.pick && e.from === 35_000 ? { ...e, from: 14_000 } : e))
-    : rules.version >= 8 && item === 'nd_fridge'
-      ? [...t.entries, E({ one: ['bait_shrimp'] }, 0.85, 105_000), E({ one: ['bait_squid_strip'] }, 0.65, 140_000)]
-      : t.entries;
-  const also = isV9 && item === 'nd_fridge'
+  let entries: readonly Entry[] = t.entries;
+  if (item === 'nd_fridge') {
+    if (isV10) {
+      entries = t.entries.map((e) => ('larder' in e.pick && e.from === 35_000 ? { ...e, from: 8_000 } : e));
+    } else if (isV9) {
+      entries = t.entries.map((e) => ('larder' in e.pick && e.from === 35_000 ? { ...e, from: 14_000 } : e));
+    } else if (rules.version >= 8) {
+      entries = [...t.entries, E({ one: ['bait_shrimp'] }, 0.85, 105_000), E({ one: ['bait_squid_strip'] }, 0.65, 140_000)];
+    }
+  } else if (isV10 && item === 'nd_bookshelf') {
+    entries = t.entries.flatMap((e) =>
+      'one' in e.pick && e.pick.one.some(isVinylItem)
+        ? [
+            E({ one: e.pick.one.filter((id) => !isVinylItem(id)) }, 0.8),
+            E({ one: e.pick.one.filter(isVinylItem) }, 1.6, VINYL_RECORD_FROM_M_V10),
+          ]
+        : [e],
+    );
+  } else if (isV10 && item === 'nd_nightstand' && sort === 'motel') {
+    entries = t.entries.flatMap((e) =>
+      'one' in e.pick && e.pick.one.some(isVinylItem)
+        ? [
+            E({ one: e.pick.one.filter((id) => !isVinylItem(id)) }, 0.75),
+            E({ one: e.pick.one.filter(isVinylItem) }, 0.75, VINYL_RECORD_FROM_M_V10),
+          ]
+        : [e],
+    );
+  }
+  const also = item === 'nd_fridge' && isV10
     ? [
         ...(t.also ?? []),
-        { pick: { one: ['bait_shrimp'] } as Pick, chance: 0.15, from: 78_000 },
-        { pick: { one: ['bait_squid_strip'] } as Pick, chance: 0.12, from: 95_000 },
+        { pick: { one: ['bait_shrimp'] } as Pick, chance: 0.15, from: 36_000 },
+        { pick: { one: ['bait_squid_strip'] } as Pick, chance: 0.12, from: 44_000 },
       ]
-    : (t.also ?? []);
+    : item === 'nd_fridge' && isV9
+      ? [
+          ...(t.also ?? []),
+          { pick: { one: ['bait_shrimp'] } as Pick, chance: 0.15, from: 78_000 },
+          { pick: { one: ['bait_squid_strip'] } as Pick, chance: 0.12, from: 95_000 },
+        ]
+      : (t.also ?? []);
   const w = entries.map((x) => (x.from !== undefined && s < x.from ? 0 : x.w));
   const shelf: LarderShelf = item === 'nd_fridge' ? 'fresh' : 'dry';
   const all: Found[] = [];
@@ -1220,9 +1515,11 @@ export function looseKept(f: Found, seed: number, keep: number, factors?: Stocks
   if (v8 && v8.rules.version >= 8) {
     if (keep >= 0.999 && !factors) return true;
     const supplyScale = keep >= 0.999 ? 1 : keep / PLACES_KEEP;
-    const p = v8.rules.version >= 9
-      ? v9KeepProb(f, v8.s, supplyScale, false, factors, v8.fuelType)
-      : v8KeepProb(f, v8.s, supplyScale, false, factors, v8.fuelType);
+    const p = v8.rules.version >= 10
+      ? v10KeepProb(f, v8.s, supplyScale, false, factors, v8.fuelType)
+      : v8.rules.version >= 9
+        ? v9KeepProb(f, v8.s, supplyScale, false, factors, v8.fuelType)
+        : v8KeepProb(f, v8.s, supplyScale, false, factors, v8.fuelType);
     if (p === null) return true;
     return p >= 1 || new Rng(hash2(seed | 0, 0x7418, 0x2d)).next() < p;
   }
@@ -1263,6 +1560,17 @@ const BOX_ROOM: Partial<Record<ContainerKind, number>> = { shelf: 6, counter: 5,
 /** the small boxes: nothing bigger than a hand goes in them while a bigger box is there */
 const SMALL_BOXES: ReadonlySet<ContainerKind> = new Set<ContainerKind>(['toolbox', 'desk', 'medicine', 'tacklebox', 'gamebag']);
 
+/** the boxes of a home: what a car is built of, when it is bulky, is not kept in them while the place has another box */
+const HOME_BOXES: ReadonlySet<ContainerKind> = new Set<ContainerKind>(['cupboard', 'wardrobe', 'desk', 'medicine']);
+
+/** the parts too big for a cupboard: laid there they do not go in and lie on the room's floor before it */
+const BULKY_PART_CATS: ReadonlySet<string> = new Set(['door', 'hood', 'trunk', 'roof', 'bumperFront', 'bumperRear', 'engine', 'gearbox', 'exhaust', 'fuelTank', 'seat', 'armor', 'tire', 'rim', 'radiator', 'suspension', 'diff', 'ladder', 'hitch']);
+
+/** is a planned thing a bulky part of a car (a door, a bonnet, a bumper, an engine)? */
+function bulkyPart(t: ScheduledThing): boolean {
+  return 'part' in t && BULKY_PART_CATS.has(partDef(t.part).cat);
+}
+
 /** is a planned thing bigger than a hand (a coffee machine, a stove, a chair, a part)? */
 function bigThing(t: ScheduledThing): boolean {
   if ('part' in t) return true;
@@ -1273,6 +1581,9 @@ function bigThing(t: ScheduledThing): boolean {
  * Which of a place's boxes (planBoxes) each of its planned finds goes in: the one with the most room left for it — what
  * it holds of its own and the finds put in it already against how much a box of its kind holds; what is bigger than a
  * hand not in a small box while a bigger one is there; the first on a tie. The same every time.
+ * A world of version 10 on: a bulky part of a car (a door, a bonnet, a bumper) not in a home's cupboard, wardrobe or
+ * desk while the place has a crate, a barrel, shelves or a rack — it does not go into a cupboard, and lay on the
+ * bedroom's floor before it (the playtest of 2026-12-03).
  */
 export function boxesOfFinds(site: PlanSite, finds: readonly { readonly thing: ScheduledThing }[], rules: LootRules = LOOT_V6): number[] {
   const boxes = planBoxes(site);
@@ -1280,12 +1591,15 @@ export function boxesOfFinds(site: PlanSite, finds: readonly { readonly thing: S
   const count = boxes.map((c) => ownRoll(c, site.s, site.kind, rules).length);
   const room = boxes.map((c) => BOX_ROOM[c.kind] ?? 2);
   const anyBig = boxes.some((c) => !SMALL_BOXES.has(c.kind));
+  const anyYard = rules.version >= 10 && boxes.some((c) => !SMALL_BOXES.has(c.kind) && !HOME_BOXES.has(c.kind));
   const out: number[] = [];
   for (const f of finds) {
     const big = bigThing(f.thing) && anyBig;
+    const bulky = anyYard && bulkyPart(f.thing);
     let best = -1;
     for (let i = 0; i < boxes.length; i++) {
       if (big && SMALL_BOXES.has(boxes[i].kind)) continue;
+      if (bulky && HOME_BOXES.has(boxes[i].kind)) continue;
       if (best < 0 || (count[i] + 1) / room[i] < (count[best] + 1) / room[best]) best = i;
     }
     out.push(best);
@@ -1309,9 +1623,9 @@ function foundOf(r: Rng, p: Pick, s: number, siteKind: string, rules: LootRules 
   }
   if ('larder' in p) return larderOf(r, p.larder, rules.larderTop(s), climate, isV9);
   if ('one' in p) {
-    // World v9: enforce retirement & 3-tier seed gating on all `{ one: [...] }` lists uniformly
+    // World v9+: enforce retirement, 3-tier seed gating, and v10 vinyl early-leak seal on all `{ one: [...] }` lists uniformly
     const pool = isV9
-      ? p.one.filter((id) => !RETIRED_V9.has(id) && (!id.startsWith('nd_seeds_') || s >= v9SeedMinM(id)))
+      ? p.one.filter((id) => !RETIRED_V9.has(id) && vinylAllowedAt(id, s, rules.version) && (!id.startsWith('nd_seeds_') || s >= seedMinM(id, rules.version)))
       : p.one;
     if (!pool.length) return null;
     // (the better of a list further on: a pick of grade g takes the ones up to it)
@@ -1329,7 +1643,7 @@ function foundOf(r: Rng, p: Pick, s: number, siteKind: string, rules: LootRules 
   }
   if ('junk' in p) {
     const raw = junkOf(siteKind);
-    const pool = isV9 ? raw.filter((id) => !RETIRED_V9.has(id)) : raw;
+    const pool = isV9 ? raw.filter((id) => !RETIRED_V9.has(id) && vinylAllowedAt(id, s, rules.version)) : raw;
     if (!pool.length) return null;
     return stampWildFound({ item: r.pick(pool) }, r, s, rules);
   }
@@ -1350,17 +1664,20 @@ function foundOf(r: Rng, p: Pick, s: number, siteKind: string, rules: LootRules 
  * it from the garden's chapter on — by the country's warmth (`climate`).
  */
 export function looseFound(old: string, seed: number, s: number, siteKind: string, rules: LootRules = LOOT_V6, climate: Climate = 'mild'): Found | null {
+  const isV10 = rules.version >= 10;
   const isV9 = rules.version >= 9;
   if (!old.includes('.') && hasItem(old)) {
     if (isV9 && RETIRED_V9.has(old)) return null;
-    if (isV9 && old.startsWith('nd_seeds_') && s < v9SeedMinM(old)) return null;
+    if (!vinylAllowedAt(old, s, rules.version)) return null;
+    if (isV9 && old.startsWith('nd_seeds_') && s < seedMinM(old, rules.version)) return null;
     const d = ITEMS_BY_ID(old);
     if (rules.version >= 7 && d.tags?.includes('ingredient')) {
       const row = LARDER.find((x) => x.item === old);
       if (rules.larderTop(s) < (row ? row.star : 1)) return null;
     }
-    // World v8+: ND loose ready-to-eat tins also obey V8/V9 ready ratio -> raw cooking transition
-    if (rules.version >= 8 && d.cat === 'food' && d.eat && d.eat.food > 0 && !d.tags?.includes('ingredient') && rules.ready(s) < 1) {
+    // World v8+: ND loose ready-to-eat tins also obey V8/V9/V10 ready ratio -> raw cooking transition
+    // (preserve raw wild mushroom `nd_mushroom` / `sick2` items instead of replacing them as packaged tins)
+    if (rules.version >= 8 && d.cat === 'food' && d.eat && d.eat.food > 0 && !d.tags?.includes('ingredient') && d.eat.effect !== 'sick2' && rules.ready(s) < 1) {
       const rr = new Rng(hash2(seed | 0, 0x1005f, 0x79));
       if (!rr.chance(rules.ready(s))) {
         const raw = larderOf(rr, 'dry', rules.larderTop(s), climate, isV9);
@@ -1371,12 +1688,12 @@ export function looseFound(old: string, seed: number, s: number, siteKind: strin
   }
   const r = new Rng(hash2(seed | 0, 0x1005e, 0x77));
   const head = old.split('.')[0];
-  const bedFrom = isV9 ? 35_000 : BED_FROM_M;
+  const bedFrom = isV10 ? 20_000 : isV9 ? 35_000 : BED_FROM_M;
   if (old === 'plot.bed' || (old === 'food.potato' && rules.version >= 7 && s >= bedFrom)) return rules.version >= 7 && s >= bedFrom ? larderOf(r, 'bed', rules.larderTop(s), climate, isV9) : null;
-  // (a packet of seeds left on a house's mailbox: v7/v8 from 0 km; v9 uses 3-tier distance gating 15/60/85 km)
+  // (a packet of seeds left on a house's mailbox: v7/v8 from 0 km; v9 15/60/85 km; v10 21/32/44 km)
   if (old === 'plot.seeds') {
     if (rules.version < 7) return null;
-    const base = isV9 ? v9AllowedSeeds(s) : SEEDS;
+    const base = isV10 ? v10AllowedSeeds(s) : isV9 ? v9AllowedSeeds(s) : SEEDS;
     if (!base.length) return null;
     const g = gradeRoll(r, s, rules);
     const known = base.filter((id) => hasItem(id));
@@ -1385,11 +1702,12 @@ export function looseFound(old: string, seed: number, s: number, siteKind: strin
   }
   if (old.startsWith('tyre.')) {
     if (isV9) {
-      const tMax = v8Curve(V9_WRECK_TREAD_MAX, s);
+      const curves = curvesFor(rules.version);
+      const tMax = v8Curve(curves.wreckTreadMax, s);
       const tread = 0.15 + Math.max(0.1, tMax - 0.15) * r.next();
       const t = newInstance('tire_road', { tread });
       t.dirt = 0.3 + 0.5 * r.next();
-      t.flat = r.chance(v8Curve(V9_FLAT_RATE, s));
+      t.flat = r.chance(v8Curve(curves.wreckFlatRate, s));
       t.cond = t.flat ? 0 : tread;
       return { part: t };
     }
@@ -1419,23 +1737,44 @@ export function looseFound(old: string, seed: number, s: number, siteKind: strin
   if (head === 'drink') return { item: itemOf(r, 'drink', gradeRoll(r, s, rules), rules, s, climate) ?? 'drink_water' };
   if (head === 'bait' || head === 'ammo' || head === 'spice') return null;
   const rawJunk = junkOf(siteKind);
-  const junkPool = isV9 ? rawJunk.filter((id) => !RETIRED_V9.has(id)) : rawJunk;
+  const junkPool = isV9 ? rawJunk.filter((id) => !RETIRED_V9.has(id) && vinylAllowedAt(id, s, rules.version)) : rawJunk;
   if (!junkPool.length) return null;
   return stampWildFound({ item: r.pick(junkPool) }, r, s, rules);
 }
 
-/** a filling station's tank (its old petrol, sites.ts SiteFuel): the litres of petrol and diesel its pumps give (v8: decay 50->200 km to 0.45x; v9: V9_FUEL_DECAY 50->150 km to 0.48x with 22L/18L floors) */
+/**
+ * Single shared underground petrol reserve for a gas station (World v10+):
+ * 16-28 L through 20 km decaying via `curvesFor(version).fuelDecay(s)` to ~10.2-17.9 L by 60 km.
+ * All pumps at the station read from this single petrol reserve.
+ */
+export function stationPetrolTank(seed: number, s = 0, version = 10): number {
+  const r = new Rng(hash2(seed | 0, 0xf0e1, 0x3));
+  const safeS = Number.isFinite(s) ? Math.max(0, s) : 0;
+  const base = 16 + 12 * r.next();
+  const scale = curvesFor(version).fuelDecay(safeS);
+  return Math.round(base * scale * 10) / 10;
+}
+
+/**
+ * A filling station's shared underground petrol tank (sites.ts SiteFuel):
+ * 100% unified petrol (`diesel` is always 0 so zero diesel ever spawns).
+ * - World v10+: single shared underground petrol tank (`16-28 L × V10_FUEL_DECAY(s)` -> `10.2-17.9 L` at 60 km).
+ * - World v9: `V9_FUEL_DECAY(s)` with 22 L floor.
+ * - Legacy v1-v8: linear decay 50->200 km to 0.45x with 20 L floor.
+ */
 export function stationFuel(litres: number, seed: number, s?: number, version?: number): { petrol: number; diesel: number } {
+  if ((version ?? 8) >= 10) {
+    return { petrol: stationPetrolTank(seed, s ?? 0, version ?? 10), diesel: 0 };
+  }
   const r = new Rng(hash2(seed | 0, 0xf0e1, 0x3));
   const rawP = 30 + litres * 4 * (0.8 + 0.4 * r.next());
-  const rawD = 20 + litres * 3 * (0.6 + 0.8 * r.next());
-  if (s === undefined) return { petrol: Math.round(rawP), diesel: Math.round(rawD) };
+  if (s === undefined) return { petrol: Math.round(rawP), diesel: 0 };
   if ((version ?? 8) >= 9) {
-    const scale = v8Curve(V9_FUEL_DECAY, s);
-    return { petrol: Math.max(22, Math.round(rawP * scale)), diesel: Math.max(18, Math.round(rawD * scale)) };
+    const scale = curvesFor(9).fuelDecay(s);
+    return { petrol: Math.max(22, Math.round(rawP * scale)), diesel: 0 };
   }
   const scale = s <= 50_000 ? 1 : s >= 200_000 ? 0.45 : 1 - 0.55 * ((s - 50_000) / 150_000);
-  return { petrol: Math.max(20, Math.round(rawP * scale)), diesel: Math.max(15, Math.round(rawD * scale)) };
+  return { petrol: Math.max(20, Math.round(rawP * scale)), diesel: 0 };
 }
 
 /** what a container is called */

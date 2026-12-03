@@ -212,49 +212,58 @@ export class Wonders {
   private pan(p: EarthPiece): Pan | null {
     const sp = this.spine;
     const st = this.st;
-    const fade = 360;
-    const a = p.start + fade + 40;
-    const b = p.end - fade - 40;
+    const len = p.end - p.start;
+    const compact = sp.rules.version >= 10 && len < 4500;
+    const fade = compact ? Math.min(360, Math.round(len * 0.14)) : 360;
+    const pad = compact ? Math.min(22, Math.round(len * 0.015)) : 40;
+    const a = p.start + fade + pad;
+    const b = p.end - fade - pad;
+    if (b <= a) return null;
     // the longest run of its road that keeps within PAN_RISE of a level: the pan lies under that run's lowest
     const ys: number[] = [];
     for (let s = a; s <= b; s += 20) {
       sp.at(s, st);
       ys.push(st.y);
     }
-    let best = 0;
-    let i0 = 0;
-    let i1 = 0;
-    let low: number;
-    for (let i = 0; i < ys.length; i++) {
-      // (the run from station i on, whose lowest and highest stay within the rise)
-      let lo = ys[i];
-      let hi = ys[i];
-      let k = i;
-      while (k + 1 < ys.length) {
-        const y = ys[k + 1];
-        const nlo = y < lo ? y : lo;
-        const nhi = y > hi ? y : hi;
-        if (nhi - nlo > PAN_RISE) break;
-        lo = nlo;
-        hi = nhi;
-        k++;
+    const minRun = compact ? Math.min(1100, Math.round(len * 0.36)) : 1100;
+    const findRun = (riseCap: number): { i0: number; i1: number } => {
+      let best = 0;
+      let i0 = 0;
+      let i1 = 0;
+      for (let i = 0; i < ys.length; i++) {
+        // (the run from station i on, whose lowest and highest stay within the rise)
+        let lo = ys[i];
+        let hi = ys[i];
+        let k = i;
+        while (k + 1 < ys.length) {
+          const y = ys[k + 1];
+          const nlo = y < lo ? y : lo;
+          const nhi = y > hi ? y : hi;
+          if (nhi - nlo > riseCap) break;
+          lo = nlo;
+          hi = nhi;
+          k++;
+        }
+        if (k - i > best) {
+          best = k - i;
+          i0 = i;
+          i1 = k;
+        }
+        if (k === ys.length - 1) break;
       }
-      if (k - i > best) {
-        best = k - i;
-        i0 = i;
-        i1 = k;
-      }
-      if (k === ys.length - 1) break;
-    }
+      return { i0, i1 };
+    };
+    let { i0, i1 } = findRun(PAN_RISE);
+    if (compact && (i1 - i0) * 20 < minRun) ({ i0, i1 } = findRun(8.5));
     // (its level under the run's own: the middle of its heights, a dip at either end left out of it)
     const mid = ys.slice(i0, i1 + 1).sort((p, q) => p - q)[(i1 - i0) >> 1];
     while (i0 < i1 && ys[i0] < mid - 0.3) i0++;
     while (i1 > i0 && ys[i1] < mid - 0.3) i1--;
-    low = mid;
+    let low = mid;
     for (let i = i0; i <= i1; i++) if (ys[i] + 0.3 < low) low = ys[i] + 0.3;
     const s0 = a + i0 * 20;
     const s1 = a + i1 * 20;
-    if (s1 - s0 < 1100) return null;
+    if (s1 - s0 < minRun) return null;
     const w0 = 2300 + 500 * this.dice(p, 1);
     return { kind: 'pan', index: p.index, s0, s1, fade, level: low - PAN_FREEBOARD, w0, w1: w0 + 850, seed: hash2(p.index, 0x9a2, this.seed) };
   }
@@ -264,10 +273,13 @@ export class Wonders {
     const sp = this.spine;
     const st = this.st;
     const len = p.end - p.start;
+    const compact = sp.rules.version >= 10 && len < 4500;
+    const sc = compact ? clamp(len / 5000, 0.14, 1) : 1;
     const R = Math.max(120, p.scene!.place.macro.relief);
-    sp.at(p.start + 80, st);
+    const margin = compact ? Math.min(80, Math.round(len * 0.04)) : 80;
+    sp.at(p.start + margin, st);
     const xS = st.x;
-    sp.at(p.end - 80, st);
+    sp.at(p.end - margin, st);
     const xE = st.x;
     const sM = p.start + len * (0.5 + 0.08 * (this.dice(p, 1) - 0.5));
     sp.at(sM, st);
@@ -276,18 +288,21 @@ export class Wonders {
     // (the road's right at its middle)
     const rx = -Math.sin(st.phi);
     const rz = Math.cos(st.phi);
-    const flank = 520;
+    const flank = compact ? Math.round(520 * Math.max(0.18, sc)) : 520;
     const first = this.dice(p, 2) < 0.5 ? -1 : 1;
+    const minRoom = compact ? 0.45 : 0.62;
+    const minSpan = compact ? Math.min(1300, Math.round(len * 0.3)) : 1300;
+    const edgePad = compact ? Math.min(45, Math.round(len * 0.025)) : 60;
     for (let attempt = 0; attempt < 6; attempt++) {
       const side = attempt % 2 === 0 ? first : -first;
       // (half the length of road inside the rim, and how far the middle of that road is from the centre: nearer at each new try)
-      let half = 1150 + 260 * this.dice(p, 3);
-      let c0 = (980 + 320 * this.dice(p, 4)) * (1 - 0.14 * Math.floor(attempt / 2));
+      let half = (1150 + 260 * this.dice(p, 3)) * sc;
+      let c0 = (980 + 320 * this.dice(p, 4)) * sc * (1 - 0.14 * Math.floor(attempt / 2));
       let r0 = Math.hypot(c0, half);
       let cx = mx + rx * side * c0;
       const room = Math.min(cx - xS, xE - cx) / (r0 + flank);
       if (room < 1) {
-        if (room < 0.62) continue;
+        if (room < minRoom) continue;
         half *= room;
         c0 *= room;
         r0 *= room;
@@ -302,9 +317,9 @@ export class Wonders {
       if (!inside(sM)) continue;
       let sA = sM;
       let sB = sM;
-      while (sA - 25 > p.start + 60 && inside(sA - 25)) sA -= 25;
-      while (sB + 25 < p.end - 60 && inside(sB + 25)) sB += 25;
-      if (sB - sA < 1300 || sA - 25 <= p.start + 60 || sB + 25 >= p.end - 60) continue;
+      while (sA - 25 > p.start + edgePad && inside(sA - 25)) sA -= 25;
+      while (sB + 25 < p.end - edgePad && inside(sB + 25)) sB += 25;
+      if (sB - sA < minSpan || sA - 25 <= p.start + edgePad || sB + 25 >= p.end - edgePad) continue;
       let lo = Infinity;
       let hi = -Infinity;
       for (let s = sA; s <= sB; s += 25) {
@@ -312,12 +327,14 @@ export class Wonders {
         if (st.y < lo) lo = st.y;
         if (st.y > hi) hi = st.y;
       }
-      const drop = clamp(0.34 * R, 120, 230);
+      const drop = compact ? clamp(0.34 * R, 85, 160) : clamp(0.34 * R, 120, 230);
       const lake = lo - drop;
-      const crest = hi + clamp(0.15 * R, 42, 88);
+      const crest = hi + (compact ? clamp(0.15 * R, 34, 70) : clamp(0.15 * R, 42, 88));
       // (their steepest some three in two of their mean: with their ledges, no steeper than the land can hold)
-      const wallC = clamp((crest - lake) * 1.65, 340, 640);
-      const wallR = clamp(drop * 1.55, 190, 350);
+      const wallCMax = Math.min(340, r0 * 0.42);
+      const wallC = compact ? clamp((crest - lake) * 1.45, Math.min(160, wallCMax * 0.65), wallCMax) : clamp((crest - lake) * 1.65, 340, 640);
+      const wallRMax = Math.min(220, r0 * 0.35);
+      const wallR = compact ? clamp(drop * 1.35, Math.min(110, wallRMax * 0.65), wallRMax) : clamp(drop * 1.55, 190, 350);
       // the cone: in the lake's far half from the road, clear of the walls
       let cone: Caldera['cone'] = null;
       if (this.dice(p, 9) < 0.8) {
@@ -327,11 +344,12 @@ export class Wonders {
         const out = r0 * (0.08 + 0.2 * this.dice(p, 11));
         const kx = cx + (dx * Math.cos(turn) - dz * Math.sin(turn)) * out;
         const kz = cz + (dx * Math.sin(turn) + dz * Math.cos(turn)) * out;
-        const room2 = (r0 - Math.hypot(kx - cx, kz - cz) - wallC - 60) / 1.5;
-        const r = Math.min(240 + 150 * this.dice(p, 12), room2);
-        if (r > 150) cone = { x: kx, z: kz, r, h: r * (0.24 + 0.1 * this.dice(p, 13)) };
+        const room2 = (r0 - Math.hypot(kx - cx, kz - cz) - wallC - (compact ? Math.min(35, r0 * 0.08) : 60)) / 1.5;
+        const r = compact ? Math.min((110 + 70 * this.dice(p, 12)) * Math.min(1, sc / 0.34), room2) : Math.min(240 + 150 * this.dice(p, 12), room2);
+        if (r > (compact ? Math.min(70, r0 * 0.18) : 150)) cone = { x: kx, z: kz, r, h: r * (0.24 + 0.1 * this.dice(p, 13)) };
       }
-      return { kind: 'caldera', index: p.index, cx, cz, r0, side, sA, sB, lake, crest, road: lo, wallC, wallR, shoulder: 150 + 90 * this.dice(p, 5), flank, depth: 46 + 30 * this.dice(p, 6), cone, seed: hash2(p.index, 0x9a3, this.seed) };
+      const shoulder = (150 + 90 * this.dice(p, 5)) * (compact ? Math.max(0.35, sc) : 1);
+      return { kind: 'caldera', index: p.index, cx, cz, r0, side, sA, sB, lake, crest, road: lo, wallC, wallR, shoulder, flank, depth: 46 + 30 * this.dice(p, 6), cone, seed: hash2(p.index, 0x9a3, this.seed) };
     }
     return null;
   }
@@ -342,21 +360,24 @@ export class Wonders {
     const st = this.st;
     const out: Pit[] = [];
     const len = p.end - p.start;
+    const compact = sp.rules.version >= 10 && len < 4500;
+    const ps = compact ? clamp(len / 1700, 0.45, 1.35) : 1;
     const R = Math.max(60, p.scene!.place.macro.relief);
-    sp.at(p.start + 60, st);
+    const pad = compact ? Math.min(45, Math.round(len * 0.025)) : 60;
+    sp.at(p.start + pad, st);
     const xS = st.x;
-    sp.at(p.end - 60, st);
+    sp.at(p.end - pad, st);
     const xE = st.x;
-    const n = 3 + Math.floor(this.dice(p, 1) * 2.99);
-    const show = Math.floor(this.dice(p, 2) * 2.99);
+    const n = compact ? Math.max(2, Math.min(3, Math.round(len / 600))) : 3 + Math.floor(this.dice(p, 1) * 2.99);
+    const show = compact ? Math.floor(this.dice(p, 2) * n) : Math.floor(this.dice(p, 2) * 2.99);
     for (let i = 0; i < n; i++) {
       const q = (j: number): number => this.dice(p, 20 + i * 12 + j);
       const near = i === show || (i === show + 2 && q(11) < 0.5);
       const s = p.start + len * ((i + 0.5 + 0.5 * (q(0) - 0.5)) / n);
-      const r = near ? 150 + 110 * q(1) : 100 + 150 * q(1);
+      const r = compact ? (near ? 105 + 65 * q(1) : 85 + 95 * q(1)) * ps : near ? 150 + 110 * q(1) : 100 + 150 * q(1);
       const stretch = 1 + 0.5 * q(2) * q(2);
       let side = q(3) < 0.5 ? -1 : 1;
-      let gap = near ? 26 + 16 * q(4) : 150 + 520 * q(4) * q(4);
+      let gap = compact ? (near ? 22 + 14 * q(4) : 100 + 280 * q(4) * q(4)) * ps : near ? 26 + 16 * q(4) : 150 + 520 * q(4) * q(4);
       sp.at(s, st);
       const px = st.x;
       const pz = st.z;
@@ -373,13 +394,13 @@ export class Wonders {
         // (no room on its own side: the other side of the road, near it)
         if (attempt === 5) {
           side = -side;
-          gap = 40 + 60 * q(4);
+          gap = (40 + 60 * q(4)) * ps;
         }
         x = px + rx * side * (gap + r);
         z = pz + rz * side * (gap + r);
         ok = true;
         let worst = 0;
-        const reach = r * stretch + 260;
+        const reach = r * stretch + 260 * ps;
         for (let t = s - reach; t <= s + reach; t += 10) {
           sp.at(t < 0 ? 0 : t, st);
           const dx = st.x - x;
@@ -401,8 +422,8 @@ export class Wonders {
       if (x - reach < xS || x + reach > xE) continue;
       if (out.some((o) => Math.hypot(o.x - x, o.z - z) < (o.r * o.stretch + r * stretch) * 1.2 + 30)) continue;
       // (as deep as its country is high, and no deeper than leaves it a floor)
-      const depth = Math.min(clamp(R * (0.5 + 0.5 * q(6)), 70, 230), PIT_SLOPE * (r - 50));
-      if (depth < 55) continue;
+      const depth = compact ? Math.min(clamp(R * (0.5 + 0.5 * q(6)), 65 * ps, 190), PIT_SLOPE * Math.max(12, r - 35 * Math.min(1, ps))) : Math.min(clamp(R * (0.5 + 0.5 * q(6)), 70, 230), PIT_SLOPE * (r - 50));
+      if (depth < (compact ? 48 * Math.min(1, ps) : 55)) continue;
       out.push({ kind: 'pit', index: p.index, x, z, r, stretch, ca, sa, depth, s, seed: hash2(p.index * 16 + i, 0x9a4, this.seed) });
     }
     return out;

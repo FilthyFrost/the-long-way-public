@@ -174,7 +174,11 @@
   "morning": {
     "horizon": [0.94, 0.98, 1.1],
     "glow": [1.0, 0.9, 1.0],
-    "fog": [0.96, 0.98, 1.06]
+    "fog": [0.96, 0.98, 1.06],
+    "fadeInHour": [1.0, 4.0],
+    "fadeOutHour": [10.5, 14.5],
+    "elevFadeIn": [-18.0, -6.0],
+    "elevFadeOut": [34.0, 52.0]
   },
   "biomes": {
     "plains": {
@@ -363,7 +367,10 @@
     "count": 13,
     "puffsPerCloud": 22,
     "redrawStripsPerFrame": 1,
-    "recenterMeters": 600
+    "recenterMeters": 600,
+    "driftRate": 1.0,
+    "relayFadeS": 3.0,
+    "sparseTowerCutoff": 0.35
   },
   "grass": {
     "note": "instanced tufts on 32 m tiles; near tiles hold every tuft, far tiles the share below keepFar; heights from a 2 m grid of world samples",

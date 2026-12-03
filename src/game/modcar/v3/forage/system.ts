@@ -30,7 +30,7 @@ import type { System } from '../../../../core/kernel/systems';
 import { newItem, stackMax } from '../../../../core/modcar/items';
 import { ForageField, ForagePoint } from '../../../../core/v3/forage/field';
 import { FORAGE_BY_ITEM, FORAGE_KINDS, forageItemId } from '../../../../core/v3/forage/kinds';
-import { FIRST_PICK_XP, forageShows, nextLowTide, pickResult, tideAt, type PickBonus, type PickResult } from '../../../../core/v3/forage/rules';
+import { FIRST_PICK_XP, forageShows, nextLowTide, pickResult, pickSpeedFactor, tideAt, type PickBonus, type PickResult } from '../../../../core/v3/forage/rules';
 import { BUFF_WORTH } from '../../../../core/v3/cooking/buffs';
 import { ECO_TILE } from '../../../../core/world/ecotope';
 import type { FloraField, FloraLayer } from '../../../../core/world/flora';
@@ -41,10 +41,11 @@ import type { ItemCard } from '../../itemInfo';
 import type { GameContext } from '../../kernel/context';
 import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import { announce, gainXp, learn, learnMany, meet, progress } from '../progress/api';
-import { BASKET, FORAGE_DOMAIN, FORAGE_SKILL_ID, HINT_GLOW_M, HINT_M, KNOWN_FROM, PERK_DOUBLE, PERK_GLOW, PERK_STAR, PERK_TWINS, WORDS } from './content';
+import { BASE_PICK_S, BASKET, FORAGE_DOMAIN, FORAGE_SKILL_ID, HINT_GLOW_M, HINT_M, KNOWN_FROM, PERK_DOUBLE, PERK_GLOW, PERK_STAR, PERK_TWINS, WORDS } from './content';
 import { KIND_INDEX, KNOWN, kindsTaughtAt, MISTAKEN, nameNow, pointCard, pointWord, twinKinds, veilOf } from './knowledge';
 import { PickedTable } from './picked';
-import { AIM_OVER_WATER } from './view/view';
+import { E4_SAMPLE_SPECIES, evalFruitSlot, FLOATS, type FruitSlotPose } from './view/families';
+import { AIM_OVER_WATER, fillPlantScale } from './view/view';
 import type { Text } from '../../../../core/modcar/types';
 
 declare module '../../../../core/kernel/events' {
@@ -58,11 +59,32 @@ declare module '../../../../core/kernel/events' {
 export interface ForageShow {
   /**
    * The points that show now: the first `n` of `points` (the objects are the system's: read them during the
-   * call), the height the mark aims at each, and where one stands.
+   * call), the height the mark aims at each, where one stands, optionally the picked table for live D1 fruit counts,
+   * and optionally pre-populated `[remaining, pickedCount, pickedMask]` triples from `Forage.sift()` (zero-alloc).
    */
-  show(points: readonly ForagePoint[], n: number, aimY: Float32Array, at: { readonly x: number; readonly y: number; readonly z: number }): void;
-  /** one of them was picked: its plant shrinks away, its glint goes */
-  picked(point: ForagePoint): void;
+  show(
+    points: readonly ForagePoint[],
+    n: number,
+    aimY: Float32Array,
+    at: { readonly x: number; readonly y: number; readonly z: number },
+    picked?: PickedTable,
+    pickState?: Int32Array,
+  ): void;
+  /** one fruit (or the final fruit) of `point` was picked: shrink that fruit mesh, or the whole point if depleted */
+  picked(point: ForagePoint, remaining?: number, slotIndex?: number, speed?: number): void;
+  /** optional aim-ray lookup for the nearest unpicked fruit slot on `point` (zero-alloc) */
+  nearestFruitSlot?(
+    point: ForagePoint,
+    pickedMask: number,
+    eye: { readonly x: number; readonly y: number; readonly z: number },
+    dir: { readonly x: number; readonly y: number; readonly z: number },
+    pickedCount?: number,
+    baseY?: number,
+  ): number;
+  /** optional E4 visual redesign toggle for comparison screenshots */
+  setE4Visuals?(on: boolean): void;
+  /** optional query of live rendered fruit meshes for a point key */
+  fruitCountRendered?(key: number): number;
   /** once a frame, the floating origin final: where one stands, how far off a point glints, every point marked */
   update(dt: number, ctx: GameContext, x: number, y: number, z: number, hintM: number, mark: boolean): void;
   /** nothing shows (one drives, the world has no flora) */
@@ -86,10 +108,31 @@ const WARM_EVERY = 4;
 const ROBOT_REACH = 1.5;
 const ROBOT_SPEED = 1.9;
 
+/** Pre-indexed flat tables for `PLANTS` (9 object shapes > V8's 4-map IC limit) to keep `aimAt()` and `near()` strictly zero-alloc across all biomes. */
+const SYS_PLANT_COUNT = PLANTS.length;
+const SYS_PLANT_LAYER = new Uint8Array(SYS_PLANT_COUNT); // 0 = ground, 1 = shrub, 2 = tree
+const SYS_PLANT_AQUATIC = new Uint8Array(SYS_PLANT_COUNT);
+const SYS_PLANT_FLOATS = new Uint8Array(SYS_PLANT_COUNT);
+const SYS_PLANT_HEIGHT = new Float64Array(SYS_PLANT_COUNT);
+const SYS_PLANT_CROWN = new Float64Array(SYS_PLANT_COUNT);
+for (let i = 0; i < SYS_PLANT_COUNT; i++) {
+  const pl = PLANTS[i];
+  const isGround = pl.layer === 'ground';
+  SYS_PLANT_LAYER[i] = isGround ? 0 : pl.layer === 'shrub' ? 1 : 2;
+  SYS_PLANT_AQUATIC[i] = pl.aquatic ? 1 : 0;
+  SYS_PLANT_FLOATS[i] = isGround && FLOATS.has(pl.model) ? 1 : 0;
+  SYS_PLANT_HEIGHT[i] = pl.height;
+  SYS_PLANT_CROWN[i] = pl.crown;
+}
+
 /** the save's slice */
 export interface ForageSaved {
-  /** key, day, key, day …: each picked point with the game day from which it bears again */
+  /** key, day, key, day …: permanently depleted points (D1 writes PERMANENT_DEPLETED; legacy saves may hold regrow days) */
   p: number[];
+  /** D1 partial harvest counts: key, pickedCount, key, pickedCount … (absent when none) */
+  c?: number[];
+  /** D1 partial harvest slot bitmasks: key, pickedMask, key, pickedMask … (absent when none) */
+  m?: number[];
   /** the world's second it last rained (absent: it has not) */
   rain?: number;
   /** the starter kit was given */
@@ -105,6 +148,10 @@ class PointDevice implements GarageDevice {
   y = 0;
   z = 0;
   radius = 0.3;
+  /** rendered plant base Y (water surface for floating aquatic species, else p.y) */
+  baseY = 0;
+  /** specific unpicked fruit slot hit by the aim ray (−1: fallback to nearest fruit) */
+  hitSlot = -1;
   /** the point it stands for now (null: free) and that point's key */
   point: ForagePoint | null = null;
   key = -1;
@@ -121,8 +168,21 @@ class PointDevice implements GarageDevice {
     return this.point ? pointCard(this.point.kind) : undefined;
   }
 
+  hit(
+    ray: {
+      readonly origin: { readonly x: number; readonly y: number; readonly z: number };
+      readonly direction: { readonly x: number; readonly y: number; readonly z: number };
+    },
+    reach: number,
+  ): number | null {
+    return this.owner.hitDevice(this, ray, reach);
+  }
+
   use(): void {
-    if (this.point) this.owner.pick(this.point);
+    if (!this.point) return;
+    const slot = this.hitSlot;
+    this.hitSlot = -1;
+    this.owner.pick(this.point, slot);
   }
 }
 
@@ -148,6 +208,8 @@ export class Forage implements System<GameContext>, InteractSource {
   private nShown = 0;
   private aimY = new Float32Array(64);
   private aimR = new Float32Array(64);
+  /** per-shown-point `[remaining, pickedCount, pickedMask]` triples populated during `sift()` (zero-alloc) */
+  private shownPick = new Int32Array(64 * 3);
   /** where the field was last asked, with which radius (−1: not yet) */
   private askedX = 0;
   private askedZ = 0;
@@ -185,9 +247,28 @@ export class Forage implements System<GameContext>, InteractSource {
 
   // ---- the devices handed to the mark
   private readonly devices: PointDevice[] = [];
+  /** zero-alloc scratch for direct per-fruit ray hit & nearest-slot tests */
+  private readonly slotScratch: FruitSlotPose = {
+    kindId: '',
+    layer: 'ground',
+    on: true,
+    plantAcross: 1,
+    plantUp: 1,
+    size: 1,
+    total: 1,
+    slot: 0,
+    x: 0,
+    y: 0,
+    z: 0,
+    cy: 0,
+    yaw: 0,
+    across: 0,
+    up: 0,
+  };
+  private readonly pickScratch = new Int32Array(3);
 
   // ---- the robot forager (for scripts)
-  private readonly robot = { on: false, x0: 0, z0: 0, r: 60, seconds: 0, picked: 0, portions: 0, walked: 0, done: false, most: 0 };
+  private readonly robot = { on: false, x0: 0, z0: 0, r: 60, seconds: 0, picked: 0, portions: 0, walked: 0, done: false, most: 0, wait: 0 };
 
   /** how many picks there were since the page opened (the telemetry's) */
   private picks = 0;
@@ -219,6 +300,7 @@ export class Forage implements System<GameContext>, InteractSource {
     this.mark = false;
     this.robot.on = false;
     this.robot.done = false;
+    this.robot.wait = 0;
     for (const d of this.devices) {
       d.point = null;
       d.key = -1;
@@ -286,7 +368,16 @@ export class Forage implements System<GameContext>, InteractSource {
   }
 
   telemetry(): Record<string, unknown> {
-    return { found: this.nFound, shown: this.nShown, picked: this.picked.size, picks: this.picks, kit: this.kit, sinceRainH: this.rainS < 0 ? null : this.sinceRainH(), mark: this.mark };
+    return {
+      found: this.nFound,
+      shown: this.nShown,
+      picked: this.picked.size,
+      picks: this.picks,
+      kit: this.kit,
+      sinceRainH: this.rainS < 0 ? null : this.sinceRainH(),
+      mark: this.mark,
+      pickSpeed: this.pickSpeed(),
+    };
   }
 
   // ---------------------------------------------------------------- looking about
@@ -388,34 +479,60 @@ export class Forage implements System<GameContext>, InteractSource {
     this.wz1 = tz1;
   }
 
-  /** of the plants found, those that show now: not picked and still regrowing, and in season */
+  /** of the plants found, those that show now: still having remaining fruit (> 0) and in season */
   private sift(ctx: GameContext, world: World): void {
     const c = this.cond;
     c.hour = ctx.clock.hour;
     c.sinceRainH = this.sinceRainH();
     c.tide = tideAt(ctx.clock.worldSeconds);
-    const day = ctx.clock.day;
-    const found = this.found;
-    const shown = this.shown;
-    const picked = this.picked;
-    let m = 0;
-    for (let i = 0; i < this.nFound; i++) {
-      const p = found[i];
-      // (a point that bears again today is as good as forgotten: the table lets go of it at midnight)
-      if (picked.size > 0 && picked.get(p.key) > day) continue;
-      if (!forageShows(FORAGE_KINDS[p.kind], p.hidden, c)) continue;
-      if (m < shown.length) shown[m] = p;
-      else shown.push(p);
-      m++;
-    }
+    const m = this.filterShown(c);
     this.nShown = m;
     if (m > this.aimY.length) {
       this.aimY = new Float32Array(m * 2);
       this.aimR = new Float32Array(m * 2);
     }
+    const shown = this.shown;
     for (let i = 0; i < m; i++) this.aimAt(world, shown[i], i);
     this.freeDevices();
-    this.view?.show(shown, m, this.aimY, this.whereNow(ctx));
+    this.view?.show(shown, m, this.aimY, this.whereNow(ctx), this.picked, this.shownPick);
+  }
+
+  /** filter `found[0..nFound-1]` into `shown[0..m-1]` and `shownPick[0..m*3-1]` (single PickedTable probe, zero-alloc) */
+  private filterShown(c: { readonly hour: number; readonly sinceRainH: number; readonly tide: number }): number {
+    const found = this.found;
+    const shown = this.shown;
+    const picked = this.picked;
+    const hasPicked = picked.size > 0;
+    const scratch = this.pickScratch;
+    let pickState = this.shownPick;
+    let m = 0;
+    for (let i = 0; i < this.nFound; i++) {
+      const p = found[i];
+      if (!forageShows(FORAGE_KINDS[p.kind], p.hidden, c)) continue;
+      let rem = p.fruits > 1 ? p.fruits | 0 : 1;
+      let pickedN = 0;
+      let mask = 0;
+      if (hasPicked) {
+        // D1: single probe gives (remaining, pickedCount, pickedMask) so view.show() never re-probes PickedTable
+        rem = picked.stateOf(p, scratch);
+        if (rem <= 0) continue;
+        pickedN = scratch[1];
+        mask = scratch[2];
+      }
+      if (m < shown.length) shown[m] = p;
+      else shown.push(p);
+      if (m * 3 + 3 > pickState.length) {
+        const next = new Int32Array(Math.max(m * 2, 64) * 3);
+        next.set(pickState);
+        pickState = this.shownPick = next;
+      }
+      const po = m * 3;
+      pickState[po] = rem;
+      pickState[po + 1] = pickedN;
+      pickState[po + 2] = mask;
+      m++;
+    }
+    return m;
   }
 
   /**
@@ -424,11 +541,12 @@ export class Forage implements System<GameContext>, InteractSource {
    * plant of the water at the water's surface.
    */
   private aimAt(world: World, p: ForagePoint, i: number): void {
-    const plant = PLANTS[p.plant];
+    const pi = p.plant;
+    const layer = SYS_PLANT_LAYER[pi];
     let y = p.y;
     let r: number;
-    if (plant.layer === 'ground') {
-      if (plant.aquatic) {
+    if (layer === 0) {
+      if (SYS_PLANT_AQUATIC[pi] !== 0) {
         // (the water's surface over it: asked of the land once a plant and kept — the land's answer leaves half a
         // kilobyte on the heap, measured, and the list is gone through three times a second)
         let wl = this.levels.get(p.key);
@@ -438,11 +556,11 @@ export class Forage implements System<GameContext>, InteractSource {
           this.levels.set(p.key, wl);
         }
         y = wl + AIM_OVER_WATER;
-      } else y += Math.min(0.5, Math.max(0.08, plant.height * p.size * 0.6));
-      r = Math.min(0.6, Math.max(0.3, plant.crown * p.size * 0.9 + 0.12));
-    } else if (plant.layer === 'shrub') {
-      y += Math.min(1.5, plant.height * p.size * 0.6);
-      r = Math.min(0.9, Math.max(0.4, plant.crown * p.size * 0.75));
+      } else y += Math.min(0.5, Math.max(0.08, SYS_PLANT_HEIGHT[pi] * p.size * 0.6));
+      r = Math.min(0.6, Math.max(0.3, SYS_PLANT_CROWN[pi] * p.size * 0.9 + 0.12));
+    } else if (layer === 1) {
+      y += Math.min(1.5, SYS_PLANT_HEIGHT[pi] * p.size * 0.6);
+      r = Math.min(0.9, Math.max(0.4, SYS_PLANT_CROWN[pi] * p.size * 0.75));
     } else if (p.on) {
       y += 1.45;
       r = 0.7;
@@ -478,17 +596,163 @@ export class Forage implements System<GameContext>, InteractSource {
     const z = at.z;
     for (let i = 0; i < n; i++) {
       const p = shown[i];
+      const pi = p.plant;
       const dx = p.x - x;
       const dz = p.z - z;
-      const reach = r + this.aimR[i];
+      // Extend broadphase slightly for hanging tree bough fruits (e.g. apple boughs at r=1.44 m)
+      const canopyPad = SYS_PLANT_LAYER[pi] === 2 && p.on ? 0.75 : 0;
+      const reach = r + this.aimR[i] + canopyPad;
       if (dx > reach || dx < -reach || dz > reach || dz < -reach || dx * dx + dz * dz > reach * reach) continue;
       const d = this.deviceFor(p);
       d.x = p.x;
       d.y = this.aimY[i];
       d.z = p.z;
       d.radius = this.aimR[i];
+      d.baseY = SYS_PLANT_FLOATS[pi] !== 0 ? this.aimY[i] - AIM_OVER_WATER + 0.01 : p.y;
+      d.hitSlot = -1;
       out.push(d);
     }
+  }
+
+  /**
+   * Zero-alloc aim-ray intersection for a `PointDevice`: tests each unpicked individual fruit mesh sphere
+   * (so aiming directly at a hanging apple, blackberry cluster, or mushroom always hits and plucks that exact
+   * fruit!) and falls back to the central plant sphere for forgiving interaction & backward compatibility.
+   */
+  hitDevice(
+    d: PointDevice,
+    ray: {
+      readonly origin: { readonly x: number; readonly y: number; readonly z: number };
+      readonly direction: { readonly x: number; readonly y: number; readonly z: number };
+    },
+    far: number,
+  ): number | null {
+    const p = d.point;
+    if (!p) return null;
+    const rem = this.picked.stateOf(p, this.pickScratch);
+    if (rem <= 0) return null;
+    const pickedN = this.pickScratch[1];
+    const mask = this.pickScratch[2];
+    const o = this.ctx?.core?.origin;
+    const ox = ray.origin.x + (o ? o.x : 0);
+    const oy = ray.origin.y + (o ? o.y : 0);
+    const oz = ray.origin.z + (o ? o.z : 0);
+    const dx = ray.direction.x;
+    const dy = ray.direction.y;
+    const dz = ray.direction.z;
+
+    let bestFruitDist = Infinity;
+    let bestSlot = -1;
+    const total = p.fruits > 1 ? p.fruits | 0 : 1;
+    const plant = PLANTS[p.plant];
+    const kindId = FORAGE_KINDS[p.kind].id;
+    const slotQ = this.slotScratch;
+    slotQ.kindId = kindId;
+    slotQ.layer = plant.layer;
+    slotQ.on = p.on;
+    slotQ.size = p.size;
+    fillPlantScale(plant, slotQ);
+    slotQ.total = total;
+    const cs = Math.cos(p.yaw);
+    const sn = Math.sin(p.yaw);
+    const baseY = d.baseY;
+
+    for (let s = 0; s < total; s++) {
+      if (mask > 0) {
+        if (s < 30 && (mask & (1 << s)) !== 0) continue;
+      } else if (pickedN > 0 && s >= total - pickedN) {
+        continue;
+      }
+      slotQ.slot = s;
+      evalFruitSlot(slotQ);
+      const wx = p.x + slotQ.x * cs + slotQ.z * sn;
+      const wy = baseY + slotQ.y + slotQ.cy;
+      const wz = p.z - slotQ.x * sn + slotQ.z * cs;
+      const rx = wx - ox;
+      const ry = wy - oy;
+      const rz = wz - oz;
+      const along = rx * dx + ry * dy + rz * dz;
+      if (along <= 0) continue;
+      const fruitR = Math.max(0.22, Math.min(0.32, slotQ.across * 0.85));
+      if (along > far + fruitR) continue;
+      const perp2 = rx * rx + ry * ry + rz * rz - along * along;
+      const r2 = fruitR * fruitR;
+      if (perp2 > r2) continue;
+      const hitDist = Math.max(0, along - Math.sqrt(Math.max(0, r2 - perp2)));
+      if (hitDist <= far && hitDist < bestFruitDist) {
+        bestFruitDist = hitDist;
+        bestSlot = s;
+      }
+    }
+
+    // Fallback central plant sphere (matches ModPlayer.markDevice default reach + 0.5, since far = reach + 0.3)
+    let centerDist = Infinity;
+    const cx = d.x - ox;
+    const cy = d.y - oy;
+    const cz = d.z - oz;
+    const dist = Math.sqrt(cx * cx + cy * cy + cz * cz);
+    if (dist > 1e-6 && dist <= far + 0.2) {
+      const along = (cx * dx + cy * dy + cz * dz) / dist;
+      if (along > 0 && Math.sqrt(Math.max(0, 1 - along * along)) * dist < d.radius) {
+        centerDist = Math.max(0, dist - d.radius * 0.7);
+      }
+    } else if (dist <= 1e-6) {
+      centerDist = 0;
+    }
+
+    d.hitSlot = bestSlot;
+    const best = bestFruitDist < centerDist ? bestFruitDist : centerDist;
+    return best < Infinity ? best : null;
+  }
+
+  /** zero-alloc headless fallback to pick the unpicked fruit slot nearest to `(eye, dir)` when no view is attached */
+  private nearestSlotFallback(
+    p: ForagePoint,
+    pickedMask: number,
+    pickedCount: number,
+    baseY: number,
+    eye: { readonly x: number; readonly y: number; readonly z: number },
+    dir: { readonly x: number; readonly y: number; readonly z: number },
+  ): number {
+    const total = p.fruits > 1 ? p.fruits | 0 : 1;
+    const plant = PLANTS[p.plant];
+    const kindId = FORAGE_KINDS[p.kind].id;
+    const slotQ = this.slotScratch;
+    slotQ.kindId = kindId;
+    slotQ.layer = plant.layer;
+    slotQ.on = p.on;
+    slotQ.size = p.size;
+    fillPlantScale(plant, slotQ);
+    slotQ.total = total;
+    const cs = Math.cos(p.yaw);
+    const sn = Math.sin(p.yaw);
+    let best = -1;
+    let bestScore = Infinity;
+    for (let s = 0; s < total; s++) {
+      if (pickedMask > 0) {
+        if (s < 30 && (pickedMask & (1 << s)) !== 0) continue;
+      } else if (pickedCount > 0 && s >= total - pickedCount) {
+        continue;
+      }
+      slotQ.slot = s;
+      evalFruitSlot(slotQ);
+      const wx = p.x + slotQ.x * cs + slotQ.z * sn;
+      const wy = baseY + slotQ.y + slotQ.cy;
+      const wz = p.z - slotQ.x * sn + slotQ.z * cs;
+      const rx = wx - eye.x;
+      const ry = wy - eye.y;
+      const rz = wz - eye.z;
+      const along = Math.max(0, rx * dir.x + ry * dir.y + rz * dir.z);
+      const px = rx - dir.x * along;
+      const py = ry - dir.y * along;
+      const pz = rz - dir.z * along;
+      const score = px * px + py * py + pz * pz + along * 0.01;
+      if (score < bestScore) {
+        bestScore = score;
+        best = s;
+      }
+    }
+    return best;
   }
 
   /** the device that stands for a point: the one it had, else a free one (a new one when none is) */
@@ -528,20 +792,66 @@ export class Forage implements System<GameContext>, InteractSource {
     return b;
   }
 
+  /** current picking speed multiplier from `pickSpeedFactor` (`1.35×` with `forage_double`, `1.0×` otherwise) */
+  pickSpeed(ctx = this.ctx): number {
+    return ctx ? pickSpeedFactor(this.bonusNow(ctx)) : 1;
+  }
+
+  /** current per-fruit pick rhythm interval (s), accelerated by `forage_double` ("手熟") */
+  pickIntervalS(ctx = this.ctx): number {
+    return BASE_PICK_S / this.pickSpeed(ctx);
+  }
+
+  /** remaining WYSIWYG fruit count on `p` (0 when permanently depleted) */
+  remainingOf(p: ForagePoint): number {
+    return this.picked.remaining(p.key, p.fruits);
+  }
+
   /**
-   * E on a point: what it bears is in the hands at once (no bar to wait for). False when nothing was picked
-   * (it is picked already, or the game is not there).
+   * E on a point (D1 WYSIWYG single-fruit harvest): removes 1 visible fruit at a time (closest to the aim ray
+   * when available), passes `pickIndex` into `pickResult()`, applies `pickSpeedFactor(bonus)`, and permanently
+   * depletes the point once remaining fruits reach 0 (never regrows on day change).
+   * Returns false when nothing was picked (already depleted or game not running).
    */
-  pick(p: ForagePoint): boolean {
+  pick(p: ForagePoint, slotIndex = -1): boolean {
     const ctx = this.ctx;
     const world = ctx?.world;
     if (!ctx || !world) return false;
+    const total = p.fruits > 1 ? p.fruits | 0 : 1;
+    const remBefore = this.picked.remaining(p.key, total);
+    if (remBefore <= 0) return false;
     const day = ctx.clock.day;
-    if (this.picked.get(p.key) > day) return false;
+    const pickIndex = total - remBefore;
+    const bonus = this.bonusNow(ctx);
+    const speed = pickSpeedFactor(bonus);
     const kind = FORAGE_KINDS[p.kind];
-    const r = pickResult(kind, world.seed, p.key, day, p.vary, this.bonusNow(ctx), this.result);
+    const r = pickResult(kind, world.seed, p.key, day, p.vary, bonus, this.result, pickIndex);
     const n = r.n;
     const q = r.q;
+
+    // Choose the specific fruit mesh to remove (direct ray-hit slot, else nearest to aim ray, else highest unpicked slot)
+    let chosenSlot = slotIndex;
+    if (chosenSlot < 0) {
+      const pl = ctx.player as { eye?: { x: number; y: number; z: number }; dir?: { x: number; y: number; z: number } };
+      if (pl.eye && pl.dir) {
+        this.picked.stateOf(p, this.pickScratch);
+        const curCount = this.pickScratch[1];
+        const curMask = this.pickScratch[2];
+        const plant = PLANTS[p.plant];
+        let baseY = p.y;
+        if (plant.layer === 'ground' && FLOATS.has(plant.model)) {
+          const wl = this.levels.get(p.key);
+          if (wl === wl) baseY = wl + 0.01;
+        }
+        chosenSlot = this.view?.nearestFruitSlot
+          ? this.view.nearestFruitSlot(p, curMask, pl.eye, pl.dir, curCount, baseY)
+          : this.nearestSlotFallback(p, curMask, curCount, baseY, pl.eye, pl.dir);
+      }
+    }
+    const remAfter = this.picked.pickOne(p.key, total, chosenSlot);
+    if (remAfter < 0) return false;
+    const removedSlot = this.picked.lastPickedSlot;
+
     const outId = forageItemId(kind);
     // into the hands, a stack at a time; what they do not take is put down by the feet
     const most = stackMax(outId);
@@ -560,7 +870,6 @@ export class Forage implements System<GameContext>, InteractSource {
         ctx.loose.drop(l);
       }
     }
-    this.picked.set(p.key, day + kind.regrowDays);
     this.picks++;
     // (the name the thing went by as it was picked: a kind met for the first time may be named by the pick itself)
     const name = nameNow(p.kind);
@@ -571,9 +880,9 @@ export class Forage implements System<GameContext>, InteractSource {
     const tail = `${first ? ` · ${en ? WORDS.first.en : WORDS.first.zh}` : ''}${left > 0 ? `（${en ? WORDS.atFeet.en : WORDS.atFeet.zh}）` : ''}`;
     announce(ctx, `+${n} ${en ? name.en : name.zh}${tail}`, 1.4);
     gainXp(ctx, FORAGE_SKILL_ID, r.xp * (first ? FIRST_PICK_XP : 1));
-    // the point no longer shows: out of the list, and the view lets its plant shrink away
-    this.view?.picked(p);
-    this.unshow(p);
+    // Immediately remove that 1 picked fruit mesh from the plant; only unshow once remaining reaches 0
+    this.view?.picked(p, remAfter, removedSlot, speed);
+    if (remAfter <= 0) this.unshow(p);
     return true;
   }
 
@@ -584,8 +893,20 @@ export class Forage implements System<GameContext>, InteractSource {
       if (shown[i] !== p) continue;
       const last = this.nShown - 1;
       shown[i] = shown[last];
+      const tmpAimY = this.aimY[i];
+      const tmpAimR = this.aimR[i];
       this.aimY[i] = this.aimY[last];
       this.aimR[i] = this.aimR[last];
+      this.aimY[last] = tmpAimY;
+      this.aimR[last] = tmpAimR;
+      const pi = i * 3;
+      const pl = last * 3;
+      this.shownPick[pi] = this.shownPick[pl];
+      this.shownPick[pi + 1] = this.shownPick[pl + 1];
+      this.shownPick[pi + 2] = this.shownPick[pl + 2];
+      this.shownPick[pl] = 0;
+      this.shownPick[pl + 1] = -1;
+      this.shownPick[pl + 2] = -1;
       shown[last] = p;
       this.nShown = last;
       break;
@@ -610,9 +931,9 @@ export class Forage implements System<GameContext>, InteractSource {
     this.kitDue = !this.kit && ctx.params.world >= 2 ? 2 : 0;
   }
 
-  /** midnight: the points that bear again are forgotten */
-  onDay(day: number): void {
-    this.picked.dropDue(day);
+  /** midnight: D1 wild plants permanently deplete and NEVER regrow on day change */
+  onDay(_day: number): void {
+    // D1 permanent depletion: intentionally no-op (use dev tab `regrowAll()` for manual debug reset)
   }
 
   /**
@@ -693,13 +1014,17 @@ export class Forage implements System<GameContext>, InteractSource {
     snapshot: () => {
       if (this.picked.size === 0 && this.rainS < 0 && !this.kit) return undefined;
       const s: ForageSaved = { p: this.picked.flat() };
+      const c = this.picked.flatCounts();
+      if (c.length > 0) s.c = c;
+      const m = this.picked.flatMasks();
+      if (m.length > 0) s.m = m;
       if (this.rainS >= 0) s.rain = Math.round(this.rainS);
       if (this.kit) s.kit = true;
       return s;
     },
     restore: (data) => {
       const d = (data && typeof data === 'object' ? data : {}) as Partial<ForageSaved>;
-      this.picked.load(d.p);
+      this.picked.load(d.p, d.c, d.m);
       this.rainS = typeof d.rain === 'number' && Number.isFinite(d.rain) && d.rain >= 0 ? d.rain : -1;
       this.kit = d.kit === true;
       // (what shows is worked out again from what is remembered)
@@ -740,12 +1065,48 @@ export class Forage implements System<GameContext>, InteractSource {
   }
 
   /** the points that show now, nearest first (copies: for the scripts and the tests) */
-  shownNow(most = 1000): { key: number; kind: string; plant: string; layer: string; x: number; y: number; z: number; aimY: number; radius: number; dist: number; vary: number; size: number; hidden: boolean; on: boolean }[] {
+  shownNow(most = 1000): {
+    key: number;
+    kind: string;
+    plant: string;
+    layer: string;
+    x: number;
+    y: number;
+    z: number;
+    aimY: number;
+    radius: number;
+    dist: number;
+    vary: number;
+    size: number;
+    hidden: boolean;
+    on: boolean;
+    fruits: number;
+    remaining: number;
+    pickedMask: number;
+  }[] {
     const at = this.ctx ? this.whereNow(this.ctx) : this.here;
     const out = [];
     for (let i = 0; i < this.nShown; i++) {
       const p = this.shown[i];
-      out.push({ key: p.key, kind: FORAGE_KINDS[p.kind].id, plant: PLANTS[p.plant].id, layer: PLANTS[p.plant].layer, x: p.x, y: p.y, z: p.z, aimY: this.aimY[i], radius: this.aimR[i], dist: Math.hypot(p.x - at.x, p.z - at.z), vary: p.vary, size: p.size, hidden: p.hidden, on: p.on });
+      out.push({
+        key: p.key,
+        kind: FORAGE_KINDS[p.kind].id,
+        plant: PLANTS[p.plant].id,
+        layer: PLANTS[p.plant].layer,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        aimY: this.aimY[i],
+        radius: this.aimR[i],
+        dist: Math.hypot(p.x - at.x, p.z - at.z),
+        vary: p.vary,
+        size: p.size,
+        hidden: p.hidden,
+        on: p.on,
+        fruits: p.fruits,
+        remaining: this.picked.remaining(p.key, p.fruits),
+        pickedMask: this.picked.pickedMask(p.key),
+      });
     }
     return out.sort((a, b) => a.dist - b.dist).slice(0, most);
   }
@@ -756,7 +1117,7 @@ export class Forage implements System<GameContext>, InteractSource {
     return null;
   }
 
-  /** the robot's part of a step: towards the nearest point that shows within its stop, and the pick when it is there */
+  /** the robot's part of a step: towards the nearest point that shows within its stop, and picks 1 fruit at a time until bare */
   private robotStep(dt: number, ctx: GameContext): void {
     const rb = this.robot;
     if (ctx.seated) return;
@@ -785,9 +1146,19 @@ export class Forage implements System<GameContext>, InteractSource {
     }
     const d = Math.sqrt(bd);
     if (d <= ROBOT_REACH) {
+      if (rb.wait > 0) {
+        rb.wait = Math.max(0, rb.wait - dt);
+        return;
+      }
+      const remBefore = this.picked.remaining(best.key, best.fruits);
       if (this.pick(best)) {
-        rb.picked++;
         rb.portions += this.result.n;
+        if (remBefore <= 1) {
+          rb.picked++;
+          rb.wait = 0;
+        } else {
+          rb.wait = this.pickIntervalS(ctx);
+        }
       }
       if (rb.most > 0 && rb.picked >= rb.most) {
         rb.on = false;
@@ -795,6 +1166,7 @@ export class Forage implements System<GameContext>, InteractSource {
       }
       return;
     }
+    rb.wait = 0;
     const go = Math.min(d - ROBOT_REACH * 0.8, ROBOT_SPEED * dt);
     const nx = w.x + ((best.x - w.x) / d) * go;
     const nz = w.z + ((best.z - w.z) / d) * go;
@@ -813,11 +1185,34 @@ export class Forage implements System<GameContext>, InteractSource {
   readonly harness = {
     /** the points that show now, nearest first */
     shown: (most?: unknown) => this.shownNow(typeof most === 'number' ? most : 1000),
-    /** pick the point of this key as E would (false: it does not show) */
-    pick: (key: unknown) => {
+    /** pick 1 fruit from the point of this key as E would (optional slotIndex; false: it does not show or is bare) */
+    pick: (key: unknown, slotIndex?: unknown) => {
       const p = this.pointOf(Number(key));
-      return p ? this.pick(p) : false;
+      return p ? this.pick(p, typeof slotIndex === 'number' ? slotIndex : -1) : false;
     },
+    /** D1 inspection: total/remaining/picked/mask/renderedFruits for a point key */
+    remaining: (key: unknown) => {
+      const k = Number(key);
+      const p = this.pointOf(k);
+      const total = p ? p.fruits : 0;
+      return {
+        key: k,
+        total,
+        remaining: p ? this.picked.remaining(k, total) : 0,
+        picked: this.picked.pickedCount(k),
+        mask: this.picked.pickedMask(k),
+        renderedFruits: this.view?.fruitCountRendered ? this.view.fruitCountRendered(k) : -1,
+      };
+    },
+    /** E4 comparison screenshot hook (Wave 4D): toggle `true` = E4 redesigned sample plants & removable fruits, `false` = legacy */
+    e4Mode: (on?: unknown) => {
+      if (typeof on === 'boolean') this.view?.setE4Visuals?.(on);
+      return (this.view as { e4Visuals?: boolean } | null)?.e4Visuals ?? false;
+    },
+    /** E4 sample species approved for visual sign-off (`wild_berry`, `wild_apple`, `porcini`) */
+    sampleSpecies: () => [...E4_SAMPLE_SPECIES],
+    /** D1 current pick speed multiplier (`pickSpeedFactor`: 1.35× with `forage_double`, 1.0× otherwise) */
+    pickSpeed: () => this.pickSpeed(),
     /**
      * The robot forager set going where one stands: it walks to the nearest point that shows within `radius`
      * (60 m) of there and picks it, again and again, until none is left (or `most` were picked). The script
@@ -827,7 +1222,7 @@ export class Forage implements System<GameContext>, InteractSource {
       const ctx = this.ctx;
       if (!ctx) return false;
       const w = ctx.player.walker;
-      Object.assign(this.robot, { on: true, done: false, x0: w.x, z0: w.z, r: typeof radius === 'number' ? radius : 60, seconds: 0, picked: 0, portions: 0, walked: 0, most: typeof most === 'number' ? most : 0 });
+      Object.assign(this.robot, { on: true, done: false, x0: w.x, z0: w.z, r: typeof radius === 'number' ? radius : 60, seconds: 0, picked: 0, portions: 0, walked: 0, most: typeof most === 'number' ? most : 0, wait: 0 });
       return true;
     },
     robotStop: () => void (this.robot.on = false),
@@ -865,7 +1260,20 @@ export class Forage implements System<GameContext>, InteractSource {
         const p = all[i];
         const id = FORAGE_KINDS[p.kind].id;
         if (kind && id !== kind) continue;
-        out.push({ key: p.key, kind: id, plant: PLANTS[p.plant].id, layer: PLANTS[p.plant].layer, model: PLANTS[p.plant].model, x: p.x, y: p.y, z: p.z, size: p.size, dist: Math.hypot(p.x - at.x, p.z - at.z) });
+        out.push({
+          key: p.key,
+          kind: id,
+          plant: PLANTS[p.plant].id,
+          layer: PLANTS[p.plant].layer,
+          model: PLANTS[p.plant].model,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          size: p.size,
+          fruits: p.fruits,
+          remaining: this.picked.remaining(p.key, p.fruits),
+          dist: Math.hypot(p.x - at.x, p.z - at.z),
+        });
       }
       return out.sort((a, b) => a.dist - b.dist).slice(0, typeof most === 'number' ? most : 40);
     },

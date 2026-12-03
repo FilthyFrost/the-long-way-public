@@ -4,19 +4,22 @@
  *
  *  - The compass in the hands: its lid flips open (0.5 s, bouncing) and its needle swings round to the north, a tenth
  *    of a second behind, never faster than two turns a second. Put away, its lid shuts.
- *  - An engine repair kit (engine, radiator, turbo, gearbox), a tyre repair kit (tyre + companion rim refresh), and a
- *    battery charger: in the hands and looked at what each is for (fitted or lying about), that thing offers nothing
- *    but the mending: the left button held 0.9 s drives a two-hand working animation, periodic process foley and gentle
- *    haptics, mends it by half (+50) or charges it by 65 %, refreshes its visual finish (and companion rim for tyres)
- *    with a clean shimmer flash and gold glints, and uses up the kit. On anything else the left button does what it
- *    always does.
+ *  - An engine repair kit (engine, turbo, gearbox — radiators are non-repairable and must be replaced), a tyre repair
+ *    kit (tyre + companion rim refresh), a battery charger (charges up to the battery's permanent durability cap
+ *    `batteryCapShare(cond)`), and a battery repair kit (`nd_bat_repair`, restores permanent battery durability +50%
+ *    and refreshes its shell): in the hands and looked at what each is for (fitted or lying about), that thing offers
+ *    nothing but the mending: the left button held 0.9 s drives a two-hand working animation, periodic process foley
+ *    and gentle haptics, mends/charges it, refreshes its visual finish (except charger), and uses up the kit. On
+ *    anything else the left button does what it always does.
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
-import { ENGINE_KIT_CATS, mendPart, refreshPartVisual } from '../../../../core/modcar/build';
+import { BAT_REPAIR_COND, ENGINE_KIT_CATS, isRepairablePart, mendPart, refreshPartVisual, type MendKind } from '../../../../core/modcar/build';
 import { hubsOf } from '../../../../core/modcar/frames';
 import { partDef } from '../../../../core/modcar/parts';
-import type { Category, PartInstance, Text } from '../../../../core/modcar/types';
+import { applyBatteryRepairKit } from '../../../../core/modcar/tools';
+import { batteryCapShare, type Category, type PartInstance, type Text } from '../../../../core/modcar/types';
+import { ND_BAT_REPAIR } from '../../../../core/v3/nd/items';
 import type { GameContext } from '../../kernel/context';
 import type { Action } from '../../hudItems';
 import type { Loose } from '../../loose';
@@ -26,7 +29,7 @@ import { blip } from '../../nd/kit';
 
 export const ND_COMPASS = 'nd_compass';
 
-type KitCat = 'engine' | 'tire' | 'battery';
+type KitCat = MendKind;
 type KitWorkKind = 'engine' | 'tire' | 'charger';
 type KitFoleyKind = 'kit_engine' | 'kit_tire' | 'kit_charger';
 
@@ -48,6 +51,7 @@ export const KITS: Readonly<
   nd_engine_kit: { cat: 'engine', amount: 0.5, name: '引擎修理包', what: '发动机', kind: 'engine', foley: 'kit_engine', aimWhy: '对着动力部件' },
   nd_tire_kit: { cat: 'tire', amount: 0.5, name: '轮胎修理包', what: '轮胎', kind: 'tire', foley: 'kit_tire', aimWhy: '对着轮胎' },
   nd_charger: { cat: 'battery', amount: 0.65, name: '电瓶充电器', what: '电瓶', kind: 'charger', foley: 'kit_charger', aimWhy: '对着电瓶' },
+  [ND_BAT_REPAIR]: { cat: 'batteryRepair', amount: BAT_REPAIR_COND, name: '电瓶维修包', what: '电瓶', kind: 'charger', foley: 'kit_charger', aimWhy: '对着电瓶' },
 };
 
 /** crisp localized category names for prompts and completion toasts */
@@ -117,7 +121,10 @@ export class NdKits implements System<GameContext> {
   private readonly aimRayD = new THREE.Vector3();
   private readonly aimOut: KitAim = { inst: null as unknown as PartInstance, cat: 'engine', v: null, loose: null, mount: null, parent: null, sub: null };
   private readonly looseFilterEngine = (l: Loose): boolean =>
-    !!l.part && (ENGINE_KIT_CATS.has(partDef(l.part.part).cat) || (!!l.part.sub?.turbo && partDef(l.part.sub.turbo.part).cat === 'turbo'));
+    !!l.part &&
+    (ENGINE_KIT_CATS.has(partDef(l.part.part).cat) ||
+      !isRepairablePart(partDef(l.part.part).cat) ||
+      (!!l.part.sub?.turbo && partDef(l.part.sub.turbo.part).cat === 'turbo'));
   private readonly looseFilterTire = (l: Loose): boolean =>
     !!l.part && (partDef(l.part.part).cat === 'tire' || (!!l.part.sub?.tire && partDef(l.part.sub.tire.part).cat === 'tire'));
   private readonly looseFilterBattery = (l: Loose): boolean => !!l.part && partDef(l.part.part).cat === 'battery';
@@ -148,8 +155,9 @@ export class NdKits implements System<GameContext> {
       if (!k) return false;
       const a = this.aim(h.item.item);
       if (!a) return false;
-      if (!this.canRepair(k.cat, a.inst, a.parent)) {
-        this.ctx?.player.flashWhy(k.cat === 'battery' ? '电瓶已满' : '状态已满');
+      const why = this.rejectReason(k.cat, a.inst, a.cat, a.parent);
+      if (why) {
+        this.ctx?.player.flashWhy(why);
         return true;
       }
       this.holdT = 0;
@@ -214,19 +222,40 @@ export class NdKits implements System<GameContext> {
   // ------------------------------------------------------------------ the kits
 
   private matchesCat(kitCat: KitCat, partCat: Category): boolean {
-    return kitCat === 'engine' ? ENGINE_KIT_CATS.has(partCat) : partCat === kitCat;
+    if (kitCat === 'engine') return ENGINE_KIT_CATS.has(partCat);
+    if (kitCat === 'battery' || kitCat === 'batteryRepair') return partCat === 'battery';
+    return partCat === kitCat;
   }
 
   private isCleanFinish(inst: PartInstance): boolean {
     return (inst.dirt ?? 0) <= 0.05 && (inst.rust ?? 0) <= 0.05 && (inst.crust ?? 0) <= 0.05;
   }
 
-  /** whether this kit can mend or visually refresh the aimed part (allows refreshing dirty/rusty parts even at 100%) */
-  private canRepair(kitCat: KitCat, inst: PartInstance, parent: PartInstance | null = null): boolean {
-    if (this.levelOf(kitCat, inst) < 0.99) return true;
-    if (!this.isCleanFinish(inst)) return true;
-    if (kitCat === 'tire' && parent && !this.isCleanFinish(parent)) return true;
-    return false;
+  /** localized rejection reason when a kit cannot be applied to the aimed part, or null when repair/charge is allowed */
+  private rejectReason(kitCat: KitCat, inst: PartInstance, cat: Category, parent: PartInstance | null = null): string | null {
+    if (!isRepairablePart(cat)) {
+      return cat === 'radiator' ? '水箱无法修理，请更换' : `${CAT_ZH[cat] ?? '该部件'}无法修理，请更换`;
+    }
+    if (kitCat === 'battery') {
+      const cap = batteryCapShare(inst.cond);
+      const charge = this.levelOf('battery', inst);
+      if (charge < cap - 0.01) return null;
+      return cap < 0.99 ? '已达耐久上限，请用电瓶维修包' : '电瓶已满';
+    }
+    if (kitCat === 'batteryRepair') {
+      if (this.levelOf('batteryRepair', inst) < 0.99 || !this.isCleanFinish(inst)) return null;
+      return '电瓶耐久已满';
+    }
+    if (this.levelOf(kitCat, inst) < 0.99) return null;
+    if (!this.isCleanFinish(inst)) return null;
+    if (kitCat === 'tire' && parent && !this.isCleanFinish(parent)) return null;
+    return '状态已满';
+  }
+
+  /** whether this kit can mend or visually refresh the aimed part (charger clamps strictly to batteryCapShare(cond)) */
+  private canRepair(kitCat: KitCat, inst: PartInstance, parent: PartInstance | null = null, cat?: Category): boolean {
+    const partCat = cat ?? partDef(inst.part).cat;
+    return this.rejectReason(kitCat, inst, partCat, parent) === null;
   }
 
   private setAim(
@@ -259,10 +288,10 @@ export class NdKits implements System<GameContext> {
       if (tSub && partDef(tSub.part).cat === 'tire') return this.setAim(tSub, 'tire', v, null, mount, base, 'tire');
       return null;
     }
-    if (kitCat === 'battery') {
+    if (kitCat === 'battery' || kitCat === 'batteryRepair') {
       return baseCat === 'battery' ? this.setAim(base, 'battery', v, null, mount, null, null) : null;
     }
-    // Engine repair kit: engine, radiator, turbo (direct or sub-mounted on engine), gearbox
+    // Engine repair kit: engine, turbo (direct or sub-mounted on engine), gearbox; radiators are aimed only to show B8 rejection hint
     if (baseCat === 'engine') {
       const turbo = base.sub?.turbo;
       if (turbo && partDef(turbo.part).cat === 'turbo') {
@@ -288,7 +317,7 @@ export class NdKits implements System<GameContext> {
       }
       return this.setAim(base, 'engine', v, null, mount, null, null);
     }
-    if (ENGINE_KIT_CATS.has(baseCat)) return this.setAim(base, baseCat, v, null, mount, null, null);
+    if (ENGINE_KIT_CATS.has(baseCat) || !isRepairablePart(baseCat)) return this.setAim(base, baseCat, v, null, mount, null, null);
     return null;
   }
 
@@ -302,7 +331,7 @@ export class NdKits implements System<GameContext> {
       if (tSub && partDef(tSub.part).cat === 'tire') return this.setAim(tSub, 'tire', null, loose, null, base, 'tire');
       return null;
     }
-    if (kitCat === 'battery') {
+    if (kitCat === 'battery' || kitCat === 'batteryRepair') {
       return baseCat === 'battery' ? this.setAim(base, 'battery', null, loose, null, null, null) : null;
     }
     if (baseCat === 'engine') {
@@ -317,7 +346,7 @@ export class NdKits implements System<GameContext> {
       }
       return this.setAim(base, 'engine', null, loose, null, null, null);
     }
-    if (ENGINE_KIT_CATS.has(baseCat)) return this.setAim(base, baseCat, null, loose, null, null, null);
+    if (ENGINE_KIT_CATS.has(baseCat) || !isRepairablePart(baseCat)) return this.setAim(base, baseCat, null, loose, null, null, null);
     return null;
   }
 
@@ -362,8 +391,8 @@ export class NdKits implements System<GameContext> {
       }
     }
 
-    // Generous open-hood / engine-bay cone assist: engine, radiator, turbo (sub on engine), gearbox, and battery
-    if (k.cat !== 'engine' && k.cat !== 'battery') return null;
+    // Generous open-hood / engine-bay cone assist: engine, turbo (sub on engine), gearbox, and battery
+    if (k.cat !== 'engine' && k.cat !== 'battery' && k.cat !== 'batteryRepair') return null;
     const o = ctx.core.origin;
     const box = this.aimBox;
     const ctr = this.aimCtr;
@@ -455,12 +484,14 @@ export class NdKits implements System<GameContext> {
 
   /** how far along it is: a part's condition (the card's state line), a battery's charge (0 … 1) */
   private levelOf(cat: string, inst: PartInstance): number {
-    if (cat === 'battery') return inst.fluids?.charge ?? 0;
+    if (cat === 'battery') return Number.isFinite(inst.fluids?.charge) ? inst.fluids!.charge! : 0;
+    if (cat === 'batteryRepair') return Number.isFinite(inst.cond) ? inst.cond : 1;
     if (cat === 'tire') {
       if (inst.flat) return 0;
-      return Number.isFinite(inst.tread) ? Math.min(inst.cond, inst.tread!) : inst.cond;
+      const cond = Number.isFinite(inst.cond) ? inst.cond : 1;
+      return Number.isFinite(inst.tread) ? Math.min(cond, inst.tread!) : cond;
     }
-    return inst.cond;
+    return Number.isFinite(inst.cond) ? inst.cond : 1;
   }
 
   private stopHold(): void {
@@ -594,12 +625,17 @@ export class NdKits implements System<GameContext> {
     const parent = a.parent;
     const sub = a.sub;
 
-    // done: mended (charged) by its amount, up to full; the kit used up
+    // done: mended (charged) by its amount, up to full/cap; the kit used up
     this.stopHold();
+    if (this.rejectReason(k.cat, inst, partCat, parent) !== null) return;
     const wasFlat = k.cat === 'tire' && !!inst.flat;
     const was = this.levelOf(k.cat, inst);
     inst.fluids ??= {};
-    mendPart(inst, k.cat, k.amount);
+    if (k.cat === 'batteryRepair') {
+      applyBatteryRepairKit(inst, k.amount);
+    } else {
+      mendPart(inst, k.cat, k.amount);
+    }
     // Companion rim refresh: tyre + parent rim become spotless together
     if (k.cat === 'tire' && parent) {
       refreshPartVisual(parent);
@@ -624,7 +660,14 @@ export class NdKits implements System<GameContext> {
     const pct = (x: number): string => `${Math.round(x * 100)}%`;
     let msg: string;
     if (k.cat === 'battery') {
-      msg = now >= 0.995 ? (was < 0.99 ? '电瓶已充满' : '电瓶焕然一新') : `电瓶充电 ${pct(was)} → ${pct(now)}`;
+      const cap = batteryCapShare(inst.cond);
+      if (cap < 0.99 && now >= cap - 0.005) {
+        msg = `电瓶已充至耐久上限 ${pct(now)}（需电瓶维修包）`;
+      } else {
+        msg = now >= 0.995 ? '电瓶已充满' : `电瓶充电 ${pct(was)} → ${pct(now)}`;
+      }
+    } else if (k.cat === 'batteryRepair') {
+      msg = now >= 0.995 ? (was < 0.99 ? '电瓶耐久已修满' : '电瓶焕然一新') : `电瓶耐久修复 ${pct(was)} → ${pct(now)}`;
     } else if (wasFlat) {
       msg = now >= 0.995 ? `${label}焕然一新（已补好）` : `${label}焕然一新（已补好 ${pct(now)}）`;
     } else {
@@ -639,9 +682,13 @@ export class NdKits implements System<GameContext> {
     const verb = k.cat === 'battery' ? '充电' : '修理';
     if (!a) return { keys: ['LMB'], hold: true, text: verb, off: true, why: k.aimWhy };
     const label = CAT_ZH[a.cat] ?? k.what;
-    if (!this.canRepair(k.cat, a.inst, a.parent)) {
-      const why = k.cat === 'battery' ? '电瓶已满' : '状态已满';
-      return { keys: ['LMB'], hold: true, text: `${verb} <b>${label}</b>`, off: true, why };
+    const why = this.rejectReason(k.cat, a.inst, a.cat, a.parent);
+    if (why) {
+      // Surface explicit actionable rejections (B8 non-repairable radiator, B7 degraded battery durability cap) on hover too
+      const showGuidance = !isRepairablePart(a.cat) || (k.cat === 'battery' && batteryCapShare(a.inst.cond) < 0.99);
+      return showGuidance
+        ? { keys: ['LMB'], text: why, off: true, showOff: true, why }
+        : { keys: ['LMB'], hold: true, text: `${verb} <b>${label}</b>`, off: true, why };
     }
     return { keys: ['LMB'], hold: true, text: `${verb} <b>${label}</b>` };
   }

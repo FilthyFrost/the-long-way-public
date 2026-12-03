@@ -296,7 +296,9 @@ describe('world · versions and rules', () => {
   });
 
   it('rulesFor refuses a version there is not and a region count no world can have', () => {
-    expect(() => rulesFor(10 as 1)).toThrow(RangeError);
+    expect(() => rulesFor(12 as 1)).toThrow(RangeError);
+    expect(rulesFor(11).version).toBe(11);
+    expect(rulesFor(10).version).toBe(10);
     expect(rulesFor(9).version).toBe(9);
     expect(rulesFor(8).version).toBe(8);
     // (version 7: version 6's world with what turns up down its road by the chapters of the journey, its journey begun

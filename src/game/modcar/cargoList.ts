@@ -10,6 +10,7 @@
  * be put into has one more key in the foot, G, shown only while the thing in the hands would go in.
  */
 import { getActiveKeybinds } from '../keybinds';
+import { playUiSfx } from './uiAudio';
 
 const CSS = `
 .mc-cargo { position: absolute; left: 50%; top: 53%; transform: translate(-50%, -52%); width: 430px; max-height: 470px; display: flex; flex-direction: column; z-index: 4; color: #fff; padding: 14px 16px 12px; box-sizing: border-box; pointer-events: auto; }
@@ -100,19 +101,21 @@ export class CargoList {
       const row = (e.target as HTMLElement | null)?.closest('.r[data-i]') as HTMLElement | null;
       if (!row) return;
       e.stopPropagation();
+      playUiSfx('ui_confirm');
       this.onPick?.(Number(row.dataset.i));
     });
     this.el.addEventListener('mousedown', (e) => {
       if (e.button === 2) {
         e.preventDefault();
         e.stopPropagation();
+        playUiSfx('ui_close');
         this.onClose?.();
       }
     });
     this.el.addEventListener(
       'wheel',
       (e) => {
-        if (!this.open) return;
+        if (!this.open || e.deltaY === 0) return;
         e.preventDefault();
         e.stopPropagation();
         this.onWheel?.(e.deltaY > 0 ? 1 : -1);

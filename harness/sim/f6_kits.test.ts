@@ -5,11 +5,11 @@
  * then, and comes again when it is driven past.
  */
 import { describe, expect, it } from 'vitest';
-import { CHAPTER_KM, CHAPTER_KM_V8, chapterAt, chapterRange } from '../../src/core/modcar/crafting';
+import { CHAPTER_KM_V8, chapterAt, chapterAtV9, chapterRange, chapterRangeV9 } from '../../src/core/modcar/crafting';
 import { hasItem } from '../../src/core/modcar/items';
 import { KIT_AFTER_KM, KIT_MISSED_M, kitBegun, kitDef, kitHeld, kitOf, kitPicked, KITS, kitsPassed, kitWanting, thingKey, type KitsState } from '../../src/core/modcar/kits';
 import { hasPart } from '../../src/core/modcar/parts';
-import { fitToPlaces, NOVELTY_GAP_KM, NOVELTY_GAP_KM_V9, placesPlan, plan, SCHEDULE, SCHEDULE_V7, SCHEDULE_V9, scheduleOf, SitePlanner, type PlannedFind, type PlanPlace } from '../../src/core/modcar/schedule';
+import { fitToPlaces, NOVELTY_GAP_KM, NOVELTY_GAP_KM_V9, placesPlan, plan, SCHEDULE, SCHEDULE_V7, SCHEDULE_V9, SCHEDULE_V10, scheduleOf, SitePlanner, type PlannedFind, type PlanPlace } from '../../src/core/modcar/schedule';
 import { planPlaces } from '../../src/game/modcar/places';
 import { modcarWorld } from '../../src/game/modcar/seamless';
 // (the modules' own things — the kitchen's, the fishing's — registered as the game installs them)
@@ -31,7 +31,7 @@ describe('F6: the sets', () => {
       expect(k.steps.length).toBeGreaterThan(0);
       expect(kitOf(thingKey(k.main))).toMatchObject({ index: 0 });
     }
-    expect(KITS.map((k) => k.id)).toEqual(['coffee', 'cooking', 'garden', 'fishing', 'treasure', 'refit', 'photo', 'music']);
+    expect(KITS.map((k) => k.id)).toEqual(['coffee', 'cooking', 'garden', 'fishing', 'treasure', 'refit', 'photo', 'music', 'vinyl']);
   });
 
   it('the coffee: the machine picked up, its pot comes two to five kilometres on; the pot picked up, the beans; then it is whole', () => {
@@ -252,13 +252,25 @@ describe('F6: the plan of a world of version 7 (and v9)', () => {
       for (const w of e.with ?? []) if ('item' in w.thing) expect(hasItem(w.thing.item), `v9:${e.id}`).toBe(true);
       if (e.kit) expect(thingKey(kitDef(e.kit).main)).toBe(thingKey(e.thing));
       if (e.novelty && e.chapter !== undefined) {
-        expect(chapterAt(e.firstKm[0]), `v9:${e.id}`).toBe(e.chapter);
-        expect(chapterAt(e.firstKm[1] - 1e-6), `v9:${e.id}`).toBe(e.chapter);
+        expect(chapterAtV9(e.firstKm[0]), `v9:${e.id}`).toBe(e.chapter);
+        expect(chapterAtV9(e.firstKm[1] - 1e-6), `v9:${e.id}`).toBe(e.chapter);
       }
     }
-    // every set has its entry
-    expect(SCHEDULE_V7.filter((e) => e.kit).map((e) => e.kit).sort()).toEqual(KITS.map((k) => k.id).sort());
-    expect(SCHEDULE_V9.filter((e) => e.kit).map((e) => e.kit).sort()).toEqual(KITS.map((k) => k.id).sort());
+    for (const e of SCHEDULE_V10) {
+      if ('item' in e.thing) expect(hasItem(e.thing.item), `v10:${e.id}`).toBe(true);
+      if ('part' in e.thing) expect(hasPart(e.thing.part), `v10:${e.id}`).toBe(true);
+      for (const w of e.with ?? []) if ('item' in w.thing) expect(hasItem(w.thing.item), `v10:${e.id}`).toBe(true);
+      if (e.kit) expect(thingKey(kitDef(e.kit).main)).toBe(thingKey(e.thing));
+      if (e.novelty && e.chapter !== undefined) {
+        expect(chapterAt(e.firstKm[0]), `v10:${e.id}`).toBe(e.chapter);
+        expect(chapterAt(e.firstKm[1] - 1e-6), `v10:${e.id}`).toBe(e.chapter);
+      }
+    }
+    // every set has its entry (v7/v9: pre-v10 8 kits; v10: all 9 kits incl. vinyl)
+    const legacyKits = KITS.filter((k) => (k.minVersion ?? 7) <= 9).map((k) => k.id).sort();
+    expect(SCHEDULE_V7.filter((e) => e.kit).map((e) => e.kit).sort()).toEqual(legacyKits);
+    expect(SCHEDULE_V9.filter((e) => e.kit).map((e) => e.kit).sort()).toEqual(legacyKits);
+    expect(SCHEDULE_V10.filter((e) => e.kit).map((e) => e.kit).sort()).toEqual(KITS.map((k) => k.id).sort());
   });
 
   it('each chapter\'s new things first turn up within its kilometres, never two within the pace\'s gap', () => {
@@ -283,11 +295,23 @@ describe('F6: the plan of a world of version 7 (and v9)', () => {
       for (const e of SCHEDULE_V9) {
         if (!e.novelty || e.chapter === undefined) continue;
         const km = firsts9.get(e.id)!;
-        const [a, b] = chapterRange(e.chapter);
+        const [a, b] = chapterRangeV9(e.chapter);
         expect(km, `v9 seed ${seed}: ${e.id}`).toBeGreaterThanOrEqual(a);
         expect(km, `v9 seed ${seed}: ${e.id}`).toBeLessThan(b);
       }
       expect(NOVELTY_GAP_KM_V9).toBe(1.5);
+
+      // Also verify v10 zero cross-chapter spills on 0-60 km compact scale
+      const p10 = plan(seed, 65, 'standard', SCHEDULE_V10);
+      const firsts10 = new Map<string, number>();
+      for (const f of p10) if (f.novelty && !firsts10.has(f.entry)) firsts10.set(f.entry, f.s / 1000);
+      for (const e of SCHEDULE_V10) {
+        if (!e.novelty || e.chapter === undefined) continue;
+        const km = firsts10.get(e.id)!;
+        const [a, b] = chapterRange(e.chapter);
+        expect(km, `v10 seed ${seed}: ${e.id}`).toBeGreaterThanOrEqual(a);
+        expect(km, `v10 seed ${seed}: ${e.id}`).toBeLessThan(b);
+      }
     }
   });
 

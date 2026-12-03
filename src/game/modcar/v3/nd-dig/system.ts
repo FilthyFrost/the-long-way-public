@@ -22,9 +22,9 @@ import { hash2, Rng } from '../../../../core/math/rng';
 import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
 import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken } from '../../../../core/modcar/durability';
 import { itemDef, newItem, putInside, type ItemInstance } from '../../../../core/modcar/items';
-import { lootRules, stampWildFound } from '../../../../core/modcar/loot';
+import { isVinylItem, lootRules, stampWildFound } from '../../../../core/modcar/loot';
 import type { Text } from '../../../../core/modcar/types';
-import { beepFor, chestLoot, chestUnder, DETECT, DIG, keyFor, LOCK, ND_CHEST, ND_DETECTOR, ND_KEY, ND_SHOVEL, treasuresOf, type Treasure } from '../../../../core/v3/nd/dig';
+import { beepFor, chestLoot, chestUnder, chestVinylAllowed, DETECT, DIG, keyFor, LOCK, ND_CHEST, ND_DETECTOR, ND_KEY, ND_SHOVEL, treasuresOf, type Treasure } from '../../../../core/v3/nd/dig';
 import type { Site } from '../../../../core/world/sites';
 import { ROAD_HALF } from '../../../../core/world/terrain';
 import { surfaceMaterial } from '../../../render/materials';
@@ -917,13 +917,23 @@ export class NdDig implements System<GameContext>, InteractSource {
       const ver = ctx.world?.rules.version ?? 0;
       const isV8 = ver >= 8;
       const chestS = ctx.world ? ctx.world.spine.sAtX(b.l.x) : 0;
+      const vinylAllowed = chestVinylAllowed(chestS, ver);
+      const allowChestId = (id: string): boolean => {
+        if (ver >= 10 && ctx.withheld?.(id)) return false;
+        if (isVinylItem(id) && ver >= 10 && !vinylAllowed) return false;
+        return true;
+      };
       const own = chestLoot(
         seed,
         false,
         isV8 ? { s: chestS, supply: ctx.supplyScale?.() ?? 1, factors: ctx.supplyFactorsNow?.(), version: ver } : undefined,
-      );
+      ).filter(allowChestId);
       const dealt: string[] = [];
-      for (const deal of chestDealers) dealt.push(...deal(false));
+      for (const deal of chestDealers) {
+        for (const id of (deal as (rare: boolean, chestS?: number) => string[])(false, chestS)) {
+          if (allowChestId(id)) dealt.push(id);
+        }
+      }
       const now = itemNow();
       // Preserve both keepsakes (bobblehead, tape, vinyl) and chestLoot() survival items within the 6-item chest fill cap,
       // prioritizing scarce nd_first_aid and dropping low-priority filler (nd_wooden_hand) first if combined items exceed 6.

@@ -23,8 +23,10 @@ import { newInstance, stockBuild } from '../../src/core/modcar/build';
 import {
   BLUEPRINT_RECIPES,
   CHAPTER_END_KM,
+  CHAPTER_END_KM_V9,
   CHAPTER_KM,
   CHAPTER_KM_V8,
+  CHAPTER_KM_V9,
   RECIPES,
   SHEET_KEPT_M,
   chapterAt,
@@ -159,12 +161,13 @@ afterEach(() => {
 });
 
 describe('Milestone 3 · 1. World v9 Lock, 39 Recipes, Zero Arbitrage, 14 Tires & External Items', () => {
-  it('locks WORLD_VERSION = 9 while keeping v1..v8 frozen and BASE_ITEMS intact', () => {
-    expect(NEWEST_WORLD).toBe(9);
+  it('locks WORLD_VERSION = 10 while keeping v1..v9 frozen and BASE_ITEMS intact', () => {
+    expect(NEWEST_WORLD).toBe(11);
+    expect(rulesFor(10).version).toBe(10);
     expect(rulesFor(9).version).toBe(9);
     expect(rulesFor(8).version).toBe(8);
     expect(rulesFor(9).dealer).not.toBe(rulesFor(8).dealer);
-    expect(() => rulesFor(10 as 1)).toThrow(RangeError);
+    expect(() => rulesFor(12 as 1)).toThrow(RangeError);
     expect(itemCatalogueProblems()).toEqual([]);
 
     // wear_raincoat & nd_recycler registered outside BASE_ITEMS so v3_items.test.ts passes unmodified
@@ -187,23 +190,23 @@ describe('Milestone 3 · 1. World v9 Lock, 39 Recipes, Zero Arbitrage, 14 Tires 
     expect(itemDef(CRATE_PARTS_S).salvage).toEqual({ scrap: 10 });
   });
 
-  it('has exactly 39 recipes (1 open + 37 road [3/6/8/9/8/3] + 1 rare), exact 3310 S / 184 C total, zero arbitrage (< 0.55 * cost), and minKm gating', () => {
-    expect(RECIPES.length).toBe(39);
+  it('has exactly 40 recipes (1 open + 38 road [3/6/8/9/9/3] + 1 rare), exact 3345 S / 185 C total, zero arbitrage (< 0.55 * cost), and minKm gating', () => {
+    expect(RECIPES.length).toBe(40);
     expect(RECIPES.filter((r) => r.open).map((r) => r.id)).toEqual(['scraper_1']);
-    expect(BLUEPRINT_RECIPES.length).toBe(38);
+    expect(BLUEPRINT_RECIPES.length).toBe(39);
     expect(BLUEPRINT_RECIPES.filter((r) => r.rare).map((r) => r.id)).toEqual(['rod_heron']);
 
     const road = BLUEPRINT_RECIPES.filter((r) => !r.rare);
-    expect(road.length).toBe(37);
+    expect(road.length).toBe(38);
     const byChapter = [1, 2, 3, 4, 5, 6].map((c) => road.filter((r) => r.chapter === c).length);
-    expect(byChapter).toEqual([3, 6, 8, 9, 8, 3]);
+    expect(byChapter).toEqual([3, 6, 8, 9, 9, 3]);
 
     const totalScrap = RECIPES.reduce((a, r) => a + (r.cost.scrap ?? 0), 0);
     const totalComp = RECIPES.reduce((a, r) => a + (r.cost.components ?? 0), 0);
-    expect(totalScrap).toBe(3310);
-    expect(totalComp).toBe(184);
+    expect(totalScrap).toBe(3345);
+    expect(totalComp).toBe(185);
 
-    // Zero arbitrage across ALL 39 recipes (strictly < 0.55 * cost on BOTH scrap & components)
+    // Zero arbitrage across ALL 40 recipes (strictly < 0.55 * cost on BOTH scrap & components)
     for (const r of RECIPES) {
       const sv = salvageOfMade(r.makes);
       const costS = r.cost.scrap ?? 0;
@@ -224,23 +227,25 @@ describe('Milestone 3 · 1. World v9 Lock, 39 Recipes, Zero Arbitrage, 14 Tires 
     expect(itemDef('rod_sea').salvage).toMatchObject({ components: 8 });
     expect(itemDef('fishing_creel').salvage).toMatchObject({ scrap: 8 });
 
-    // 6-chapter scale & SHEET_KEPT_M = 6000
-    expect(CHAPTER_KM).toEqual([0, 0, 14, 35, 60, 90, 125]);
-    expect(CHAPTER_END_KM).toBe(150);
-    expect(SHEET_KEPT_M).toBe(6_000);
-    expect(chapterAt(150)).toBe(6);
+    // v10 6-chapter scale (0-60 km) & SHEET_KEPT_M = 3500; frozen v9 scale preserved
+    expect(CHAPTER_KM).toEqual([0, 0, 8, 16, 26, 36, 48]);
+    expect(CHAPTER_END_KM).toBe(60);
+    expect(CHAPTER_KM_V9).toEqual([0, 0, 14, 35, 60, 90, 125]);
+    expect(CHAPTER_END_KM_V9).toBe(150);
+    expect(SHEET_KEPT_M).toBe(3_500);
+    expect(chapterAt(60)).toBe(6);
     expect(chapterAt(999)).toBe(6);
-    expect(chapterRange(6)).toEqual([125, 150]);
+    expect(chapterRange(6)).toEqual([48, 60]);
 
-    // minKm gating on nextBlueprint() and sheetAt()
+    // minKm gating on nextBlueprint() and sheetAt() (v10: van_recycler minKm = 37 km)
     const ch1to4AndEarly5 = new Set(
-      road.filter((r) => r.chapter <= 4 || r.id === 'charger' || r.id === 'wheel_road').map((r) => r.id),
+      road.filter((r) => r.chapter <= 4 || ['bat_house', 'roof_solar', 'charger', 'wheel_road'].includes(r.id)).map((r) => r.id),
     );
-    expect(nextBlueprint(5, ch1to4AndEarly5, undefined, 90)).toBeNull();
-    expect(nextBlueprint(5, ch1to4AndEarly5, undefined, 92)?.id).toBe('van_recycler');
+    expect(nextBlueprint(5, ch1to4AndEarly5, undefined, 36)).toBeNull();
+    expect(nextBlueprint(5, ch1to4AndEarly5, undefined, 37)?.id).toBe('van_recycler');
     const kept = new Map<string, { r: string; s: number }>();
-    expect(sheetAt('s90', 5, 90_000, ch1to4AndEarly5, kept)).toBeNull();
-    expect(sheetAt('s92', 5, 92_000, ch1to4AndEarly5, kept)?.id).toBe('van_recycler');
+    expect(sheetAt('s36', 5, 36_000, ch1to4AndEarly5, kept)).toBeNull();
+    expect(sheetAt('s37', 5, 37_000, ch1to4AndEarly5, kept)?.id).toBe('van_recycler');
 
     // Zero ghost IDs in SCHEDULE_V9, VEHICLE_STEPS_V9, SIDE_VEHICLES
     expect(scheduleOf(9)).toBe(SCHEDULE_V9);
@@ -253,29 +258,29 @@ describe('Milestone 3 · 1. World v9 Lock, 39 Recipes, Zero Arbitrage, 14 Tires 
     for (const sf of SIDE_VEHICLES) expect(FRAMES.some((f) => f.id === sf), sf).toBe(true);
   });
 
-  it('calibrates all 14 real tires exactly per §8.1 and GAS_FULL = 360 s', () => {
+  it('calibrates all 14 real tires exactly per v10 compact pacing and GAS_FULL = 360 s', () => {
     const expectedLives: Record<string, number> = {
-      tire_road: 55,
-      tire_whitewall: 48,
-      tire_eco: 72,
-      tire_at: 70,
-      tire_offroad: 62,
-      tire_mud: 56,
-      tire_snow: 48,
-      tire_studded: 44,
-      tire_sport: 38,
-      tire_slick: 24,
-      tire_truck: 85,
-      tire_tractor: 98,
-      tire_moto: 44,
-      tire_moto_off: 34,
+      tire_road: 38,
+      tire_whitewall: 33,
+      tire_eco: 46,
+      tire_at: 48,
+      tire_offroad: 48,
+      tire_mud: 44,
+      tire_snow: 36,
+      tire_studded: 34,
+      tire_sport: 28,
+      tire_slick: 18,
+      tire_truck: 55,
+      tire_tractor: 68,
+      tire_moto: 34,
+      tire_moto_off: 28,
     };
     for (const [id, life] of Object.entries(expectedLives)) {
       expect(partDef(id).tire?.life, id).toBe(life);
     }
     expect(OVERLOAD_WEAR_CAP).toBe(1.3);
-    expect(ENGINE_WEAR_KM).toBe(0.0035);
-    expect(ENGINE_WEAR_H).toBe(0.10);
+    expect(ENGINE_WEAR_KM).toBe(0.0055);
+    expect(ENGINE_WEAR_H).toBe(0.06);
     expect(GAS_FULL).toBe(360);
   });
 });
@@ -676,8 +681,8 @@ describe('Milestone 3 · 6. 3-Stage Climate Gate, 2-Tier Thermodynamics & 6-Dim 
     expect(v.cap).toBeLessThanOrEqual(91);
   });
 
-  it('implements 6th needs dimension engines, exact linear supplyFactor(), and RESCUE_MAX_KM = 50 hard weaning', () => {
-    expect(RESCUE_MAX_KM).toBe(50);
+  it('implements 8-dim needs (incl. engines), exact linear supplyFactor(), and endless rescue (RESCUE_MAX_KM = Infinity in v10)', () => {
+    expect(RESCUE_MAX_KM).toBe(Infinity);
     // Linear interpolation bug fix: relaxed [0.85, 1.50] and hard [0.55, 1.15] hit true endpoints!
     expect(supplyFactor('food', 0, 0.85, 1.50)).toBeCloseTo(1.50, 6);
     expect(supplyFactor('food', 400, 0.85, 1.50)).toBeCloseTo(0.85, 6);
@@ -688,18 +693,22 @@ describe('Milestone 3 · 6. 3-Stage Climate Gate, 2-Tier Thermodynamics & 6-Dim 
     expect(lowEng.engines).toBeCloseTo(1.35, 6);
     expect(fullEng.engines).toBeCloseTo(0.70, 6);
 
-    // Rescue weaning at 50 km in v9
-    const at49 = rescueFinds({}, 49_000, { tankFrac: 0.05, cansL: 0, food: 5, water: 5 }, { v9: true, cooldownKm: 20, fuelType: 'diesel' });
+    // Unified petrol rescues remain active past 50 km in v10 (50 km weaning removed)
+    const at49 = rescueFinds({}, 49_000, { tankFrac: 0.05, cansL: 0, food: 5, water: 5 }, { v9: true, cooldownKm: 20, fuelType: 'diesel' as never });
     expect(at49.length).toBe(3);
-    expect(at49.find((f) => f.entry === 'need:fuel')!.thing).toMatchObject({ tool: 'jerrycan', fuel: 'diesel', litres: 10 });
+    expect(at49.find((f) => f.entry === 'need:fuel')!.thing).toMatchObject({ tool: 'jerrycan', fuel: 'petrol', litres: 10 });
 
-    const at51 = rescueFinds({}, 51_000, { tankFrac: 0.05, cansL: 0, food: 5, water: 5 }, { v9: true, cooldownKm: 20, fuelType: 'diesel' });
-    expect(at51).toEqual([]);
+    const at51 = rescueFinds({}, 51_000, { tankFrac: 0.05, cansL: 0, food: 5, water: 5, oilFrac: 0.05, oilCansL: 0 }, { v10: true, cooldownKm: 12, fuelType: 'petrol' });
+    expect(at51.length).toBe(4);
+    expect(at51.find((f) => f.entry === 'need:fuel')!.thing).toMatchObject({ tool: 'jerrycan', fuel: 'petrol', litres: 4 });
+    expect(at51.find((f) => f.entry === 'need:food')!.thing).toMatchObject({ item: 'nd_baked_beans' });
+    expect(at51.find((f) => f.entry === 'need:water')!.thing).toMatchObject({ item: 'drink_water', litres: 0.5 });
+    expect(at51.find((f) => f.entry === 'need:oil')!.thing).toMatchObject({ tool: 'oilcan', litres: 1 });
   });
 });
 
 describe('Milestone 3 · 7. Zelda-Lite Cooking, Pot Pouring, 7th Headlamp Slot, Garden & Durability Rolls', () => {
-  it('enforces WHOLE_PROTEINS (incl. chicken & @fish), perfect buffs (+25% food, +20% buff), and coolant rejection on kit_pot', () => {
+  it('enforces WHOLE_PROTEINS (incl. chicken & @fish), perfect buffs (+12% food v10, +20% buff), and coolant rejection on kit_pot', () => {
     expect(WHOLE_PROTEINS.has('chicken')).toBe(true);
     expect(isWholeProtein('fish_pike')).toBe(true);
     expect(shouldAutoPrep('fry', ['chicken', 'garlic'], 'chicken')).toBe(false);
@@ -709,7 +718,7 @@ describe('Milestone 3 · 7. Zelda-Lite Cooking, Pot Pouring, 7th Headlamp Slot, 
     const perf = cook({ way: 'fry', items: ['beef', 'garlic'], done: 1, stirred: true });
     expect(plain.perfect).toBe(false);
     expect(perf.perfect).toBe(true);
-    expect(perf.food).toBeGreaterThan(plain.food * 1.2);
+    expect(perf.food).toBeGreaterThan(plain.food * 1.1);
     expect(plain.buffs.length).toBeGreaterThan(0);
     expect(perf.buffs.length).toBeGreaterThan(0);
     expect(perf.buffs[0].sec / plain.buffs[0].sec).toBeCloseTo(1.2, 1);
@@ -748,25 +757,25 @@ describe('Milestone 3 · 7. Zelda-Lite Cooking, Pot Pouring, 7th Headlamp Slot, 
     expect(HEADLAMP_SPEC.lamp_old).toMatchObject({ drain: 0.24, range: 6 });
     expect(HEADLAMP_SPEC.lamp_std).toMatchObject({ drain: 0.20, range: 10 });
 
-    // Fuel & torque badges on engines/tanks
+    // Unified petrol fuel & torque badges on engines/tanks (v10: zero diesel/mix2t labels)
     expect(FUEL_BADGE.petrol).toBe('[汽油]');
-    expect(FUEL_BADGE.diesel).toBe('[柴油]');
-    expect(FUEL_BADGE.mix2t).toBe('[混油]');
+    expect(FUEL_BADGE.diesel).toBe('[汽油]');
+    expect(FUEL_BADGE.mix2t).toBe('[汽油]');
     const v8Peak = Math.max(...partDef('eng_v8').engine!.curve.map((p) => p[1]));
     expect(engineTorqueTier(v8Peak).badge).toContain('N·m');
     const engCard = partCard(newInstance('eng_i4d'));
-    expect(engCard.badges.some((b) => b.text === '[柴油]') || engCard.rows.some((r) => r.value.includes('[柴油]'))).toBe(true);
+    expect(engCard.badges.some((b) => b.text === '[汽油]') || engCard.rows.some((r) => r.value.includes('[汽油]'))).toBe(true);
 
-    // Stow-based garden light & 25% growth compression
+    // Stow-based garden light & v10 compact growth pace (480 / 660 / 840 s, POT.lastsS = 800 s)
     expect(vehicleGardenLightFactor('pickup', 'bed')).toBe(1.0);
     expect(vehicleGardenLightFactor('buffalo', 'bed')).toBe(1.0);
     expect(vehicleGardenLightFactor('rv', 'roof')).toBe(1.0);
     expect(vehicleGardenLightFactor('turtle', 'cabin')).toBe(0.6);
     expect(vehicleGardenLightFactor('rv', 'cabin')).toBe(0.6);
     expect(vehicleGardenLightFactor('trailer', 'cabin')).toBe(0.6);
-    expect(growSOf('tomato')).toBe(1100);
-    expect(growSOf('watermelon')).toBe(1600);
-    expect(POT.lastsS).toBe(1750);
+    expect(growSOf('tomato')).toBe(480);
+    expect(growSOf('watermelon')).toBe(840);
+    expect(POT.lastsS).toBe(800);
 
     // Found durability curves (§3.3)
     expect(DURABILITY_SPECS.nd_metal_detector.maxUnits).toBe(480);
@@ -967,9 +976,10 @@ describe('Milestone 3 · 11. Red-Team Round 1 Root-Cause Regression Suite', () =
     expect(itemCard(newItem('nd_polisher')).bars.filter((b) => b.label === '耐久').length).toBe(1);
   });
 
-  it('[BLOCKING-6] frozen v8 worldPlan() uses CHAPTER_KM_V8[2] (12 km) gentleM instead of v9 CHAPTER_KM[2] (14 km)', () => {
+  it('[BLOCKING-6] frozen v8 worldPlan() uses CHAPTER_KM_V8[2] (12 km) gentleM instead of v9 CHAPTER_KM_V9[2] (14 km) or v10 CHAPTER_KM[2] (8 km)', () => {
     expect(CHAPTER_KM_V8[2]).toBe(12);
-    expect(CHAPTER_KM[2]).toBe(14);
+    expect(CHAPTER_KM_V9[2]).toBe(14);
+    expect(CHAPTER_KM[2]).toBe(8);
     const { world: w8 } = modcarWorld(1, { worldVersion: 8 });
     const plan8 = worldPlan(w8, 1, 'standard', 120);
     const places8 = planPlaces(w8, 0, 120_000);

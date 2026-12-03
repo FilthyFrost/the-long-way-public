@@ -31,8 +31,8 @@ TAU = math.tau
 COLORS = {
     'nd_flashlight': (0xc8372f, 0x2f3236), 'nd_polisher': (0x3e7fb0, 0x2f3236), 'nd_shovel': (0x5d8a34, 0x8a5a3c), 'nd_metal_detector': (0xe8a23a, 0x2f3236),
     'nd_crowbar': (0xc8372f, 0x2f3236), 'nd_compass': (0xc89a46, 0x2f3236), 'nd_engine_kit': (0xc94a24, 0xf0ddb0), 'nd_tire_kit': (0x214266, 0xf4c430),
-    'nd_charger': (0x2d4a34, 0x24282c), 'nd_chest_1': (0x8a5a3c, 0x5a5f66), 'nd_chest_2': (0x3e5f8f, 0xd8b04a), 'nd_key_1': (0x6f7a82, 0x5a5f66),
-    'nd_key_2': (0xd8b04a, 0xc8372f),
+    'nd_charger': (0x2d4a34, 0x24282c), 'nd_bat_repair': (0x3b6e8c, 0xe8c25a), 'nd_chest_1': (0x8a5a3c, 0x5a5f66), 'nd_chest_2': (0x3e5f8f, 0xd8b04a),
+    'nd_key_1': (0x6f7a82, 0x5a5f66), 'nd_key_2': (0xd8b04a, 0xc8372f),
 }
 
 
@@ -736,6 +736,122 @@ def nd_engine_kit(P):
     P.views = [('a', 35, 22), ('b', 215, 28)]
 
 
+def nd_bat_repair(P):
+    """Steel-teal rounded zippered battery refurbishment & electrolyte repair kit (~0.15 x 0.34 x 0.23 m, B7):
+    charcoal front emblem badge plate with a raised gold (paint_b) 3D battery + lightning bolt icon and
+    +/- polarity markers, side-strapped distilled electrolyte refill bottle with red spout cap (-Y),
+    brass terminal-post wire cleaning brush & red test probe (+Y), and a top-strapped sculpted chrome
+    10 mm battery terminal spanner cleanly clear of the perimeter zipper."""
+    P.ao_distance = 0.045
+    D, W, Hh = 0.154, 0.340, 0.232
+    # d_rings=False leaves full side-holster height clear for the tall electrolyte bottle & wire brush;
+    # zip_x_frac=0.04 places the zipper tape cleanly behind the top-deck terminal spanner.
+    fx = tactical_pouch(P, D, W, Hh, piping_mat='trim', handle_mat='trim', handle_grip_mat='paint_b',
+                        zip_x_frac=0.04, pull_style='tab', pull_t=(0.28, 0.72), d_rings=False)
+
+    # ---- Reinforced charcoal rubber lower corner guards (grounded at z = 0.000) ----
+    for sy in (-1, 1):
+        N.soft(P, 'bumper_bot', (D * 0.86, 0.038, 0.036), (0.0, sy * (W / 2.0 - 0.014), 0.018), 'rubber', r=0.009)
+
+    # ---- Front charcoal badge plate with gold border pinstripe, corner rivets, battery + bolt emblem ----
+    cy, cz = 0.0, 0.126
+    pw, ph = 0.214, 0.136
+    N.soft(P, 'badge_plate', (0.008, pw, ph), (fx + 0.003, cy, cz), 'trim', r=0.004)
+    b_path = [(fx + 0.0068, y, cz + z) for (y, z) in K.rounded_rect(pw - 0.018, ph - 0.018, 0.013, seg=3)]
+    P.tube('badge_border', b_path, 0.0020, 'paint_b', segs=6, closed=True, sharp=45.0)
+    for sy in (-1, 1):
+        for sz in (-1, 1):
+            P.cyl('badge_rivet', 0.0040, 0.003,
+                  loc=(fx + 0.0075, sy * (pw / 2.0 - 0.018), cz + sz * (ph / 2.0 - 0.018)),
+                  material='alu', axis='X', segs=10, bev=0.0008)
+    # Lower gold front accent stripe beneath badge plate
+    N.soft(P, 'stripe_bot', (0.0045, W * 0.64, 0.013), (fx + 0.0016, 0.0, 0.036), 'paint_b', r=0.002)
+
+    # ---- Raised 3D Car Battery Case + Twin Terminal Posts + Polarity Badges + Lightning Bolt ----
+    bx = fx + 0.0095
+    bw, bh = 0.124, 0.074
+    bz = cz - 0.006
+    N.soft(P, 'bat_outline', (0.0065, bw, bh), (bx, cy, bz), 'paint_b', r=0.0028)
+    P.box('bat_well', (0.0050, bw - 0.016, bh - 0.016), (bx + 0.0018, cy, bz), 'trim', bev=0.0015, segs=1)
+    P.box('bat_lid', (0.0072, bw + 0.006, 0.010), (bx + 0.0004, cy, bz + bh / 2.0 - 0.002), 'paint_b', bev=0.002, segs=1)
+    for sy, mat_cap in ((-1, 'lens_tail'), (1, 'alu')):
+        py = cy + sy * 0.036
+        P.box('bat_post_base', (0.0070, 0.022, 0.014), (bx + 0.0005, py, bz + bh / 2.0 + 0.009), 'paint_b', bev=0.0018, segs=1)
+        P.box('bat_post_cap', (0.0078, 0.014, 0.008), (bx + 0.0010, py, bz + bh / 2.0 + 0.017), mat_cap, bev=0.0015, segs=1)
+    # Crisp '+' (red) on -Y side and '-' (silver) on +Y side inside battery well
+    P.box('plus_h', (0.0038, 0.020, 0.0052), (bx + 0.0044, cy - 0.036, bz + 0.004), 'lens_tail', bev=0.0008, segs=1)
+    P.box('plus_v', (0.0038, 0.0052, 0.020), (bx + 0.0044, cy - 0.036, bz + 0.004), 'lens_tail', bev=0.0008, segs=1)
+    P.box('minus_h', (0.0038, 0.020, 0.0052), (bx + 0.0044, cy + 0.036, bz + 0.004), 'alu', bev=0.0008, segs=1)
+    # Crisp 3D lightning bolt built from two clean convex wedge prisms (guarantees manifold sharp bevels)
+    m_bolt = Matrix.Translation((bx + 0.0050, cy, bz)) @ J.FACE_X
+    for name_b, poly_b in (
+        ('bolt_upper', [(0.004, 0.025), (-0.014, -0.001), (0.005, -0.001)]),
+        ('bolt_lower', [(-0.005, 0.001), (0.014, 0.001), (-0.006, -0.025)]),
+    ):
+        bm_b = bmesh.new()
+        K.bm_prism(bm_b, poly_b, 0.0064, matrix=m_bolt)
+        bmesh.ops.recalc_face_normals(bm_b, faces=bm_b.faces[:])
+        P.mesh(name_b, bm_b, 'paint_b', bev=0.0008, segs=1)
+
+    # ---- Left Side (-Y) Holster: Distilled Electrolyte Refill Bottle with Red Pour Spout ----
+    sy_l = -W / 2.0
+    ex = -0.006
+    ey = sy_l - 0.025
+    # Two snug elastic holster bands sized cleanly outside the r=0.0205 bottle (4 mm margin, zero poke-through)
+    for lz in (0.072, 0.128):
+        P.box('acid_loop', (0.050, 0.052, 0.015), (ex, sy_l - 0.024, lz), 'trim', bev=0.003, segs=1)
+    bottle_prof = [
+        (0.0, 0.046), (0.0185, 0.046), (0.0205, 0.050), (0.0205, 0.136),
+        (0.0178, 0.148), (0.0105, 0.156), (0.0105, 0.168), (0.0, 0.168),
+    ]
+    P.lathe('electrolyte_bottle', bottle_prof, loc=(ex, ey, 0.0), material='ceramic', segs=20, sharp=50.0)
+    # Gold hazard label band & blue electrolyte sight-gauge window tucked cleanly between the two straps
+    P.cyl('bottle_label', 0.0210, 0.034, loc=(ex, ey, 0.100), material='paint_b', segs=20, bev=0.001)
+    P.box('bottle_level', (0.0024, 0.0055, 0.030), (ex + 0.0206, ey, 0.100), 'cap_water', bev=None)
+    # Red safety screw collar & pointed electrolyte filler spout cap (cleanly below pouch shoulder)
+    P.cyl('bottle_cap', 0.0124, 0.013, loc=(ex, ey, 0.172), material='lens_tail', segs=16, bev=0.002)
+    P.cyl('bottle_spout', 0.0080, 0.024, loc=(ex, ey, 0.190), material='lens_tail', segs=12, r2=0.0030, bev=0.001)
+
+    # ---- Right Side (+Y) Holster: Brass Terminal Cleaning Brush + Compact Red Test Probe ----
+    sy_r = W / 2.0
+    for lz in (0.074, 0.128):
+        P.box('brush_loop', (0.072, 0.034, 0.015), (-0.005, sy_r + 0.016, lz), 'trim', bev=0.0028, segs=1)
+    # Battery-post wire brush (rubber grip, steel ferrule, warm brass cap_oil bristle head & lower reamer cone)
+    bx_r, by_r = -0.022, sy_r + 0.015
+    P.cyl('brush_handle', 0.0098, 0.086, loc=(bx_r, by_r, 0.095), material='rubber', segs=14, bev=0.003)
+    P.cyl('brush_ferrule', 0.0106, 0.013, loc=(bx_r, by_r, 0.144), material='steel', segs=14, bev=0.0015)
+    P.cyl('brush_bristles', 0.0102, 0.030, loc=(bx_r, by_r, 0.165), material='cap_oil', segs=14, r2=0.0088, bev=0.002)
+    P.cyl('post_reamer', 0.0118, 0.018, loc=(bx_r, by_r, 0.046), material='steel', segs=14, bev=0.002)
+    # Companion red voltage test probe tucked cleanly beside the brush
+    px_r, py_r = 0.014, sy_r + 0.014
+    P.cyl('probe_red', 0.0065, 0.076, loc=(px_r, py_r, 0.104), material='lens_tail', segs=12, bev=0.002)
+    P.cyl('probe_tip', 0.0022, 0.024, loc=(px_r, py_r, 0.154), material='chrome', segs=8, r2=0.0008, bev=None)
+    P.cyl('probe_lead', 0.0038, 0.024, loc=(px_r, py_r, 0.056), material='rubber', segs=8, bev=0.001)
+
+    # ---- Top Front Deck: Strapped Sculpted Chrome 10 mm Battery Terminal Spanner (clear of zipper!) ----
+    rx, rz = D * 0.27, Hh + 0.0085
+    for sy in (-0.044, 0.044):
+        P.box('spanner_strap', (0.022, 0.018, 0.018), (rx, sy, rz - 0.002), 'trim', bev=0.003, segs=1)
+        P.cyl('spanner_snap', 0.0035, 0.0025, loc=(rx, sy, rz + 0.0075), material='alu', segs=10, bev=None)
+    # Sculpted open-end jaw (-Y) + fluted chrome shank + 10 mm hex box-end ring (+Y)
+    P.box('spanner_bar', (0.011, 0.120, 0.0052), (rx, 0.0, rz), 'chrome', bev=0.0014, segs=1)
+    P.box('spanner_flute', (0.0046, 0.088, 0.0016), (rx, 0.0, rz + 0.0024), 'steel', bev=None)
+    P.cyl('spanner_ring', 0.0145, 0.0064, loc=(rx, 0.068, rz), material='chrome', segs=18, bev=0.0014)
+    P.cyl('spanner_bore', 0.0074, 0.0074, loc=(rx, 0.068, rz), material='trim', segs=6, bev=None)
+    # Clean C-shaped open-end jaw in XY plane (-Y end) via bm_prism
+    jaw_xy = [
+        (-0.008, -0.054), (-0.014, -0.063), (-0.013, -0.079), (-0.0065, -0.082),
+        (-0.0065, -0.069), (0.0, -0.065), (0.0065, -0.069), (0.0065, -0.082),
+        (0.013, -0.079), (0.014, -0.063), (0.008, -0.054),
+    ]
+    bm_jaw = bmesh.new()
+    K.bm_prism(bm_jaw, jaw_xy, 0.0062, matrix=Matrix.Translation((rx, 0.0, rz)))
+    bmesh.ops.recalc_face_normals(bm_jaw, faces=bm_jaw.faces[:])
+    P.mesh('spanner_jaw', bm_jaw, 'chrome', bev=0.0012, segs=1)
+
+    P.views = [('a', 35, 22), ('b', 215, 28)]
+
+
 # ------------------------------------------------------------------------------------------------ the chests and their keys
 
 def chest(P, ornate):
@@ -835,6 +951,7 @@ MODELS = {
     'nd_engine_kit': nd_engine_kit,
     'nd_tire_kit': nd_tire_kit,
     'nd_charger': nd_charger,
+    'nd_bat_repair': nd_bat_repair,
     'nd_chest_1': nd_chest_1,
     'nd_chest_2': nd_chest_2,
     'nd_key_1': nd_key_1,

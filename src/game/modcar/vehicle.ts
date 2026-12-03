@@ -9,13 +9,20 @@ import { roofZoneOf, zonesOf, type CargoZone } from '../../core/modcar/cargo';
 import { ambientHeatFloor, ModSystems, type ModEnv } from '../../core/modcar/systems';
 import type { Build } from '../../core/modcar/types';
 import { DECK } from '../../core/v3/nd/tapes';
+import { WheelFit } from '../../core/vehicle/mods';
 import { VehicleSim, type VehicleInput } from '../../core/vehicle/sim';
 import type { VehicleSpec } from '../../core/vehicle/spec';
-import type { Ground } from '../../core/world/ground';
+import type { Ground, GroundSample } from '../../core/world/ground';
+import type { Solid, SolidSource } from '../../core/world/solids';
 import { VehicleSolid } from '../../core/onfoot/vehicle';
 import { VehicleWalkSolids } from '../../core/modcar/vehicleSolids';
 import { CarView } from './carView';
+import { FLOOR_STEP, INDOOR_FLOOR_STEP, isDriveFloor, overSolid, type FloorGround } from './floorGround';
 import type { Carrier } from './loose';
+
+function isFloorGround(g: Ground): g is FloorGround {
+  return typeof (g as Partial<FloorGround>).sampleAt === 'function';
+}
 
 const IDLE: VehicleInput = { steer: 0, throttle: 0, brake: 0, handbrake: 0 };
 
@@ -107,6 +114,65 @@ export class ModVehicle implements Carrier {
   private readonly envBuf: ModEnv = { ambientC: 15, dark: false, rain: 0, sun: 1 };
   private readonly frameZones: readonly CargoZone[];
   private readonly radioMountId: string | null;
+  /** B5: underlying solid source wrapped by `floorFilter` so floor slabs under this vehicle never act as horizontal walls */
+  private rawSolids: SolidSource | null = null;
+  private readonly liftScratch: Solid[] = [];
+  private activeFloorGround: FloorGround | null = null;
+  /** B5: zero-alloc vehicle-aware ground proxy feeding pitched local wheel/chassis height at `(x, z)` to FloorGround.sampleAt */
+  private readonly vehGround: Ground = {
+    sample: (x: number, z: number, out: GroundSample): void => {
+      const sim = this.sim;
+      const b = this.scratchBasis;
+      sim.basis(b);
+      const dx = x - sim.px;
+      const dz = z - sim.pz;
+      // Project (x, z) onto pitched/rolled chassis plane clamped to the wheel span so uphill wheels on steep ramps keep true underside height without amplifying long bumper overhangs
+      let minHx = 0;
+      let maxHx = 0;
+      let refY = -Infinity;
+      for (let i = 0; i < sim.wheels.length; i++) {
+        const w = sim.wheels[i];
+        if (w.hx < minHx) minHx = w.hx;
+        if (w.hx > maxHx) maxHx = w.hx;
+        if (w.contact && w.cy > refY) refY = w.cy;
+      }
+      const rawX = dx * b[0] + dz * b[2];
+      const localX = rawX < minHx ? minHx : rawX > maxHx ? maxHx : rawX;
+      const localZ = dx * b[6] + dz * b[8];
+      const cgBottom = sim.py + sim.spec.body.bottom;
+      const localBottom = sim.py + b[1] * localX + b[4] * sim.spec.body.bottom + b[7] * localZ;
+      const bodyBottom = Math.max(cgBottom, localBottom);
+      if (refY === -Infinity) refY = sim.py + b[1] * localX - sim.spec.cgHeight + b[7] * localZ;
+      this.activeFloorGround!.sampleAt(x, z, out, refY, bodyBottom);
+    },
+  };
+  /** B5: zero-alloc solid filter ignoring floor slabs beneath wheels/chassis or along a connected garage ramp */
+  private readonly floorFilter: SolidSource = {
+    solidsNear: (x: number, z: number, r: number, out: Solid[]): void => {
+      const raw = this.rawSolids;
+      if (!raw) return;
+      const start = out.length;
+      raw.solidsNear(x, z, r, out);
+      const bodyBottom = this.sim.py + this.sim.spec.body.bottom;
+      const rampCap = bodyBottom + INDOOR_FLOOR_STEP;
+      let rampMaxY = -Infinity;
+      let onRamp = false;
+      for (let i = start; i < out.length; i++) {
+        const s = out[i];
+        if (!s.floor || !s.tag.endsWith(':ramp') || s.y1 > rampCap) continue;
+        if (s.y1 > rampMaxY) rampMaxY = s.y1;
+        if (!onRamp && this.footprintOverSolid(s)) onRamp = true;
+      }
+      const connectedRampY = onRamp ? rampMaxY : -Infinity;
+      let write = start;
+      for (let i = start; i < out.length; i++) {
+        const s = out[i];
+        if (s.floor && this.shouldIgnoreFloorAsWall(s, connectedRampY)) continue;
+        out[write++] = s;
+      }
+      out.length = write;
+    },
+  };
 
   get frame(): THREE.Object3D {
     return this.view.root;
@@ -336,6 +402,148 @@ export class ModVehicle implements Carrier {
     return e;
   }
 
+  /** B5: true if vehicle center or any wheel footprint lies horizontally over `s`. */
+  private overFloorSolid(s: Solid): boolean {
+    const sim = this.sim;
+    if (overSolid(s, sim.px, sim.pz)) return true;
+    const b = this.scratchBasis;
+    sim.basis(b);
+    for (let i = 0; i < sim.wheels.length; i++) {
+      const w = sim.wheels[i];
+      const wx = sim.px + b[0] * w.hx + b[3] * w.hy + b[6] * w.hz;
+      const wz = sim.pz + b[2] * w.hx + b[5] * w.hy + b[8] * w.hz;
+      if (overSolid(s, wx, wz)) return true;
+    }
+    return false;
+  }
+
+  /** B5: true if vehicle center, wheels, or front/rear bumper overhangs lie horizontally over `s` (for ramp-approach detection). */
+  private footprintOverSolid(s: Solid): boolean {
+    if (this.overFloorSolid(s)) return true;
+    const sim = this.sim;
+    const b = this.scratchBasis;
+    const bd = sim.spec.body;
+    const fx = b[0];
+    const fz = b[2];
+    const fOff = bd.centerX + bd.halfLength;
+    const rOff = bd.centerX - bd.halfLength;
+    if (overSolid(s, sim.px + fx * fOff, sim.pz + fz * fOff)) return true;
+    if (overSolid(s, sim.px + fx * rOff, sim.pz + fz * rOff)) return true;
+    return false;
+  }
+
+  /**
+   * B5: true when a `floor: true` solid should be ignored as a horizontal wall obstacle for this vehicle:
+   * - drivable `:ramp` slices within climbable height (never wall-block overhangs during forward/reverse/fast ramp climbing);
+   * - directly beneath the vehicle's center or wheels (prevents sloped-garage & sunk cars from being ejected sideways);
+   * - drivable apron/garage floor connected to a `:ramp` the vehicle footprint is actively climbing;
+   * - procedural `:building` floor slabs (always surrounded by non-floor walls except at open gates/doors);
+   * - or within steppable kerb clearance (`FLOOR_STEP`) of the vehicle's current supporting height.
+   * Non-floor solids (walls, lift posts, doorway lintels) and high outdoor platforms (porches, jetties, docks, exposed apron sides)
+   * remain solid horizontal barriers.
+   */
+  private shouldIgnoreFloorAsWall(s: Solid, connectedRampY: number): boolean {
+    const sim = this.sim;
+    const bodyBottom = sim.py + sim.spec.body.bottom;
+    const drive = isDriveFloor(s);
+    if (s.tag.endsWith(':ramp')) return s.y1 <= bodyBottom + INDOOR_FLOOR_STEP;
+    if (this.overFloorSolid(s)) {
+      const maxOver = drive ? bodyBottom + INDOOR_FLOOR_STEP : Math.max(bodyBottom + 0.18, sim.py + 0.15);
+      if (s.y1 <= maxOver) return true;
+    }
+    if (drive && connectedRampY > -Infinity && s.y1 <= Math.min(connectedRampY + FLOOR_STEP, bodyBottom + INDOOR_FLOOR_STEP)) {
+      return true;
+    }
+    if (s.tag.endsWith(':building') && s.y1 <= bodyBottom + INDOOR_FLOOR_STEP) return true;
+    if (s.tag.endsWith(':prefab') && s.y1 - s.y0 < 0.08) return false;
+    let wheelRef = -Infinity;
+    for (let i = 0; i < sim.wheels.length; i++) {
+      const w = sim.wheels[i];
+      if (w.contact && w.cy > wheelRef) wheelRef = w.cy;
+    }
+    if (wheelRef === -Infinity) wheelRef = sim.py - sim.spec.cgHeight;
+    const ceiling = drive ? Math.max(wheelRef + FLOOR_STEP, bodyBottom + 0.25) : wheelRef + FLOOR_STEP;
+    return s.y1 <= ceiling;
+  }
+
+  /**
+   * B5: Vertically lift this vehicle cleanly onto `floorY` if its chassis or wheels are sunk below `floorY`
+   * (e.g. indoor garage spawn or legacy save migration). Preserves (x, z), yaw, handbrake, and cargo without sideways push.
+   */
+  liftAboveFloor(floorY: number): boolean {
+    if (!Number.isFinite(floorY)) return false;
+    const sim = this.sim;
+    const bd = sim.spec.body;
+    sim.basis(this.scratchBasis);
+    const upright = this.scratchBasis[4] >= 0.5;
+    const bodyBottom = sim.py + bd.bottom;
+    const bodyRide = floorY - bd.bottom + 0.03;
+    const nWheels = sim.wheels.length;
+    let mounted = 0;
+    let wheelRideSum = 0;
+    let eqSum = 0;
+    for (let i = 0; i < nWheels; i++) {
+      const w = sim.wheels[i];
+      if ((sim.mods.wheelFit[i] ?? w.fit) === WheelFit.None) {
+        eqSum += bodyRide;
+        continue;
+      }
+      mounted++;
+      const rad = Math.max(0.08, w.baseRadius + (sim.mods.radiusOffset[i] ?? 0));
+      const cornerRide = floorY - (w.hy - w.travel + w.staticComp - rad) + 0.03;
+      wheelRideSum += cornerRide;
+      eqSum += cornerRide;
+    }
+    const wheelRide = mounted > 0 ? wheelRideSum / mounted : bodyRide;
+    const eqRide = nWheels > 0 ? eqSum / nWheels : bodyRide;
+    const targetPy = upright ? Math.max(bodyRide, mounted >= nWheels ? wheelRide : eqRide) : floorY + Math.max(Math.abs(bd.bottom), Math.abs(bd.top)) + 0.05;
+    const sunkBody = upright ? bodyBottom < floorY - 0.03 : sim.py < targetPy - 0.05;
+    const sunkWheels = upright && mounted > 0 && sim.py < eqRide - 0.12;
+    if (!sunkBody && !sunkWheels) return false;
+    sim.py = targetPy;
+    sim.ppy = targetPy;
+    sim.vx = 0;
+    sim.vy = 0;
+    sim.vz = 0;
+    sim.avx = 0;
+    sim.avy = 0;
+    sim.avz = 0;
+    sim.speed = 0;
+    sim.vForward = 0;
+    for (let i = 0; i < nWheels; i++) {
+      const w = sim.wheels[i];
+      w.comp = w.staticComp;
+      w.prevComp = w.staticComp;
+      w.compRate = 0;
+      if (w.contact && w.cy < floorY) w.cy = floorY;
+    }
+    this.awake = Math.max(this.awake, 3);
+    return true;
+  }
+
+  /** B5: Before running physics on a stationary/slow vehicle, rescue it vertically if genuinely sunk inside a flat indoor floor slab (never on sloped `:ramp` slices). */
+  private autoLiftIfSunk(): boolean {
+    const raw = this.rawSolids;
+    if (!raw) return false;
+    const sim = this.sim;
+    if (sim.speed > 0.6) return false;
+    sim.basis(this.scratchBasis);
+    if (this.scratchBasis[4] < 0.5) return false;
+    const bodyBottom = sim.py + sim.spec.body.bottom;
+    const near = this.liftScratch;
+    near.length = 0;
+    raw.solidsNear(sim.px, sim.pz, 0.5, near);
+    let top = -Infinity;
+    for (let i = 0; i < near.length; i++) {
+      const s = near[i];
+      if (!isDriveFloor(s) || s.tag.endsWith(':ramp') || s.y1 <= top || !overSolid(s, sim.px, sim.pz)) continue;
+      if (s.y1 > bodyBottom + 0.14 && s.y1 - bodyBottom <= INDOOR_FLOOR_STEP) top = s.y1;
+    }
+    near.length = 0;
+    if (top === -Infinity) return false;
+    return this.liftAboveFloor(top);
+  }
+
   /** step the simulation and the systems (input = the driver's, or none) */
   step(dt: number, ground: Ground, env: ModEnv, input: VehicleInput | null): void {
     const driven = input !== null;
@@ -359,7 +567,22 @@ export class ModVehicle implements Carrier {
       if (passiveSys) this.sys.update(dt, sEnv);
       return;
     }
-    const n = this.sim.update(dt, input ?? IDLE, ground);
+    // B5: wrap vehicle solids so floor slabs underfoot never eject the car sideways, and lift legacy sunk cars first
+    if (this.sim.solids && this.sim.solids !== this.floorFilter) {
+      this.rawSolids = this.sim.solids;
+      this.sim.solids = this.floorFilter;
+    } else if (!this.sim.solids) {
+      this.rawSolids = null;
+    }
+    this.autoLiftIfSunk();
+    let stepGround = ground;
+    if (isFloorGround(ground)) {
+      this.activeFloorGround = ground;
+      stepGround = this.vehGround;
+    } else {
+      this.activeFloorGround = null;
+    }
+    const n = this.sim.update(dt, input ?? IDLE, stepGround);
     this.sys.update(n * this.sim.h, sEnv);
     if (driven || this.sys.running || this.sim.speed > 0.05) this.awake = Math.max(this.awake, 1.5);
     else this.awake -= dt;
@@ -428,4 +651,32 @@ export class ModVehicle implements Carrier {
     }
     return c;
   }
+}
+
+const LIFT_QUERY: Solid[] = [];
+
+/**
+ * B5 legacy save migration & indoor spawn helper:
+ * If `v` sits over an indoor/garage `floor: true` slab (`:building`, `:apron`, `:ramp`, or wide `:prefab` ground slab)
+ * and its chassis or wheels are sunk below the slab top, lifts it cleanly vertically onto the floor without sideways push.
+ * Accepts an explicit `floorY: number`, a `FloorGround`, or any `SolidSource`.
+ */
+export function liftAboveFloor(v: ModVehicle, floorOrSource: number | FloorGround | SolidSource): boolean {
+  if (typeof floorOrSource === 'number') return v.liftAboveFloor(floorOrSource);
+  const sim = v.sim;
+  const bodyBottom = sim.py + sim.spec.body.bottom;
+  if ('driveFloorTop' in floorOrSource) {
+    const top = floorOrSource.driveFloorTop(sim.px, sim.pz, bodyBottom + INDOOR_FLOOR_STEP);
+    return Number.isFinite(top) && top > -Infinity ? v.liftAboveFloor(top) : false;
+  }
+  LIFT_QUERY.length = 0;
+  floorOrSource.solidsNear(sim.px, sim.pz, 0.5, LIFT_QUERY);
+  let top = -Infinity;
+  for (let i = 0; i < LIFT_QUERY.length; i++) {
+    const s = LIFT_QUERY[i];
+    if (!isDriveFloor(s) || s.y1 <= top || !overSolid(s, sim.px, sim.pz)) continue;
+    if (s.y1 - bodyBottom <= INDOOR_FLOOR_STEP) top = s.y1;
+  }
+  LIFT_QUERY.length = 0;
+  return top > -Infinity ? v.liftAboveFloor(top) : false;
 }

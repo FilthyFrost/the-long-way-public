@@ -63,6 +63,10 @@ export interface CoastRun {
 const SEA_END_V5 = 900;
 /** (world version 5) how far into a place the shore comes in to the road, past the blend with the place before (m) */
 const RUN_IN_V5 = 700;
+/** (world version 10) continuous-s coast constants scaled for 1.7 km scenic chapters */
+export const COAST_FADE_V10 = 280;
+const RUN_IN_V10 = 200;
+const SEA_END_V10 = 350;
 
 /** one sea: the chapter it lies along, and the stretches where the road runs on its shore */
 export interface Coast {
@@ -79,6 +83,8 @@ export interface Coast {
   cliff: number;
   /** over how long the far coast leaves for the horizon at its ends (m) */
   fade?: number;
+  /** (world version 10) over how long the shore comes in from the far coast to the road at either end of a run (m) */
+  runFade?: number;
 }
 
 /** what the sea does to one point of the land */
@@ -123,6 +129,12 @@ export class SeaPlan {
     if (c !== undefined) return c;
     c = null;
     const plan = this.spine.plan;
+    // (world version 10: continuous arc-length coast for 1.7 km chapters, unblocking chapter 0 random coastal starts)
+    if (plan.rules.version >= 10) {
+      c = this.seaOfRunV10(chapter);
+      this.seas.set(chapter, c);
+      return c;
+    }
     // (world version 5: one sea along a run of places by it, the shore at the road through the heart of each)
     if (plan.rules.version >= 5) {
       c = this.seaOfRun(chapter);
@@ -252,6 +264,65 @@ export class SeaPlan {
     return { chapter: c0, s0: plan.starts[c0] + 250, s1: plan.starts[c1 + 1] - 250, side, level, seed, runs, cliff: cliffMost, fade: SEA_END_V5 };
   }
 
+  /**
+   * (world version 10) Continuous arc-length coast generation for 1.7 km chapters: avoids hard alignment to
+   * LAND_SLOT = 1250 m (which dropped short chapters to 0% sea) and unblocks chapter === 0 so 0 km random coastal
+   * starts open directly onto the ocean.
+   */
+  private seaOfRunV10(chapter: number): Coast | null {
+    const plan = this.spine.plan;
+    if (chapter < 0 || !seaAlong(BIOMES[plan.biomeOf(chapter)])) return null;
+    let c0 = chapter;
+    while (c0 > 0 && seaAlong(BIOMES[plan.biomeOf(c0 - 1)])) c0--;
+    if (c0 !== chapter) return this.seaOf(c0);
+    let c1 = chapter;
+    while (c1 < chapter + 16 && seaAlong(BIOMES[plan.biomeOf(c1 + 1)])) c1++;
+    plan.biomeOf(c1 + 2);
+    const h = hash2(c0, 0x5ea7, this.seed);
+    const side = h & 0x10000 ? 1 : -1;
+    const seed = hash2(c0, 0x5ea8, this.seed);
+    const runs: CoastRun[] = [];
+    let level = Infinity;
+    let cliffMost = 0;
+    // Merge consecutive coastal chapters with matching cliff height into a single continuous CoastRun
+    // (avoiding a sharp headland slit across borders), while separating cliff changes cleanly via runIn.
+    for (let ch = c0; ch <= c1; ) {
+      const cliff = BIOMES[plan.biomes[ch]].cliff ?? 0;
+      let endCh = ch;
+      while (endCh < c1 && Math.abs((BIOMES[plan.biomes[endCh + 1]].cliff ?? 0) - cliff) < 0.5) endCh++;
+      const segStart = plan.starts[ch];
+      const segEnd = plan.starts[endCh + 1];
+      const segLen = segEnd - segStart;
+      const runInStart = Math.min(RUN_IN_V10, (plan.starts[ch + 1] - segStart) * 0.15);
+      const runInEnd = Math.min(RUN_IN_V10, (segEnd - plan.starts[endCh]) * 0.15);
+      const s0 = ch === 0 ? Math.max(120, segStart + runInStart) : segStart + runInStart;
+      const s1 = segEnd - runInEnd;
+      if (s1 - s0 >= 240 && segLen >= 240) {
+        let low = Infinity;
+        for (let s = s0; s <= s1; s += 25) {
+          this.spine.at(s, st);
+          if (st.y < low) low = st.y;
+        }
+        level = Math.min(level, low - (cliff > 0 ? cliff : 5.5 + 4 * (((hash2(ch, 0x5ea9, this.seed) >>> 8) & 0xff) / 255)));
+        cliffMost = Math.max(cliffMost, cliff);
+        // Midpoint-aligned slot indices so k0..k1 match slots whose midpoints fall inside [s0, s1]
+        // (falling back to the run midpoint's slot for sub-slot chapterScale < 1).
+        let k0 = Math.max(0, Math.ceil(s0 / LAND_SLOT - 0.5));
+        let k1 = Math.floor(s1 / LAND_SLOT - 0.5);
+        if (k1 < k0) {
+          k0 = k1 = Math.max(0, Math.floor(((s0 + s1) * 0.5) / LAND_SLOT));
+        }
+        runs.push({ k0, k1, s0, s1, cliff });
+      }
+      ch = endCh + 1;
+    }
+    if (!runs.length) return null;
+    const seaS0 = c0 === 0 ? 40 : plan.starts[c0] + 60;
+    const seaS1 = plan.starts[c1 + 1] - 60;
+    const fade = Math.min(SEA_END_V10, (seaS1 - seaS0) * 0.25);
+    return { chapter: c0, s0: seaS0, s1: seaS1, side, level, seed, runs, cliff: cliffMost, fade, runFade: COAST_FADE_V10 };
+  }
+
   /** the cliff the road runs along at arc length s (m; 0: a low shore, or no run there) */
   static cliffAt(c: Coast, s: number): number {
     if (!c.cliff) return 0;
@@ -278,8 +349,21 @@ export class SeaPlan {
   coastOf(k: number): Coast | null {
     if (k < 0) return null;
     const c = this.seaAt((k + 0.5) * LAND_SLOT);
-    if (!c) return null;
-    for (const r of c.runs) if (k >= r.k0 && k <= r.k1) return c;
+    if (c) {
+      for (const r of c.runs) if (k >= r.k0 && k <= r.k1) return c;
+    }
+    if (this.spine.plan.rules.version >= 10) {
+      // Short scaled v10 chapters (chapterScale < 1) can lie wholly between two slot midpoints:
+      // check chapters spanning [k * LAND_SLOT, (k + 1) * LAND_SLOT) for a run anchored to slot k.
+      const plan = this.spine.plan;
+      const ch0 = plan.chapterAt(k * LAND_SLOT);
+      const ch1 = plan.chapterAt((k + 1) * LAND_SLOT - 1);
+      for (let ch = ch0; ch <= ch1; ch++) {
+        const sc = this.seaOf(ch);
+        if (!sc) continue;
+        for (const r of sc.runs) if (k >= r.k0 && k <= r.k1) return sc;
+      }
+    }
     return null;
   }
 
@@ -301,10 +385,12 @@ export class SeaPlan {
 
   /** how fully the coast is at the road at arc length s: 0 away from the runs … 1 along them */
   static weight(c: Coast, s: number): number {
+    const rf = c.runFade;
     let w = 0;
     for (const r of c.runs) {
       if (s <= r.s0 || s >= r.s1) continue;
-      const q = smoothstep(r.s0, r.s0 + COAST_FADE, s) * (1 - smoothstep(r.s1 - COAST_FADE, r.s1, s));
+      const f = rf !== undefined ? Math.min(rf, (r.s1 - r.s0) * 0.45) : COAST_FADE;
+      const q = smoothstep(r.s0, r.s0 + f, s) * (1 - smoothstep(r.s1 - f, r.s1, s));
       if (q > w) w = q;
     }
     return w;

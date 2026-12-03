@@ -29,6 +29,8 @@ export interface RegionRun {
   readonly k1: number;
   /** how many of its stretches hold an anchored landform */
   readonly features: number;
+  /** (world version 10) allow the chapter's first stretch k0 to hold an anchored landform in short runs (k1 - k0 <= 2) */
+  readonly allowFirst?: boolean;
 }
 
 const SALT_QUIET = 0x0d21;
@@ -61,7 +63,8 @@ export function featureSlots(seed: number, run: RegionRun): number[] {
   const want = run.features;
   if (want <= 0) return [];
   const cand: number[] = [];
-  for (let k = run.k0 + 1; k < run.k1; k++) cand.push(k);
+  const start = run.allowFirst && run.k1 - run.k0 <= 2 ? run.k0 : run.k0 + 1;
+  for (let k = start; k < run.k1; k++) cand.push(k);
   // a shuffle by hash (Fisher-Yates with a hash per step: the same for the same region and seed)
   for (let i = cand.length - 1; i > 0; i--) {
     const j = (hash2(run.chapter * 64 + i, SALT_FEATURE, seed | 0) >>> 8) % (i + 1);
@@ -90,6 +93,13 @@ export function isFeatureSlot(seed: number, run: RegionRun, k: number): boolean 
 export function runAt(plan: ChapterPlan, k: number, features = 0): RegionRun {
   const slot = plan.rules.slot;
   const c = plan.chapterAt((k + 0.5) * slot);
+  if (plan.rules.version >= 10) {
+    // Exact half-open slot range whose midpoints (i + 0.5) * slot lie in [starts[c], starts[c + 1]):
+    // guarantees every slot k in chapter c receives the identical RegionRun regardless of chapterScale.
+    const k0 = Math.max(0, Math.ceil(plan.starts[c] / slot - 0.5));
+    const k1 = Math.max(k0 + 1, Math.ceil(plan.starts[c + 1] / slot - 0.5));
+    return { chapter: c, k0, k1, features, allowFirst: k1 - k0 <= 2 };
+  }
   return { chapter: c, k0: Math.round(plan.starts[c] / slot), k1: Math.round(plan.starts[c + 1] / slot), features };
 }
 

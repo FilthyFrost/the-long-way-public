@@ -1,23 +1,56 @@
 /**
- * Day clock. Real time maps to the hour of day unevenly on purpose: dawn, the golden hour and
- * the blue hour pass slowly, plain night passes quickly — the best light stays on screen longest.
+ * Day clock (C4): 24h closed-loop sun/moon orbit (exact 00:00 === 24:00 continuity) and a smooth
+ * 40-minute pacing curve where dawn, golden hour and blue hour linger (~150 s dawn transition)
+ * and deep night passes smoothly without piecewise velocity snaps.
  */
 import { clamp, smoothstep } from '../math/util';
 
 const DEG = Math.PI / 180;
 
-/** [fraction of the day cycle, hour] — hours run 5.5 → 29.5 (= 5.5 next morning) */
-const KEYS: readonly [number, number][] = [
-  [0.0, 5.5], // first light
-  [0.125, 7.5], // end of the golden morning   (5 min of a 40 min day)
-  [0.475, 17.6], // working day               (14 min)
-  [0.65, 19.25], // golden evening and sunset  (7 min for under two hours of clock)
-  [0.735, 20.0], // blue hour                  (3.4 min)
-  [1.0, 29.5], // night                        (11 min)
-];
-
 export const SUNRISE = 6.0;
 export const SUNSET = 19.0;
+
+/** cycle anchor hour: phase 0 === 05:30, phase 1 === 29:30 (5:30 next morning) */
+const DAY_START = 5.5;
+const CURVE_STEPS = 1440;
+const NOON = (SUNRISE + SUNSET) / 2;
+const HALF_DAY_PHI = (Math.PI * (SUNSET - SUNRISE)) / 24;
+/** exact C∞ Fourier perturbation mapping [SUNRISE, SUNSET] -> [0, π] and [SUNSET, SUNRISE+24] -> [π, 2π] */
+const ORBIT_PERTURB = (Math.PI / 2 - HALF_DAY_PHI) / Math.sin(HALF_DAY_PHI);
+
+function dist24(a: number, b: number): number {
+  let d = (((a - b) % 24) + 24) % 24;
+  if (d > 12) d -= 24;
+  return d;
+}
+
+/** Smooth periodic real-time pacing weight (relative real seconds per game hour). */
+function paceWeight(h: number): number {
+  const gauss = (c: number, s: number): number => {
+    const u = dist24(h, c) / s;
+    return Math.exp(-0.5 * u * u);
+  };
+  return 40 + 185 * gauss(5.85, 1.1) + 64 * gauss(12.5, 3.7) + 270 * gauss(18.7, 1.05);
+}
+
+/** Cumulative normalized phase table over [DAY_START, DAY_START + 24], 1 game minute per bin. */
+const CUM_PHASE = (() => {
+  const arr = new Float64Array(CURVE_STEPS + 1);
+  const dh = 24 / CURVE_STEPS;
+  let sum = 0;
+  for (let i = 0; i < CURVE_STEPS; i++) {
+    const h0 = DAY_START + i * dh;
+    const h1 = h0 + dh;
+    const hm = h0 + 0.5 * dh;
+    // Simpson integration on each 1-minute bin
+    sum += ((paceWeight(h0) + 4 * paceWeight(hm) + paceWeight(h1)) * dh) / 6;
+    arr[i + 1] = sum;
+  }
+  const inv = 1 / sum;
+  for (let i = 1; i < CURVE_STEPS; i++) arr[i] *= inv;
+  arr[CURVE_STEPS] = 1;
+  return arr;
+})();
 
 export class SkyState {
   /** hour of day, 0–24 */
@@ -37,6 +70,8 @@ export class SkyState {
   night = 0;
   /** true while the sun is past its highest point */
   afternoon = false;
+  /** C4 smooth morning tint weight: 0 → 1 over 01:00–04:00, 1 over 04:00–10:30, 1 → 0 over 10:30–14:30 */
+  morningWeight = 0;
   /** the moon's phase: 0 new … 0.5 full … 1 (a month of MOON_DAYS days; V1, docs/V3/nodes/V1-light.md) */
   moonPhase = 0.5;
 }
@@ -60,28 +95,27 @@ export class DayClock {
   /** fraction of the cycle at which the clock shows `hour` */
   static phaseOfHour(hour: number): number {
     let h = ((hour % 24) + 24) % 24;
-    if (h < 5.5) h += 24;
-    for (let i = 1; i < KEYS.length; i++) {
-      if (h <= KEYS[i][1]) {
-        const [p0, h0] = KEYS[i - 1];
-        const [p1, h1] = KEYS[i];
-        return p0 + ((h - h0) / (h1 - h0)) * (p1 - p0);
-      }
-    }
-    return 0;
+    if (h < DAY_START) h += 24;
+    const u = ((h - DAY_START) / 24) * CURVE_STEPS;
+    const i = Math.min(CURVE_STEPS - 1, Math.max(0, Math.floor(u)));
+    const f = u - i;
+    return CUM_PHASE[i] + (CUM_PHASE[i + 1] - CUM_PHASE[i]) * f;
   }
 
   static hourOfPhase(phase: number): number {
     const p = phase - Math.floor(phase);
-    for (let i = 1; i < KEYS.length; i++) {
-      if (p <= KEYS[i][0]) {
-        const [p0, h0] = KEYS[i - 1];
-        const [p1, h1] = KEYS[i];
-        const h = h0 + ((p - p0) / (p1 - p0)) * (h1 - h0);
-        return h >= 24 ? h - 24 : h;
-      }
+    let lo = 0;
+    let hi = CURVE_STEPS - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (CUM_PHASE[mid] <= p) lo = mid;
+      else hi = mid - 1;
     }
-    return 5.5;
+    const p0 = CUM_PHASE[lo];
+    const p1 = CUM_PHASE[lo + 1];
+    const f = p1 > p0 ? (p - p0) / (p1 - p0) : 0;
+    const h = DAY_START + ((lo + f) / CURVE_STEPS) * 24;
+    return h >= 24 ? h - 24 : h;
   }
 
   /** jump so that time `t` shows `hour` */
@@ -118,8 +152,11 @@ export class DayClock {
   }
 
   static skyAtHour(hour: number, maxElevation: number, out: SkyState): void {
+    const h24 = ((hour % 24) + 24) % 24;
     out.hour = hour;
-    const th = (Math.PI * (hour - SUNRISE)) / (SUNSET - SUNRISE);
+    // C4 closed-loop 24h orbit: daytime [SUNRISE, SUNSET] sweeps [0, π], night sweeps [π, 2π], exact 00:00 === 24:00 continuity
+    const phi = (2 * Math.PI * (h24 - NOON)) / 24;
+    const th = Math.PI / 2 + phi + ORBIT_PERTURB * Math.sin(phi);
     const me = maxElevation * DEG;
     // the sun travels a tilted circle: east (+x) at sunrise, high towards +z at noon, west at sunset
     const c = Math.cos(th);
@@ -128,7 +165,7 @@ export class DayClock {
     out.sunY = s * Math.sin(me);
     out.sunZ = s * Math.cos(me);
     out.sunElev = Math.asin(clamp(out.sunY, -1, 1));
-    // the moon rides roughly opposite, on a lower arc
+    // the moon rides roughly opposite on the same 24h closed loop (zero midnight jump)
     const tm = th + Math.PI * 0.94;
     const mm = 44 * DEG;
     out.moonX = Math.cos(tm) * 0.92;
@@ -140,6 +177,7 @@ export class DayClock {
     out.moonZ /= ml;
     out.daylight = smoothstep(-6 * DEG, 9 * DEG, out.sunElev);
     out.night = 1 - smoothstep(-13 * DEG, -3 * DEG, out.sunElev);
-    out.afternoon = hour > (SUNRISE + SUNSET) / 2 && hour < SUNSET + 3;
+    out.afternoon = h24 > NOON && h24 < SUNSET + 3;
+    out.morningWeight = smoothstep(1, 4, h24) * (1 - smoothstep(10.5, 14.5, h24));
   }
 }

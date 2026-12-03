@@ -15,6 +15,7 @@ import { MATERIAL_IDS, MATERIALS, type Material } from '../../core/modcar/items'
 import { BUFFS, type ActiveBuff } from '../../core/v3/cooking/buffs';
 import type { BuffId } from '../../core/v3/cooking/types';
 import { materialIcon } from './craftUi';
+import { playUiSfx } from './uiAudio';
 
 const CSS = `
 .mc-vit { position: absolute; left: 22px; top: 20px; display: flex; align-items: flex-start; gap: 10px; z-index: 2; pointer-events: none; color: #fff; }
@@ -643,8 +644,16 @@ export class DeathCard {
     this.el.innerHTML = `<div class="card mc-frame"><h2>你倒下了</h2><div class="why">${esc(why)}</div>${
       points.length ? `<div class="pts">${points.map((p, i) => `<button data-i="${i}"><span>${esc(p.label)}</span><span>${esc(p.ago)}</span></button>`).join('')}</div>` : '<div class="none">还没有恢复点（每五分钟存一个）。</div>'
     }<button class="alt" data-fresh="1"><span>回主界面</span><span>新游戏、别的存档在那里</span></button></div>`;
-    this.el.querySelectorAll('button[data-i]').forEach((b) => b.addEventListener('click', () => pick(Number((b as HTMLElement).dataset.i))));
-    this.el.querySelector('button[data-fresh]')?.addEventListener('click', () => fresh());
+    this.el.querySelectorAll('button[data-i]').forEach((b) =>
+      b.addEventListener('click', () => {
+        playUiSfx('ui_confirm');
+        pick(Number((b as HTMLElement).dataset.i));
+      }),
+    );
+    this.el.querySelector('button[data-fresh]')?.addEventListener('click', () => {
+      playUiSfx('ui_back');
+      fresh();
+    });
     // (a frame later, so the fade runs)
     requestAnimationFrame(() => this.el.classList.add('on'));
   }

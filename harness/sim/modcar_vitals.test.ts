@@ -43,11 +43,13 @@ describe('ModCar vitals', () => {
     expect(j.stamina).toBeCloseTo(88, 5);
   });
 
-  it('food lasts about 76 minutes and water about 58; at nothing they take life: hunger 1 every 6 s (ten minutes), thirst 1 every 3 s (five)', () => {
+  it('food lasts ~25.3 minutes and water ~19.3 (v10 3x); at nothing they take life: hunger 1 every 6 s (ten minutes), thirst 1 every 3 s (five)', () => {
     const v = newVitals();
     run(v, 600);
-    expect(v.food).toBeCloseTo(100 - (100 / (76 * 60)) * 600, 1);
-    expect(v.water).toBeCloseTo(100 - (100 / (58 * 60)) * 600, 1);
+    expect(VITALS.foodDrain).toBeCloseTo((100 / (76 * 60)) * 3, 9);
+    expect(VITALS.waterDrain).toBeCloseTo((100 / (58 * 60)) * 3, 9);
+    expect(v.food).toBeCloseTo(100 - (100 / (76 * 60)) * 3 * 600, 1);
+    expect(v.water).toBeCloseTo(100 - (100 / (58 * 60)) * 3 * 600, 1);
     v.food = 0;
     v.water = 50;
     expect(run(v, 30).hurt).toBe(5);
@@ -252,14 +254,14 @@ describe('ModCar vitals', () => {
     v.hp = 50;
     eat(v, 30, 4);
     run(v, 5.1);
-    expect(v.food).toBeCloseTo(90 - (100 / (76 * 60)) * 5.1, 1);
+    expect(v.food).toBeCloseTo(90 - VITALS.foodDrain * 5.1, 1);
     // (its four, and +1/60s passive regen in the while)
     expect(v.hp).toBeCloseTo(54 + 5.1 / 60, 1);
     const w = newVitals();
     w.water = 20;
     drink(w, 'water', 0.33);
     run(w, 5.1);
-    expect(w.water).toBeCloseTo(53 - 0.03 * 5.1, 1);
+    expect(w.water).toBeCloseTo(53 - VITALS.waterDrain * 5.1, 1);
   });
 
   it("medicine: painkillers at once and never over one's health, a warming patch warms cold body", () => {

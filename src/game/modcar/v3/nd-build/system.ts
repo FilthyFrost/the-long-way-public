@@ -17,9 +17,13 @@ import type { Text } from '../../../../core/modcar/types';
 import { ND_BUILDINGS, type CardDoor, type CardLamp, type CardSpin, type CardSwitch, type NdBuilding } from '../../../../core/v3/nd/cards';
 import { ND_KEY } from '../../../../core/v3/nd/dig';
 import { ND_CROWBAR, PRY, priesLeft, pryBites, pryFound, pryS, spendPry, unlockWithKey, type PryState } from '../../../../core/v3/nd/pry';
+import { BIOMES } from '../../../../core/world/biomes';
+import type { PrefabSolid } from '../../../../core/world/prefabs';
 import type { Site, SiteObject } from '../../../../core/world/sites';
 import { Solid, solidWithin, type SolidSource } from '../../../../core/world/solids';
+import type { World } from '../../../../core/world/terrain';
 import { cloneModel, placeGlb, type Model } from '../../assets';
+import { notifyStartBiome } from '../../garageOutdoors';
 import { flicker, makeFire } from '../../nd/fire';
 import { makeHalo, makePool } from '../../nd/glow';
 import type { GarageDevice } from '../../garageStub';
@@ -30,7 +34,17 @@ import { mergeCarParts } from '../../../render/carMerge';
 import { blip, ndAudio } from '../../nd/kit';
 import { registerItemCardLines, type ItemCard } from '../../itemInfo';
 import { PLACE_GLOSS } from '../../siteArt';
-import type { CarLook } from '../../../render/carMaterials';
+import { carMaterialName, type CarLook } from '../../../render/carMaterials';
+import { surfaceMaterial } from '../../../render/materials';
+import { PaintBuilder } from '../../../scene/paintBuilder';
+import {
+  activeBuildingWeatheringMode,
+  BUILDING_WEATHERING,
+  isBuildingWeatheringEnabled,
+  setBuildingWeatheringMode,
+  setSiteHeightSampler,
+  type BuildingWeatheringMode,
+} from '../../../scene/siteBuild';
 
 /** a building is drawn within this of one (m, past its own reach), dropped beyond FAR */
 const NEAR = 460;
@@ -109,6 +123,36 @@ const NEON = 0xff5f45;
 const BULB = 0xfff1c8;
 const TUBE = 0xeef5ff;
 
+/** Depth (m) that ND prefab foundation skirts, piers, stairs, and ramp toes embed below terrain (E2/B5). */
+const ND_EMBED = 0.32;
+
+/** ND prefab IDs included in `'sample'` mode (the 民房 / house + starter garage sample set; excludes `motel`). */
+export const ND_WEATHERING_SAMPLE_PREFABS = new Set(['cabin', 'starter', 'commune']);
+
+/**
+ * Sample-first ND prefab weathering helper (E3).
+ * Follows `BUILDING_WEATHERING` in `siteBuild.ts` so toggling `'off' | 'sample' | 'all'` (or `?weathering=...`)
+ * updates both procedural buildings and ND prefabs in lockstep.
+ */
+export function isNdBuildingWeatheringEnabled(site: Site): boolean {
+  const mode = activeBuildingWeatheringMode();
+  if (mode === 'off') return false;
+  if (mode === 'all') return true;
+  // (the second sample is the kit buildings' — stains drawn on their walls, scene/wallStains.ts: nothing of the first here)
+  if (mode === 'v2') return false;
+  if (!isBuildingWeatheringEnabled(site.kind)) return false;
+  if (site.prefab && !ND_WEATHERING_SAMPLE_PREFABS.has(site.prefab)) return false;
+  return true;
+}
+
+interface DrawnStats {
+  skirts: number;
+  piers: number;
+  stairs: number;
+  ramps: number;
+  weathered: boolean;
+}
+
 interface Drawn {
   site: Site;
   o: SiteObject;
@@ -132,6 +176,14 @@ interface Drawn {
   rest: number;
   /** its look's colours and wear (what a merged leaf carries in its vertices) */
   tone: { paint: number; paint2: number; dirt: number; rust: number; wear: number };
+  /** single merged mesh for E2 foundation skirts/piers/stairs, B5 garage ramps, and E3 weathered detail props */
+  extraMesh: THREE.Mesh | null;
+  /** dynamic stair & B5 drivable garage ramp floor solids served via NdBuildings.solidsNear / floorAt */
+  extraSolids: Solid[];
+  /** cloned geometries created for per-vertex E3 weathering (disposed on drop/dispose) */
+  ownedGeos: THREE.BufferGeometry[];
+  /** diagnostic summary for Wave 4C/4D harness */
+  stats: DrawnStats;
 }
 
 /** the doors of a building merged once they have all been still this long (s) */
@@ -205,6 +257,10 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
   private glowMat: THREE.MeshBasicMaterial | null = null;
   private readonly warm = new THREE.Color(1.0, 0.72, 0.42);
   private readonly dark = new THREE.Color(0, 0, 0);
+  private boundWorld: World | null = null;
+  private extraMat: THREE.ShaderMaterial | null = null;
+  /** cached B5 stepped drivable ramp solids for nearby procedural garage/gate buildings */
+  private readonly procRamps = new Map<string, { x: number; z: number; reach: number; solids: Solid[] }>();
 
   /** the save's part */
   readonly slice: SaveSlice<Saved> = {
@@ -244,6 +300,7 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
+    this.syncWorldSampler(ctx.world);
     ctx.addSolids(this);
     // (the ND modules' own sounds through the game's master bus)
     ndAudio(ctx.audio);
@@ -256,13 +313,45 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
     };
   }
 
-  /** the highest prefab floor at (x, z) not above fromY (−∞: none) */
+  private syncWorldSampler(world: World | null): void {
+    if (world === this.boundWorld) return;
+    this.boundWorld = world;
+    this.procRamps.clear();
+    setSiteHeightSampler(world ? (x, z) => world.heightAt(x, z) : null);
+    if (world) {
+      const bIdx = world.spine.plan.biomeOf(0);
+      notifyStartBiome(BIOMES[bIdx] ?? 'plains');
+    } else {
+      notifyStartBiome(null);
+    }
+  }
+
+  private sharedExtraMat(): THREE.ShaderMaterial {
+    if (!this.extraMat) {
+      this.extraMat = surfaceMaterial({ vertexColors: true, brush: 0.7, snowCap: 0 });
+      this.extraMat.name = 'nd-build:terrain-access';
+    }
+    return this.extraMat;
+  }
+
+  /** the highest prefab floor (including E2 dynamic stairs & B5 garage ramps) at (x, z) not above fromY (−∞: none) */
   floorAt(x: number, z: number, fromY: number): number {
     let top = -Infinity;
     for (const d of this.drawn.values()) {
       const s = d.site;
-      if (Math.hypot(x - s.x, z - s.z) > s.reach + 2) continue;
+      if (Math.hypot(x - s.x, z - s.z) > s.reach + 4) continue;
       for (const sd of s.solids) {
+        if (!sd.floor || sd.y1 > fromY + 0.05 || sd.y1 <= top) continue;
+        if (solidWithin(sd, x, z, 0)) top = sd.y1;
+      }
+      for (const sd of d.extraSolids) {
+        if (!sd.floor || sd.y1 > fromY + 0.05 || sd.y1 <= top) continue;
+        if (solidWithin(sd, x, z, 0)) top = sd.y1;
+      }
+    }
+    for (const pr of this.procRamps.values()) {
+      if (Math.hypot(x - pr.x, z - pr.z) > pr.reach + 5) continue;
+      for (const sd of pr.solids) {
         if (!sd.floor || sd.y1 > fromY + 0.05 || sd.y1 <= top) continue;
         if (solidWithin(sd, x, z, 0)) top = sd.y1;
       }
@@ -332,6 +421,7 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
     if ((this.checkT -= dt) > 0) return;
     this.checkT = CHECK_EVERY;
     const world = ctx.world;
+    this.syncWorldSampler(world);
     if (!world) return;
     const w = ctx.player.walker;
     const px = ctx.seated ? ctx.seated.sim.px : w.x;
@@ -339,10 +429,25 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
     const s = world.spine.sAtX(px);
     this.sites.length = 0;
     world.sites.between(s - FAR - 200, s + FAR + 200, this.sites);
+    const keepProc = new Set<string>();
     for (const site of this.sites) {
-      if (!site.prefab || this.drawn.has(site.id)) continue;
-      if (Math.hypot(site.x - px, site.z - pz) - site.reach > NEAR) continue;
-      this.draw(site, ctx);
+      const dist = Math.hypot(site.x - px, site.z - pz) - site.reach;
+      if (site.prefab) {
+        if (!this.drawn.has(site.id) && dist <= NEAR) this.draw(site, ctx);
+        continue;
+      }
+      // B5: maintain stepped drivable ramp floor solids for nearby procedural garage/gate buildings
+      if (dist <= NEAR) {
+        keepProc.add(site.id);
+        if (!this.procRamps.has(site.id)) {
+          const solids = buildProceduralGarageRampSolids(site, world);
+          if (solids.length) this.procRamps.set(site.id, { x: site.x, z: site.z, reach: site.reach, solids });
+        }
+      }
+    }
+    for (const id of [...this.procRamps.keys()]) {
+      const pr = this.procRamps.get(id)!;
+      if (!keepProc.has(id) && Math.hypot(pr.x - px, pr.z - pz) - pr.reach > FAR) this.procRamps.delete(id);
     }
     for (const [id, d] of [...this.drawn]) {
       if (Math.hypot(d.site.x - px, d.site.z - pz) - d.site.reach > FAR) this.drop(id, d);
@@ -358,8 +463,39 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
     root.rotation.y = -o.yaw;
     ctx.core.scene.add(root);
     ctx.core.place(root, o.x, o.y, o.z);
-    const d: Drawn = { site, o, b, root, look: null, doors: [], lamps: [], devices: [], ready: false, batch: null, batched: new Set(), rest: 0, tone: { paint: 0, paint2: 0, dirt: 0, rust: 0, wear: 0 } };
+    const d: Drawn = {
+      site,
+      o,
+      b,
+      root,
+      look: null,
+      doors: [],
+      lamps: [],
+      devices: [],
+      ready: false,
+      batch: null,
+      batched: new Set(),
+      rest: 0,
+      tone: { paint: 0, paint2: 0, dirt: 0, rust: 0, wear: 0 },
+      extraMesh: null,
+      extraSolids: [],
+      ownedGeos: [],
+      stats: { skirts: 0, piers: 0, stairs: 0, ramps: 0, weathered: false },
+    };
     this.drawn.set(site.id, d);
+    // E2/B5/E3: sample actual terrain per corner/leg/door immediately so foundation skirts, dynamic stairs,
+    // drivable garage ramps, and their floor solids exist even before the async GLB finishes streaming.
+    if (ctx.world) {
+      const built = buildNdTerrainAccess(d, ctx.world);
+      d.extraSolids = built.solids;
+      d.stats = built.stats;
+      if (built.geometry) {
+        const mesh = new THREE.Mesh(built.geometry, this.sharedExtraMat());
+        mesh.name = `nd-build:access:${site.id}`;
+        d.root.add(mesh);
+        d.extraMesh = mesh;
+      }
+    }
     // its doors, switches and fixed building beds work before the model is in (their solids from the card)
     for (const cd of b.geo.doors) d.doors.push(this.door(d, cd));
     for (const sw of b.geo.switches) d.devices.push(this.switchDevice(d, sw));
@@ -387,6 +523,11 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
     const look = this.mats.look(`nd:${d.site.id}`, { ...d.tone, matte: PLACE_GLOSS });
     const model = cloneModel(m);
     applyMaterials(model, look);
+    // E3: sample-first cel-shaded localized vertex weathering (0 extra draw calls; enabled first on house & garage)
+    if (isNdBuildingWeatheringEnabled(d.site)) {
+      applyNdVertexWeathering(model, look, d.b.geo, d.site.seed, d.site.s, d.ownedGeos);
+      d.stats.weathered = true;
+    }
     d.root.add(model);
     d.look = look;
     // the doors' leaves: the model's movers, hung shut or as they were left
@@ -534,6 +675,14 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
   private drop(id: string, d: Drawn): void {
     if (d.ready) for (const w of this.watchers) w.dropped(id);
     this.unbatchDoors(d);
+    if (d.extraMesh) {
+      d.extraMesh.removeFromParent();
+      d.extraMesh.geometry.dispose();
+      d.extraMesh = null;
+    }
+    for (const g of d.ownedGeos) g.dispose();
+    d.ownedGeos.length = 0;
+    d.extraSolids.length = 0;
     d.root.removeFromParent();
     this.mats.drop(`nd:${id}`);
     for (const dev of d.devices) {
@@ -879,7 +1028,14 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
 
   solidsNear(x: number, z: number, r: number, out: Solid[]): void {
     // (a sliding lid and a tilting one stand in no doorway: what they close is the card's own solid)
-    for (const d of this.drawn.values()) for (const door of d.doors) if (!door.card.slide && !door.card.tilt && door.t < SHUT && solidWithin(door.solid, x, z, r)) out.push(door.solid);
+    for (const d of this.drawn.values()) {
+      for (const door of d.doors) if (!door.card.slide && !door.card.tilt && door.t < SHUT && solidWithin(door.solid, x, z, r)) out.push(door.solid);
+      for (const sd of d.extraSolids) if (solidWithin(sd, x, z, r)) out.push(sd);
+    }
+    for (const pr of this.procRamps.values()) {
+      if (Math.hypot(x - pr.x, z - pr.z) > pr.reach + r + 5) continue;
+      for (const sd of pr.solids) if (solidWithin(sd, x, z, r)) out.push(sd);
+    }
   }
 
   // ------------------------------------------------------------------ lamps
@@ -1138,15 +1294,648 @@ export class NdBuildings implements System<GameContext>, InteractSource, SolidSo
       }
       if (!d && on) this.lit.add(site);
     },
+    /** E3 weathering mode & sample inspection hook for Wave 4D before/after capture */
+    weathering: (): {
+      mode: BuildingWeatheringMode;
+      sampleKinds: string[];
+      samplePrefabs: string[];
+      drawn: { site: string; prefab: string; kind: string; weathered: boolean }[];
+    } => ({
+      mode: activeBuildingWeatheringMode(),
+      sampleKinds: [...BUILDING_WEATHERING.sampleKinds],
+      samplePrefabs: [...ND_WEATHERING_SAMPLE_PREFABS],
+      drawn: [...this.drawn.values()].map((d) => ({ site: d.site.id, prefab: d.site.prefab, kind: d.site.kind, weathered: d.stats.weathered })),
+    }),
+    /** Switch E3 weathering mode live and re-stream drawn buildings so Wave 4D can capture before/after shots */
+    setWeatheringMode: (mode: BuildingWeatheringMode): void => {
+      setBuildingWeatheringMode(mode);
+      if (!this.ctx) return;
+      const sites = [...this.drawn.values()].map((d) => d.site);
+      for (const [id, d] of [...this.drawn]) this.drop(id, d);
+      for (const site of sites) this.draw(site, this.ctx);
+    },
+    /** E2/B5 diagnostic hook: foundation skirts, piers, dynamic stairs, and garage ramps built for drawn prefabs */
+    foundations: (): {
+      site: string;
+      prefab: string;
+      skirts: number;
+      piers: number;
+      stairs: number;
+      ramps: number;
+      extraSolids: number;
+    }[] =>
+      [...this.drawn.values()].map((d) => ({
+        site: d.site.id,
+        prefab: d.site.prefab,
+        skirts: d.stats.skirts,
+        piers: d.stats.piers,
+        stairs: d.stats.stairs,
+        ramps: d.stats.ramps,
+        extraSolids: d.extraSolids.length,
+      })),
   };
 
   dispose(): void {
     for (const [id, d] of [...this.drawn]) this.drop(id, d);
+    this.procRamps.clear();
+    setSiteHeightSampler(null);
+    notifyStartBiome(null);
+    this.boundWorld = null;
     this.glowGeo?.dispose();
     this.glowMat?.dispose();
+    this.extraMat?.dispose();
+    this.extraMat = null;
     for (const m of this.litMats.values()) m.dispose();
     this.litMats.clear();
   }
+}
+
+// ------------------------------------------------------------------ E2 foundations/stairs, B5 garage ramps, E3 weathering
+
+const ND_CONCRETE = 0xb4afa1;
+const ND_CONCRETE_D = 0x948f83;
+const ND_WOOD_D = 0x765c40;
+const ND_STONE = 0x8a877f;
+const ND_RUBBLE = 0x7d6b5b;
+const ND_OIL = 0x262524;
+
+/** Transform local building `(u, v)` to world `(x, z)` matching `sites.ts` (`o.yaw`). */
+function localToWorld(o: SiteObject, u: number, v: number): [number, number] {
+  const c = Math.cos(o.yaw);
+  const s = Math.sin(o.yaw);
+  return [o.x + c * u - s * v, o.z + s * u + c * v];
+}
+
+function groundRel(world: World, o: SiteObject, u: number, v: number): number {
+  const [wx, wz] = localToWorld(o, u, v);
+  const dy = world.heightAt(wx, wz) - o.y;
+  return Number.isFinite(dy) ? Math.max(-8, Math.min(3, dy)) : 0;
+}
+
+/** Create a world-space `Solid` from building-local `(u, v, hx, hz, turn, y0, y1, floor)`. */
+function makeLocalSolid(o: SiteObject, u: number, v: number, hx: number, hz: number, turn: number, y0: number, y1: number, floor: boolean, tag: string): Solid {
+  const [wx, wz] = localToWorld(o, u, v);
+  return new Solid().set(wx, wz, hx, hz, o.yaw + turn, o.y + y0, o.y + y1, floor, tag);
+}
+
+/** Highest walkable card floor top near `(u, v)` within `[yRef - 0.55, yRef + 0.28]` (`-Infinity` if none). */
+function cardFloorTopAt(solids: readonly PrefabSolid[], u: number, v: number, yRef: number): number {
+  let best = -Infinity;
+  for (const sd of solids) {
+    if (!sd.floor) continue;
+    if (sd.y1 < yRef - 0.55 || sd.y1 > yRef + 0.28) continue;
+    const du = u - sd.u;
+    const dv = v - sd.v;
+    const t = sd.turn ?? 0;
+    const ct = Math.cos(t);
+    const st = Math.sin(t);
+    const lu = du * ct + dv * st;
+    const lv = -du * st + dv * ct;
+    if (Math.abs(lu) <= sd.hx + 0.06 && Math.abs(lv) <= sd.hz + 0.06 && sd.y1 > best) best = sd.y1;
+  }
+  return best;
+}
+
+/** Whether a non-floor wall solid blocks building-local `(u, v)` at height `y + 0.8`. */
+function hasCardWallAt(solids: readonly PrefabSolid[], u: number, v: number, y: number): boolean {
+  const probeY = y + 0.8;
+  for (const sd of solids) {
+    if (sd.floor || sd.y0 > probeY || sd.y1 < probeY) continue;
+    const du = u - sd.u;
+    const dv = v - sd.v;
+    const t = sd.turn ?? 0;
+    const ct = Math.cos(t);
+    const st = Math.sin(t);
+    const lu = du * ct + dv * st;
+    const lv = -du * st + dv * ct;
+    const hz = sd.hz === 0 ? sd.hx : sd.hz;
+    if (Math.abs(lu) <= sd.hx + 0.08 && Math.abs(lv) <= hz + 0.08) return true;
+  }
+  return false;
+}
+
+/** Append a sloped concrete drivable ramp (visual hull + stepped `floor: true` solids) in building-local space (B5). */
+function addGarageRamp(
+  pb: PaintBuilder,
+  solids: Solid[],
+  o: SiteObject,
+  world: World,
+  uCenter: number,
+  vLip: number,
+  nu: number,
+  nv: number,
+  width: number,
+  floorY: number,
+  tag: string,
+): boolean {
+  // Perpendicular tangent along ramp width (right-hand side looking outward)
+  const tu = -nv;
+  const tv = nu;
+  const halfW = width * 0.5 + 0.18;
+  const gLip = Math.min(
+    groundRel(world, o, uCenter - tu * halfW, vLip + nv * 0.15),
+    groundRel(world, o, uCenter, vLip + nv * 0.15),
+    groundRel(world, o, uCenter + tu * halfW, vLip + nv * 0.15),
+  );
+  const gFar = Math.min(
+    groundRel(world, o, uCenter + nu * 2.2 - tu * halfW, vLip + nv * 2.2 - tv * halfW),
+    groundRel(world, o, uCenter + nu * 2.2, vLip + nv * 2.2),
+    groundRel(world, o, uCenter + nu * 2.2 + tu * halfW, vLip + nv * 2.2 + tv * halfW),
+  );
+  const drop = floorY - Math.min(gLip, gFar);
+  if (drop < 0.04) return false;
+  const rampLen = Math.max(1.9, Math.min(3.4, drop * 5.8 + 1.0));
+  const uToe = uCenter + nu * rampLen;
+  const vToe = vLip + nv * rampLen;
+  const yToeL = Math.min(floorY - 0.02, groundRel(world, o, uToe - tu * halfW, vToe - tv * halfW));
+  const yToeR = Math.min(floorY - 0.02, groundRel(world, o, uToe + tu * halfW, vToe + tv * halfW));
+  const yToeM = Math.min(floorY - 0.02, groundRel(world, o, uToe, vToe));
+  const yBot = Math.min(yToeL, yToeR, yToeM, gLip, floorY - 0.25) - ND_EMBED;
+  // Visual sloped wedge hull in building-local frame
+  pb.hull(
+    [
+      [uCenter - tu * halfW, floorY, vLip - tv * halfW],
+      [uCenter + tu * halfW, floorY, vLip + tv * halfW],
+      [uToe - tu * halfW, yToeL, vToe - tv * halfW],
+      [uToe + tu * halfW, yToeR, vToe + tv * halfW],
+      [uCenter - tu * halfW, yBot, vLip - tv * halfW],
+      [uCenter + tu * halfW, yBot, vLip + tv * halfW],
+      [uToe - tu * halfW, yBot, vToe - tv * halfW],
+      [uToe + tu * halfW, yBot, vToe + tv * halfW],
+    ],
+    ND_CONCRETE,
+  );
+  // Physical stepped `floor: true` solids (each step <= 0.045 m rise so vehicles roll smoothly without undercarriage snag)
+  const steps = Math.max(6, Math.min(12, Math.ceil(drop / 0.042)));
+  const sliceLen = rampLen / steps;
+  const turn = Math.atan2(tv, tu);
+  for (let i = 0; i < steps; i++) {
+    const tMid = (i + 0.5) / steps;
+    const uS = uCenter + nu * (tMid * rampLen);
+    const vS = vLip + nv * (tMid * rampLen);
+    const topY = floorY + (yToeM - floorY) * ((i + 0.35) / steps);
+    solids.push(makeLocalSolid(o, uS, vS, halfW, sliceLen * 0.58, turn, yBot, topY, true, tag));
+  }
+  return true;
+}
+
+/**
+ * E2/B5/E3 builder for an ND prefab:
+ *  - E2: samples actual terrain at every floor slab perimeter, support pier/column, and small base solid,
+ *        building foundation skirts / pier extensions buried 0.32 m below terrain.
+ *  - E2: builds dynamic stairs (+ `floor: true` solids) connecting elevated exterior doors to actual ground.
+ *  - B5: builds concrete drivable entrance ramps (+ stepped `floor: true` solids) at garage bays (`starter`, `factory2`, etc.).
+ *  - E3: adds lightweight cel-shaded weathered detail props when weathering is enabled for this building kind.
+ */
+export function buildNdTerrainAccess(
+  d: Pick<Drawn, 'site' | 'o' | 'b'>,
+  world: World,
+): { geometry: THREE.BufferGeometry | null; solids: Solid[]; stats: DrawnStats } {
+  const pb = new PaintBuilder();
+  const solids: Solid[] = [];
+  const stats: DrawnStats = { skirts: 0, piers: 0, stairs: 0, ramps: 0, weathered: false };
+  const geo = d.b.geo;
+  const o = d.o;
+  const visBottom = -(geo.plinth ?? 0);
+  const tagAccess = `${d.site.id}:access`;
+  const hasFloorSlab = geo.solids.some((sd) => sd.floor && sd.y1 <= 0.65 && sd.y0 <= 0.1 && sd.hx >= 0.4 && sd.hz >= 0.4);
+
+  // 1) E2 — Foundation skirts under all ground-level floor slabs
+  for (const sd of geo.solids) {
+    if (!sd.floor || sd.y1 > 0.65 || sd.y0 > 0.1 || sd.hx < 0.35 || sd.hz < 0.35) continue;
+    const t = sd.turn ?? 0;
+    const ct = Math.cos(t);
+    const st = Math.sin(t);
+    const toUV = (lu: number, lv: number): [number, number] => [sd.u + lu * ct - lv * st, sd.v + lu * st + lv * ct];
+    const samples: [number, number][] = [
+      toUV(-sd.hx, -sd.hz),
+      toUV(sd.hx, -sd.hz),
+      toUV(-sd.hx, sd.hz),
+      toUV(sd.hx, sd.hz),
+      toUV(0, -sd.hz),
+      toUV(0, sd.hz),
+      toUV(-sd.hx, 0),
+      toUV(sd.hx, 0),
+    ];
+    let minG = Infinity;
+    for (const [su, sv] of samples) {
+      const g = groundRel(world, o, su, sv);
+      if (g < minG) minG = g;
+    }
+    if (minG < visBottom - 0.04) {
+      const topY = Math.min(sd.y1 - 0.015, visBottom + 0.06);
+      const botY = minG - ND_EMBED;
+      if (topY > botY + 0.04) {
+        pb.box(sd.u, (topY + botY) * 0.5, sd.v, sd.hx * 2 + 0.06, topY - botY, sd.hz * 2 + 0.06, ND_CONCRETE_D, { ry: -t });
+        stats.skirts++;
+      }
+    }
+  }
+
+  // 2) E2 — Deep piers / leg extensions for tall columns, watchtower/watertower/windmill legs, porch posts
+  for (const sd of geo.solids) {
+    if (sd.floor || sd.y0 > 0.12 || sd.y1 < 1.2) continue;
+    const isRound = sd.hz === 0;
+    const rx = sd.hx;
+    const rz = isRound ? sd.hx : sd.hz;
+    if (Math.max(rx, rz) > 0.7 || Math.min(rx, rz) < 0.02) continue;
+    const g = Math.min(
+      groundRel(world, o, sd.u, sd.v),
+      groundRel(world, o, sd.u - rx, sd.v - rz),
+      groundRel(world, o, sd.u + rx, sd.v + rz),
+    );
+    if (g < visBottom - 0.04) {
+      const topY = Math.min(sd.y1 - 0.05, visBottom + 0.12);
+      const botY = g - ND_EMBED;
+      if (topY > botY + 0.04) {
+        if (isRound) pb.cyl(sd.u, (topY + botY) * 0.5, sd.v, Math.max(0.08, rx), topY - botY, ND_WOOD_D, { segments: 8 });
+        else pb.box(sd.u, (topY + botY) * 0.5, sd.v, rx * 2 + 0.04, topY - botY, rz * 2 + 0.04, ND_CONCRETE_D, { ry: -(sd.turn ?? 0) });
+        stats.piers++;
+      }
+    }
+  }
+
+  // 3) E2 — Zero-plinth small/prop prefabs without floor slabs (graveyard, pump, mailboxes, crosses, hays, wrecks, etc.)
+  if (!hasFloorSlab) {
+    for (const sd of geo.solids) {
+      if (sd.floor || sd.y0 > 0.1 || sd.y1 <= 0.25) continue;
+      const rx = Math.max(0.12, sd.hx);
+      const rz = sd.hz === 0 ? rx : Math.max(0.12, sd.hz);
+      const g = Math.min(
+        groundRel(world, o, sd.u - rx, sd.v - rz),
+        groundRel(world, o, sd.u + rx, sd.v - rz),
+        groundRel(world, o, sd.u - rx, sd.v + rz),
+        groundRel(world, o, sd.u + rx, sd.v + rz),
+      );
+      if (g < -0.05) {
+        const topY = Math.min(0.04, sd.y1 - 0.05);
+        const botY = g - ND_EMBED;
+        if (topY > botY + 0.03) {
+          pb.box(sd.u, (topY + botY) * 0.5, sd.v, rx * 2, topY - botY, rz * 2, ND_STONE, { ry: -(sd.turn ?? 0) });
+          stats.skirts++;
+        }
+      }
+    }
+  }
+
+  // 4) B5 — Drivable concrete entrance ramps at ND prefab vehicle garage bays
+  // Detect paired garage doors (e.g. starter's DOOR_gar_l + DOOR_gar_r)
+  const garL = geo.doors.find((cd) => cd.name === 'DOOR_gar_l');
+  const garR = geo.doors.find((cd) => cd.name === 'DOOR_gar_r');
+  if (garL && garR) {
+    const uMid = (garL.u + garR.u) * 0.5;
+    const vMid = (garL.v + garR.v) * 0.5;
+    const span = Math.hypot(garR.u - garL.u, garR.v - garL.v);
+    // Find outward normal (side with no interior room floor beyond 1.4 m)
+    let nu = -garL.sv;
+    let nv = garL.su;
+    if (cardFloorTopAt(geo.solids, uMid + nu * 1.4, vMid + nv * 1.4, garL.y0 ?? 0) > -1e8) {
+      nu = -nu;
+      nv = -nv;
+    }
+    const lipU = uMid + nu * 0.55;
+    const lipV = vMid + nv * 0.55;
+    if (addGarageRamp(pb, solids, o, world, lipU, lipV, nu, nv, Math.max(3.6, span), garL.y0 ?? 0.05, `${d.site.id}:ramp`)) {
+      stats.ramps++;
+    }
+  }
+  // Also detect wide vehicle threshold slabs (e.g. factory2's front bay apron `{u: 3.5, v: -3.94, hx: 2.1, hz: 0.25}`)
+  if (!garL && (d.site.prefab === 'factory2' || d.site.prefab === 'station' || d.site.prefab === 'factory3')) {
+    for (const sd of geo.solids) {
+      if (!sd.floor || sd.y1 > 0.3 || sd.hx < 1.8 || sd.hz > 0.5) continue;
+      // Narrow wide apron slab on the front/exterior edge of a hall
+      const nu = 0;
+      const nv = sd.v < 0 ? -1 : 1;
+      if (cardFloorTopAt(geo.solids, sd.u + nu * 1.6, sd.v + nv * 1.6, sd.y1) > -1e8) continue;
+      if (addGarageRamp(pb, solids, o, world, sd.u, sd.v + nv * sd.hz, nu, nv, sd.hx * 2, sd.y1, `${d.site.id}:ramp`)) {
+        stats.ramps++;
+      }
+    }
+  }
+
+  // 5) E2 — Dynamic stairs & porch-edge continuation steps for elevated ground-level exterior doors
+  const skipDoorRe = /^DOOR_(tomb|mail|eb|ebox|lk|cl|cooler|tank|roof|bed|room|garage_in|gar_)/;
+  const traceExitEdge = (mu: number, mv: number, dx: number, dy: number, y0: number): { edgeDist: number; edgeY: number } | null => {
+    let curY = y0;
+    let lastDist = 0.08;
+    for (let dist = 0.28; dist <= 3.6; dist += 0.26) {
+      const pu = mu + dx * dist;
+      const pv = mv + dy * dist;
+      if (hasCardWallAt(geo.solids, pu, pv, curY)) return null;
+      const ft = cardFloorTopAt(geo.solids, pu, pv, curY);
+      if (ft > -1e8) {
+        curY = ft;
+        lastDist = dist;
+      } else {
+        return { edgeDist: lastDist, edgeY: curY };
+      }
+    }
+    return null;
+  };
+  for (const cd of geo.doors) {
+    if (cd.slide || cd.tilt || cd.box || skipDoorRe.test(cd.name)) continue;
+    const y0 = cd.y0 ?? 0;
+    if (y0 > 1.15 || cd.width < 0.65) continue;
+    const mu = cd.u + cd.su * cd.width * 0.5;
+    const mv = cd.v + cd.sv * cd.width * 0.5;
+    const n1u = -cd.sv;
+    const n1v = cd.su;
+    // Trace both perpendicular sides to find which side exits to open terrain (past any built-in threshold/porch/steps)
+    const e1 = traceExitEdge(mu, mv, n1u, n1v, y0);
+    const e2 = traceExitEdge(mu, mv, -n1u, -n1v, y0);
+    if (!e1 && !e2) continue;
+    let nu = n1u;
+    let nv = n1v;
+    let edge = e1;
+    if (e1 && e2) {
+      // Pick the shorter exit to exterior open air (or the side further from building origin)
+      const d1 = Math.hypot(mu + n1u * 2, mv + n1v * 2);
+      const d2 = Math.hypot(mu - n1u * 2, mv - n1v * 2);
+      if (e2.edgeDist < e1.edgeDist - 0.1 || (Math.abs(e2.edgeDist - e1.edgeDist) <= 0.1 && d2 > d1)) {
+        nu = -n1u;
+        nv = -n1v;
+        edge = e2;
+      }
+    } else if (e2) {
+      nu = -n1u;
+      nv = -n1v;
+      edge = e2;
+    }
+    if (!edge) continue;
+    const gOut = Math.min(
+      groundRel(world, o, mu + nu * (edge.edgeDist + 0.45), mv + nv * (edge.edgeDist + 0.45)),
+      groundRel(world, o, mu + nu * (edge.edgeDist + 1.1), mv + nv * (edge.edgeDist + 1.1)),
+    );
+    const drop = edge.edgeY - gOut;
+    if (drop <= 0.22) continue;
+    const stairW = Math.max(1.1, cd.width + 0.28);
+    const tread = 0.34;
+    const riser = 0.18;
+    const stepCount = Math.min(10, Math.max(1, Math.ceil(drop / riser)));
+    const stepRise = drop / stepCount;
+    const turn = Math.atan2(cd.sv, cd.su);
+    for (let i = 0; i < stepCount; i++) {
+      const distOut = edge.edgeDist + 0.08 + (i + 0.5) * tread;
+      const su = mu + nu * distOut;
+      const sv = mv + nv * distOut;
+      const topY = edge.edgeY - (i + 0.5) * stepRise;
+      const gHere = groundRel(world, o, su, sv);
+      const botY = Math.min(topY - 0.22, gHere - ND_EMBED);
+      pb.box(su, (topY + botY) * 0.5, sv, stairW, topY - botY, tread, i % 2 === 0 ? ND_CONCRETE : ND_CONCRETE_D, { ry: -turn });
+      solids.push(makeLocalSolid(o, su, sv, stairW * 0.5, tread * 0.5, turn, botY, topY, true, tagAccess));
+    }
+    stats.stairs++;
+  }
+
+  // 6) E3 — Lightweight cel-shaded weathered detail props for enabled sample buildings (merged into same draw call)
+  if (isNdBuildingWeatheringEnabled(d.site)) {
+    const seed = d.site.seed >>> 0;
+    const side = (seed & 1) ? 1 : -1;
+    // Anchor exterior rubble & interior grime strictly to actual ground-level floor slabs (never guessing from geo.w/d)
+    const groundFloors = geo.solids.filter((sd) => sd.floor && sd.y1 <= 0.65 && sd.hx >= 1.2 && sd.hz >= 1.2);
+    groundFloors.sort((a, b) => b.hx * b.hz - a.hx * a.hz);
+    const mainFloor = groundFloors[0];
+    if (mainFloor) {
+      // Pick an exterior rear-wall spot outside mainFloor that doesn't collide with another slab or door
+      const candU = mainFloor.u + side * Math.max(0.4, mainFloor.hx - 0.7);
+      const candV = mainFloor.v + mainFloor.hz + 0.38;
+      const blocked = cardFloorTopAt(geo.solids, candU, candV, mainFloor.y1) > -1e8
+        || geo.doors.some((cd) => Math.hypot(cd.u - candU, cd.v - candV) < 1.6);
+      const cornerU = blocked ? mainFloor.u + (mainFloor.hx + 0.38) * side : candU;
+      const cornerV = blocked ? mainFloor.v + mainFloor.hz * 0.45 : candV;
+      const gCorner = groundRel(world, o, cornerU, cornerV);
+      for (let i = 0; i < 5; i++) {
+        const h1 = ((hash2(seed | 0, i, 0x3e1) >>> 0) / 4294967296) - 0.5;
+        const h2 = ((hash2(seed | 0, i, 0x3e2) >>> 0) / 4294967296) - 0.5;
+        const h3 = (hash2(seed | 0, i, 0x3e3) >>> 0) / 4294967296;
+        const sz = 0.13 + 0.15 * h3;
+        pb.box(cornerU + h1 * 0.65, gCorner + sz * 0.35, cornerV + h2 * 0.5, sz * 1.25, sz * 0.65, sz, i % 2 === 0 ? ND_RUBBLE : ND_CONCRETE_D, { ry: h1 * 4, rz: h2 * 0.4 });
+      }
+      // Interior corner floor damp/grime & small fallen plaster chips inside main room (away from doors)
+      const inU = mainFloor.u + side * Math.max(0.3, mainFloor.hx - 0.85);
+      const inV = mainFloor.v + Math.max(0.3, mainFloor.hz - 0.85);
+      const nearDoor = geo.doors.some((cd) => Math.hypot(cd.u - inU, cd.v - inV) < 1.3);
+      if (!nearDoor) {
+        const iy = mainFloor.y1 + 0.008;
+        pb.box(inU, iy, inV, 0.9, 0.01, 0.78, 0x5c5347, { ry: 0.35 * side });
+        for (let i = 0; i < 3; i++) {
+          const h1 = ((hash2(seed | 0, i + 17, 0x3e4) >>> 0) / 4294967296) - 0.5;
+          const h2 = ((hash2(seed | 0, i + 17, 0x3e5) >>> 0) / 4294967296) - 0.5;
+          pb.box(inU + h1 * 0.5, iy + 0.03, inV + h2 * 0.45, 0.12 + 0.08 * (i % 2), 0.05, 0.11, ND_RUBBLE, { ry: h1 * 3 });
+        }
+      }
+    }
+    // Oil stain & weathered tire tracks centered accurately inside garage bay slab (starter)
+    if (garL && garR) {
+      const uBay = (garL.u + garR.u) * 0.5;
+      const bayFloor = geo.solids.find((sd) => sd.floor && sd.y1 <= 0.25 && Math.abs(sd.u - uBay) < 1.2 && sd.hz >= 1.5);
+      const vBay = bayFloor ? bayFloor.v : 0.25;
+      const bayLen = bayFloor ? Math.min(4.6, bayFloor.hz * 1.55) : 4.4;
+      const yBay = (bayFloor?.y1 ?? garL.y0 ?? 0.05) + 0.008;
+      pb.box(uBay, yBay, vBay + 0.2, 1.45, 0.012, 1.85, ND_OIL, { ry: 0.12 * side });
+      for (const sx of [-0.7, 0.7]) {
+        pb.box(uBay + sx, yBay, vBay - 0.35, 0.24, 0.008, bayLen, 0x45423d);
+      }
+    }
+    stats.weathered = true;
+  }
+
+  const hasGeo = stats.skirts > 0 || stats.piers > 0 || stats.stairs > 0 || stats.ramps > 0 || stats.weathered;
+  const builtGeo = hasGeo ? pb.build() : null;
+  return {
+    geometry: builtGeo && (builtGeo.getAttribute('position')?.count ?? 0) > 0 ? builtGeo : null,
+    solids,
+    stats,
+  };
+}
+
+/**
+ * B5: Generate flat apron + stepped `floor: true` drivable ramp solids for a procedural site's garage/gate buildings
+ * (matches `buildingKit.ts:486`'s 1.6 m concrete apron and `siteBuild.ts` visual concrete ramps to the millimetre).
+ */
+export function buildProceduralGarageRampSolids(site: Site, world: World): Solid[] {
+  const out: Solid[] = [];
+  for (const o of site.objects) {
+    if (o.kind !== 'building' || !o.b?.gate) continue;
+    const sp = o.b;
+    const w2 = o.w * 0.5;
+    const d2 = o.d * 0.5;
+    const hasApron = o.w >= 5;
+    const halfW = sp.doorW * 0.5 + 0.2;
+    const rx0 = Math.max(-w2 - 0.1, sp.doorAt - halfW);
+    const rx1 = Math.min(w2 + 0.1, sp.doorAt + halfW);
+    const uMid = (rx0 + rx1) * 0.5;
+    const spanW = rx1 - rx0;
+    const zLip = hasApron ? -d2 - 1.6 : -d2 - 0.06;
+    if (hasApron) {
+      const gApron = Math.min(
+        groundRel(world, o, rx0, zLip),
+        groundRel(world, o, uMid, zLip),
+        groundRel(world, o, rx1, zLip),
+      );
+      const apronBot = Math.min(-0.25, gApron - ND_EMBED);
+      // Flat floor solid covering buildingKit's 1.6 m concrete apron so wheels never sink through it
+      out.push(makeLocalSolid(o, uMid, -d2 - 0.8, spanW * 0.5, 0.84, 0, apronBot, 0.0, true, `${site.id}:apron`));
+    }
+    const gNear = Math.min(
+      groundRel(world, o, rx0, zLip - 0.8),
+      groundRel(world, o, uMid, zLip - 1.2),
+      groundRel(world, o, rx1, zLip - 0.8),
+    );
+    const gFar = Math.min(
+      groundRel(world, o, rx0, zLip - 2.2),
+      groundRel(world, o, uMid, zLip - 2.2),
+      groundRel(world, o, rx1, zLip - 2.2),
+    );
+    const drop = Math.max(0.12, -Math.min(gNear, gFar));
+    const rampLen = Math.max(1.7, Math.min(3.2, drop * 5.6 + 0.9));
+    const zToe = zLip - rampLen;
+    const yToe = Math.min(-0.02, groundRel(world, o, uMid, zToe));
+    const yBot = Math.min(yToe, gNear, -0.25) - ND_EMBED;
+    const steps = Math.max(6, Math.min(12, Math.ceil(Math.max(0.12, -yToe) / 0.042)));
+    const sliceLen = rampLen / steps;
+    for (let i = 0; i < steps; i++) {
+      const tMid = (i + 0.5) / steps;
+      const zS = zLip - tMid * rampLen;
+      const topY = yToe * ((i + 0.35) / steps);
+      out.push(makeLocalSolid(o, uMid, zS, spanW * 0.5, sliceLen * 0.58, 0, yBot, topY, true, `${site.id}:ramp`));
+    }
+  }
+  return out;
+}
+
+const W_REL = new THREE.Matrix4();
+const W_INV = new THREE.Matrix4();
+const W_POS = new THREE.Vector3();
+const W_NRM = new THREE.Vector3();
+const W_NMAT = new THREE.Matrix3();
+
+/**
+ * E3: Bake cel-shaded localized vertex weathering (`aWear` delta + darkened crevice/splash `color` AO)
+ * onto an ND building's static meshes with zero extra draw calls.
+ * Preserves deep baked crevice AO, rusts metal fixtures distinctly from plaster/wood, and leaves glass/fabric clean.
+ * Always clones mesh geometry first so shared GLB buffers are never mutated.
+ */
+function applyNdVertexWeathering(
+  model: THREE.Object3D,
+  look: CarLook,
+  geo: NdBuilding['geo'],
+  seed: number,
+  siteS: number,
+  ownedGeos: THREE.BufferGeometry[],
+): void {
+  model.updateMatrixWorld(true);
+  W_INV.copy(model.matrixWorld).invert();
+  const age = siteS < 500 ? 0.42 : Math.min(1, 0.52 + siteS / 75_000);
+  const hw = Math.max(1.5, geo.w * 0.5);
+  const hd = Math.max(1.5, geo.d * 0.5);
+  const hMax = Math.max(2.6, geo.h);
+
+  const isDoorBranch = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur && cur !== model) {
+      if (cur.name.startsWith('DOOR_') || cur.name.startsWith('N_lit_')) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  const isSkipMat = (n: string): boolean =>
+    n === 'glass' || n === 'glass_dark' || n.startsWith('lens') || n === 'fabric' || n === 'ceramic' || n === 'chrome';
+
+  model.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || mesh.userData.ownLook || isDoorBranch(mesh)) return;
+    const rawNames = (mesh.userData.mat as string[] | undefined) ?? [];
+    const names = rawNames.map((n) => carMaterialName(n) ?? 'plastic_int');
+    if (!names.length || names.every(isSkipMat)) return;
+    const isMetal = names.every((n) => n === 'steel' || n === 'alu' || n === 'rust');
+    const src = mesh.geometry;
+    const pos = src.getAttribute('position');
+    if (!pos || pos.count === 0) return;
+    const g = src.clone();
+    mesh.geometry = g;
+    ownedGeos.push(g);
+
+    W_REL.multiplyMatrices(W_INV, mesh.matrixWorld);
+    W_NMAT.getNormalMatrix(W_REL);
+    const nrm = g.getAttribute('normal');
+    const oldCol = g.getAttribute('color');
+    const wearArr = new Float32Array(pos.count * 4);
+    const colArr = new Float32Array(pos.count * 3);
+
+    for (let i = 0; i < pos.count; i++) {
+      W_POS.fromBufferAttribute(pos, i).applyMatrix4(W_REL);
+      if (nrm) W_NRM.fromBufferAttribute(nrm, i).applyMatrix3(W_NMAT).normalize();
+      else W_NRM.set(0, 1, 0);
+
+      const x = W_POS.x;
+      const y = W_POS.y;
+      const z = W_POS.z;
+      const ny = W_NRM.y;
+      const baseAo = oldCol ? oldCol.getX(i) : 1.0;
+
+      // Non-diagonal quantized cell hash for localized cel-shaded vertical columns & patches
+      const colCell = Math.imul(Math.floor(x * 1.15), 73856093) ^ Math.imul(Math.floor(z * 1.15), 19349663);
+      const patchH = (hash2(seed | 0, colCell, Math.floor(y * 1.4)) >>> 0) / 4294967296;
+      const streakH = (hash2(seed | 0, colCell, 0x57ea) >>> 0) / 4294967296;
+
+      // Start slightly cleaner on mid-walls so localized splash/streak/rust zones contrast crisply
+      let dDirt = -0.1;
+      let dRust = isMetal ? 0.08 * age : -0.05;
+      let dFade = 0.0;
+      let dCrust = 0.0;
+      let aoMul = 1.0;
+
+      // 1) Ground-splash grime & damp band along foundation (y <= 0.78)
+      if (y < 0.78) {
+        const band = 1.0 - Math.max(0, y) / 0.78;
+        dDirt += (0.44 + 0.36 * patchH) * band * age;
+        aoMul *= 1.0 - (0.2 + 0.12 * patchH) * band * age;
+        if (y < 0.28) dCrust += (0.2 + 0.22 * patchH) * (1.0 - Math.max(0, y) / 0.28) * age;
+        if (isMetal) dRust += (0.3 + 0.32 * patchH) * band * age;
+      }
+
+      // 2) Rain & rust drip streaks beneath eaves/roofline on vertical walls
+      if (Math.abs(ny) < 0.45 && y > 1.35 && y < hMax - 0.1 && streakH > 0.52) {
+        const eaveBand = Math.max(0, Math.min(1, (y - 1.55) / Math.max(1.2, hMax - 1.8)));
+        dDirt += (0.3 + 0.25 * streakH) * eaveBand * age;
+        dRust += (isMetal ? 0.45 : 0.28) * (0.7 + 0.6 * streakH) * eaveBand * age;
+        aoMul *= 1.0 - 0.16 * eaveBand * age;
+      }
+
+      // 3) Roof & upward-facing sun-fade + metal roof sheet rust patches
+      if (ny > 0.55 && y > 2.0) {
+        dFade += (0.28 + 0.35 * patchH) * age;
+        if (patchH > (isMetal ? 0.42 : 0.58)) dRust += (isMetal ? 0.42 : 0.25) * (0.7 + 0.5 * patchH) * age;
+        aoMul *= 0.94 - 0.08 * patchH * age;
+      }
+
+      // 4) Corner & vertical edge wear
+      if (Math.abs(x) > hw * 0.82 || Math.abs(z) > hd * 0.82) {
+        dDirt += 0.16 * age;
+        aoMul *= 0.88;
+      }
+
+      wearArr[i * 4] = dDirt;
+      wearArr[i * 4 + 1] = dRust;
+      wearArr[i * 4 + 2] = dFade;
+      wearArr[i * 4 + 3] = dCrust;
+      // Preserve deep baked crevice AO (0..0.35) while darkening damp/splash zones cleanly
+      const ao = Math.max(0.0, Math.min(1.0, baseAo * aoMul));
+      colArr[i * 3] = ao;
+      colArr[i * 3 + 1] = ao;
+      colArr[i * 3 + 2] = ao;
+    }
+
+    g.setAttribute('aWear', new THREE.BufferAttribute(wearArr, 4));
+    g.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+
+    const outMats = names.map((name) =>
+      look.material(name, { ao: true, vpaint: false, vwear: !isSkipMat(name), vpart: false }),
+    );
+    mesh.material = Array.isArray(mesh.material) ? outMats : outMats[0];
+  });
 }
 
 function smooth(t: number): number {

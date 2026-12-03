@@ -62,7 +62,7 @@ function oldSave(): SaveV1 {
     loose: [
       at({ part: newInstance('bat_std', { charge: 0.85 }) }),
       at({ item: newItem('drink_water', { litres: 1.25, opened: true }) }, -2),
-      at({ tool: newTool('jerrycan', { fuel: 'diesel', litres: 7.5 }) }, 3),
+      at({ tool: newTool('jerrycan', { fuel: 'petrol', litres: 7.5 }) }, 3),
       riding({ item: newItem('crate_supps') }, 1),
       riding({ item: newItem('crate_parts') }, 1),
     ],
@@ -75,7 +75,7 @@ function oldSave(): SaveV1 {
       kept: { 'w:12:0': { build: stockBuild('wagon', { fuel: 0 }), x: 400, z: -3, yaw: 1.2, loose: [riding({ item: newItem('food_fish_can') }, 0), riding({ tool: newTool('oilcan', { litres: 1.5 }) }, 0), riding({ part: newInstance('tire_road') }, 0)] } },
       gone: ['w:3:1'],
     },
-    places: { searched: ['c:7', 'c:9'], left: { 'c:7': [{ item: newItem('med_pain_2') }, { tool: newTool('oilcan') }, { part: newInstance('bat_std') }] }, pumps: { 's:2': { petrol: 80, diesel: 40 } }, taken: ['t:1'] },
+    places: { searched: ['c:7', 'c:9'], left: { 'c:7': [{ item: newItem('med_pain_2') }, { tool: newTool('oilcan') }, { part: newInstance('bat_std') }] }, pumps: { 's:2': { petrol: 80, diesel: 0 } }, taken: ['t:1'] },
   };
 }
 

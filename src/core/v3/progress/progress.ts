@@ -36,15 +36,19 @@ export function skillDef(id: SkillId): SkillDef {
   return d;
 }
 
+/** v10 compact pacing XP compression divisor (3× faster skill progression across 0–60 km / 3 h) */
+export const SKILL_XP_COMPRESS = 3;
+
 /**
  * The experience a level takes in all, from nothing: level 1 is where everyone starts (0), each level asks a
- * little more than the last, level 20 comes to 6,000 or so. With a common pick worth 1 and a rare one 8, the
- * first perk (level 5) comes within a few stops, the last after a long journey.
+ * little more than the last, level 20 comes to ~1,951 XP (3× compressed from ~5,852 so a 0–60 km / 3 h run
+ * reaches high skill levels meaningfully). With a common pick worth 1 and a rare one 8, the first perk
+ * (level 5, 33 XP) comes within the first few stops.
  */
 export function xpForLevel(level: number): number {
-  if (level <= 1) return 0;
+  if (!Number.isFinite(level) || level <= 1) return 0;
   const n = (level > SKILL_MAX_LEVEL ? SKILL_MAX_LEVEL : level) - 1;
-  return Math.round(12 * n + 0.82 * n * n * n);
+  return Math.round((12 * n + 0.82 * n * n * n) / SKILL_XP_COMPRESS);
 }
 
 /** the level a sum of experience comes to, 1 … SKILL_MAX_LEVEL */

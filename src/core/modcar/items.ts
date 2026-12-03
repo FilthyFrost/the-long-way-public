@@ -143,9 +143,19 @@ export interface ItemDef {
    * It holds other things: how many stacks, of which categories ("food"), tags ("#forage") or anything ("*"),
    * up to what weight; `decay` is how fast things in it go off against the open air (absent 1; a cool box
    * 0.25; 0 never). Containers do not nest. `shut`: it is opened to be put into (a drawer pulled out, its list): what
-   * is picked up while it is carried never goes into it by itself, as it does into a basket.
+   * is picked up while it is carried never goes into it by itself, as it does into a basket. `open`: always-open
+   * carryable container (plastic crate, cardboard box, D5) whose contents stay visible while held and never auto-absorb
+   * picked-up items. `maxCarry`: rejects items heavier than this carry class (e.g. `'medium'` on fishing creel rejects `'large'` fish, D7).
    */
-  readonly holds?: { readonly slots: number; readonly accepts: readonly string[]; readonly maxKg?: number; readonly decay?: number; readonly shut?: boolean };
+  readonly holds?: {
+    readonly slots: number;
+    readonly accepts: readonly string[];
+    readonly maxKg?: number;
+    readonly decay?: number;
+    readonly shut?: boolean;
+    readonly open?: boolean;
+    readonly maxCarry?: 'small' | 'medium';
+  };
   /** it goes off: game hours in the open air from fresh to turned, and the kind it has become then (absent: it stays what it is, turned) */
   readonly perish?: { readonly hours: number; readonly into?: string };
   /** a drawn picture (its id) instead of a thumbnail of its model */
@@ -195,6 +205,7 @@ interface Opt {
   pack?: ItemDef['pack'];
   lamp?: ItemDef['lamp'];
   gear?: ItemDef['gear'];
+  holds?: ItemDef['holds'];
   perish?: ItemDef['perish'];
 }
 
@@ -217,11 +228,11 @@ const PILL = 2.2;
 I('food_chips', 'food', '虾片', 'Prawn crackers', 1, 0.15, {}, '一袋虾片，嘎嘣脆，垫垫肚子（有点咸）。', { paint: 0xe07b39, paint2: 0xf0c23c, eat: { food: 20, hp: 2, water: -3, sec: EAT } });
 I('food_biscuits', 'food', '苏打饼干', 'Soda crackers', 1, 0.2, {}, '一包苏打饼干，干巴巴的，管饱但费水。', { model: 'food_chips', paint: 0xe2cf98, paint2: 0x3e6ea8, eat: { food: 24, hp: 2, water: -6, sec: EAT } });
 I('food_chips_ginger', 'food', '姜汁虾片', 'Ginger prawn crackers', 3, 0.15, {}, '加了老姜的虾片，吃完立刻暖身抗寒 25 秒。', { model: 'food_chips', paint: 0xb85c3e, paint2: 0xf0c23c, eat: { food: 26, hp: 3, temp: 2, sec: EAT, buffs: [{ id: 'warm', sec: 25, strength: 1.0, slot: 'other' }] } });
-I('food_chips_ginger_xl', 'food', '姜汁虾片（大包）', 'Ginger prawn crackers, family bag', 4, 0.3, {}, '一大包老姜虾片，管饱还带 35 秒强效暖身！', { paint: 0x9e3b2f, paint2: 0xf0c23c, eat: { food: 40, hp: 5, temp: 3, sec: EAT, buffs: [{ id: 'warm', sec: 35, strength: 1.4, slot: 'other' }] } });
+I('food_chips_ginger_xl', 'food', '姜汁虾片（大包）', 'Ginger prawn crackers, family bag', 4, 0.3, {}, '一大包老姜虾片，管饱还带 35 秒强效暖身！', { paint: 0x9e3b2f, paint2: 0xf0c23c, eat: { food: 32, hp: 5, temp: 3, sec: EAT, buffs: [{ id: 'warm', sec: 35, strength: 1.4, slot: 'other' }] } });
 I('food_licorice', 'food', '甘草糖', 'Liquorice twists', 2, 0.2, {}, '黑乎乎的甘草糖，嚼着带点好运气（幸运星 25 秒）。', { paint: 0x2f3236, paint2: 0xc8323a, eat: { food: 20, hp: 4, sec: EAT, buffs: [{ id: 'lucky', sec: 25, strength: 1.0, slot: 'other' }] } });
 I('food_nuggets', 'food', '冻鸡块', 'Frozen chicken nuggets', 2, 0.75, {}, '一盒冻鸡块，直接啃也能吃，丢平底锅煎成「香酥热鸡块」更香更补！', { paint: 0xf0c23c, paint2: 0xc8323a, eat: { food: 22, hp: 2, sec: EAT }, perish: { hours: 96 } });
 I('food_dumplings', 'food', '冻饺子', 'Frozen dumplings', 2, 0.75, {}, '一袋冻饺子，生啃顶饿；进平底锅煎锅贴、进汤锅煮热汤水饺直接升级！', { paint: 0x7fb3d5, paint2: 0xf4efe2, eat: { food: 22, hp: 2, sec: EAT }, perish: { hours: 96 } });
-I('food_fish_can', 'food', '鲭鱼罐头', 'Tin of mackerel', 3, 0.5, {}, '一罐厚实的油浸鲭鱼，吃完立刻大力士 25 秒！', { paint: 0x3e8e87, paint2: 0xede3c8, eat: { food: 44, hp: 6, sec: EAT, buffs: [{ id: 'sturdy', sec: 25, strength: 1.1, slot: 'other' }] } });
+I('food_fish_can', 'food', '鲭鱼罐头', 'Tin of mackerel', 3, 0.5, {}, '一罐厚实的油浸鲭鱼，吃完立刻大力士 25 秒！', { paint: 0x3e8e87, paint2: 0xede3c8, eat: { food: 34, hp: 6, sec: EAT, buffs: [{ id: 'sturdy', sec: 25, strength: 1.1, slot: 'other' }] } });
 I('food_dog_old', 'food', '过期狗粮', 'Out-of-date dog food', 0, 0.4, {}, '早就过期的狗粮。实在饿了也能吃，代价是拉肚子。', { paint: 0xb9915f, paint2: 0x9e3b2f, eat: { food: 22, hp: 0, sec: EAT, effect: 'sick1' } });
 I('food_cat_old', 'food', '过期猫粮', 'Out-of-date cat food', 0, 0.5, {}, '一罐过期猫粮，闻着就不太对劲。', { model: 'food_dog_old', paint: 0xa99bc9, paint2: 0x6b4a73, eat: { food: 22, hp: 0, sec: EAT, effect: 'sick1' } });
 I('food_nuts_old', 'food', '受潮的坚果', 'Damp nuts', 1, 0.35, {}, '一包受潮的坚果，管饱，但肚子会闹一阵。', { paint: 0x557a46, paint2: 0xd8c29a, eat: { food: 30, hp: 0, sec: EAT, effect: 'sick2' } });
@@ -301,7 +312,7 @@ I('junk_sunchair', 'junk', '躺椅', 'Sun lounger', 0, 3.3, { scrap: 2 }, '晒�
 I('junk_clockradio', 'junk', '收音闹钟', 'Clock radio', 0, 0.6, { scrap: 2, components: 1 }, '到点就响的收音机，早就不响了。', { paint: 0xede3c8, paint2: 0x2f3236 });
 I('junk_hanger', 'junk', '衣帽架', 'Coat stand', 0, 2.5, { scrap: 4 }, '立式的衣帽架。', { carry: 'large', paint: 0x5a3a2b, paint2: 0x6f7a82 });
 I('junk_fax', 'junk', '传真机', 'Fax machine', 0, 3, { scrap: 8, components: 3 }, '一台老传真机，里面零件不少。', { paint: 0xede3c8, paint2: 0x6f7a82 });
-I('junk_box_food', 'junk', '纸箱', 'Cardboard box', 0, 1, { scrap: 2 }, '一个空纸箱。', { paint: 0xb9915f, paint2: 0x5a3a2b });
+I('junk_box_food', 'junk', '纸箱', 'Cardboard box', 0, 1, { scrap: 2 }, '一个开口空纸箱，可装入小件物品整箱搬运。', { paint: 0xb9915f, paint2: 0x5a3a2b, holds: { slots: 8, accepts: ['*'], maxKg: 12, open: true, maxCarry: 'medium' } });
 I('junk_lamp', 'junk', '台灯', 'Desk lamp', 0, 1, { scrap: 3 }, '弯脖子的台灯。', { paint: 0x3e8e87, paint2: 0x6f7a82 });
 I('junk_barrel', 'junk', '铁皮桶', 'Steel drum', 0, 30, { scrap: 16 }, '空的大铁皮桶，沉得很。', { paint: 0x2e4a6b, paint2: 0x6f7a82 });
 I('junk_mop', 'junk', '拖把', 'Mop', 0, 1.5, { scrap: 1 }, '一把拖把。', { carry: 'medium', paint: 0x7fb3d5, paint2: 0xede3c8 });
@@ -309,7 +320,7 @@ I('junk_mug', 'junk', '马克杯', 'Mug', 0, 0.3, { scrap: 1 }, '缺了个口的
 I('junk_ball', 'junk', '旧皮球', 'Old ball', 0, 0.5, { scrap: 1 }, '瘪了的皮球。', { paint: 0xe07b39, paint2: 0xf4efe2 });
 I('junk_pillow', 'junk', '枕头', 'Pillow', 0, 1, { scrap: 1 }, '软乎乎的枕头。抱着睡一觉多好。', { paint: 0xf4efe2, paint2: 0x7fb3d5 });
 I('junk_pillow_s', 'junk', '小靠垫', 'Cushion', 0, 0.5, { scrap: 1 }, '沙发上的小靠垫。', { paint: 0xe8a3a8, paint2: 0xf4efe2 });
-I('junk_crate_plastic', 'junk', '塑料筐', 'Plastic crate', 0, 1, { scrap: 2 }, '红色的塑料周转筐。', { paint: 0xc8323a, paint2: 0x2f3236 });
+I('junk_crate_plastic', 'junk', '塑料筐', 'Plastic crate', 0, 1, { scrap: 2 }, '红色的塑料周转筐，开口容器，装入物资后可整筐搬运装车。', { paint: 0xc8323a, paint2: 0x2f3236, holds: { slots: 12, accepts: ['*'], maxKg: 25, open: true, maxCarry: 'medium' } });
 I('junk_plate', 'junk', '破搪瓷盘', 'Cracked enamel plate', 0, 0.5, { scrap: 1 }, '掉瓷开裂的旧搪瓷盘，不能用来盛菜，只能摆着或回收。', { paint: 0xf4efe2, paint2: 0x2e4a6b });
 I('junk_transceiver', 'junk', '电台', 'Radio transceiver', 0, 14, { scrap: 12, components: 4 }, '一台老式无线电台，拆开全是好元件。', { paint: 0x7a7f45, paint2: 0x2f3236 });
 I('junk_record', 'junk', '唱片机', 'Record player', 0, 4, { scrap: 6, components: 1 }, '手提箱式的唱片机。', { paint: 0xb85c3e, paint2: 0x2f3236 });
@@ -527,6 +538,8 @@ function rowProblems(r: ItemRow, seen: ReadonlySet<string>): string[] {
       if (h.maxKg !== undefined && !(isAmount(h.maxKg) && h.maxKg > 0)) say('holds.maxKg is a weight in kg');
       if (h.decay !== undefined && !isAmount(h.decay)) say('holds.decay is a rate from 0');
       if (h.shut !== undefined && typeof h.shut !== 'boolean') say('holds.shut is true or false');
+      if (h.open !== undefined && typeof h.open !== 'boolean') say('holds.open is true or false');
+      if (h.maxCarry !== undefined && h.maxCarry !== 'small' && h.maxCarry !== 'medium') say('holds.maxCarry is small or medium');
       // (what would become of the things in it when it turned into something that holds nothing?)
       if (r.perish !== undefined) say('a thing that holds things does not go off');
     }
@@ -679,6 +692,62 @@ const NON_RECYCLABLE_IDS: ReadonlySet<string> = new Set([
   'bait_shrimp',
   'bait_squid_strip',
 ]);
+
+/** Fraction of nominal hunger granted when eating an unsafe raw item directly (30%, D3). */
+export const RAW_FOOD_RATIO = 0.3;
+
+/** Processed / ready-to-eat ingredient ids exempt from D3 raw-eating diarrhea penalty. */
+export const RAW_EXEMPT_IDS: ReadonlySet<string> = new Set([
+  'ing_bread',
+  'cut_bread',
+  'ing_cheese',
+  'cut_cheese',
+  'ing_butter',
+  'cut_butter',
+  'ing_honey',
+  'cut_honey',
+  'ing_bacon',
+  'cut_bacon',
+  'ing_milk',
+]);
+
+/**
+ * Effective hunger restored when eating an unsafe raw food directly (30% of nominal, min 1 when nominal > 0, D3).
+ * Shared single source of truth between `itemInfo.ts` (Wave 2A) and `ModGame.ts` `consume()` (Wave 3A).
+ */
+export function rawUnsafeFood(food: number): number {
+  if (!Number.isFinite(food) || food <= 0) return 0;
+  return Math.max(1, Math.round(food * RAW_FOOD_RATIO));
+}
+
+/**
+ * Stomach illness applied when eating an unsafe raw food: unified `sick1`,
+ * strictly preserving `sick2` on toxic items (`fly_agaric`, `nd_mushroom`) — never downgrading `sick2`.
+ */
+export function rawUnsafeEffect(existing?: EffectId): EffectId {
+  return existing === 'sick2' ? 'sick2' : 'sick1';
+}
+
+/**
+ * True when eating this item raw triggers the D3 raw-food diarrhea penalty
+ * (30% hunger, unified `sick1` without downgrading `sick2`, zero free raw buffs).
+ * Covers all non-exempt raw ingredients (`ing_*`, `cut_*`), caught fish (`fish_*`),
+ * edible wild forage (`forage_*`), and raw wild mushrooms (`nd_mushroom`).
+ * Exempt: `RAW_EXEMPT_IDS` (bread/cheese/butter/honey/bacon/milk), cooked/mixed dishes (`cat === 'meal'`),
+ * packaged tins/snacks, drinks, medicines, and spoiled items (which apply their own `sick2`).
+ */
+export function isRawUnsafe(item: ItemDef | string): boolean {
+  const id = typeof item === 'string' ? item : item.id;
+  if (RAW_EXEMPT_IDS.has(id) || id === 'ing_spoiled' || id === 'forage_spoiled') return false;
+  if (id === 'nd_mushroom') return true;
+  const d = typeof item === 'string' ? BY_ID.get(item) : item;
+  if (!d) {
+    return id.startsWith('ing_') || id.startsWith('cut_') || id.startsWith('fish_');
+  }
+  if (!d.eat) return false;
+  if (d.cat === 'meal' || d.cat === 'med' || d.cat === 'drink') return false;
+  return d.cat === 'ingredient' || d.cat === 'fish' || d.cat.startsWith('forage_');
+}
 
 /** True when an item is food, drink, ingredient, meal, fish, seed, edible forage, or consumable that must NEVER enter the hardware recycler */
 export function isFoodOrConsumableDef(d: ItemDef): boolean {
@@ -1130,8 +1199,17 @@ export function accepts(box: ItemInstance, inst: ItemInstance): boolean {
   const h = itemDef(box.item).holds;
   if (!h) return false;
   const d = itemDef(inst.item);
-  // containers do not nest
-  if (d.holds || inst.inside !== undefined) return false;
+  // Containers normally do not nest; always-open carryable crates (`holds.open`, D5) permit 1-level nesting
+  // of an EMPTY container (no `inside`, no `state.carried`) while forbidding 2-level or mutual nesting.
+  if (inst.inside !== undefined && inst.inside.length > 0) return false;
+  if (inst.state !== undefined) {
+    const carried = (inst.state as { carried?: readonly unknown[] }).carried;
+    if (carried !== undefined && carried.length > 0) return false;
+  }
+  if (d.holds && !h.open) return false;
+  // size class gate (e.g. fishing_creel & open crates maxCarry: 'medium' reject 'large' trophy/lord fish & heavy furniture, D5/D7)
+  if (h.maxCarry === 'small' && d.carry !== 'small') return false;
+  if (h.maxCarry === 'medium' && d.carry === 'large') return false;
   const acc = h.accepts;
   for (let i = 0; i < acc.length; i++) {
     const a = acc[i];

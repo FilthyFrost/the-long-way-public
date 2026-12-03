@@ -936,7 +936,16 @@ export function roadStripMaterial(cover = false): THREE.ShaderMaterial {
           gravel = vec3(0.43,0.40,0.35)*lightTone*(0.85+0.15*grain);
           shoulder = 1.0-smoothstep(halfRoad+0.36,halfRoad+0.45,ad);
         }
-        if (vergeKind == 4.0) gravel = mix(gravel,rtSnowTone(tone),smoothstep(3.25,4.23,ad+ragged));
+        if (vergeKind == 4.0) {
+          // (a mountain road's bank is ploughed snow where snow lies — the place's own, by its height, or the weather's —
+          // and the road's gravel shoulder where none does: it was white beside a summer karst road too)
+          #ifdef RT_ALT
+          float bankSnow = max(rtSeasonSnow(vAlt, vBiomeW), uWeather.y);
+          #else
+          float bankSnow = max(rp.misc.x, uWeather.y);
+          #endif
+          gravel = mix(gravel,rtSnowTone(tone),smoothstep(3.25,4.23,ad+ragged)*clamp(bankSnow,0.0,1.0));
+        }
         if (vergeKind == 5.0) {
           gravel = mix(gravel,rp.dry,0.78);
           asphalt = mix(asphalt,rp.dry,0.88*smoothstep(2.15,3.66,ad+(drift-0.35)*1.02));

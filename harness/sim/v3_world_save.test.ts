@@ -157,11 +157,11 @@ describe('a save and its world, through save.ts', () => {
   });
 
   it('so is a save of a version of the generator this build does not have, and one with a count that is no count', () => {
-    // (version 9 is the newest supported generator; the first version that does not exist is 10)
-    writeSave(roadSave({ world: { seed: SEED, version: 10 as never, regionCount: 6, rev: 1 } }));
+    // (version 11 is the newest supported generator; the first version that does not exist is 12)
+    writeSave(roadSave({ world: { seed: SEED, version: 12 as never, regionCount: 6, rev: 1 } }));
     expect(loadSave()).toBeNull();
-    expect(loadRefusal()!.en).toContain('version 10');
-    expect(loadRefusal()!.zh).toContain('第 10 版');
+    expect(loadRefusal()!.en).toContain('version 12');
+    expect(loadRefusal()!.zh).toContain('第 12 版');
     writeSave(roadSave({ world: { seed: SEED, version: 2, regionCount: 2.5, rev: 1 } }));
     expect(loadSave()).toBeNull();
     expect(loadRefusal()).not.toBeNull();

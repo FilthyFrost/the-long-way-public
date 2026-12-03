@@ -286,6 +286,172 @@ export const V9_FUEL_DECAY: CurvePts = [
 /** v9 cold-box (fridge / coolbox) multiplier over base food/water keep. */
 export const V9_COLD_MULT = 1.40;
 
+// ==================================================================
+// World v10 (Compact Pacing · 0 -> 60 km 3-hour arc + endless 60+ km)
+// All knots are [km, value] consumed identically by v8Curve(pts, sM).
+// ==================================================================
+
+/** v10 food scavenging keep probability (0 -> 60 km 6-chapter arc + endless tail). */
+export const V10_FOOD_KEEP: CurvePts = [
+  [0, 0.44],
+  [8, 0.36],
+  [16, 0.28],
+  [26, 0.20],
+  [36, 0.14],
+  [48, 0.10],
+  [60, 0.08],
+  [90, 0.055],
+  [120, 0.045],
+];
+
+/** v10 ready-to-eat ratio (scissor-cross inflection at Ch.3 16-26 km; remainder converts to raw cooking ingredients). */
+export const V10_READY_RATIO: CurvePts = [
+  [0, 0.88],
+  [8, 0.75],
+  [16, 0.50],
+  [26, 0.28],
+  [36, 0.16],
+  [48, 0.10],
+  [60, 0.08],
+  [90, 0.06],
+  [120, 0.05],
+];
+export const V10_READY_SHARE: CurvePts = V10_READY_RATIO;
+
+/** v10 packaged drink & bottled water keep probability. */
+export const V10_WATER_KEEP: CurvePts = [
+  [0, 0.30],
+  [8, 0.24],
+  [16, 0.17],
+  [26, 0.11],
+  [36, 0.07],
+  [48, 0.045],
+  [60, 0.035],
+  [90, 0.028],
+  [120, 0.024],
+];
+
+/** v10 large water vessel (15 L can, 10 L bucket) initial fill probability. */
+export const V10_VESSEL_FILL: CurvePts = [
+  [0, 0.20],
+  [8, 0.15],
+  [16, 0.10],
+  [26, 0.06],
+  [36, 0.035],
+  [48, 0.022],
+  [60, 0.015],
+  [90, 0.010],
+  [120, 0.008],
+];
+
+/** v10 buried chest food/drink keep probability (peaks at 35 km ahead of Ch.5 metal detector unlock). */
+export const V10_CHEST_KEEP: CurvePts = [
+  [0, 0.0],
+  [35, 0.14],
+  [60, 0.11],
+  [90, 0.08],
+  [120, 0.06],
+];
+
+/** v10 tyre repair kit keep probability (4-5 kits at 60% looting across 0-60 km; Ch.3 blueprint). */
+export const V10_TIRE_KIT_KEEP: CurvePts = [
+  [0, 0.42],
+  [8, 0.36],
+  [16, 0.28],
+  [26, 0.22],
+  [36, 0.18],
+  [48, 0.15],
+  [60, 0.12],
+  [90, 0.10],
+  [120, 0.09],
+];
+
+/** v10 engine repair kit keep probability (2-3 kits across 0-60 km; Ch.4 blueprint). */
+export const V10_ENG_KIT_KEEP: CurvePts = [
+  [0, 0.50],
+  [8, 0.42],
+  [16, 0.35],
+  [26, 0.28],
+  [36, 0.22],
+  [48, 0.17],
+  [60, 0.14],
+  [90, 0.11],
+  [120, 0.10],
+];
+
+/** v10 battery repair kit (`nd_bat_repair`) wild keep probability (Ch.3 blueprint). */
+export const V10_BAT_REPAIR_KEEP: CurvePts = [
+  [0, 0.45],
+  [16, 0.36],
+  [26, 0.26],
+  [36, 0.20],
+  [60, 0.14],
+  [120, 0.10],
+];
+
+/** v10 loose roadside tyre keep probability. */
+export const V10_LOOSE_TYRE_KEEP: CurvePts = [
+  [0, 0.76],
+  [8, 0.68],
+  [16, 0.58],
+  [26, 0.48],
+  [36, 0.40],
+  [48, 0.34],
+  [60, 0.28],
+  [90, 0.25],
+  [120, 0.22],
+];
+
+/** v10 wreck tyre flat probability by distance. */
+export const V10_FLAT_RATE: CurvePts = [
+  [0, 0.25],
+  [8, 0.30],
+  [16, 0.35],
+  [26, 0.42],
+  [36, 0.48],
+  [48, 0.54],
+  [60, 0.58],
+  [90, 0.60],
+  [120, 0.62],
+];
+export const V10_WRECK_TYRE_FLAT: CurvePts = V10_FLAT_RATE;
+
+/** v10 maximum tread rolled on wreck tyres by distance. */
+export const V10_WRECK_TREAD_MAX: CurvePts = [
+  [0, 0.74],
+  [8, 0.68],
+  [16, 0.62],
+  [26, 0.54],
+  [36, 0.48],
+  [48, 0.42],
+  [60, 0.38],
+  [90, 0.36],
+  [120, 0.34],
+];
+export const V10_WRECK_TYRE_MAX_TREAD: CurvePts = V10_WRECK_TREAD_MAX;
+
+/** v10 standard medicine keep probability. */
+export const V10_MED_KEEP: CurvePts = [
+  [0, 0.40],
+  [26, 0.28],
+  [60, 0.20],
+  [120, 0.16],
+];
+
+/** v10 unified gas-station underground petrol reserve decay (16-28 L @ 0-20 km -> 10-18 L @ 60 km). */
+export const V10_FUEL_DECAY: CurvePts = [
+  [0, 1.0],
+  [20, 1.0],
+  [60, 0.64],
+  [120, 0.55],
+];
+
+/** v10 cold-box (fridge / coolbox) multiplier over base food/water keep. */
+export const V10_COLD_MULT = 1.40;
+
+/** v10 buried chest repair-kit multiplier. */
+export const V10_CHEST_KIT_MULT = V8_CHEST_KIT_MULT;
+
 export interface SurvivalCurves {
   readonly foodKeep: CurvePts;
   readonly readyShare: CurvePts;
@@ -294,6 +460,7 @@ export interface SurvivalCurves {
   readonly chestKeep: CurvePts;
   readonly engKitKeep: CurvePts;
   readonly tireKitKeep: CurvePts;
+  readonly batRepairKeep: CurvePts;
   readonly wreckTreadMax: CurvePts;
   readonly wreckFlatRate: CurvePts;
   readonly looseTyreKeep: CurvePts;
@@ -303,7 +470,7 @@ export interface SurvivalCurves {
   readonly chestKitMult: number;
 }
 
-const BUNDLE_V8: SurvivalCurves = Object.freeze({
+export const BUNDLE_V8: SurvivalCurves = Object.freeze({
   foodKeep: V8_FOOD_KEEP,
   readyShare: V8_READY_SHARE,
   waterKeep: V8_WATER_KEEP,
@@ -311,6 +478,7 @@ const BUNDLE_V8: SurvivalCurves = Object.freeze({
   chestKeep: V8_CHEST_KEEP,
   engKitKeep: V8_ENG_KIT_KEEP,
   tireKitKeep: V8_TIRE_KIT_KEEP,
+  batRepairKeep: V8_ENG_KIT_KEEP,
   wreckTreadMax: V8_WRECK_TYRE_MAX_TREAD,
   wreckFlatRate: V8_WRECK_TYRE_FLAT,
   looseTyreKeep: V8_LOOSE_TYRE_KEEP,
@@ -320,7 +488,7 @@ const BUNDLE_V8: SurvivalCurves = Object.freeze({
   chestKitMult: V8_CHEST_KIT_MULT,
 });
 
-const BUNDLE_V9: SurvivalCurves = Object.freeze({
+export const BUNDLE_V9: SurvivalCurves = Object.freeze({
   foodKeep: V9_FOOD_KEEP,
   readyShare: V9_READY_RATIO,
   waterKeep: V9_WATER_KEEP,
@@ -328,6 +496,7 @@ const BUNDLE_V9: SurvivalCurves = Object.freeze({
   chestKeep: V8_CHEST_KEEP,
   engKitKeep: V9_ENG_KIT_KEEP,
   tireKitKeep: V9_TIRE_KIT_KEEP,
+  batRepairKeep: V9_ENG_KIT_KEEP,
   wreckTreadMax: V9_WRECK_TREAD_MAX,
   wreckFlatRate: V9_FLAT_RATE,
   looseTyreKeep: V9_LOOSE_TYRE_KEEP,
@@ -337,7 +506,25 @@ const BUNDLE_V9: SurvivalCurves = Object.freeze({
   chestKitMult: V8_CHEST_KIT_MULT,
 });
 
-/** Select the frozen v8 or calibrated v9 survival curve bundle by world version. */
+export const BUNDLE_V10: SurvivalCurves = Object.freeze({
+  foodKeep: V10_FOOD_KEEP,
+  readyShare: V10_READY_RATIO,
+  waterKeep: V10_WATER_KEEP,
+  vesselFill: V10_VESSEL_FILL,
+  chestKeep: V10_CHEST_KEEP,
+  engKitKeep: V10_ENG_KIT_KEEP,
+  tireKitKeep: V10_TIRE_KIT_KEEP,
+  batRepairKeep: V10_BAT_REPAIR_KEEP,
+  wreckTreadMax: V10_WRECK_TREAD_MAX,
+  wreckFlatRate: V10_FLAT_RATE,
+  looseTyreKeep: V10_LOOSE_TYRE_KEEP,
+  coldMult: V10_COLD_MULT,
+  medKeep: (sM: number) => v8Curve(V10_MED_KEEP, sM),
+  fuelDecay: (sM: number) => v8Curve(V10_FUEL_DECAY, sM),
+  chestKitMult: V10_CHEST_KIT_MULT,
+});
+
+/** Select the frozen v8, calibrated v9, or compact-pacing v10 survival curve bundle by world version. */
 export function curvesFor(version: number): SurvivalCurves {
-  return version >= 9 ? BUNDLE_V9 : BUNDLE_V8;
+  return version >= 10 ? BUNDLE_V10 : version >= 9 ? BUNDLE_V9 : BUNDLE_V8;
 }

@@ -8,8 +8,9 @@
  *    under a lid, on a counter's top; core/modcar/containerLayout.ts), what fits nowhere on the floor before it.
  *    E opens and shuts what has doors, drawers or a lid; a thing in it is picked up as any thing lying about is
  *    (the mark on it, its card, E). What is left in it stays so, and it stays open or shut as one left it.
- *  - A filling station's pumps hold petrol and diesel: a jerrycan held to one fills from it (E), and with empty
- *    hands by a vehicle parked at it, E held fills the vehicle's tank (the pump's hum, its click when it is full).
+ *  - A filling station's pumps draw unified petrol from ONE shared underground tank: a jerrycan held to any nozzle
+ *    fills from it (E), and with empty hands by a vehicle parked at it, E held fills the vehicle's tank (the pump's
+ *    hum, its click when it is full).
  *  - The things lying in plain sight at a place are ModCar's: junk to recycle, a tyre, a jerrycan, food.
  *
  * Everything is there while one is within reach of the place and goes when one has gone on: what was taken or
@@ -18,9 +19,9 @@
 import * as THREE from 'three';
 import type { ContainerKind } from '../../core/items/loot';
 import { itemDef, newItem, putInside, stackMax, stampFresh, type ItemInstance, type ItemState } from '../../core/modcar/items';
-import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, plannedKeptV8, plannedKeptV9, PLACES_KEEP, stationFuel, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
+import { boxesOfFinds, CONTAINER_MATERIAL, CONTAINER_NAMES, foundKey, foundScheduled, insideFound, looseFound, looseKept, lootRules, ownFound, planBoxes, planGround, plannedKeptV8, plannedKeptV9, plannedKeptV10, PLACES_KEEP, stationFuel, stationPetrolTank, vinylAllowedAt, type Climate, type Found, type LootRules } from '../../core/modcar/loot';
 import { pumpInto, tankRoomOf, type FuelTank, type Tool } from '../../core/modcar/tools';
-import type { FuelType, PartInstance, Text } from '../../core/modcar/types';
+import { CANONICAL_FUEL, type FuelType, type PartInstance, type Text } from '../../core/modcar/types';
 import { SITE_SLOT, shelfBoards, type Site, type SiteContainer, type SiteLoose, type SiteObject } from '../../core/world/sites';
 import { partDef } from '../../core/modcar/parts';
 import { ROADSIDE_GENERATOR, stepGenerator } from '../../core/modcar/workshop';
@@ -45,6 +46,9 @@ import type { Carried } from './v3/nd-home/system';
 import type { ModVehicle } from './vehicle';
 import type { Workshop, WorkshopSave } from './workshop';
 import { PRUNE_BEHIND_M, siteIdOf, stretchOf } from './worldSave';
+
+/** an open container says it is this much further off than its box is (m): the things in it are nearer to the mark */
+const OPEN_BEHIND = 1.2;
 
 /** a place's things are there within this of its middle (and its reach) */
 const NEAR = 80;
@@ -118,7 +122,8 @@ export function worldPlan(world: World, seed: number, difficulty: Difficulty = '
   if (version < 7) return finds;
   const to = Math.min(LOOK_TO_M, toKm * 1000);
   const places = planPlaces(world, 0, to);
-  const gentleM = version >= 9 ? 20_000 : CHAPTER_KM_V8[2] * 1000;
+  // World v10 decoupled 4 km thermal safety band; v9 20 km; v8 Ch.2 end
+  const gentleM = version >= 10 ? 4_000 : version >= 9 ? 20_000 : CHAPTER_KM_V8[2] * 1000;
   return [...fitToPlaces(finds, places), ...lookAheadFinds(seed, regionsAlong(world.spine.plan, to), places, gentleM)].sort((a, b) => a.s - b.s);
 }
 
@@ -281,10 +286,10 @@ export interface PlacesHost {
   blueprintAt?(slot: string, chapter: number, s: number, want?: string): ScheduledThing;
   /** the finds added to the plan since the game began (a set's steps, put out as it went: kits.ts) — a new planner takes them all; absent: none */
   added?(): readonly PlannedFind[];
-  /** is this thing kept back for now (a piece of a set whose main thing has not been picked up: kits.ts kitHeld)? Its key: an item's id, `part:` and a part's */
-  withheld?(key: string): boolean;
-  /** has the set this thing begins been begun already (another of it is one too many: the place has something else)? */
-  begun?(key: string): boolean;
+  /** is this thing kept back for now (a piece of a set whose main thing has not been picked up: kits.ts kitHeld)? Its key: an item's id, `part:` and a part's; passes world version for v10-only kits (e.g. vinyl) */
+  withheld?(key: string, version?: number): boolean;
+  /** has the set this thing begins been begun already (another of it is one too many: the place has something else)? Passes world version for v10-only kits */
+  begun?(key: string, version?: number): boolean;
   /** what the road is like at a point of it and a little way on (core/modcar/lookahead.ts climateAhead): what a wardrobe there holds goes with it; absent: mild */
   climate?(s: number): Climate;
   /**
@@ -439,8 +444,16 @@ export class Places {
         this.touchedSites.add(siteIdOf(id));
       }
       for (const [id, p] of Object.entries(save.pumps ?? {})) {
-        this.pumps.set(id, p);
-        if (p?.touched) {
+        // Unified petrol: merge any legacy saved diesel balance into the single shared petrol tank (sanitizing non-finite fields)
+        const savedP = Number.isFinite(p?.petrol) ? Math.max(0, p.petrol) : 0;
+        const savedD = Number.isFinite(p?.diesel) ? Math.max(0, p.diesel) : 0;
+        const merged = {
+          petrol: savedP + savedD,
+          diesel: 0,
+          ...(p?.touched ? { touched: true } : {}),
+        };
+        this.pumps.set(id, merged);
+        if (merged.touched) {
           this.touchedPumps.add(id);
           this.touchedSites.add(siteIdOf(id));
         }
@@ -604,21 +617,30 @@ export class Places {
       lp.devices.push(this.containerDevice(pc));
       this.layOutIn(lp, pc);
     }
-    // a filling station's pumps: one petrol, the next diesel … (kept in livePumps only until actually pumped)
+    // a filling station's pumps: 100% unified petrol sharing ONE underground tank across every nozzle (kept in livePumps until pumped)
+    const ver = this.rules().version;
     const tank = site.fuel.find((f) => f.from === 'tank');
     if (site.kind === 'station' && tank) {
       let st = this.pumps.get(tank.id) ?? this.livePumps.get(tank.id);
       if (!st) {
-        const ver = this.rules().version;
-        st = stationFuel(tank.litres, site.seed, ver >= 8 ? site.s : undefined, ver);
+        st = ver >= 10
+          ? { petrol: stationPetrolTank(site.seed, site.s, ver), diesel: 0 }
+          : stationFuel(tank.litres, site.seed, ver >= 8 ? site.s : undefined, ver);
         this.livePumps.set(tank.id, st);
+      } else if (!Number.isFinite(st.petrol) || !Number.isFinite(st.diesel) || st.diesel > 0) {
+        const curP = Number.isFinite(st.petrol) ? Math.max(0, st.petrol) : 0;
+        const curD = Number.isFinite(st.diesel) ? Math.max(0, st.diesel) : 0;
+        st.petrol = curP + curD;
+        st.diesel = 0;
       }
+      // Single shared underground petrol tank referenced by every nozzle at this station (zero per-nozzle copies / duping)
+      const sharedTank: FuelTank = { capacity: 1e6, fuel: { [CANONICAL_FUEL]: st.petrol } };
       let i = 0;
       for (const o of site.objects) {
         if (o.kind !== 'pump') continue;
-        const fuel: FuelType = i % 2 === 0 ? 'petrol' : 'diesel';
-        lp.ports.push(this.pumpPort(site, o, i, fuel, tank.id, st));
-        lp.devices.push(this.pumpDevice(site, o, i, fuel, tank.id, st));
+        const fuel: FuelType = CANONICAL_FUEL;
+        lp.ports.push(this.pumpPort(site, o, i, fuel, tank.id, st, sharedTank));
+        lp.devices.push(this.pumpDevice(site, o, i, fuel, tank.id, st, sharedTank));
         i++;
       }
     }
@@ -629,6 +651,7 @@ export class Places {
     }
     // the things in plain sight: filter first so our synchronous grounding guard knows which furniture pieces actually spawned
     const held = this.heldBack();
+    const fuelType: FuelType = ver >= 10 ? CANONICAL_FUEL : (this.host.fuelType?.() ?? CANONICAL_FUEL);
     const spawned: { t: SiteLoose; h: NonNullable<Held> }[] = [];
     for (const t of site.loose) {
       // (one of the new things not yet: the plan gives its first — at the first place of its sort within THEME_WAIT_M of
@@ -636,11 +659,11 @@ export class Places {
       const until = held.get(t.item);
       if (until !== undefined && site.s < until + THEME_WAIT_M) continue;
       const f = looseFound(t.item, hashId(t.id), site.s, site.sort, this.rules(), this.host.climate?.(site.s) ?? 'mild');
-      if (!f || !looseKept(f, hashId(t.id), this.keep(), this.host.supply?.(), { s: site.s, rules: this.rules(), fuelType: this.host.fuelType?.() })) continue;
-      // (a world of version 7: by what it is found to be — a spray can, a car radio wait for the plan's first too)
+      if (!f || !looseKept(f, hashId(t.id), this.keep(), this.host.supply?.(), { s: site.s, rules: this.rules(), fuelType })) continue;
+      // (a world of version 7: by what it is found to be — a spray can, a car radio wait for the plan's first too; v10 seals early vinyls)
       if (this.heldNow(foundKey(f), site.s)) continue;
       // (a piece of a set whose main thing has not been picked up yet: not yet)
-      if (this.host.withheld?.(foundKey(f))) continue;
+      if (this.host.withheld?.(foundKey(f), ver)) continue;
       const expanded = heldsOfFound(f);
       if (expanded.length === 1) {
         if (!this.taken.has(t.id)) spawned.push({ t, h: expanded[0] });
@@ -804,7 +827,10 @@ export class Places {
     const def = itemDef(box.item);
     const closedRooms = roomsOf(box.item).filter((r) => !r.top && r.behind && !r.glass);
     if (!def.holds && !closedRooms.length) return;
-    const found = insideFound(box.item, site.sort, hashId(id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.(), this.host.fuelType?.());
+    const rules = this.rules();
+    const ver = rules.version;
+    const fuelType: FuelType = ver >= 10 ? CANONICAL_FUEL : (this.host.fuelType?.() ?? CANONICAL_FUEL);
+    const found = insideFound(box.item, site.sort, hashId(id), site.s, rules, this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key, ver) ?? false), this.host.supply?.(), fuelType);
     if (!found?.length) return;
     const expanded = found.flatMap(heldsOfFound).filter((h): h is { kind: 'item'; item: ItemInstance } => h.kind === 'item');
     const carried: Carried[] = [];
@@ -840,7 +866,10 @@ export class Places {
   private spawnOpenShelfLoot(lp: LivePlace, site: Site, box: ItemInstance, t: SiteLoose, baseY: number): void {
     const shelfRooms = roomsOf(box.item).filter((r) => !r.top);
     if (!shelfRooms.length) return;
-    const found = insideFound(box.item, site.sort, hashId(t.id), site.s, this.rules(), this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key) ?? false), this.host.supply?.(), this.host.fuelType?.());
+    const rules = this.rules();
+    const ver = rules.version;
+    const fuelType: FuelType = ver >= 10 ? CANONICAL_FUEL : (this.host.fuelType?.() ?? CANONICAL_FUEL);
+    const found = insideFound(box.item, site.sort, hashId(t.id), site.s, rules, this.keep(), (key) => this.heldNow(key, site.s) || (this.host.withheld?.(key, ver) ?? false), this.host.supply?.(), fuelType);
     if (!found?.length) return;
     const expanded = found.flatMap(heldsOfFound).filter((h): h is { kind: 'item'; item: ItemInstance } => h.kind === 'item');
     const c = Math.cos(t.yaw);
@@ -972,25 +1001,42 @@ export class Places {
     // (… nor, in a world of version 7, a new thing of the plan's before its first is due: nothing of a chapter before it)
     // (and more or less of what one lives on by what one is short of as one comes: needs.ts)
     const factors = this.host.supply?.();
+    const rules = this.rules();
+    const ver = rules.version;
+    const fuelType: FuelType = ver >= 10 ? CANONICAL_FUEL : (this.host.fuelType?.() ?? CANONICAL_FUEL);
     const heavyVehicle = (this.host.vehicles ?? []).some((v) => (v?.sim?.spec?.mass ?? 0) > 1500);
-    const own = ownFound(pc.c, pc.site.s, pc.site.sort, this.rules(), this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key) ?? false), factors, this.host.fuelType?.(), heavyVehicle).flatMap(heldsOfFound);
+    const own = ownFound(pc.c, pc.site.s, pc.site.sort, rules, this.host.climate?.(pc.site.s) ?? 'mild', this.keep(), (key) => this.heldNow(key, pc.site.s) || (this.host.withheld?.(key, ver) ?? false), factors, fuelType, heavyVehicle).flatMap(heldsOfFound);
     // (a place's finds shared among its own boxes, each in the one with the most room for it: the same way every time)
     const finds = this.findsOf(pc.site);
     if (!finds.length) return own;
     const i = planBoxes(pc.site).indexOf(pc.c);
-    const into = this.findBoxes.get(pc.site.id) ?? boxesOfFinds(pc.site, finds, this.rules());
+    const into = this.findBoxes.get(pc.site.id) ?? boxesOfFinds(pc.site, finds, rules);
     this.findBoxes.set(pc.site.id, into);
-    const rules = this.rules();
-    const isV8 = rules.version >= 8;
-    const isV9 = rules.version >= 9;
+    const isV8 = ver >= 8;
+    const isV9 = ver >= 9;
+    const isV10 = ver >= 10;
     const supplyScale = this.keep() >= 0.999 ? 1 : this.keep() / PLACES_KEEP;
     finds.forEach((f, k) => {
       if (into[k] !== i) return;
-      // (a supply of the plan's: v8/v9 gates recurring food/water/med/kit entries along distance curves; v7 & fuel use supplyCount)
+      // (a supply of the plan's: v8/v9/v10 gates recurring food/water/med/kit/bat_repair entries along distance curves; v7 & fuel use supplyCount)
       const seedK = pc.c.seed + k * 31;
       let n: number;
-      if (isV8 && (f.entry === 'food' || f.entry === 'water' || f.entry === 'engine_kit' || f.entry === 'tyre_kit' || f.entry === 'painkillers' || f.entry === 'bandage' || f.entry === 'stomach' || f.entry === 'charger')) {
-        n = (isV9 ? plannedKeptV9 : plannedKeptV8)(f.entry, pc.site.s, seedK, supplyScale, factors) ? 1 : 0;
+      if (
+        isV8 &&
+        (f.entry === 'food' ||
+          f.entry === 'water' ||
+          f.entry === 'engine_kit' ||
+          f.entry === 'tyre_kit' ||
+          f.entry === 'bat_repair' ||
+          f.entry === 'nd_bat_repair' ||
+          f.entry === 'painkillers' ||
+          f.entry === 'bandage' ||
+          f.entry === 'stomach' ||
+          f.entry === 'charger')
+      ) {
+        const gate = isV10 ? plannedKeptV10 : isV9 ? plannedKeptV9 : plannedKeptV8;
+        const entryKey = f.entry === 'nd_bat_repair' ? 'bat_repair' : f.entry;
+        n = gate(entryKey, pc.site.s, seedK, supplyScale, factors) ? 1 : 0;
       } else {
         n = factors ? supplyCount(f, factors, seedK) : 1;
       }
@@ -1002,11 +1048,12 @@ export class Places {
   /** a planned thing as it is found: a blueprint's place has the sheet the game says it has now (the host's blueprintAt), anything else is itself */
   private sheetOf(t: ScheduledThing, slot: string, s: number): ScheduledThing {
     if ('blueprint' in t) return this.host.blueprintAt?.(slot, t.blueprint, s) ?? t;
-    const isV9 = this.rules().version >= 9;
+    const ver = this.rules().version;
+    const isV9 = ver >= 9;
     const key = 'item' in t ? t.item : 'part' in t ? `part:${t.part}` : '';
-    // World v9 (§4.3 & §6.6): exempt rod_willow from begun() replacement so broken bamboo rods never softlock fishing;
-    // replaced duplicate kit mains yield crate_parts_s (10 S, 0 C) in v9.
-    if (!(isV9 && key === 'rod_willow') && this.host.begun?.(key)) return { item: isV9 ? 'crate_parts_s' : 'crate_parts' };
+    // World v9+ (§4.3 & §6.6): exempt rod_willow from begun() replacement so broken bamboo rods never softlock fishing;
+    // replaced duplicate kit mains yield crate_parts_s (10 S, 0 C) in v9+; pass world version for v10-only kits (e.g. vinyl).
+    if (!(isV9 && key === 'rod_willow') && this.host.begun?.(key, ver)) return { item: isV9 ? 'crate_parts_s' : 'crate_parts' };
     // (a sheet the plan names: not one learnt already)
     if ('item' in t && t.item.startsWith('bp_')) return this.host.blueprintAt?.(slot, 0, s, t.item) ?? t;
     return t;
@@ -1037,11 +1084,14 @@ export class Places {
     const ver = this.rules().version;
     const isV8 = ver >= 8;
     const isV9 = ver >= 9;
+    const isV10 = ver >= 10;
     const supplyScale = this.keep() >= 0.999 ? 1 : this.keep() / PLACES_KEEP;
     const factors = this.host.supply?.();
     let n = 0;
     finds.forEach((f, k) => {
-      if (isV8 && !(isV9 ? plannedKeptV9 : plannedKeptV8)(f.entry, site.s, site.seed + k * 31, supplyScale, factors)) return;
+      const gate = isV10 ? plannedKeptV10 : isV9 ? plannedKeptV9 : plannedKeptV8;
+      const entryKey = f.entry === 'nd_bat_repair' ? 'bat_repair' : f.entry;
+      if (isV8 && !gate(entryKey, site.s, site.seed + k * 31, supplyScale, factors)) return;
       [f.thing, ...(f.with ?? [])].forEach((t, j) => {
         const id = `${site.id}/plan${k}.${j}`;
         const along = -0.5 + 0.65 * n++;
@@ -1119,9 +1169,12 @@ export class Places {
    * (a world of version 7) Is a thing of this key one of the plan's new things whose first is not due yet down to a
    * place at s (m) — and so not among the place's own, in a box or in plain sight? A world made before: never (its
    * buildings' things in plain sight wait by their own rule above, its boxes for nothing).
+   * World v10 also seals wild turntables (`junk_record`) and vinyl discs (`nd_vinyl_*`) prior to 31 km via `vinylAllowedAt`.
    */
   private heldNow(key: string, s: number): boolean {
-    if (this.rules().version < 7) return false;
+    const ver = this.rules().version;
+    if (ver < 7) return false;
+    if (ver >= 10 && !this.host.world?.prefabs && !vinylAllowedAt(key, s, ver)) return true;
     const until = this.heldBack().get(key);
     return until !== undefined && s < until + THEME_WAIT_M;
   }
@@ -1169,11 +1222,14 @@ export class Places {
         };
       },
       use: (): void => places.toggle(pc),
+      get behind(): number {
+        return places.openNow.has(c.id) ? OPEN_BEHIND : 0;
+      },
       hit: (ray: THREE.Ray, reach: number): number | null => {
         // (only what opens: shelves and counters are no device)
         if (!places.opens(pc)) return null;
         const d = boxHit(ray, host.origin, c.x, c.y, c.z, c.yaw, c.hx, h, c.hz, reach);
-        return d === null ? null : places.openNow.has(c.id) ? d + 1.2 : d;
+        return d === null ? null : places.openNow.has(c.id) ? d + OPEN_BEHIND : d;
       },
     };
   }
@@ -1447,15 +1503,14 @@ export class Places {
 
   // ------------------------------------------------------------------ pumps
 
-  /** a pump as a tank a jerrycan is filled from */
-  private pumpPort(site: Site, o: SiteObject, i: number, fuel: FuelType, tankId: string, st: { petrol: number; diesel: number; touched?: boolean }): TankPort {
+  /** a pump as a tank a jerrycan is filled from (all nozzles at a station share ONE underground petrol tank) */
+  private pumpPort(site: Site, o: SiteObject, i: number, fuel: FuelType, tankId: string, st: { petrol: number; diesel: number; touched?: boolean }, sharedTank: FuelTank): TankPort {
     const host = this.host;
     const places = this;
-    const tank: FuelTank = { capacity: 1e6, fuel: { [fuel]: fuel === 'petrol' ? st.petrol : st.diesel } };
     const name = `加油机（${FUEL_ZH[fuel]}）`;
     const port: TankPort = {
       id: `pump:${site.id}/${i}`,
-      tank,
+      tank: sharedTank,
       name,
       open: true,
       pump: true,
@@ -1471,29 +1526,32 @@ export class Places {
         return true;
       },
       get card(): ItemCard {
-        return pumpCard(site, i, fuel, tank.fuel[fuel] ?? 0);
+        return pumpCard(site, i, fuel, Math.max(0, sharedTank.fuel[CANONICAL_FUEL] ?? st.petrol));
       },
       changed: () => {
-        const prev = fuel === 'petrol' ? st.petrol : st.diesel;
-        const next = tank.fuel[fuel] ?? 0;
-        if (fuel === 'petrol') st.petrol = next;
-        else st.diesel = next;
+        const prev = st.petrol;
+        const next = Math.max(0, sharedTank.fuel[CANONICAL_FUEL] ?? 0);
+        sharedTank.fuel[CANONICAL_FUEL] = next;
+        st.petrol = next;
+        st.diesel = 0;
         if (Math.abs(next - prev) > 1e-6) places.markPumpTouched(site.id, tankId, st);
       },
     };
     return port;
   }
 
-  /** a pump as a device: with empty hands by a vehicle parked at it, E held fills the vehicle's tank */
-  private pumpDevice(site: Site, o: SiteObject, i: number, fuel: FuelType, tankId: string, st: { petrol: number; diesel: number; touched?: boolean }): GarageDevice {
+  /** a pump as a device: with empty hands by a vehicle parked at it, E held fills the vehicle's tank from the station's shared underground petrol tank */
+  private pumpDevice(site: Site, o: SiteObject, i: number, fuel: FuelType, tankId: string, st: { petrol: number; diesel: number; touched?: boolean }, sharedTank: FuelTank): GarageDevice {
     const host = this.host;
     const places = this;
     const id = `pumpdev:${site.id}/${i}`;
-    const left = (): number => (fuel === 'petrol' ? st.petrol : st.diesel);
+    const left = (): number => Math.max(0, sharedTank.fuel[CANONICAL_FUEL] ?? st.petrol);
     const take = (l: number): void => {
       if (l <= 0) return;
-      if (fuel === 'petrol') st.petrol = Math.max(0, st.petrol - l);
-      else st.diesel = Math.max(0, st.diesel - l);
+      const next = Math.max(0, left() - l);
+      st.petrol = next;
+      st.diesel = 0;
+      sharedTank.fuel[CANONICAL_FUEL] = next;
       places.markPumpTouched(site.id, tankId, st);
     };
     /** the vehicle parked at it (its body within reach), with a tank */
@@ -1548,7 +1606,7 @@ export class Places {
         f.p = p;
         // (the nozzle out of its hook and in the filler while the hold lasts)
         places.nozzleOut = { site: site.id, obj: i, v, until: places.clock + 0.25 };
-        const want = f.need * p - f.given;
+        const want = Math.min(left(), f.need * p - f.given);
         if (want > 0) {
           const moved = pumpInto(v.build, fuel, want);
           f.given += moved;
@@ -1565,7 +1623,7 @@ export class Places {
           return;
         }
         if (f) {
-          const rest = f.need - f.given;
+          const rest = Math.min(left(), f.need - f.given);
           if (rest > 0.01) {
             const moved = pumpInto(v.build, fuel, rest);
             f.given += moved;

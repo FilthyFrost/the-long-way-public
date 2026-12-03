@@ -27,10 +27,21 @@
  */
 import { fitSub, newInstance, stockBuild, stockPartFor, stockTireFor } from './build';
 import { frameDef } from './frames';
-import type { Build, PartInstance, Text } from './types';
+import { CANONICAL_FUEL, type Build, type PartInstance, type Text, type UnifiedFuelType } from './types';
 
 /** the car the journey begins with */
 export const START_FRAME = 'sedan';
+
+/** Starter vehicle initial tyre tread range (v10: 60–75%, entering wear danger zone around km 14–19). */
+export const START_TYRE_TREAD_MIN = 0.60;
+export const START_TYRE_TREAD_MAX = 0.75;
+
+/** v10 0 km starter garage scarcity supply baselines (unified petrol only: 8 L petrol, 0.6 L water, 1.5 L motor oil, 1 tape). */
+export const START_GARAGE_FUEL: UnifiedFuelType = CANONICAL_FUEL;
+export const START_GARAGE_PETROL_L = 8;
+export const START_GARAGE_WATER_L = 0.6;
+export const START_GARAGE_OIL_L = 1.5;
+export const START_GARAGE_TAPE = 'nd_tape_01';
 
 /** what stays on the shell: the frame's own, under its floor (the plan's "看不见的悬挂、刹车、差速器、油箱"; the gearbox and the exhaust, out of reach standing) */
 export const KEPT_ON: readonly string[] = ['fuelTank', 'susp_F', 'susp_R', 'brakes_F', 'brakes_R', 'diff_R', 'gearbox', 'exhaust'];
@@ -113,7 +124,10 @@ export function startParts(rough = false): KitPart[] {
     // (found round the farm: some dustier than others, the steel ones rusty)
     inst.dirt = Math.round((0.2 + 0.4 * h01(`dirt:${m.id}`)) * 100) / 100;
     inst.rust = m.cat === 'rim' || m.cat === 'bumperFront' || m.cat === 'bumperRear' || m.cat === 'exhaust' ? 0.25 + 0.35 * k : 0.06 * k;
-    if (m.cat === 'rim' && tyre) fitSub(inst, 'tire', newInstance(tyre, { cond, tread: Math.round((0.8 + 0.15 * h01(`tread:${m.id}`)) * 100) / 100 }));
+    if (m.cat === 'rim' && tyre) {
+      const tread = Math.round((START_TYRE_TREAD_MIN + (START_TYRE_TREAD_MAX - START_TYRE_TREAD_MIN) * h01(`tread:${m.id}`)) * 100) / 100;
+      fitSub(inst, 'tire', newInstance(tyre, { cond, tread }));
+    }
     const spot: KitSpot = SPOT_OF[m.cat] ?? 'shelf';
     out.push({ mount: m.id, inst, spot });
   }

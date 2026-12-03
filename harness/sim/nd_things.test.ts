@@ -103,15 +103,15 @@ describe('ND things', () => {
     expect(potOf(p).grown).toBe(0);
     expect(waitsFor(p, 0)).toBe('sun');
     expect(waitsFor(p, 1)).toBeNull();
-    // by day: quick crop (tomato) ripens in 1100s (M3 §6.6 25% compression) on a single watering (POT.lastsS = 1750s per L)
+    // by day: quick crop (tomato) ripens in 480s (v10 compact pace) on a single watering (POT.lastsS = 800s per L)
     let ripe = false;
     let t = 0;
     while (!ripe && t < 2000) {
       ripe = potStep(p, 1);
       t += 1;
     }
-    expect(growSOf('tomato')).toBe(1100);
-    expect(t).toBeCloseTo(1100, 0);
+    expect(growSOf('tomato')).toBe(480);
+    expect(t).toBeCloseTo(480, 0);
     expect(stageOf(p)).toBe(4);
     expect(waitsFor(p)).toBeNull();
     expect(fruitsLeft(p)).toEqual([0, 1, 2]);
@@ -151,8 +151,8 @@ describe('ND things', () => {
       expect(CROPS[id].n).toBe(CROP_INFO[id].bears);
       expect(CROPS[id].n).toBeGreaterThanOrEqual(1);
       expect(CROPS[id].n).toBeLessThanOrEqual(4);
-      expect(growSOf(id)).toBeGreaterThanOrEqual(1100);
-      expect(growSOf(id)).toBeLessThanOrEqual(1600);
+      expect(growSOf(id)).toBeGreaterThanOrEqual(480);
+      expect(growSOf(id)).toBeLessThanOrEqual(840);
       const p = newItem(ND_POT);
       sow(p, id);
       for (let t = 0; t < 3000 && stageOf(p) < 4; t += 10) {

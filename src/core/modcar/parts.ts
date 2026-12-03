@@ -6,14 +6,31 @@
  * Grip arrays follow the ground surfaces of src/core/world/ground.ts:
  * asphalt, gravel, dirt, grass, sand, snow, ice.
  */
-import type { Category, PartDef } from './types';
+import { CANONICAL_FUEL, type Category, type PartDef } from './types';
+import { TYRE_LIFE_KM } from './tyres';
+
+/** v10 compact-pacing cruise/idle fuel consumption multiplier (×2 over v9 baseline) */
+export const FUEL_BURN_SCALE = 2;
 
 const P = (d: PartDef): PartDef => d;
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+const E = (d: PartDef): PartDef =>
+  d.engine
+    ? {
+        ...d,
+        engine: {
+          ...d.engine,
+          fuel: CANONICAL_FUEL,
+          lPerKWh: round3(d.engine.lPerKWh * FUEL_BURN_SCALE),
+          idleLph: round3(d.engine.idleLph * FUEL_BURN_SCALE),
+        },
+      }
+    : d;
 
 // ------------------------------------------------------------------ engines
 
 const ENGINES: PartDef[] = [
-  P({
+  E({
     id: 'eng_mower',
     cat: 'engine',
     name: { zh: '割草机单缸', en: 'Lawnmower single' },
@@ -32,7 +49,7 @@ const ENGINES: PartDef[] = [
       idle: 1200,
       redline: 3600,
       brakeNm: 2,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'air',
       lPerKWh: 1.6,
       idleLph: 0.8,
@@ -45,7 +62,7 @@ const ENGINES: PartDef[] = [
       sound: 'mower',
     },
   }),
-  P({
+  E({
     id: 'eng_single',
     cat: 'engine',
     name: { zh: '单缸 250', en: 'Single 250' },
@@ -65,7 +82,7 @@ const ENGINES: PartDef[] = [
       idle: 1300,
       redline: 9000,
       brakeNm: 4,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'air',
       lPerKWh: 1.35,
       idleLph: 0.9,
@@ -78,7 +95,7 @@ const ENGINES: PartDef[] = [
       sound: 'single',
     },
   }),
-  P({
+  E({
     id: 'eng_2t',
     cat: 'engine',
     name: { zh: '二冲程双缸', en: 'Two-stroke twin' },
@@ -99,7 +116,7 @@ const ENGINES: PartDef[] = [
       idle: 1500,
       redline: 9500,
       brakeNm: 3,
-      fuel: 'mix2t',
+      fuel: CANONICAL_FUEL,
       cooling: 'air',
       lPerKWh: 1.9,
       idleLph: 1.2,
@@ -112,7 +129,7 @@ const ENGINES: PartDef[] = [
       sound: '2t',
     },
   }),
-  P({
+  E({
     id: 'eng_i4',
     cat: 'engine',
     name: { zh: '直列四缸 1.3', en: 'Inline-four 1.3' },
@@ -133,7 +150,7 @@ const ENGINES: PartDef[] = [
       idle: 850,
       redline: 6200,
       brakeNm: 16,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.55,
       idleLph: 2.4,
@@ -145,10 +162,10 @@ const ENGINES: PartDef[] = [
       sound: 'i4',
     },
   }),
-  P({
+  E({
     id: 'eng_i4d',
     cat: 'engine',
-    name: { zh: '直列四缸柴油 2.4', en: 'Diesel four 2.4' },
+    name: { zh: '直列四缸 2.4', en: 'Inline-four 2.4' },
     mass: 185,
     carry: 'large',
     tags: ['stock:pickup', 'stock:snail'],
@@ -166,7 +183,7 @@ const ENGINES: PartDef[] = [
       idle: 750,
       redline: 4400,
       brakeNm: 28,
-      fuel: 'diesel',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.2,
       idleLph: 2.2,
@@ -178,7 +195,7 @@ const ENGINES: PartDef[] = [
       sound: 'i4d',
     },
   }),
-  P({
+  E({
     id: 'eng_flat6',
     cat: 'engine',
     name: { zh: '水平对置六缸 2.7', en: 'Flat-six 2.7' },
@@ -198,7 +215,7 @@ const ENGINES: PartDef[] = [
       idle: 950,
       redline: 7200,
       brakeNm: 22,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'air',
       lPerKWh: 1.5,
       idleLph: 3.2,
@@ -211,7 +228,7 @@ const ENGINES: PartDef[] = [
       sound: 'flat6',
     },
   }),
-  P({
+  E({
     id: 'eng_v8',
     cat: 'engine',
     name: { zh: 'V8 5.0', en: 'V8 5.0' },
@@ -232,7 +249,7 @@ const ENGINES: PartDef[] = [
       idle: 700,
       redline: 6000,
       brakeNm: 45,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.75,
       idleLph: 5,
@@ -244,10 +261,10 @@ const ENGINES: PartDef[] = [
       sound: 'v8',
     },
   }),
-  P({
+  E({
     id: 'eng_d6',
     cat: 'engine',
-    name: { zh: '大柴油直六 6.0', en: 'Big diesel six 6.0' },
+    name: { zh: '重型直六 6.0', en: 'Heavy six 6.0' },
     mass: 470,
     carry: 'large',
     tags: ['stock:rv', 'stock:rhino', 'stock:camel'],
@@ -264,7 +281,7 @@ const ENGINES: PartDef[] = [
       idle: 650,
       redline: 2800,
       brakeNm: 80,
-      fuel: 'diesel',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.15,
       idleLph: 4,
@@ -277,7 +294,7 @@ const ENGINES: PartDef[] = [
     },
   }),
   // (docs/MODCAR.md §25: ten more, from a kei car's triple to a V12, a walking tractor's single and two bikes')
-  P({
+  E({
     id: 'eng_i3',
     cat: 'engine',
     name: { zh: '直列三缸 0.66', en: 'Kei triple 0.66' },
@@ -296,7 +313,7 @@ const ENGINES: PartDef[] = [
       idle: 900,
       redline: 7500,
       brakeNm: 9,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.45,
       idleLph: 1.6,
@@ -308,7 +325,7 @@ const ENGINES: PartDef[] = [
       sound: 'i3',
     },
   }),
-  P({
+  E({
     id: 'eng_boxer4',
     cat: 'engine',
     name: { zh: '风冷水平对置四缸 1.6', en: 'Air-cooled flat-four 1.6' },
@@ -328,7 +345,7 @@ const ENGINES: PartDef[] = [
       idle: 850,
       redline: 4600,
       brakeNm: 14,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'air',
       lPerKWh: 1.7,
       idleLph: 2.4,
@@ -341,7 +358,7 @@ const ENGINES: PartDef[] = [
       sound: 'boxer4',
     },
   }),
-  P({
+  E({
     id: 'eng_i4tc',
     cat: 'engine',
     name: { zh: '双顶置四缸 1.6', en: 'Twin-cam four 1.6' },
@@ -361,7 +378,7 @@ const ENGINES: PartDef[] = [
       idle: 950,
       redline: 7600,
       brakeNm: 18,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.55,
       idleLph: 2.6,
@@ -373,7 +390,7 @@ const ENGINES: PartDef[] = [
       sound: 'i4tc',
     },
   }),
-  P({
+  E({
     id: 'eng_i6',
     cat: 'engine',
     name: { zh: '直列六缸 3.0', en: 'Straight-six 3.0' },
@@ -394,7 +411,7 @@ const ENGINES: PartDef[] = [
       idle: 700,
       redline: 6500,
       brakeNm: 30,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.6,
       idleLph: 3.6,
@@ -406,7 +423,7 @@ const ENGINES: PartDef[] = [
       sound: 'i6',
     },
   }),
-  P({
+  E({
     id: 'eng_v6',
     cat: 'engine',
     name: { zh: 'V6 3.0', en: 'V6 3.0' },
@@ -427,7 +444,7 @@ const ENGINES: PartDef[] = [
       idle: 750,
       redline: 6200,
       brakeNm: 28,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.65,
       idleLph: 3.4,
@@ -439,7 +456,7 @@ const ENGINES: PartDef[] = [
       sound: 'v6',
     },
   }),
-  P({
+  E({
     id: 'eng_v12',
     cat: 'engine',
     name: { zh: 'V12 5.5', en: 'V12 5.5' },
@@ -459,7 +476,7 @@ const ENGINES: PartDef[] = [
       idle: 700,
       redline: 7000,
       brakeNm: 55,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.9,
       idleLph: 7,
@@ -471,10 +488,10 @@ const ENGINES: PartDef[] = [
       sound: 'v12',
     },
   }),
-  P({
+  E({
     id: 'eng_d1',
     cat: 'engine',
-    name: { zh: '手扶拖拉机单缸柴油', en: 'Walking-tractor diesel' },
+    name: { zh: '手扶拖拉机单缸', en: 'Walking-tractor single' },
     mass: 160,
     carry: 'large',
     tags: ['meme'],
@@ -490,7 +507,7 @@ const ENGINES: PartDef[] = [
       idle: 550,
       redline: 2200,
       brakeNm: 12,
-      fuel: 'diesel',
+      fuel: CANONICAL_FUEL,
       cooling: 'air',
       lPerKWh: 1.25,
       idleLph: 0.7,
@@ -503,10 +520,10 @@ const ENGINES: PartDef[] = [
       sound: 'd1',
     },
   }),
-  P({
+  E({
     id: 'eng_i6d',
     cat: 'engine',
-    name: { zh: '直列六缸柴油 4.2', en: 'Diesel six 4.2' },
+    name: { zh: '重型直六 4.2', en: 'Heavy six 4.2' },
     mass: 300,
     carry: 'large',
     tags: ['stock:buffalo'],
@@ -523,7 +540,7 @@ const ENGINES: PartDef[] = [
       idle: 650,
       redline: 3600,
       brakeNm: 50,
-      fuel: 'diesel',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.2,
       idleLph: 3,
@@ -535,7 +552,7 @@ const ENGINES: PartDef[] = [
       sound: 'i6d',
     },
   }),
-  P({
+  E({
     id: 'eng_moto4',
     cat: 'engine',
     name: { zh: '四缸摩托 0.6', en: 'Bike four 0.6' },
@@ -554,7 +571,7 @@ const ENGINES: PartDef[] = [
       idle: 1300,
       redline: 13500,
       brakeNm: 8,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'water',
       lPerKWh: 1.6,
       idleLph: 1.4,
@@ -566,7 +583,7 @@ const ENGINES: PartDef[] = [
       sound: 'moto4',
     },
   }),
-  P({
+  E({
     id: 'eng_vtwin',
     cat: 'engine',
     name: { zh: 'V 型双缸 1.2', en: 'V-twin 1.2' },
@@ -585,7 +602,7 @@ const ENGINES: PartDef[] = [
       idle: 900,
       redline: 6000,
       brakeNm: 12,
-      fuel: 'petrol',
+      fuel: CANONICAL_FUEL,
       cooling: 'air',
       lPerKWh: 1.6,
       idleLph: 1.5,
@@ -613,8 +630,8 @@ const DRIVETRAIN: PartDef[] = [
   P({ id: 'bat_moto', cat: 'battery', name: { zh: '摩托电瓶', en: 'Motorcycle battery' }, mass: 3, carry: 'small', tags: ['stock:moto'], battery: { kWh: 0.15 } }),
   P({ id: 'bat_std', cat: 'battery', name: { zh: '电瓶', en: 'Battery' }, mass: 14, carry: 'medium', tags: ['stock:sedan', 'stock:pickup', 'stock:van', 'stock:turtle', 'stock:goat', 'stock:wagon', 'stock:fox', 'stock:snail', 'stock:buffalo'], battery: { kWh: 0.6 } }),
   P({ id: 'bat_truck', cat: 'battery', name: { zh: '大电瓶', en: 'Truck battery' }, mass: 26, carry: 'medium', tags: ['stock:rv', 'stock:rhino', 'stock:elephant', 'stock:camel'], battery: { kWh: 1.2 } }),
-  // (v8 unified single battery: deep-cycle 2.4 kWh battery fits every vehicle's standard battery mount)
-  P({ id: 'bat_house', cat: 'battery', name: { zh: '深循环大电瓶', en: 'Deep-cycle battery' }, mass: 32, carry: 'medium', tags: [], battery: { kWh: 2.4 } }),
+  // (v8 unified single battery: deep-cycle 2.4 kWh battery fits every vehicle's standard battery mount; half cycle wear under B7)
+  P({ id: 'bat_house', cat: 'battery', name: { zh: '深循环大电瓶', en: 'Deep-cycle battery' }, mass: 32, carry: 'medium', tags: [], battery: { kWh: 2.4, deepCycle: true } }),
   P({ id: 'tank_moto', cat: 'fuelTank', name: { zh: '摩托油箱', en: 'Motorcycle tank' }, mass: 5, carry: 'medium', tags: ['stock:moto'], fuelTank: { litres: 13 } }),
   P({ id: 'tank_std', cat: 'fuelTank', name: { zh: '油箱', en: 'Fuel tank' }, mass: 9, carry: 'medium', tags: ['stock:sedan', 'stock:pickup', 'stock:van', 'stock:turtle', 'stock:goat', 'stock:wagon', 'stock:fox', 'stock:snail', 'stock:buffalo'], fuelTank: { litres: 45 } }),
   P({ id: 'tank_big', cat: 'fuelTank', name: { zh: '大油箱', en: 'Big fuel tank' }, mass: 16, carry: 'large', tags: ['stock:rv', 'stock:rhino'], fuelTank: { litres: 90 } }),
@@ -643,21 +660,21 @@ const WHEELS: PartDef[] = [
   P({ id: 'rim_truck19', cat: 'rim', name: { zh: '卡车钢圈 19.5 寸', en: 'Truck rim 19.5"' }, mass: 16, carry: 'medium', tags: ['stock:rv', 'stock:rhino', 'stock:elephant', 'stock:camel'], rim: { radius: 0.25, width: 0.2, tire: true, grip: NO_TYRE_GRIP, rr: 3 } }),
   P({ id: 'rim_dually', cat: 'rim', name: { zh: '双轮钢圈', en: 'Dual rear rims' }, mass: 32, carry: 'large', tags: ['stock:rv', 'stock:elephant', 'stock:camel'], rim: { radius: 0.25, width: 0.42, tire: true, grip: NO_TYRE_GRIP, rr: 3, dual: true } }),
   P({ id: 'rim_cart', cat: 'rim', name: { zh: '购物车轮', en: 'Shopping-trolley wheel' }, mass: 0.6, carry: 'small', tags: ['meme'], rim: { radius: 0.065, width: 0.04, tire: false, grip: [0.55, 0.45, 0.4, 0.3, 0.2, 0.3, 0.3], rr: 2.2 } }),
-  P({ id: 'tire_road', cat: 'tire', name: { zh: '公路胎', en: 'Road tyre' }, mass: 8, carry: 'medium', tags: ['stock:sedan', 'stock:van', 'stock:turtle', 'stock:wagon', 'stock:trailer'], tire: { sidewall: 0.12, width: 0.155, grip: [1.0, 0.92, 0.92, 0.85, 0.8, 0.85, 0.9], rr: 1.0, life: 55, noise: 1.0 } }),
-  P({ id: 'tire_whitewall', cat: 'tire', name: { zh: '白边胎', en: 'Whitewall tyre' }, mass: 8, carry: 'medium', tire: { sidewall: 0.12, width: 0.16, grip: [0.98, 0.9, 0.9, 0.83, 0.78, 0.83, 0.88], rr: 1.0, life: 48, noise: 1.0 } }),
-  P({ id: 'tire_offroad', cat: 'tire', name: { zh: '越野胎', en: 'Off-road tyre' }, mass: 13, carry: 'medium', tags: ['stock:pickup'], tire: { sidewall: 0.14, width: 0.235, grip: [0.94, 1.12, 1.15, 1.22, 1.15, 1.08, 0.92], rr: 1.12, life: 62, roughWear: 0.7, noise: 1.6 } }),
-  P({ id: 'tire_snow', cat: 'tire', name: { zh: '雪地胎', en: 'Snow tyre' }, mass: 9, carry: 'medium', tire: { sidewall: 0.12, width: 0.175, grip: [0.94, 1.0, 1.0, 1.0, 0.95, 1.45, 1.6], rr: 1.06, life: 48, roughWear: 1.1, noise: 1.3 } }),
-  P({ id: 'tire_slick', cat: 'tire', name: { zh: '光头赛车胎', en: 'Racing slick' }, mass: 9, carry: 'medium', tire: { sidewall: 0.09, width: 0.225, grip: [1.28, 0.75, 0.7, 0.55, 0.6, 0.45, 0.6], rr: 0.92, life: 24, roughWear: 2.2, noise: 0.8 } }),
-  P({ id: 'tire_tractor', cat: 'tire', name: { zh: '拖拉机胎', en: 'Tractor tyre' }, mass: 38, carry: 'large', tags: ['meme', 'apoc'], tire: { sidewall: 0.3, width: 0.32, grip: [0.68, 1.15, 1.25, 1.55, 1.35, 1.2, 0.7], rr: 1.45, life: 98, roughWear: 0.6, noise: 2.4 } }),
-  P({ id: 'tire_moto', cat: 'tire', name: { zh: '摩托胎', en: 'Motorcycle tyre' }, mass: 3, carry: 'medium', tags: ['stock:moto'], tire: { sidewall: 0.08, width: 0.1, grip: [1.05, 0.9, 0.88, 0.8, 0.75, 0.8, 0.85], rr: 0.85, life: 44, roughWear: 1.4, noise: 0.7 } }),
-  P({ id: 'tire_truck', cat: 'tire', name: { zh: '卡车胎', en: 'Truck tyre' }, mass: 16, carry: 'medium', tags: ['stock:rv', 'stock:snail', 'stock:elephant', 'stock:camel'], tire: { sidewall: 0.14, width: 0.215, grip: [0.97, 1.0, 1.0, 0.95, 0.9, 0.92, 0.9], rr: 1.02, life: 85, roughWear: 1.0, noise: 1.2 } }),
+  P({ id: 'tire_road', cat: 'tire', name: { zh: '公路胎', en: 'Road tyre' }, mass: 8, carry: 'medium', tags: ['stock:sedan', 'stock:van', 'stock:turtle', 'stock:wagon', 'stock:trailer'], tire: { sidewall: 0.12, width: 0.155, grip: [1.0, 0.92, 0.92, 0.85, 0.8, 0.85, 0.9], rr: 1.0, life: TYRE_LIFE_KM.road, noise: 1.0 } }),
+  P({ id: 'tire_whitewall', cat: 'tire', name: { zh: '白边胎', en: 'Whitewall tyre' }, mass: 8, carry: 'medium', tire: { sidewall: 0.12, width: 0.16, grip: [0.98, 0.9, 0.9, 0.83, 0.78, 0.83, 0.88], rr: 1.0, life: 33, noise: 1.0 } }),
+  P({ id: 'tire_offroad', cat: 'tire', name: { zh: '越野胎', en: 'Off-road tyre' }, mass: 13, carry: 'medium', tags: ['stock:pickup'], tire: { sidewall: 0.14, width: 0.235, grip: [0.94, 1.12, 1.15, 1.22, 1.15, 1.08, 0.92], rr: 1.12, life: TYRE_LIFE_KM.offroad, roughWear: 0.7, noise: 1.6 } }),
+  P({ id: 'tire_snow', cat: 'tire', name: { zh: '雪地胎', en: 'Snow tyre' }, mass: 9, carry: 'medium', tire: { sidewall: 0.12, width: 0.175, grip: [0.94, 1.0, 1.0, 1.0, 0.95, 1.45, 1.6], rr: 1.06, life: 36, roughWear: 1.1, noise: 1.3 } }),
+  P({ id: 'tire_slick', cat: 'tire', name: { zh: '光头赛车胎', en: 'Racing slick' }, mass: 9, carry: 'medium', tire: { sidewall: 0.09, width: 0.225, grip: [1.28, 0.75, 0.7, 0.55, 0.6, 0.45, 0.6], rr: 0.92, life: 18, roughWear: 2.2, noise: 0.8 } }),
+  P({ id: 'tire_tractor', cat: 'tire', name: { zh: '拖拉机胎', en: 'Tractor tyre' }, mass: 38, carry: 'large', tags: ['meme', 'apoc'], tire: { sidewall: 0.3, width: 0.32, grip: [0.68, 1.15, 1.25, 1.55, 1.35, 1.2, 0.7], rr: 1.45, life: 68, roughWear: 0.6, noise: 2.4 } }),
+  P({ id: 'tire_moto', cat: 'tire', name: { zh: '摩托胎', en: 'Motorcycle tyre' }, mass: 3, carry: 'medium', tags: ['stock:moto'], tire: { sidewall: 0.08, width: 0.1, grip: [1.05, 0.9, 0.88, 0.8, 0.75, 0.8, 0.85], rr: 0.85, life: 34, roughWear: 1.4, noise: 0.7 } }),
+  P({ id: 'tire_truck', cat: 'tire', name: { zh: '卡车胎', en: 'Truck tyre' }, mass: 16, carry: 'medium', tags: ['stock:rv', 'stock:snail', 'stock:elephant', 'stock:camel'], tire: { sidewall: 0.14, width: 0.215, grip: [0.97, 1.0, 1.0, 0.95, 0.9, 0.92, 0.9], rr: 1.02, life: TYRE_LIFE_KM.truck, roughWear: 1.0, noise: 1.2 } }),
   // (docs/MODCAR.md §26: six more — an economy tyre, a sport one, all-terrain and mud-terrain, studs for ice, a knobbly bike tyre)
-  P({ id: 'tire_eco', cat: 'tire', name: { zh: '省油胎', en: 'Eco tyre' }, mass: 7, carry: 'medium', tire: { sidewall: 0.12, width: 0.145, grip: [0.93, 0.86, 0.85, 0.78, 0.72, 0.8, 0.86], rr: 0.8, life: 72, roughWear: 1.3, noise: 0.75 } }),
-  P({ id: 'tire_sport', cat: 'tire', name: { zh: '运动胎', en: 'Sport tyre' }, mass: 9, carry: 'medium', tags: ['stock:fox'], tire: { sidewall: 0.1, width: 0.205, grip: [1.14, 0.88, 0.85, 0.75, 0.7, 0.72, 0.8], rr: 1.0, life: 38, roughWear: 1.6, noise: 1.05 } }),
-  P({ id: 'tire_at', cat: 'tire', name: { zh: '全地形胎', en: 'All-terrain tyre' }, mass: 12, carry: 'medium', tags: ['stock:buffalo'], tire: { sidewall: 0.13, width: 0.215, grip: [0.97, 1.06, 1.08, 1.1, 1.06, 1.04, 0.92], rr: 1.06, life: 70, roughWear: 0.85, noise: 1.3 } }),
-  P({ id: 'tire_mud', cat: 'tire', name: { zh: '泥地胎', en: 'Mud-terrain tyre' }, mass: 17, carry: 'medium', tags: ['stock:goat', 'stock:rhino'], tire: { sidewall: 0.16, width: 0.255, grip: [0.86, 1.12, 1.25, 1.35, 1.1, 1.12, 0.82], rr: 1.22, life: 56, roughWear: 0.6, noise: 2.0 } }),
-  P({ id: 'tire_studded', cat: 'tire', name: { zh: '钉胎', en: 'Studded tyre' }, mass: 10, carry: 'medium', tire: { sidewall: 0.12, width: 0.175, grip: [0.9, 1.0, 1.0, 0.98, 0.92, 1.5, 2.1], rr: 1.08, life: 44, roughWear: 1.2, noise: 1.8 } }),
-  P({ id: 'tire_moto_off', cat: 'tire', name: { zh: '越野摩托胎', en: 'Knobbly bike tyre' }, mass: 4, carry: 'medium', tags: ['for:moto'], tire: { sidewall: 0.09, width: 0.11, grip: [0.86, 1.15, 1.25, 1.3, 1.2, 1.1, 0.78], rr: 1.05, life: 34, roughWear: 0.7, noise: 1.4 } }),
+  P({ id: 'tire_eco', cat: 'tire', name: { zh: '省油胎', en: 'Eco tyre' }, mass: 7, carry: 'medium', tire: { sidewall: 0.12, width: 0.145, grip: [0.93, 0.86, 0.85, 0.78, 0.72, 0.8, 0.86], rr: 0.8, life: 46, roughWear: 1.3, noise: 0.75 } }),
+  P({ id: 'tire_sport', cat: 'tire', name: { zh: '运动胎', en: 'Sport tyre' }, mass: 9, carry: 'medium', tags: ['stock:fox'], tire: { sidewall: 0.1, width: 0.205, grip: [1.14, 0.88, 0.85, 0.75, 0.7, 0.72, 0.8], rr: 1.0, life: 28, roughWear: 1.6, noise: 1.05 } }),
+  P({ id: 'tire_at', cat: 'tire', name: { zh: '全地形胎', en: 'All-terrain tyre' }, mass: 12, carry: 'medium', tags: ['stock:buffalo'], tire: { sidewall: 0.13, width: 0.215, grip: [0.97, 1.06, 1.08, 1.1, 1.06, 1.04, 0.92], rr: 1.06, life: TYRE_LIFE_KM.offroad, roughWear: 0.85, noise: 1.3 } }),
+  P({ id: 'tire_mud', cat: 'tire', name: { zh: '泥地胎', en: 'Mud-terrain tyre' }, mass: 17, carry: 'medium', tags: ['stock:goat', 'stock:rhino'], tire: { sidewall: 0.16, width: 0.255, grip: [0.86, 1.12, 1.25, 1.35, 1.1, 1.12, 0.82], rr: 1.22, life: 44, roughWear: 0.6, noise: 2.0 } }),
+  P({ id: 'tire_studded', cat: 'tire', name: { zh: '钉胎', en: 'Studded tyre' }, mass: 10, carry: 'medium', tire: { sidewall: 0.12, width: 0.175, grip: [0.9, 1.0, 1.0, 0.98, 0.92, 1.5, 2.1], rr: 1.08, life: 34, roughWear: 1.2, noise: 1.8 } }),
+  P({ id: 'tire_moto_off', cat: 'tire', name: { zh: '越野摩托胎', en: 'Knobbly bike tyre' }, mass: 4, carry: 'medium', tags: ['for:moto'], tire: { sidewall: 0.09, width: 0.11, grip: [0.86, 1.15, 1.25, 1.3, 1.2, 1.1, 0.78], rr: 1.05, life: 28, roughWear: 0.7, noise: 1.4 } }),
 ];
 
 // ------------------------------------------------------------------ the axles (docs/MODCAR.md §22)
@@ -893,7 +910,7 @@ export function partsOf(cat: Category): PartDef[] {
 /**
  * Seconds it takes to fit or take off a part: never more than a second (waiting longer is no fun). By how
  * it is carried - small 0.3, medium 0.5, large 0.7 - and an engine of 100 kg or more from 0.8 up to 1.0
- * with its weight (the D6 diesel takes the whole second). A part may say less.
+ * with its weight (the heavy D6 takes the whole second). A part may say less.
  */
 export function installSeconds(p: PartDef): number {
   const byCarry = p.carry === 'small' ? 0.3 : p.carry === 'medium' ? 0.5 : 0.7;

@@ -13,10 +13,12 @@ import { fbm2 } from '../../core/math/noise';
 import { BIOMES } from '../../core/world/biomes';
 import { GALLERY_CROWN, GALLERY_INNER, GALLERY_OUTER, GALLERY_OUTER_FACE, GALLERY_SPRING, type Gallery } from '../../core/world/galleries';
 import { BiomeBlend, SpineSample } from '../../core/world/spine';
-import type { World } from '../../core/world/terrain';
+import { TerrainPoint, type World } from '../../core/world/terrain';
 import { ModelBuilder } from '../vehicle/builder';
+import { canopyOf, clingOf, woodHeight, woodOnSlope } from './floraCanopy';
 import { mulberry } from './vegetation';
 import { Tris } from './waterBuild';
+import { groundAttrs } from './worldBuildCore';
 
 export interface GalleryMesh {
   geometry: THREE.BufferGeometry;
@@ -28,6 +30,14 @@ export interface GalleryMesh {
   lamps: THREE.BufferGeometry | null;
   /** its top lies under snow: drawn with the snow cap */
   snowy: boolean;
+  /**
+   * (world version 11) a gate's tunnel: the ridge's ground over its cut, made as the land's own mesh is (its paint
+   * attributes, from the land either side of the cut) and drawn with the land's material — the hillside runs on
+   * over the tunnel's mouth (null: none)
+   */
+  lid: THREE.BufferGeometry | null;
+  /** … and the first chapter of the journey that ground lies in (whose palettes it is painted with) */
+  lidChapter: number;
   wx: number;
   wy: number;
   wz: number;
@@ -35,6 +45,11 @@ export interface GalleryMesh {
 
 const st = new SpineSample();
 const bl = new BiomeBlend();
+const tp = new TerrainPoint();
+/** a gate's tunnel's lid: its skirt either side (m out, m down), and how far beyond its edge the land is asked what it is */
+const LID_SKIRT = 7;
+const LID_SKIRT_DROP = 6;
+const LID_LAND = 2.5;
 
 const CONCRETE = 0xbab7ae;
 const CONCRETE_DARK = 0x8a8983;
@@ -72,6 +87,11 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
   const soil = look ? [look.ground[0], look.ground[1], look.ground[2]] : [rock, rock2, rock];
   const side = g.side;
   const rnd = mulberry(g.seed);
+  // (world version 11) a gate's tunnel goes from one country into the next: the ridge over it is the land's own ground
+  // (`lid`, below)
+  const gate = g.gate ?? null;
+  /** a gate's tunnel's floor beside the road: its rock, broken small and dark with the damp */
+  const floor = shade(rock2, 0.6);
   /** a point of the gallery at arc length s (relative to the mesh's origin) */
   const P = (s: number, u: number, up: number): number[] => {
     sp.at(s, st);
@@ -102,6 +122,30 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
       ? [[-GALLERY_OUTER_FACE, 9.0], [-4, 11.0], [0, 12.4], [5, 13.6], [10, 14.8], [15, 16.2], [20, 17.6], [24, 18.8], [28, 19.6]]
       : [[-GALLERY_OUTER_FACE, 7.0], [-5.6, 7.7], [-2, 8.6], [2, 9.5], [6, 10.6], [10, 11.6], [14, 13.0], [18, 15.0], [22, 16.4]];
   const rough = (s: number, u: number): number => (shed ? 0 : 0.9 * fbm2(s / 9, u / 6, g.seed & 0xffff, 2));
+  /**
+   * (a gate's tunnel) The ridge's ground over the cut the road lies in: from the land on the one side of the cut
+   * straight across to the land on the other (the cut is the road's corridor: its edge, its verge, a margin — LID
+   * either side), a little crowned, never nearer the vault than a couple of metres.
+   */
+  const LID = 42;
+  const lidAt = (s: number): UV[] => {
+    sp.at(s, st);
+    const x0 = st.x;
+    const z0 = st.z;
+    const y0 = st.y;
+    const bank = st.bank;
+    const sn = Math.sin(st.phi);
+    const cs = Math.cos(st.phi);
+    const over = (u: number): number => world.heightAt(x0 - sn * u, z0 + cs * u) - (y0 + bank * u);
+    const l = over(-LID);
+    const r2 = over(LID);
+    const out: UV[] = [];
+    for (let i = 0; i < 9; i++) {
+      const t = i / 8;
+      out.push([-LID + 2 * LID * t, Math.max(crown + 2.4, l + (r2 - l) * t + 1.6 * (1 - (2 * t - 1) * (2 * t - 1)))]);
+    }
+    return out;
+  };
   // ---- where it is swept: a couple of metres at a time, and at the edges of its windows
   const L = g.s1 - g.s0;
   const cuts = new Set<number>();
@@ -128,6 +172,8 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
     }
   }
   const at = [...cuts].sort((p, q) => p - q);
+  /** the top at each station: a gallery's its one profile, a gate's tunnel the ridge's ground there */
+  const tops: UV[][] = at.map((s) => (gate ? lidAt(s) : top));
   const bayOf = (s: number): [number, number] | null => bays.find(([a, c]) => s >= a - 1e-6 && s <= c + 1e-6) ?? null;
   const wtop = (s: number, bay: [number, number]): number => {
     const t = (s - bay[0]) / (bay[1] - bay[0]);
@@ -145,14 +191,15 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
     // the inner wall and the vault (a shed: its retaining wall and its slab's underside)
     strip(shed ? CONCRETE : shade(rock2, 0.9), a, c, [GALLERY_INNER, -0.6], [GALLERY_INNER, vault[VN - 1][1]]);
     for (let k = 0; k + 1 < VN; k++) strip(shed ? CONCRETE_DARK : shade(rock, 0.72), a, c, vault[k], vault[k + 1]);
-    // the top, rough
-    for (let k = 0; k + 1 < top.length; k++) {
-      const p = top[k];
-      const q = top[k + 1];
-      const steep = Math.abs(q[1] - p[1]) > 0.7 * Math.abs(q[0] - p[0]);
-      const col = shed ? (k < 3 ? CONCRETE_EDGE : fill) : snowy && k > 0 ? SNOW : steep || k === 0 ? tone : k < 3 ? soil[0] : soil[1];
-      T.quad(col, P(a, p[0], p[1] + rough(a, p[0])), P(a, q[0], q[1] + rough(a, q[0])), P(c, q[0], q[1] + rough(c, q[0])), P(c, p[0], p[1] + rough(c, p[0])));
-    }
+    // the top, rough (a gate's tunnel: the ridge's ground over its cut is the land's own — `lid`, below)
+    if (!gate)
+      for (let k = 0; k + 1 < top.length; k++) {
+        const p = top[k];
+        const q = top[k + 1];
+        const steep = Math.abs(q[1] - p[1]) > 0.7 * Math.abs(q[0] - p[0]);
+        const col = shed ? (k < 3 ? CONCRETE_EDGE : fill) : snowy && k > 0 ? SNOW : steep || k === 0 ? tone : k < 3 ? soil[0] : soil[1];
+        T.quad(col, P(a, p[0], p[1] + rough(a, p[0])), P(a, q[0], q[1] + rough(a, q[0])), P(c, q[0], q[1] + rough(c, q[0])), P(c, p[0], p[1] + rough(c, p[0])));
+      }
     if (shed) {
       // the slab's outer edge; the parapet between the columns (its inner face, its top, its outer face)
       strip(CONCRETE_EDGE, a, c, [-6.6, 5.1], [-6.6, 6.3]);
@@ -165,7 +212,13 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
     if (tunnel) {
       // closed: the outer wall's inner face up to the vault, its outer face a slope of rock down to the land
       strip(shade(rock2, 0.9), a, c, [-GALLERY_OUTER, -0.4], [-GALLERY_OUTER, spring]);
-      strip(tone, a, c, [-GALLERY_OUTER_FACE, lip], [-11, -3]);
+      // (a gate's tunnel has the ridge on both hands: no outer face; and its floor beside the road is the tunnel's own —
+      // broken rock, not the snow or the grass of the country over it)
+      if (!gate) strip(tone, a, c, [-GALLERY_OUTER_FACE, lip], [-11, -3]);
+      else {
+        strip(floor, a, c, [3.05, 0.06], [GALLERY_INNER, 0.3]);
+        strip(floor, a, c, [-GALLERY_OUTER, 0.3], [-3.05, 0.06]);
+      }
       continue;
     }
     if (!bay) {
@@ -198,9 +251,11 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
   }
   // ---- its ends: the face between the opening and its outline (a tunnel's portal of dressed stone round the opening)
   const opening: UV[] = [[-GALLERY_OUTER, -0.4], ...vault, [GALLERY_INNER, -0.6]];
-  const outline: UV[] = [[shed ? -6.6 : tunnel ? -11 : -GALLERY_OUTER_FACE, shed ? 5.1 : tunnel ? -3 : -1.5], ...top, [top[top.length - 1][0], -0.6]];
+  const outline0: UV[] = [[shed ? -6.6 : tunnel ? -11 : -GALLERY_OUTER_FACE, shed ? 5.1 : tunnel ? -3 : -1.5], ...top, [top[top.length - 1][0], -0.6]];
   for (const s of [g.s0, g.s1]) {
     const out = s === g.s0 ? -1 : 1;
+    // (a gate's tunnel: its mouth's face fills the cut from the road to the ridge's ground, its feet in the cut's own sides)
+    const outline: UV[] = gate ? [[-LID - 1, -2.5], ...tops[s === g.s0 ? 0 : tops.length - 1], [LID + 1, -2.5]] : outline0;
     if (tunnel) {
       // the portal: a band of dressed stone a metre wide round the opening, standing 0.4 m proud of the rock
       const band: UV[] = opening.map(([u, up], i) => (i === 0 || i === opening.length - 1 ? [u + (i === 0 ? -1.0 : 1.0), up] : [u * 1.18, up + 1.0]));
@@ -234,7 +289,7 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
   const concrete = new ModelBuilder();
   const cut = new ModelBuilder();
   const routed = { stone: 0, concrete: 0, rock: 0 };
-  const own = new Set<number>([fill, SNOW, LAMP, ...soil]);
+  const own = new Set<number>([fill, SNOW, LAMP, ...soil, ...(gate ? [floor] : [])]);
   T.into(b, (c) => {
     if (c === PORTAL || c === PORTAL_DARK || c === PORTAL_2 || c === PORTAL_KEY) {
       routed.stone++;
@@ -248,5 +303,142 @@ export function buildGallery(world: World, g: Gallery): GalleryMesh {
     routed.rock++;
     return cut;
   });
-  return { geometry: b.build(), stone: routed.stone ? stone.build() : null, concrete: routed.concrete ? concrete.build() : null, rock: routed.rock ? cut.build() : null, lamps: lamps ? lamps.build() : null, snowy, wx: ox, wy: oy, wz: oz };
+  // ---- (world version 11) a gate's tunnel: the ridge's ground over its cut. It is the land's own ground: the same
+  // paint in the same palettes, from what the land is either side of the cut, so the hillside runs on over the tunnel
+  // with no seam — a mesh made as the land's leaves are (worldBuildCore.ts) and drawn with the land's material
+  // (worldView.ts), not the gallery's rock. (It was two of the country's ground tones in squares: a chequered patch.)
+  let lid: THREE.BufferGeometry | null = null;
+  let lidChapter = 0;
+  if (gate) {
+    const rows = at.length;
+    const NP = tops[0].length;
+    const NC = NP + 2;
+    const nv = rows * NC;
+    const pos = new Float32Array(nv * 3);
+    const nrm = new Float32Array(nv * 3);
+    const bw = new Float32Array(nv * 4);
+    const gd = new Float32Array(nv * 4);
+    const lift = new Float32Array(nv);
+    const cov = new Float32Array(nv * 2);
+    const alt = new Float32Array(nv);
+    // its points: the ridge's ground at each station, and a skirt either side let down into the land
+    for (let i = 0; i < rows; i++) {
+      const prof = tops[i];
+      for (let k = 0; k < NC; k++) {
+        const q = k === 0 ? 0 : k === NC - 1 ? NP - 1 : k - 1;
+        const skirt = k === 0 ? -1 : k === NC - 1 ? 1 : 0;
+        pos.set(P(at[i], prof[q][0] + skirt * LID_SKIRT, prof[q][1] + rough(at[i], prof[q][0]) - (skirt ? LID_SKIRT_DROP : 0)), (i * NC + k) * 3);
+      }
+    }
+    // its normals: the ground's own slope (a skirt's its edge's)
+    const at3 = (i: number, k: number, c: number): number => pos[(i * NC + k) * 3 + c];
+    for (let i = 0; i < rows; i++) {
+      const i0 = Math.max(0, i - 1);
+      const i1 = Math.min(rows - 1, i + 1);
+      for (let k = 1; k <= NP; k++) {
+        const k0 = Math.max(1, k - 1);
+        const k1 = Math.min(NP, k + 1);
+        const ax = at3(i1, k, 0) - at3(i0, k, 0);
+        const ay = at3(i1, k, 1) - at3(i0, k, 1);
+        const az = at3(i1, k, 2) - at3(i0, k, 2);
+        const bx = at3(i, k1, 0) - at3(i, k0, 0);
+        const by = at3(i, k1, 1) - at3(i, k0, 1);
+        const bz = at3(i, k1, 2) - at3(i, k0, 2);
+        let nx = ay * bz - az * by;
+        let ny = az * bx - ax * bz;
+        let nz = ax * by - ay * bx;
+        if (ny < 0) {
+          nx = -nx;
+          ny = -ny;
+          nz = -nz;
+        }
+        const inv = 1 / Math.max(1e-6, Math.hypot(nx, ny, nz));
+        const v = (i * NC + k) * 3;
+        nrm[v] = nx * inv;
+        nrm[v + 1] = ny * inv;
+        nrm[v + 2] = nz * inv;
+      }
+      for (let c = 0; c < 3; c++) {
+        nrm[i * NC * 3 + c] = nrm[(i * NC + 1) * 3 + c];
+        nrm[(i * NC + NC - 1) * 3 + c] = nrm[(i * NC + NP) * 3 + c];
+      }
+    }
+    // its paint: what the land is just beyond its edge on either hand, carried across
+    const eb = new Float32Array(8);
+    const eg = new Float32Array(8);
+    const el = [0, 0];
+    let first = Infinity;
+    let maxLift = 0;
+    for (let i = 0; i < rows; i++) {
+      sp.at(at[i], st);
+      const sx = st.x;
+      const sz = st.z;
+      const sn = Math.sin(st.phi);
+      const cs = Math.cos(st.phi);
+      for (let e = 0; e < 2; e++) {
+        const d = side * (e === 0 ? -(LID + LID_LAND) : LID + LID_LAND);
+        const x = sx - sn * d;
+        const z = sz + cs * d;
+        world.shape(x, z, tp);
+        if (tp.ca < first) first = tp.ca;
+        const ny = nrm[(i * NC + (e === 0 ? 1 : NP)) * 3 + 1];
+        const slope = Math.sqrt(Math.max(0, 1 - ny * ny)) / Math.max(ny, 1e-3);
+        const wood = world.flora ? canopyOf(world, tp, x, z) * woodOnSlope(slope, clingOf(tp)) : NaN;
+        groundAttrs(world.seed, tp, x, z, eb, eg, e, 0, wood);
+        el[e] = world.flora && tp.wl <= tp.bed - 1 ? wood * woodHeight(tp.bt < 0.5 ? tp.ba : tp.bb) * 0.8 : 0;
+      }
+      const prof = tops[i];
+      for (let k = 0; k < NC; k++) {
+        const q = k === 0 ? 0 : k === NC - 1 ? NP - 1 : k - 1;
+        const t = (prof[q][0] + LID) / (2 * LID);
+        const v = i * NC + k;
+        for (let c = 0; c < 4; c++) {
+          bw[v * 4 + c] = eb[c] + (eb[4 + c] - eb[c]) * t;
+          gd[v * 4 + c] = eg[c] + (eg[4 + c] - eg[c]) * t;
+        }
+        lift[v] = el[0] + (el[1] - el[0]) * t;
+        if (lift[v] > maxLift) maxLift = lift[v];
+        alt[v] = sp.altitude(oy + pos[v * 3 + 1]);
+      }
+    }
+    // its faces, turned to the sky
+    const idx = new Uint16Array((rows - 1) * (NC - 1) * 6);
+    let q = 0;
+    for (let i = 0; i + 1 < rows; i++) {
+      for (let k = 0; k + 1 < NC; k++) {
+        const a = i * NC + k;
+        const c = a + NC;
+        idx[q++] = a;
+        idx[q++] = c;
+        idx[q++] = a + 1;
+        idx[q++] = a + 1;
+        idx[q++] = c;
+        idx[q++] = c + 1;
+      }
+    }
+    {
+      // (the first face of its middle strip says which way they were wound)
+      const a = Math.floor(NC / 2);
+      const c = a + NC;
+      const e = a + 1;
+      const ux = pos[c * 3] - pos[a * 3];
+      const uz = pos[c * 3 + 2] - pos[a * 3 + 2];
+      const vx = pos[e * 3] - pos[a * 3];
+      const vz = pos[e * 3 + 2] - pos[a * 3 + 2];
+      if (uz * vx - ux * vz < 0) for (let k = 0; k < idx.length; k += 3) [idx[k + 1], idx[k + 2]] = [idx[k + 2], idx[k + 1]];
+    }
+    lid = new THREE.BufferGeometry();
+    lid.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    lid.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    lid.setAttribute('aBiomeW', new THREE.BufferAttribute(bw, 4));
+    lid.setAttribute('aGround', new THREE.BufferAttribute(gd, 4));
+    lid.setAttribute('aLift', new THREE.BufferAttribute(lift, 1));
+    lid.setAttribute('aCover', new THREE.BufferAttribute(cov, 2));
+    lid.setAttribute('aAlt', new THREE.BufferAttribute(alt, 1));
+    lid.setIndex(new THREE.BufferAttribute(idx, 1));
+    lid.computeBoundingSphere();
+    if (maxLift > 0 && lid.boundingSphere) lid.boundingSphere.radius += maxLift;
+    lidChapter = first === Infinity ? 0 : first;
+  }
+  return { geometry: b.build(), stone: routed.stone ? stone.build() : null, concrete: routed.concrete ? concrete.build() : null, rock: routed.rock ? cut.build() : null, lamps: lamps ? lamps.build() : null, snowy, lid, lidChapter, wx: ox, wy: oy, wz: oz };
 }

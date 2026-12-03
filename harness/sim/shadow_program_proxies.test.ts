@@ -109,11 +109,14 @@ it.each(['throw','reject'])('restores renderer state and reports %s without draw
 it('cloud descriptor only reads exact private objects and leaves layout/light/uniform state untouched',()=>{
   // Avoid procedural texture generation: test the loading descriptor on an owner-shaped object.
   const owner=Object.create(Clouds.prototype) as Clouds;
-  const scene=new THREE.Scene(),camera=Object.assign(new THREE.Camera(),{_reversedDepth:true}),target=new THREE.WebGLCubeRenderTarget(8);
+  const scene=new THREE.Scene(),carReflScene=new THREE.Scene(),camera=Object.assign(new THREE.Camera(),{_reversedDepth:true}),target=new THREE.WebGLCubeRenderTarget(8),carReflTarget=new THREE.WebGLCubeRenderTarget(8);
   const uniforms={uFace:{value:4}},centre=new THREE.Vector2(NaN,NaN);
-  Object.assign(owner,{scene,camera,target,uniforms,centre,unit:7,cycle:true,cover:-1,renderer:{render:vi.fn(),setRenderTarget:vi.fn()}});
+  Object.assign(owner,{scene,carReflScene,camera,target,carReflTarget,uniforms,centre,unit:7,cycle:true,cover:-1,renderer:{render:vi.fn(),setRenderTarget:vi.fn()}});
   const descriptors=owner.programDescriptors();
-  expect(descriptors).toEqual([{owner:'clouds',object:scene,camera,scene,target,face:0}]);
+  expect(descriptors).toEqual([
+    {owner:'clouds',object:scene,camera,scene,target,face:0},
+    {owner:'clouds-car-refl',object:carReflScene,camera,scene:carReflScene,target:carReflTarget,face:0},
+  ]);
   expect(uniforms.uFace.value).toBe(4);expect(Number.isNaN(centre.x)&&Number.isNaN(centre.y)).toBe(true);
   expect(owner).toMatchObject({unit:7,cycle:true,cover:-1});
 });

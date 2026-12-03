@@ -381,9 +381,13 @@ export class WaterPlan {
     return waterOf(BIOMES[bl.t < 0.5 ? bl.a : bl.b]);
   }
 
+  /** (world version 11) is the gate at the start of stretch k a bridge's? (terrain.ts sets it: gates.ts) — its ravine is laid just beyond the stretch's start */
+  bridgeGate: ((k: number) => boolean) | null = null;
+
   /** (world version 5) does the road of stretch k cross a ravine on a viaduct? (RegionDef.viaducts: its region and its place in it alone) */
   viaductAt(k: number): boolean {
     if (this.spine.rules.version < 5 || k < 1) return false;
+    if (this.bridgeGate !== null && this.bridgeGate(k)) return true;
     this.spine.biomeAt((k + 0.5) * WATER_SLOT, bl);
     const region = BIOMES[bl.t < 0.5 ? bl.a : bl.b];
     if (!region.viaducts) return false;
@@ -716,14 +720,16 @@ export class WaterPlan {
     // (world version 5: a ravine under a viaduct — a mountain stream in a cleft tens of metres deep, crossed wherever the
     // road is not too tightly bent, at whatever height it is, and best in the middle of its stretch)
     const deep = this.viaductAt(k);
+    // (world version 11: a gate's bridge — its ravine just beyond the border of the two countries, its whole span within this stretch)
+    const atGate = deep && this.bridgeGate !== null && this.bridgeGate(k);
     // cross where the road is low and nearly straight: every candidate station, best first
     const cand: { s: number; cost: number }[] = [];
     // (in the middle of its stretch, which is level country: the river must not stray onto the next one's slopes)
-    for (let q = (k + (deep ? 0.3 : 0.38)) * WATER_SLOT; q <= (k + (deep ? 0.7 : 0.62)) * WATER_SLOT; q += 8) {
+    for (let q = atGate ? k * WATER_SLOT + 105 : (k + (deep ? 0.3 : 0.38)) * WATER_SLOT; q <= (atGate ? k * WATER_SLOT + 230 : (k + (deep ? 0.7 : 0.62)) * WATER_SLOT); q += 8) {
       sp.at(q, st);
       const bend = st.kappa < 0 ? -st.kappa : st.kappa;
       if (bend > (deep ? 0.008 : 0.0035)) continue;
-      const mid = Math.abs(q - (k + 0.5) * WATER_SLOT);
+      const mid = Math.abs(q - (atGate ? k * WATER_SLOT + 120 : (k + 0.5) * WATER_SLOT));
       cand.push({ s: q, cost: deep ? bend * 2500 + (st.grade < 0 ? -st.grade : st.grade) * 60 + mid * 0.004 : st.y + bend * 2500 + (st.grade < 0 ? -st.grade : st.grade) * 60 });
     }
     cand.sort((p, q) => p.cost - q.cost || p.s - q.s);
@@ -732,7 +738,7 @@ export class WaterPlan {
     const zEnd = deep ? 1300 + 900 * r(4) : 2400 + 1000 * r(4);
     const amp = deep ? 10 + 14 * r(5) : 22 + 23 * r(5);
     // (a ravine: how deep below the road its stream lies, and how steep its walls)
-    const deepClear = 30 + 32 * r(10);
+    const deepClear = atGate ? 40 + 22 * r(10) : 30 + 32 * r(10);
     const wall = 0.95 + 0.4 * r(11);
     this.spine.biomeAt((k + 0.5) * WATER_SLOT, bl);
     const style = BIOMES[bl.t < 0.5 ? bl.a : bl.b].roadStyle ?? '';

@@ -7,7 +7,7 @@
  * Game scale: the world is compressed about five to one (VehicleSpec.fuel), so electricity and heat run
  * five times faster than in a real car as well.
  */
-import type { VehicleSim } from '../vehicle/sim';
+import type { Selector, VehicleSim } from '../vehicle/sim';
 import { BRAKE_HEAT, brakeBite, heatKindOf, stepBrakeHeat, type BrakeHeatKind } from './brakeHeat';
 import { syncTireCond } from './build';
 import { frameDef } from './frames';
@@ -15,9 +15,9 @@ import { derive, SURFACE_N, tankFuel, type Derived } from './derive';
 import { burstPerKm, OVERLOAD_WEAR_CAP, SLIDE_WEAR, wearPerMetre, wetGrip } from './tyres';
 import { Surface } from '../world/ground';
 import { isManuallyCleanable, isMechanicalPart, mechanicalWearVisual, partDef } from './parts';
-import { batteryCharge, crankProblems, driveProblems, fuelQuality, runProblems, type Problem } from './rules';
+import { batteryCapOf, batteryCharge, crankProblems, driveProblems, runProblems, type Problem } from './rules';
 import { applyToSim, applyWheelMods } from './simlink';
-import type { Build, PartInstance, Text } from './types';
+import { batteryCapShare, CANONICAL_FUEL, mergeLegacyFuel, type Build, type PartInstance, type Text } from './types';
 
 const GAME = 5;
 /** how much tread a tyre loses before its grip is derived again (a fraction of new) */
@@ -41,34 +41,84 @@ export const REFILL_ABSORB_CAP = 25;
 export const FLAT_SHRED_KM = 3.5;
 
 /**
- * World v9 four-system wear (Milestone 3 §8.1–8.2):
- *   - Engine: 0.10/h time wear + 0.0035/km distance wear (x wearK); overheat past 85% heat wears 0.00045/s per point x wearK;
- *     oil burn 0.08 L/h (new) -> 1.0 L/h (worn) x wearK; low oil (<15%) wears 0.004/s x wearK.
- *     At cond <= 0 (limp mode): true 0.68x torque <= 20 km/h tapering to 0 at LIMP_KMH = 26 km/h, and intact-cooling
- *     steady-state heat clamped <= LIMP_HEAT_CAP (82%) so low-speed crawling never triggers 95% overheat stall lock.
- *   - Radiator (stateless, no temperature/boiling): WATER_H = 0.38 L/h, COOLANT_H = 0.08 L/h, scaled by engine
- *     displacement/heat & hot ambient (>25°C) x wearK; pure water ages radiator 0.05/h (coolant 0.02/h);
- *     cond scales cooling via 2c - c^2 and leaks < 0.35.
+ * World v10 compact-pacing six-dimensional vehicle wear & consumption constants (B6–B9):
+ *   - Engine: 0.0055/km + 0.06/h baseline (~39% over 60 km / 1 h) × wearK; low oil (<15%) applies 4× baseline wear
+ *     plus acute starvation wear (0.004/s); overheat (>85% heat) wears 0.00045/s per point.
+ *     At cond <= 0 (limp mode): true 0.68× torque <= 20 km/h tapering to 0 at LIMP_KMH = 26 km/h, and intact-cooling
+ *     steady-state heat clamped <= LIMP_HEAT_CAP (82%).
+ *   - B6 Engine oil: percentage of sump capacity per minute — 1.1%/min (new) to 2.5%/min (worn), scaled by RPM/load
+ *     (0.5× idling, ~1.0× cruise, up to 1.3× heavy load) × wearK.
+ *   - B8 Radiator & coolant (non-repairable consumable): coolant burns 1.4%/min, plain water burns 3.2%/min of
+ *     radiator capacity (ramping up to ×1.8 in hot zones >= 38°C); pure water ages radiator 0.35/h vs coolant 0.12/h;
+ *     cond <= 0.35 leaks coolant.
+ *   - B7 Battery permanent capacity ceiling `max(0.10, cond)` (`batteryCapShare`), cranking (-6% charge, 2× <0°C;
+ *     -0.5% cond), cycle wear (-4% cond per full rated discharge, 2× below 20%, 0.5× on deepCycle batteries),
+ *     sub-zero overnight wear (-1.5% cond/night at -10°C), and lowered alternator recharge (+0.8%/min daytime cap,
+ *     ~flat low beams, slight drain on high beams).
+ *   - B9 Automatic shifting without gear lever: forward gears auto-shift normally (only R/P blocked) + 2s diagnostics.
  */
-export const ENGINE_WEAR_H = 0.1;
-export const ENGINE_WEAR_KM = 0.0035;
+export const ENGINE_WEAR_H = 0.06;
+export const ENGINE_WEAR_KM = 0.0055;
+export const OIL_LOW_WEAR_MUL = 4;
 export const LIMP_KMH = 26;
 export const LIMP_HEAT_CAP = 82;
-const OIL_SOUND = 0.08;
-const OIL_WORN = 1.0;
-const WATER_H = 0.38;
-const COOLANT_H = 0.08;
-/** starter draw at game scale (kW), interior dome light (W), and max alternator output while running (1,100 W at 1x scale) */
-const STARTER_KW = 1.6 * GAME;
+export const OIL_BURN_NEW_MIN = 0.011;
+export const OIL_BURN_WORN_MIN = 0.025;
+export const COOLANT_BURN_MIN = 0.014;
+export const WATER_BURN_MIN = 0.032;
+export const HOT_COOLANT_MAX_MUL = 1.8;
+export const RAD_AGE_WATER_H = 0.35;
+export const RAD_AGE_COOLANT_H = 0.12;
+export const RAD_LEAK_COND = 0.35;
+/** interior dome light (W), max alternator output (420 W at 1× scale), and daytime alternator charge acceptance cap (+0.8%/min) */
 export const CEILING_W = 15;
-export const ALTERNATOR_W = 1100;
+export const ALTERNATOR_W = 420;
+export const ALT_CHARGE_PCT_MIN = 0.008;
+/** starter draw per warm crank (6% charge, 2× below 0°C) and permanent durability wear per crank (0.5% cond) */
+export const CRANK_CHARGE_DRAW = 0.06;
+export const CRANK_COND_WEAR = 0.005;
+/** permanent battery cond loss per 1.0 full rated discharge (4%), deep-discharge (<20%) multiplier (2×), deepCycle multiplier (0.5×), and sub-zero night wear (1.5% over one 720 s DayClock night) */
+export const BAT_CYCLE_WEAR = 0.04;
+export const BAT_DEEP_DISCHARGE_MUL = 2.0;
+export const BAT_DEEP_CYCLE_MUL = 0.5;
+export const BAT_COLD_NIGHT_WEAR = 0.015;
+export const BAT_COLD_NIGHT_S = 720;
+/** B9 diagnostic hint trigger hold duration and toast visibility duration (s) */
+export const DIAG_HINT_HOLD_S = 2.0;
+export const DIAG_HINT_SHOW_S = 2.0;
 /** the share of the unified battery that living appliances preserve so the engine can always crank */
 export const STARTER_KEEP = 0.2;
 
-/** realistic alternator output (W at 1x scale) scaled by engine rated power: 0 when no engine, up to ALTERNATOR_W */
+/** Centralized v10 vehicle wear & consumption tuning table for telemetry & balancing */
+export const WEAR_TUNING = {
+  engineWearH: ENGINE_WEAR_H,
+  engineWearKm: ENGINE_WEAR_KM,
+  oilLowWearMul: OIL_LOW_WEAR_MUL,
+  oilBurnNewMin: OIL_BURN_NEW_MIN,
+  oilBurnWornMin: OIL_BURN_WORN_MIN,
+  coolantBurnMin: COOLANT_BURN_MIN,
+  waterBurnMin: WATER_BURN_MIN,
+  hotCoolantMaxMul: HOT_COOLANT_MAX_MUL,
+  radAgeWaterH: RAD_AGE_WATER_H,
+  radAgeCoolantH: RAD_AGE_COOLANT_H,
+  radLeakCond: RAD_LEAK_COND,
+  alternatorMaxW: ALTERNATOR_W,
+  altChargePctMin: ALT_CHARGE_PCT_MIN,
+  crankChargeDraw: CRANK_CHARGE_DRAW,
+  crankCondWear: CRANK_COND_WEAR,
+  batCycleWear: BAT_CYCLE_WEAR,
+  batDeepDischargeMul: BAT_DEEP_DISCHARGE_MUL,
+  batDeepCycleMul: BAT_DEEP_CYCLE_MUL,
+  batColdNightWear: BAT_COLD_NIGHT_WEAR,
+  batColdNightS: BAT_COLD_NIGHT_S,
+  diagHintHoldS: DIAG_HINT_HOLD_S,
+  diagHintShowS: DIAG_HINT_SHOW_S,
+} as const;
+
+/** realistic alternator output (W at 1x scale) scaled by engine rated power: 0 when no engine, 85..ALTERNATOR_W */
 export function alternatorWattsOf(peakKw: number): number {
   if (!Number.isFinite(peakKw) || peakKw <= 0) return 0;
-  return Math.min(ALTERNATOR_W, Math.round(Math.max(120, Math.min(ALTERNATOR_W, 120 + peakKw * 18))));
+  return Math.min(ALTERNATOR_W, Math.round(Math.max(85, Math.min(ALTERNATOR_W, 85 + peakKw * 1.75))));
 }
 
 /** minimum passive engine heat floor (0..40) corresponding to ambient temperature (°C) on the calibrated gauge */
@@ -185,6 +235,55 @@ export interface ModEnv {
   deferPower?: boolean;
 }
 
+/** Auto-shifted gear and transition telemetry for smooth H-pattern dual-axis shifter animation (B9 / Wave 2A cockpit.ts) */
+export interface ShiftState {
+  /** current gearbox selector ('P' | 'R' | 'N' | 'D') */
+  selector: Selector;
+  /** previous selector before the latest transition */
+  fromSelector: Selector;
+  /** current gear (1..gearCount in D, 0 in P/N, -1 in R) */
+  gear: number;
+  /** previous gear before the latest transition */
+  fromGear: number;
+  /** number of forward gears on the installed gearbox (0 when none) */
+  gearCount: number;
+  /** normalized shift animation progress 0..1 (1 = settled in target gate) */
+  progress: number;
+  /** total duration of the active shift transition (s) */
+  duration: number;
+  /** monotonic simulation elapsed seconds when the latest shift began */
+  changedAt: number;
+  /** monotonic shift/selector change counter */
+  seq: number;
+  /** true while actively moving between H-pattern gates (progress < 1) */
+  shifting: boolean;
+  /** true when a gear lever part is installed on the vehicle */
+  hasLever: boolean;
+}
+
+export type DiagHintKind = 'limp' | 'no_gearlever';
+
+export interface DiagHint {
+  kind: DiagHintKind;
+  text: Text;
+}
+
+const DIAG_LIMP: DiagHint = {
+  kind: 'limp',
+  text: {
+    zh: '发动机磨损严重（跛行限速 26 km/h），请使用引擎修理包或更换发动机',
+    en: 'Engine worn out (limp mode, capped at 26 km/h): repair or swap engine.',
+  },
+};
+
+const DIAG_NO_LEVER: DiagHint = {
+  kind: 'no_gearlever',
+  text: {
+    zh: '未装挡杆：可自动前进换挡，装上挡杆解锁倒挡/驻车',
+    en: 'No gear lever: forward auto-shifts, fit a lever to unlock R/P.',
+  },
+};
+
 export interface Dash {
   rpm: number;
   kmh: number;
@@ -199,10 +298,26 @@ export interface Dash {
   hour: number;
   coolantC: number;
   battery: number;
+  /** effective permanent battery capacity ceiling `max(0.10, cond)` (0 with no battery, B7) */
+  batteryCap?: number;
+  /** permanent battery durability 0…1 (0 with no battery, B7) */
+  batteryCond?: number;
   oil: number;
   running: boolean;
   cranking: boolean;
   gearLabel: string;
+  /** current gear (1..gearCount in D, 0 in P/N, -1 in R) */
+  gear?: number;
+  selector?: Selector;
+  gearCount?: number;
+  /** live H-pattern shifter transition state (shared zero-alloc reference with `ModSystems.shiftState`) */
+  shift?: ShiftState;
+  /** true when fitted engine is worn to 0% condition (limp mode <= 26 km/h) */
+  limp?: boolean;
+  /** true when gearbox is fitted but gear lever is missing (forward auto-shifts, R/P blocked) */
+  missingGearLever?: boolean;
+  /** active 2s diagnostic hint when limping or missing shifter (null when idle) */
+  diagHint?: DiagHint | null;
   handbrake: boolean;
   lights: LightSwitch;
   lightsOn: boolean;
@@ -227,6 +342,34 @@ export class ModSystems {
   wearK = 1;
   /** worn out: it limps (said once) */
   private limpSaid = false;
+  /** true when fitted engine has cond <= 0 (limp mode <= 26 km/h) */
+  limp = false;
+  /** true when frame has a gearLever mount and gearbox is fitted, but no gearLever part is installed */
+  missingGearLever = false;
+  /** active 2s diagnostic hint (limp cause / missing gear lever warning) */
+  diagHint: DiagHint | null = null;
+  private diagHintT = 0;
+  private diagCooldownT = 0;
+  private limpHoldT = 0;
+  private noLeverRevHoldT = 0;
+  private noLeverDriveHoldT = 0;
+  private missingLeverAutoNotified = false;
+  /** monotonic simulation elapsed time (s) for shift animation timestamps */
+  private simTime = 0;
+  /** live shift & selector transition state for cockpit H-pattern auto-shifter animation (zero-alloc) */
+  readonly shiftState: ShiftState = {
+    selector: 'N',
+    fromSelector: 'N',
+    gear: 0,
+    fromGear: 0,
+    gearCount: 0,
+    progress: 1,
+    duration: 0.3,
+    changedAt: 0,
+    seq: 0,
+    shifting: false,
+    hasLever: false,
+  };
   cranking = false;
   lights: LightSwitch = 'off';
   horn = false;
@@ -259,8 +402,6 @@ export class ModSystems {
   solarW = 0;
   carLoadW = 0;
   applianceW = 0;
-  /** coughing on bad fuel: seconds until it dies */
-  private sputter = -1;
   private message: Dash['message'] = null;
   private messageT = 0;
   private lastFuelUsed = 0;
@@ -296,10 +437,19 @@ export class ModSystems {
     hour: 12,
     coolantC: 20,
     battery: 0,
+    batteryCap: 0,
+    batteryCond: 0,
     oil: 0,
     running: false,
     cranking: false,
     gearLabel: 'N',
+    gear: 0,
+    selector: 'N',
+    gearCount: 0,
+    shift: this.shiftState,
+    limp: false,
+    missingGearLever: false,
+    diagHint: null,
     handbrake: false,
     lights: 'off',
     lightsOn: false,
@@ -339,6 +489,19 @@ export class ModSystems {
       delete ei.overheatLock;
     }
     this.syncDashHeat();
+    const bi = this.instOf('battery');
+    if (bi) {
+      const capShare = batteryCapShare(bi.cond);
+      bi.fluids.charge = Math.max(0, Math.min(capShare, bi.fluids.charge ?? 0));
+      this.dash.battery = bi.fluids.charge;
+      this.dash.batteryCap = capShare;
+      this.dash.batteryCond = Number.isFinite(bi.cond) ? Math.max(0, Math.min(1, bi.cond)) : 1;
+    }
+    this.limp = !!ei && ei.cond <= 0;
+    this.missingGearLever = this.isMissingGearLever();
+    this.dash.limp = this.limp;
+    this.dash.missingGearLever = this.missingGearLever;
+    this.syncShiftState(true);
     let h = 0x811c9dc5;
     for (let i = 0; i < build.uid.length; i++) h = Math.imul(h ^ build.uid.charCodeAt(i), 0x01000193);
     this.dice = (h >>> 0) || 1;
@@ -376,6 +539,7 @@ export class ModSystems {
       this.slid[i] = sim.wheels[i].slid;
     }
     this.enforceGearbox();
+    this.syncShiftState(true);
     return this;
   }
 
@@ -419,6 +583,7 @@ export class ModSystems {
       applyToSim(sim, this.derived);
       this.syncFuelIn();
       this.enforceGearbox();
+      this.syncShiftState(true);
     }
     // an engine taken out, or its fuel or battery, stops it
     if (this.running && (crankProblems(this.build).some((p) => p.code === 'no_engine') || !this.derived.engine)) this.stop('');
@@ -430,10 +595,29 @@ export class ModSystems {
       this.lightsCut = true;
       this.domeLit = false;
       this.applianceW = 0;
-    } else if ((bat.fluids.charge ?? 0) >= STARTER_KEEP + 0.005) {
-      this.applianceCut = false;
-      this.lightsCut = false;
+      this.dash.battery = 0;
+      this.dash.batteryCap = 0;
+      this.dash.batteryCond = 0;
+    } else {
+      const capShare = batteryCapShare(bat.cond);
+      const clamped = Math.max(0, Math.min(capShare, bat.fluids.charge ?? 0));
+      bat.fluids.charge = clamped;
+      this.dash.battery = clamped;
+      this.dash.batteryCap = capShare;
+      this.dash.batteryCond = Number.isFinite(bat.cond) ? Math.max(0, Math.min(1, bat.cond)) : 1;
+      if (clamped >= STARTER_KEEP + 0.005) {
+        this.applianceCut = false;
+        this.lightsCut = false;
+      }
     }
+    this.limp = !!ei && ei.cond <= 0;
+    this.missingGearLever = this.isMissingGearLever();
+    this.dash.limp = this.limp;
+    this.dash.missingGearLever = this.missingGearLever;
+    this.dash.gear = this.shiftState.gear;
+    this.dash.selector = this.shiftState.selector;
+    this.dash.gearCount = this.shiftState.gearCount;
+    if (!this.missingGearLever) this.missingLeverAutoNotified = false;
     return this.derived;
   }
 
@@ -565,7 +749,6 @@ export class ModSystems {
   stop(reason: string, text?: Text): void {
     this.running = false;
     this.cranking = false;
-    this.sputter = -1;
     if (this.sim) this.sim.engineOn = false;
     if (reason && text) this.sayText(reason, text);
   }
@@ -594,23 +777,54 @@ export class ModSystems {
   }
 
   /**
+   * Explicitly select a gearbox gate ('P' | 'R' | 'N' | 'D').
+   * B9: When gearLever is missing, 'R' and 'P' are blocked (triggering the 2s missing-shifter hint),
+   * while 'D' (forward auto-shift) and 'N' remain permitted.
+   */
+  setSelector(sel: Selector): boolean {
+    const sim = this.sim;
+    if (!sim || !this.derived.gearbox) return false;
+    if (this.isMissingGearLever() && (sel === 'R' || sel === 'P')) {
+      this.triggerDiag('no_gearlever');
+      return false;
+    }
+    if (sel === 'R' && this.derived.gearbox.gearbox!.reverse <= 0) return false;
+    const ok = sim.shift(sel);
+    if (ok) this.syncShiftState(false);
+    return ok;
+  }
+
+  /**
    * The lever one step: −1 towards D / up a gear, +1 towards R / down (game.ts convention: Q up, Z down).
-   * No gear lever: stuck in first; a gearbox without reverse refuses R; no gearbox: always neutral.
+   * B9: No gear lever still auto-shifts forward gears in D, only blocking R/P selector changes with a 2s hint;
+   * a gearbox without reverse refuses R; no gearbox: always neutral.
    */
   stepLever(delta: number): boolean {
     const sim = this.sim;
     if (!sim) return false;
     if (!this.derived.gearbox) return false;
-    if (!this.hasPart('gearLever')) return false;
+    if (this.isMissingGearLever()) {
+      if (sim.selector === 'N' && delta < 0) {
+        const ok = sim.shift('D');
+        if (ok) this.syncShiftState(false);
+        return ok;
+      }
+      this.triggerDiag('no_gearlever');
+      return false;
+    }
     if (sim.manual && sim.selector === 'D') {
-      return delta < 0 ? sim.shiftUp() : sim.shiftDown();
+      const ok = delta < 0 ? sim.shiftUp() : sim.shiftDown();
+      if (ok) this.syncShiftState(false);
+      return ok;
     }
     const order = ['P', 'R', 'N', 'D'] as const;
     let i = order.indexOf(sim.selector) + (delta < 0 ? 1 : -1);
     i = Math.max(0, Math.min(order.length - 1, i));
     if (order[i] === 'R' && this.derived.gearbox.gearbox!.reverse <= 0) i += delta < 0 ? 1 : -1;
     i = Math.max(0, Math.min(order.length - 1, i));
-    return sim.shift(order[i]);
+    const ok = sim.shift(order[i]);
+    if (ok) this.syncShiftState(false);
+    return ok;
   }
 
   // ------------------------------------------------------------------ queries
@@ -618,6 +832,12 @@ export class ModSystems {
   hasPart(cat: string): boolean {
     const frame = frameDef(this.build.frame);
     return frame.mounts.some((m) => m.cat === cat && this.build.parts[m.id]);
+  }
+
+  private isMissingGearLever(): boolean {
+    if (!this.derived.gearbox) return false;
+    const frame = frameDef(this.build.frame);
+    return frame.mounts.some((m) => m.cat === 'gearLever') && !this.hasPart('gearLever');
   }
 
   get lightsOn(): boolean {
@@ -640,36 +860,51 @@ export class ModSystems {
     const b = this.build;
     const d = this.derived;
     const eng = d.engine;
-    if (this.messageT > 0) this.messageT -= dt;
-    if (this.messageT <= 0) this.message = null;
+    const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    this.simTime += stepDt;
+    if (this.messageT > 0) this.messageT -= stepDt;
+    if (this.messageT <= 0) {
+      this.message = null;
+      this.dash.message = null;
+    }
+    if (this.diagHintT > 0) this.diagHintT -= stepDt;
+    if (this.diagHintT <= 0) {
+      this.diagHint = null;
+      this.dash.diagHint = null;
+    }
+    if (this.diagCooldownT > 0) this.diagCooldownT = Math.max(0, this.diagCooldownT - stepDt);
     if (!sim) return;
     if (!Number.isFinite(this.heat)) this.heat = 0;
 
     this.knocks(sim);
 
-    // fuel the simulation burnt comes out of the tank, type by type
+    // fuel the simulation burnt comes out of the tank (v10: 100% unified petrol)
     const used = sim.fuelUsedL - this.lastFuelUsed;
     this.lastFuelUsed = sim.fuelUsedL;
     if (used > 0) this.burn(used);
 
-    // starter: turns the engine over; it catches if it can run (cold cranking below 0°C draws 2x)
+    // starter (B7): draws 6% rated charge per warm crank (12% <0°C) and wears -0.5% permanent battery cond per crank
     const bat = this.instOf('battery');
     if (this.cranking) {
-      this.crankT += dt;
-      const coldCrankMul = env.ambientC < 0 ? 2 : 1;
-      this.drain(STARTER_KW * coldCrankMul * dt);
+      this.crankT += stepDt;
+      const crankNeedS = env.ambientC < 5 && this.heat < 15 ? 1.6 : 0.8;
+      const totalCrankDraw = env.ambientC < 0 ? CRANK_CHARGE_DRAW * 2 : CRANK_CHARGE_DRAW;
+      if (bat && stepDt > 0) {
+        const capShare = batteryCapShare(bat.cond);
+        const cur = Math.max(0, Math.min(capShare, bat.fluids.charge ?? 0));
+        bat.fluids.charge = Math.max(0, cur - (totalCrankDraw / crankNeedS) * stepDt);
+        this.wearBattery(bat, (CRANK_COND_WEAR / crankNeedS) * stepDt * this.wearK);
+      }
       if (!bat || (bat.fluids.charge ?? 0) < 0.02) {
         this.cranking = false;
         this.sayText('battery_flat', { zh: '电瓶没电了', en: 'The battery gave out: the starter stops turning.' });
-      } else if (this.crankT > (env.ambientC < 5 && this.heat < 15 ? 1.6 : 0.8)) {
+      } else if (this.crankT > crankNeedS) {
         const run = runProblems(b).find((p) => p.severity === 'block');
         if (!run) {
           this.running = true;
           this.cranking = false;
           this.crankT = 0;
           this.lightsCut = false;
-          const q = eng ? fuelQuality(eng, b) : null;
-          this.sputter = q && q.wrong > 0.05 && !q.runs ? 1.8 : -1;
         } else if (this.crankT > 2.2) {
           // it would have caught by now: say why not
           this.say(run);
@@ -679,43 +914,47 @@ export class ModSystems {
       }
     }
 
-    // running: fuel, oil, the wrong fuel coughs it to death
+    // running: unified petrol, B6 sump-percentage oil burn, and v10 engine wear
     let torqueMul = 1;
     let canRun = this.running;
+    const eiNow = this.instOf('engine');
+    const safeThrottle = Number.isFinite(sim.throttle) ? Math.max(0, Math.min(1, sim.throttle)) : 0;
+    const safeEngineKw = Number.isFinite(sim.engineKw) ? Math.max(0, sim.engineKw) : 0;
+    const engineLoad = Math.max(0, Math.min(1, Math.max(safeThrottle * 0.45, safeEngineKw / Math.max(1, d.peakKw))));
     if (this.running && eng) {
-      const q = fuelQuality(eng, b);
       if (tankFuel(b).total <= 1e-4) {
         this.stop('no_fuel', { zh: '没油了。', en: 'Out of fuel.' });
         canRun = false;
-      } else if (!q.runs) {
-        if (this.sputter < 0) this.sputter = 1.8;
-        this.sputter -= dt;
-        torqueMul *= 0.25;
-        if (this.sputter <= 0) {
-          this.stop('wrong_fuel', { zh: '熄火了：油不对', en: 'It coughed and died: wrong fuel.' });
-          canRun = false;
-        }
-      } else torqueMul *= q.power;
-      const ei = this.instOf('engine');
+      }
+      const ei = eiNow;
       const prevEngCond = ei ? ei.cond : 1;
-      if (ei && q.wear > 0) ei.cond = Math.max(0, ei.cond - q.wear * dt * GAME / 3600);
-      // running wears it (v8: time + distance hybrid wear); short of oil wears rapidly (x wearK); worn out limps
-      if (ei) ei.cond = Math.max(0, ei.cond - (ENGINE_WEAR_H / 3600) * dt * this.wearK);
-      if (ei && eng.engine!.oilL > 0 && (ei.fluids.oilL ?? 0) < eng.engine!.oilL * 0.15) {
-        ei.cond = Math.max(0, ei.cond - 0.004 * dt * this.wearK);
-        if (this.messageT <= 0) this.sayText('no_oil', { zh: '机油快没了！', en: 'Nearly out of oil!' });
+      const oilLow = !!ei && eng.engine!.oilL > 0 && (ei.fluids.oilL ?? 0) < eng.engine!.oilL * 0.15;
+      // v10 engine time wear (0.06/h baseline, 4× + acute starvation when oil <15%)
+      if (ei) {
+        ei.cond = Math.max(0, ei.cond - (ENGINE_WEAR_H / 3600) * stepDt * (oilLow ? OIL_LOW_WEAR_MUL : 1) * this.wearK);
+        if (oilLow) {
+          ei.cond = Math.max(0, ei.cond - 0.004 * stepDt * this.wearK);
+          if (this.messageT <= 0) this.sayText('no_oil', { zh: '机油快没了！', en: 'Nearly out of oil!' });
+        }
       }
       if (ei && ei.cond < prevEngCond) advanceMechanicalWear(ei, 1 - prevEngCond, 1 - ei.cond);
       // exhaust heat-cycling & moisture corrosion while running
       const exh = this.instOf('exhaust');
-      if (exh && dt > 0) {
+      if (exh && stepDt > 0) {
         const prevExh = exh.cond;
-        exh.cond = Math.max(0, exh.cond - ((0.025 + 0.02 * env.rain) / 3600) * dt * this.wearK);
+        exh.cond = Math.max(0, exh.cond - ((0.025 + 0.02 * env.rain) / 3600) * stepDt * this.wearK);
         if (exh.cond < prevExh) advanceMechanicalWear(exh, 1 - prevExh, 1 - exh.cond);
       }
-      // the oil it burns: 0.08 L/h sound, up to 1.0 L/h worn out (x wearK)
-      if (ei && ei.fluids.oilL !== undefined) ei.fluids.oilL = Math.max(0, ei.fluids.oilL - ((OIL_SOUND + (OIL_WORN - OIL_SOUND) * (1 - ei.cond)) / 3600) * dt * this.wearK);
-      // Milestone 3 §8.2: monotonic condition torque (0.65x..1.00x) when cond > 0;
+      // B6: oil burns as percentage of sump capacity (1.1%/min new -> 2.5%/min worn), scaled by RPM/load (0.5× idle, ~1.0× cruise, 1.3× heavy load)
+      if (ei && eng.engine!.oilL > 0 && ei.fluids.oilL !== undefined) {
+        const es = eng.engine!;
+        const safeRpm = Number.isFinite(sim.rpm) ? sim.rpm : es.idle;
+        const rpmFrac = Math.max(0, Math.min(1, (safeRpm - es.idle) / Math.max(500, es.redline - es.idle)));
+        const oilLoadK = 0.5 + 0.8 * Math.min(1, Math.max(0, 0.55 * rpmFrac + 0.45 * engineLoad) / 0.5);
+        const oilPctMin = OIL_BURN_NEW_MIN + (OIL_BURN_WORN_MIN - OIL_BURN_NEW_MIN) * (1 - ei.cond);
+        ei.fluids.oilL = Math.max(0, ei.fluids.oilL - es.oilL * (oilPctMin / 60) * oilLoadK * stepDt * this.wearK);
+      }
+      // Monotonic condition torque (0.65x..1.00x) when cond > 0;
       // worn out (cond <= 0) enters limp mode with true 0.68x torque <= 20 km/h tapering linearly to 0 at LIMP_KMH (26 km/h).
       if (ei) {
         if (ei.cond > 0) {
@@ -727,7 +966,8 @@ export class ModSystems {
           torqueMul *= limpFactor;
           if (!this.limpSaid) {
             this.limpSaid = true;
-            this.sayText('limp', { zh: '发动机不行了，只能慢慢挪', en: 'The engine is worn out: it will only crawl.' });
+            this.triggerDiag('limp');
+            this.diagCooldownT = Math.max(this.diagCooldownT, 4);
           }
         }
       } else {
@@ -739,8 +979,6 @@ export class ModSystems {
     // heat: decoupled 0..100 engine thermal model; radiator has no temperature and only provides cooling capacity
     if (!Number.isFinite(this.heat)) this.heat = 0;
     const amb = Number.isFinite(env.ambientC) ? env.ambientC : AMBIENT_DEFAULT;
-    const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
-    const eiNow = this.instOf('engine');
     const vK = Math.min(1, sim.speed / 28);
     let radEff = 0;
     let radFill = 0;
@@ -755,24 +993,32 @@ export class ModSystems {
           const coolantL = ri.fluids.coolantL ?? 0;
           const level = rs.coolantL > 0 ? Math.max(0, Math.min(1, coolantL / rs.coolantL)) : 0;
           radFill = level;
-          const mix = ri.fluids.coolantMix ?? 0;
+          const mix = Math.max(0, Math.min(1, ri.fluids.coolantMix ?? 0));
           const cRad = Math.max(0, Math.min(1, ri.cond));
           const condK = 2 * cRad - cRad * cRad;
-          const engScale = engineCoolantScale(e.oilL, e.cylinders, e.heat);
-          const ambEvap = 1 + Math.max(0, (amb - 25) * 0.06);
+          // B8: hot-zone evaporation ramp (1.0× <= 25°C -> 1.8× >= 38°C) and heat-load boost past HEAT_WARN
+          const hotMul = 1 + (HOT_COOLANT_MAX_MUL - 1) * Math.max(0, Math.min(1, (amb - 25) / 13));
+          const heatEvapMul = 1 + Math.max(0, (this.heat - HEAT_WARN) / 35) * 0.35;
           radEff = level * condK * (1 + 0.3 * mix) * Math.pow(rs.coolKw / 75, 0.3);
           qCool = 0.96 * radEff * (1 + scoop);
           if (this.running) {
-            ri.fluids.coolantL = Math.max(0, coolantL - ((WATER_H * (1 - mix) + COOLANT_H * mix) / 3600) * engScale * ambEvap * stepDt * this.wearK);
-            // non-boiling radiator aging: pure water ages 2.5x faster than coolant
+            // B8: percentage-of-capacity evaporation (coolant 1.4%/min vs plain water 3.2%/min, ×1.8 in hot zones)
+            const pctMin = WATER_BURN_MIN * (1 - mix) + COOLANT_BURN_MIN * mix;
+            ri.fluids.coolantL = Math.max(0, coolantL - rs.coolantL * (pctMin / 60) * hotMul * heatEvapMul * stepDt * this.wearK);
+            // B8 non-repairable radiator aging: pure water 0.35/h vs coolant 0.12/h
             const prevRad = ri.cond;
-            const radAge = ((0.05 * (1 - mix) + 0.02 * mix) / 3600) * stepDt * this.wearK;
+            const radAge = ((RAD_AGE_WATER_H * (1 - mix) + RAD_AGE_COOLANT_H * mix) / 3600) * stepDt * this.wearK;
             ri.cond = Math.max(0, ri.cond - radAge);
             if (ri.cond < prevRad) advanceMechanicalWear(ri, 1 - prevRad, 1 - ri.cond);
           }
-          // corroded radiator (<= 0.35 cond) slowly leaks coolant
-          if (ri.cond <= 0.35 && (ri.fluids.coolantL ?? 0) > 0) {
-            ri.fluids.coolantL = Math.max(0, (ri.fluids.coolantL ?? 0) - (0.15 / 3600) * stepDt * this.wearK);
+          // corroded radiator (<= 0.35 cond) leaks coolant proportionally to its capacity & corrosion depth
+          if (ri.cond <= RAD_LEAK_COND && (ri.fluids.coolantL ?? 0) > 0) {
+            const leakSev = 0.5 + (RAD_LEAK_COND - ri.cond) / RAD_LEAK_COND;
+            ri.fluids.coolantL = Math.max(0, (ri.fluids.coolantL ?? 0) - rs.coolantL * (0.012 / 60) * leakSev * stepDt * this.wearK);
+          }
+          if ((ri.fluids.coolantL ?? 0) <= 1e-6) {
+            ri.fluids.coolantL = 0;
+            ri.fluids.coolantMix = 0;
           }
         }
       } else {
@@ -787,7 +1033,7 @@ export class ModSystems {
     }
     if (this.running && eng?.engine) {
       const e = eng.engine;
-      const load = Math.max(0, Math.min(1, Math.max(sim.throttle * 0.45, sim.engineKw / Math.max(1, d.peakKw))));
+      const load = engineLoad;
       const kEng = Math.pow(e.heat ?? 1, 0.6);
       const cEng = eiNow ? Math.max(0, Math.min(1, eiNow.cond)) : 1;
       const limp = cEng <= 0;
@@ -852,11 +1098,12 @@ export class ModSystems {
     const ti = this.instOf('engine')?.sub.turbo;
     if (ti && eng?.engine) {
       const t = partDef(ti.part).turbo!;
-      const want = this.running ? sim.throttle * smooth(t.spoolRpm - 400, t.spoolRpm + 900, sim.rpm) : 0;
-      this.boost += (want - this.boost) * Math.min(1, dt / Math.max(0.05, t.lag));
+      const safeRpm = Number.isFinite(sim.rpm) ? sim.rpm : 0;
+      const want = this.running ? safeThrottle * smooth(t.spoolRpm - 400, t.spoolRpm + 900, safeRpm) : 0;
+      this.boost += (want - this.boost) * Math.min(1, stepDt / Math.max(0.05, t.lag));
       // the derived curve already has full boost in it: take back what is not built yet
-      const full = 1 + (t.boost - 1) * smooth(t.spoolRpm, t.spoolRpm + 1200, sim.rpm);
-      torqueMul *= (1 + (t.boost - 1) * this.boost * smooth(t.spoolRpm, t.spoolRpm + 1200, sim.rpm)) / full;
+      const full = 1 + (t.boost - 1) * smooth(t.spoolRpm, t.spoolRpm + 1200, safeRpm);
+      torqueMul *= (1 + (t.boost - 1) * this.boost * smooth(t.spoolRpm, t.spoolRpm + 1200, safeRpm)) / full;
       if (this.running && stepDt > 0) {
         const prevTurbo = ti.cond;
         const turboWear = ((0.03 + 0.05 * this.boost) / 3600) * stepDt * this.wearK;
@@ -871,7 +1118,7 @@ export class ModSystems {
       this.settlePower(stepDt, env, 0);
     }
 
-    this.heatBrakes(sim, dt);
+    this.heatBrakes(sim, stepDt);
 
     // what goes to the simulation
     const m = sim.mods;
@@ -881,6 +1128,7 @@ export class ModSystems {
     sim.cranking = this.cranking;
     if (Number.isFinite(sim.fuelL)) this.syncFuelIn();
     this.enforceGearbox();
+    this.syncShiftState(false);
 
     // wear and dirt from the road
     const odo = sim.odometer - this.lastOdo;
@@ -895,7 +1143,8 @@ export class ModSystems {
       }
     }
     this.wear(odo, env);
-    this.rainWash(env, dt);
+    this.rainWash(env, stepDt);
+    this.updateDiagnostics(sim, stepDt, this.instOf('engine'));
 
     this.updateDash(env);
   }
@@ -1045,8 +1294,37 @@ export class ModSystems {
     return altW + solarW;
   }
 
+  /** permanently wear battery durability ceiling `cond`, update mechanical wear visuals, and clamp stored charge <= ceiling */
+  private wearBattery(bat: PartInstance, dCond: number): void {
+    if (!(dCond > 0)) return;
+    const prevCond = Number.isFinite(bat.cond) ? Math.max(0, Math.min(1, bat.cond)) : 1;
+    const nextCond = Math.max(0, prevCond - dCond);
+    bat.cond = nextCond;
+    if (nextCond < prevCond) advanceMechanicalWear(bat, 1 - prevCond, 1 - nextCond);
+    const maxCharge = batteryCapShare(nextCond);
+    if ((bat.fluids.charge ?? 0) > maxCharge) bat.fluids.charge = maxCharge;
+  }
+
+  /**
+   * Apply B7 cycling & deep-discharge durability wear over a charge drop (`fromCharge -> toCharge`):
+   * 4% cond per full rated discharge, doubled below STARTER_KEEP (20%), halved for `deepCycle` batteries (`bat_house`).
+   * Splits the interval cleanly at STARTER_KEEP so large dt slices (e.g. sleep) are step-size invariant.
+   */
+  private applyBatteryCycleWear(bat: PartInstance, fromCharge: number, toCharge: number): void {
+    const discharged = fromCharge - toCharge;
+    if (!(discharged > 0)) return;
+    const hi = Math.max(0, Math.max(fromCharge, STARTER_KEEP) - Math.max(toCharge, STARTER_KEEP));
+    const lo = Math.max(0, discharged - hi);
+    const weighted = hi + lo * BAT_DEEP_DISCHARGE_MUL;
+    const dcMul = partDef(bat.part).battery?.deepCycle ? BAT_DEEP_CYCLE_MUL : 1;
+    this.wearBattery(bat, weighted * BAT_CYCLE_WEAR * dcMul * this.wearK);
+  }
+
   /**
    * Single-authority net electrical ledger (alternator + solar - chassis loads - camper appliances).
+   * B7: Effective charge ceiling is permanently capped at `batteryCapShare(bat.cond)` (`max(0.10, cond)`).
+   * Daytime alternator surplus charging into the battery is regulated to `ALT_CHARGE_PCT_MIN` (+0.8%/min),
+   * while roof solar panels charge freely on top.
    * Drain-to-0 chassis loads (horn, radio, interior dome light) drain down to 0%.
    * Exterior vehicle lights (headlight, taillight, roof light bar) are never shed while the engine is running,
    * and when parked (!this.running) are protected by STARTER_KEEP (20%) with +0.5% anti-strobe hysteresis.
@@ -1074,22 +1352,45 @@ export class ModSystems {
       this.applianceCut = true;
       this.lightsCut = true;
       this.dash.battery = 0;
+      this.dash.batteryCap = 0;
+      this.dash.batteryCond = 0;
       this.dash.lightsOn = false;
       return false;
     }
 
-    const startCharge = bat.fluids.charge ?? 0;
+    // Clamp charge within current permanent capacity ceiling first (handles unmigrated saves / external edits)
+    let maxCharge = batteryCapShare(bat.cond);
+    bat.fluids.charge = Math.max(0, Math.min(maxCharge, bat.fluids.charge ?? 0));
 
-    // Cold self-discharge (< 0°C while engine off) drains battery down to 0%
-    if (!this.running && amb < 0 && (bat.fluids.charge ?? 0) > 0 && stepDt > 0) {
-      bat.fluids.charge = Math.max(0, (bat.fluids.charge ?? 0) - (((0 - amb) * 0.0018 * this.wearK) / 3600) * stepDt);
+    // Sub-zero parked (< 0°C while engine off): cold self-discharge + B7 nighttime sub-zero durability wear (-1.5%/night at -10°C)
+    if (!this.running && amb < 0 && stepDt > 0) {
+      if ((bat.fluids.charge ?? 0) > 0) {
+        bat.fluids.charge = Math.max(0, (bat.fluids.charge ?? 0) - (((0 - amb) * 0.0018 * this.wearK) / 3600) * stepDt);
+      }
+      if (sunEff <= 0.05) {
+        const coldSev = Math.min(2, Math.max(0.5, -amb / 10));
+        this.wearBattery(bat, (BAT_COLD_NIGHT_WEAR / BAT_COLD_NIGHT_S) * coldSev * stepDt * this.wearK);
+        maxCharge = batteryCapShare(bat.cond);
+      }
     }
 
-    const c = bat.fluids.charge ?? 0;
+    const c = Math.max(0, Math.min(maxCharge, bat.fluids.charge ?? 0));
+    bat.fluids.charge = c;
     const cap = partDef(bat.part).battery!.kWh;
     const domeWanted = !!env.domeOn;
     const domeOnNow = domeWanted && (c > 0.001 || genW >= CEILING_W + baseNoDomeW);
     const baseW = baseNoDomeW + (domeOnNow ? CEILING_W : 0);
+
+    // Regulated alternator charge acceptance (W at 1× scale equivalent to ALT_CHARGE_PCT_MIN = +0.8%/min); solar charges freely
+    const altCapW = cap * ((ALT_CHARGE_PCT_MIN / 60) * ((3600 * 1000) / GAME));
+    const deltaCharge = (netW: number, loadW: number): number => {
+      if (stepDt <= 0) return 0;
+      if (netW <= 0) return ((netW / 1000) * GAME * stepDt) / 3600 / cap;
+      const altSurplusW = Math.max(0, altW - loadW);
+      const solarSurplusW = Math.max(0, netW - altSurplusW);
+      const effChargeW = Math.min(netW, Math.min(altSurplusW, altCapW) + solarSurplusW);
+      return ((effChargeW / 1000) * GAME * stepDt) / 3600 / cap;
+    };
 
     // Exterior vehicle lights (headlight, taillight, roof light bar):
     // never shed while engine is running; when parked (!running), protected by STARTER_KEEP = 20% + hysteresis.
@@ -1104,7 +1405,7 @@ export class ModSystems {
       } else {
         const netBaseW = genW - baseW;
         const netWithLightsW = netBaseW - demandExtW;
-        const dBase = stepDt > 0 ? ((netBaseW / 1000) * GAME * stepDt) / 3600 / cap : 0;
+        const dBase = deltaCharge(netBaseW, baseW);
         const dExt = stepDt > 0 && demandExtW > 0 ? ((demandExtW / 1000) * GAME * stepDt) / 3600 / cap : 0;
         const canResume = c >= STARTER_KEEP + 0.005 || (c >= STARTER_KEEP - 1e-6 && netWithLightsW >= 0);
         if (this.lightsCut && !canResume) {
@@ -1130,7 +1431,7 @@ export class ModSystems {
             const f = denom > 1e-12 ? Math.max(0, Math.min(1, (c - STARTER_KEEP) / denom)) : 0;
             this.lightsCut = true;
             extW = 0;
-            cAfterPartialLights = Math.min(1, Math.max(0, STARTER_KEEP + (1 - f) * dBase));
+            cAfterPartialLights = Math.min(maxCharge, Math.max(0, STARTER_KEEP + (1 - f) * dBase));
           }
         }
       }
@@ -1146,59 +1447,58 @@ export class ModSystems {
     const appW = Number.isFinite(applianceW) && applianceW > 0 ? applianceW : 0;
     const netChassisW = genW - this.carLoadW;
     const netAllW = netChassisW - appW;
-    const dChassis = stepDt > 0 ? ((netChassisW / 1000) * GAME * stepDt) / 3600 / cap : 0;
-    const dApp = stepDt > 0 && appW > 0 ? ((appW / 1000) * GAME * stepDt) / 3600 / cap : 0;
+    const dChassis = deltaCharge(netChassisW, this.carLoadW);
+    const dAll = deltaCharge(netAllW, this.carLoadW + appW);
+
+    const commit = (rawNext: number): number => {
+      let next = Math.min(maxCharge, Math.max(0, rawNext));
+      bat.fluids.charge = next;
+      if (next < c) {
+        this.applyBatteryCycleWear(bat, c, next);
+        next = Math.min(batteryCapShare(bat.cond), next);
+        bat.fluids.charge = next;
+      }
+      this.dash.battery = next;
+      this.dash.batteryCap = batteryCapShare(bat.cond);
+      this.dash.batteryCond = Number.isFinite(bat.cond) ? Math.max(0, Math.min(1, bat.cond)) : 1;
+      this.dash.lightsOn = this.lightsOn;
+      return next;
+    };
 
     if (cAfterPartialLights !== null) {
-      const cNext = cAfterPartialLights;
-      bat.fluids.charge = cNext;
-      if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
+      const cNext = commit(cAfterPartialLights);
       this.applianceW = 0;
       if (appW > 0) this.applianceCut = true;
       else if (cNext >= STARTER_KEEP + 0.005 || (cNext >= STARTER_KEEP - 1e-9 && netChassisW > 0)) this.applianceCut = false;
       this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
-      this.dash.battery = cNext;
-      this.dash.lightsOn = this.lightsOn;
       return appW <= 0 && (cNext > STARTER_KEEP || (cNext >= STARTER_KEEP - 1e-6 && netChassisW > 0));
     }
 
     if (appW <= 0) {
-      const cNext = Math.min(1, Math.max(0, c + dChassis));
-      bat.fluids.charge = cNext;
-      if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
+      const cNext = commit(c + dChassis);
       this.applianceW = 0;
       if (cNext >= STARTER_KEEP + 0.005 || (cNext >= STARTER_KEEP - 1e-9 && netChassisW > 0)) {
         this.applianceCut = false;
       }
       this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
-      this.dash.battery = cNext;
-      this.dash.lightsOn = this.lightsOn;
       return cNext > STARTER_KEEP || (cNext >= STARTER_KEEP - 1e-6 && netChassisW > 0);
     }
 
-    const cNextAll = c + dChassis - dApp;
-    const hasMargin = cNextAll >= STARTER_KEEP - 1e-9 && !(stepDt === 0 && c <= STARTER_KEEP + 1e-9 && netAllW < 0);
+    const cNextAll = Math.min(maxCharge, c + dAll);
+    const hasMargin = maxCharge >= STARTER_KEEP - 1e-9 && cNextAll >= STARTER_KEEP - 1e-9 && !(stepDt === 0 && c <= STARTER_KEEP + 1e-9 && netAllW < 0);
     const ok = hasMargin && (!this.applianceCut || netAllW >= 0 || c >= STARTER_KEEP + 0.005);
     if (ok) {
-      const cNext = Math.min(1, Math.max(STARTER_KEEP, cNextAll));
-      bat.fluids.charge = cNext;
-      if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
+      const cNext = commit(Math.max(STARTER_KEEP, cNextAll));
       this.applianceCut = false;
       this.applianceW = appW;
       this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netAllW >= 0));
-      this.dash.battery = cNext;
-      this.dash.lightsOn = this.lightsOn;
       return true;
     }
 
     this.applianceCut = true;
     this.applianceW = 0;
-    const cNext = Math.min(1, Math.max(0, c + dChassis));
-    bat.fluids.charge = cNext;
-    if (cNext < startCharge) advanceMechanicalWear(bat, 1 - startCharge, 1 - cNext);
+    const cNext = commit(c + dChassis);
     this.domeLit = domeWanted && (cNext > 0.001 || (domeOnNow && netChassisW >= 0));
-    this.dash.battery = cNext;
-    this.dash.lightsOn = this.lightsOn;
     return false;
   }
 
@@ -1206,7 +1506,7 @@ export class ModSystems {
   canLightDome(env?: Pick<ModEnv, 'sun'>): boolean {
     const bat = this.instOf('battery');
     if (!bat) return false;
-    const charge = bat.fluids.charge ?? 0;
+    const charge = Math.max(0, Math.min(batteryCapShare(bat.cond), bat.fluids.charge ?? 0));
     if (charge > 0.001) return true;
     const genW = env ? this.liveGenW(env.sun) : this.altW + this.solarW;
     const otherLoadW = env ? this.chassisLoadKwNoDome() * 1000 : this.domeLit ? Math.max(0, this.carLoadW - CEILING_W) : this.carLoadW;
@@ -1217,8 +1517,9 @@ export class ModSystems {
   canPowerAppliance(watts = 0, env?: Pick<ModEnv, 'sun' | 'domeOn'>): boolean {
     const bat = this.instOf('battery');
     if (!bat) return false;
-    const charge = bat.fluids.charge ?? 0;
-    if (charge < STARTER_KEEP - 1e-6) return false;
+    const maxCharge = batteryCapShare(bat.cond);
+    const charge = Math.max(0, Math.min(maxCharge, bat.fluids.charge ?? 0));
+    if (maxCharge < STARTER_KEEP - 1e-6 || charge < STARTER_KEEP - 1e-6) return false;
     const w = Number.isFinite(watts) && watts > 0 ? watts : 0;
     let genW: number;
     let carW: number;
@@ -1249,42 +1550,49 @@ export class ModSystems {
   applianceLevel(): number | null {
     const bi = this.instOf('battery');
     if (!bi) return null;
-    return Math.max(0, ((bi.fluids.charge ?? 0) - STARTER_KEEP) / (1 - STARTER_KEEP));
+    const charge = Math.max(0, Math.min(batteryCapShare(bi.cond), bi.fluids.charge ?? 0));
+    return Math.max(0, (charge - STARTER_KEEP) / (1 - STARTER_KEEP));
   }
 
   /** live net power status line for appliance/fridge/hob cards */
   powerStatusLine(): { text: string; tone: 'ok' | 'info' | 'warn'; charge: number; netW: number } {
     const bi = this.instOf('battery');
     if (!bi) return { text: '车辆未装电瓶', tone: 'warn', charge: 0, netW: 0 };
-    const charge = bi.fluids.charge ?? 0;
+    const maxCharge = batteryCapShare(bi.cond);
+    const charge = Math.max(0, Math.min(maxCharge, bi.fluids.charge ?? 0));
     const cap = partDef(bi.part).battery!.kWh;
     const pct = Math.round(charge * 100);
+    const capPct = Math.round(maxCharge * 100);
+    const chargeLabel = capPct < 100 ? `电量 ${pct}%/${capPct}%` : `电量 ${pct}%`;
     const genW = this.altW + this.solarW;
     const drawW = this.carLoadW + this.applianceW;
     const netW = Math.round(genW - drawW);
+    if (maxCharge < STARTER_KEEP) {
+      return { text: `${chargeLabel} · 电瓶老化严重（上限低于 20%，请更换或使用电瓶维修包）`, tone: 'warn', charge, netW };
+    }
     if (netW > 0) {
       const src = this.altW > 0 && this.solarW >= 10 ? '引擎+太阳能' : this.altW > 0 ? '引擎' : this.solarW > 0 ? '太阳能' : '供电';
       if (charge < STARTER_KEEP - 0.002) {
-        return { text: `电量 ${pct}% · 充电回升中 (+${netW.toLocaleString()} W ${src}，达 20% 恢复电器)`, tone: 'info', charge, netW };
+        return { text: `${chargeLabel} · 充电回升中 (+${netW.toLocaleString()} W ${src}，达 20% 恢复电器)`, tone: 'info', charge, netW };
       }
-      return { text: `电量 ${pct}% · 充电中 (+${netW.toLocaleString()} W ${src})`, tone: 'ok', charge, netW };
+      return { text: `${chargeLabel} · 充电中 (+${netW.toLocaleString()} W ${src})`, tone: 'ok', charge, netW };
     }
     if (charge <= STARTER_KEEP + 0.002) {
       if (netW === 0 && this.applianceW > 0) {
-        return { text: `电量 ${pct}% · 供需平衡 (0 W)`, tone: 'info', charge, netW };
+        return { text: `${chargeLabel} · 供需平衡 (0 W)`, tone: 'info', charge, netW };
       }
       if (netW < 0) {
-        return { text: `电量 ${pct}% · 20% 打火保护（净耗 ${netW.toLocaleString()} W，请启引擎或晒太阳）`, tone: 'warn', charge, netW };
+        return { text: `${chargeLabel} · 20% 打火保护（净耗 ${netW.toLocaleString()} W，请启引擎或晒太阳）`, tone: 'warn', charge, netW };
       }
-      return { text: `电量 ${pct}% · 20% 打火保护（请启引擎或晒太阳）`, tone: 'warn', charge, netW };
+      return { text: `${chargeLabel} · 20% 打火保护（请启引擎或晒太阳）`, tone: 'warn', charge, netW };
     }
     if (netW === 0) {
-      return { text: `电量 ${pct}% · 供需平衡 (0 W)`, tone: 'info', charge, netW };
+      return { text: `${chargeLabel} · 供需平衡 (0 W)`, tone: 'info', charge, netW };
     }
     const availKwh = Math.max(0, charge - STARTER_KEEP) * cap;
     const realMin = Math.max(1, Math.round((availKwh * 60000) / (Math.abs(netW) * GAME)));
     const timeStr = realMin >= 60 ? `${(realMin / 60).toFixed(1)} 小时` : `${realMin} 分`;
-    return { text: `电量 ${pct}% · 耗电中 (${netW.toLocaleString()} W，可撑 ${timeStr})`, tone: realMin < 15 ? 'warn' : 'info', charge, netW };
+    return { text: `${chargeLabel} · 耗电中 (${netW.toLocaleString()} W，可撑 ${timeStr})`, tone: realMin < 15 ? 'warn' : 'info', charge, netW };
   }
 
   /** the appliances riding in it draw kw (at game scale) for dt seconds: true only when full headroom above 20% exists */
@@ -1292,38 +1600,47 @@ export class ModSystems {
     if (!Number.isFinite(kw) || !Number.isFinite(dt) || kw <= 0 || dt <= 0) return true;
     const bi = this.instOf('battery');
     if (!bi) return false;
-    const charge = bi.fluids.charge ?? 0;
+    const maxCharge = batteryCapShare(bi.cond);
+    const charge = Math.max(0, Math.min(maxCharge, bi.fluids.charge ?? 0));
     const cap = partDef(bi.part).battery!.kWh;
     const need = (kw * GAME * dt) / 3600 / cap;
     if (charge - STARTER_KEEP < need - 1e-9) return false;
-    const nextCharge = Math.max(STARTER_KEEP, charge - need);
+    let nextCharge = Math.max(STARTER_KEEP, charge - need);
     bi.fluids.charge = nextCharge;
-    if (nextCharge < charge) advanceMechanicalWear(bi, 1 - charge, 1 - nextCharge);
-    this.dash.battery = bi.fluids.charge;
+    if (nextCharge < charge) {
+      this.applyBatteryCycleWear(bi, charge, nextCharge);
+      nextCharge = Math.min(batteryCapShare(bi.cond), nextCharge);
+      bi.fluids.charge = nextCharge;
+    }
+    this.dash.battery = nextCharge;
+    this.dash.batteryCap = batteryCapShare(bi.cond);
+    this.dash.batteryCond = Number.isFinite(bi.cond) ? Math.max(0, Math.min(1, bi.cond)) : 1;
     return true;
   }
 
-  /** kWh out of the battery (negative = in) */
+  /** kWh out of the battery (negative = in); enforces permanent ceiling and applies cycle wear on discharge */
   private drain(kWh: number): void {
     const bi = this.instOf('battery');
     if (!bi) return;
-    const prevCharge = bi.fluids.charge ?? 0;
+    const maxCharge = batteryCapShare(bi.cond);
+    const prevCharge = Math.max(0, Math.min(maxCharge, bi.fluids.charge ?? 0));
     const cap = partDef(bi.part).battery!.kWh;
-    const nextCharge = Math.min(1, Math.max(0, prevCharge - kWh / 3600 / cap));
+    let nextCharge = Math.min(maxCharge, Math.max(0, prevCharge - kWh / 3600 / cap));
     bi.fluids.charge = nextCharge;
-    if (nextCharge < prevCharge) advanceMechanicalWear(bi, 1 - prevCharge, 1 - nextCharge);
+    if (nextCharge < prevCharge) {
+      this.applyBatteryCycleWear(bi, prevCharge, nextCharge);
+      nextCharge = Math.min(batteryCapShare(bi.cond), nextCharge);
+      bi.fluids.charge = nextCharge;
+    }
   }
 
   private burn(litres: number): void {
     const ti = this.instOf('fuelTank');
     if (!ti?.fluids.fuel) return;
-    const f = ti.fluids.fuel;
-    const total = (f.petrol ?? 0) + (f.diesel ?? 0) + (f.mix2t ?? 0);
+    const total = mergeLegacyFuel(ti.fluids.fuel).petrol ?? 0;
     if (total <= 0) return;
-    const k = Math.max(0, 1 - litres / total);
-    if (f.petrol) f.petrol *= k;
-    if (f.diesel) f.diesel *= k;
-    if (f.mix2t) f.mix2t *= k;
+    const rem = Math.max(0, total - litres);
+    ti.fluids.fuel = rem > 1e-6 ? { [CANONICAL_FUEL]: rem } : {};
   }
 
   /** the simulation tracks one fuel number: the tank's total */
@@ -1340,21 +1657,135 @@ export class ModSystems {
     if (used > 0) this.burn(used);
   }
 
-  /** no gearbox: neutral, always; no lever: first gear, no reverse */
+  /**
+   * B9 gearbox & lever enforcement:
+   *  - No gearbox: forced to N.
+   *  - No gear lever: blocks R and P (stays in D with autoReverse disabled), but allows full automatic
+   *    forward shifting (1 -> 2 -> 3 -> 4 -> 5) instead of locking in 1st gear.
+   */
   private enforceGearbox(): void {
     const sim = this.sim;
     if (!sim) return;
-    // the simulation's convenience of picking R and D by itself needs a lever, a gearbox and a reverse gear
     const gb = this.derived.gearbox?.gearbox;
-    sim.autoReverse = this.assistReverse && !!gb && gb.reverse > 0 && this.hasPart('gearLever');
+    const missingLever = this.isMissingGearLever();
+    // the simulation's convenience of picking R and D by itself needs a lever, a gearbox and a reverse gear
+    sim.autoReverse = this.assistReverse && !!gb && gb.reverse > 0 && !missingLever;
     if (!this.derived.gearbox) {
       if (sim.selector !== 'N') sim.shift('N');
       return;
     }
-    if (!this.hasPart('gearLever')) {
-      if (sim.selector !== 'D') sim.shift('D');
-      sim.setManual(true);
-      sim.gear = 1;
+    if (missingLever) {
+      if (sim.selector !== 'D') {
+        // Only engage D when not rolling backwards past VehicleSim's -1.4 m/s gate; otherwise drop cleanly to N without grinding
+        if (sim.vForward > -1.4) sim.shift('D');
+        else if (sim.selector !== 'N') sim.shift('N');
+      }
+      if (sim.manual) sim.setManual(false);
+    }
+  }
+
+  /** update live ShiftState for smooth H-pattern dual-axis cockpit shifter animation (zero-alloc) */
+  private syncShiftState(snap: boolean): void {
+    const st = this.shiftState;
+    const sim = this.sim;
+    const gb = this.derived.gearbox?.gearbox;
+    const gearCount = gb ? gb.ratios.length : 0;
+    const sel: Selector = !gb || !sim ? 'N' : sim.selector;
+    const gear = !gb || !sim ? 0 : sel === 'D' ? sim.gear : sel === 'R' ? -1 : 0;
+    const hasLever = this.hasPart('gearLever');
+    st.gearCount = gearCount;
+    st.hasLever = hasLever;
+    if (snap) {
+      st.selector = sel;
+      st.fromSelector = sel;
+      st.gear = gear;
+      st.fromGear = gear;
+      st.progress = 1;
+      st.shifting = false;
+      st.duration = Math.max(0.18, this.derived.spec.gearbox.shiftTime);
+      st.changedAt = this.simTime;
+      this.dash.gear = st.gear;
+      this.dash.selector = st.selector;
+      this.dash.gearCount = st.gearCount;
+      return;
+    }
+    if (sel !== st.selector || gear !== st.gear) {
+      st.fromSelector = st.selector;
+      st.fromGear = st.gear;
+      st.selector = sel;
+      st.gear = gear;
+      st.duration = sim && sim.shiftTimer > 0.02 ? sim.shiftTimer : Math.max(0.18, this.derived.spec.gearbox.shiftTime);
+      st.changedAt = this.simTime;
+      st.progress = 0;
+      st.shifting = true;
+      st.seq++;
+    } else if (st.progress < 1) {
+      st.progress = Math.min(1, (this.simTime - st.changedAt) / Math.max(0.05, st.duration));
+      st.shifting = st.progress < 1;
+    }
+    this.dash.gear = st.gear;
+    this.dash.selector = st.selector;
+    this.dash.gearCount = st.gearCount;
+  }
+
+  /** trigger a 2s diagnostic hint (limp cause or missing shifter warning) */
+  private triggerDiag(kind: DiagHintKind): void {
+    const hint = kind === 'limp' ? DIAG_LIMP : DIAG_NO_LEVER;
+    this.diagHint = hint;
+    this.diagHintT = DIAG_HINT_SHOW_S;
+    this.dash.diagHint = hint;
+    this.sayText(kind, hint.text, DIAG_HINT_SHOW_S);
+  }
+
+  /** B9 2s diagnostic hints when limping (full throttle stalled <= 26 km/h) or missing gear lever */
+  private updateDiagnostics(sim: VehicleSim, stepDt: number, ei: PartInstance | null): void {
+    this.limp = !!ei && ei.cond <= 0;
+    this.missingGearLever = this.isMissingGearLever();
+    if (!this.missingGearLever) {
+      this.missingLeverAutoNotified = false;
+      this.noLeverRevHoldT = 0;
+      this.noLeverDriveHoldT = 0;
+    }
+    if (!this.running) {
+      this.limpHoldT = 0;
+      this.noLeverRevHoldT = 0;
+      this.noLeverDriveHoldT = 0;
+      return;
+    }
+    // 1. Limp mode cause after 2s full throttle stalled at crawl speed
+    if (this.limp && sim.selector === 'D' && sim.throttle >= 0.8 && sim.brake < 0.1 && sim.parkBrake <= 0 && Math.abs(sim.kmh) <= LIMP_KMH + 2) {
+      this.limpHoldT += stepDt;
+      if (this.limpHoldT >= DIAG_HINT_HOLD_S && this.diagHintT <= 0 && this.diagCooldownT <= 0) {
+        this.triggerDiag('limp');
+        this.diagCooldownT = 6;
+        this.limpHoldT = 0;
+      }
+    } else if (sim.throttle < 0.3 || !this.limp) {
+      this.limpHoldT = 0;
+    }
+    // 2. Missing gear lever warning: holding S/brake at standstill for 2s trying to reverse, or first 2s drive-off
+    if (this.missingGearLever) {
+      if (Math.abs(sim.speed) < 0.6 && sim.brake >= 0.5 && sim.throttle < 0.05) {
+        this.noLeverRevHoldT += stepDt;
+        if (this.noLeverRevHoldT >= DIAG_HINT_HOLD_S && this.diagHintT <= 0 && this.diagCooldownT <= 0) {
+          this.triggerDiag('no_gearlever');
+          this.diagCooldownT = 6;
+          this.noLeverRevHoldT = 0;
+        }
+      } else {
+        this.noLeverRevHoldT = 0;
+      }
+      if (!this.missingLeverAutoNotified && sim.throttle >= 0.5 && sim.parkBrake <= 0) {
+        this.noLeverDriveHoldT += stepDt;
+        if (this.noLeverDriveHoldT >= DIAG_HINT_HOLD_S && this.diagHintT <= 0) {
+          this.missingLeverAutoNotified = true;
+          this.noLeverDriveHoldT = 0;
+          this.triggerDiag('no_gearlever');
+          this.diagCooldownT = Math.max(this.diagCooldownT, 4);
+        }
+      } else if (sim.throttle < 0.2) {
+        this.noLeverDriveHoldT = 0;
+      }
     }
   }
 
@@ -1401,7 +1832,9 @@ export class ModSystems {
     const eiDrive = this.instOf('engine');
     if (this.running && eiDrive && metres > 0) {
       const prevDrive = eiDrive.cond;
-      eiDrive.cond = Math.max(0, eiDrive.cond - ENGINE_WEAR_KM * (metres / 1000) * this.wearK);
+      const ed = this.derived.engine?.engine;
+      const oilLow = !!ed && ed.oilL > 0 && (eiDrive.fluids.oilL ?? 0) < ed.oilL * 0.15;
+      eiDrive.cond = Math.max(0, eiDrive.cond - ENGINE_WEAR_KM * (metres / 1000) * (oilLow ? OIL_LOW_WEAR_MUL : 1) * this.wearK);
       if (eiDrive.cond < prevDrive) advanceMechanicalWear(eiDrive, 1 - prevDrive, 1 - eiDrive.cond);
     }
     const hotTyreK = env.ambientC > 32 ? 1.15 : 1.0;
@@ -1525,9 +1958,10 @@ export class ModSystems {
     this.sayText(p.code, p.text);
   }
 
-  private sayText(code: string, text: Text): void {
+  private sayText(code: string, text: Text, durationS = 4): void {
     this.message = { code, text };
-    this.messageT = 4;
+    this.messageT = durationS;
+    this.dash.message = this.message;
   }
 
   private updateDash(env: ModEnv): void {
@@ -1547,12 +1981,21 @@ export class ModSystems {
     dd.kmh = sim.kmh;
     dd.coolantC = this.coolantC;
     dd.battery = batteryCharge(this.build);
+    dd.batteryCap = batteryCapOf(this.build);
+    const bi = this.instOf('battery');
+    dd.batteryCond = bi ? (Number.isFinite(bi.cond) ? Math.max(0, Math.min(1, bi.cond)) : 1) : 0;
     const ei = this.instOf('engine');
     const e = this.derived.engine?.engine;
     dd.oil = ei && e && e.oilL > 0 ? Math.min(1, (ei.fluids.oilL ?? 0) / e.oilL) : e ? 1 : 0;
     dd.running = this.running;
     dd.cranking = this.cranking;
     dd.gearLabel = !this.derived.gearbox ? 'N' : sim.selector === 'D' ? (sim.manual ? `M${sim.gear}` : `D${sim.gear}`) : sim.selector;
+    dd.gear = this.shiftState.gear;
+    dd.selector = this.shiftState.selector;
+    dd.gearCount = this.shiftState.gearCount;
+    dd.limp = this.limp;
+    dd.missingGearLever = this.missingGearLever;
+    dd.diagHint = this.diagHint;
     dd.handbrake = sim.parkBrake > 0;
     dd.lights = this.lights;
     dd.lightsOn = this.lightsOn;

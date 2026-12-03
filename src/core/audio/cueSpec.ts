@@ -38,6 +38,8 @@ export const CUE_SPEC: Readonly<Record<string, readonly CuePick[]>> = {
   'door_close:cage': [A(n('item_cabin_metal_close'))],
   hood_open: [A(n('vehicle_hood_open')), L(n('LDN_RV_Hood_Open'))],
   hood_close: [A(n('vehicle_hood_close')), L(n('LDN_RV_Hood_Close'))],
+  /** B2: wreck hood/bonnet open uses real hood recordings instead of synthesized rusty creak */
+  wreck_creak: [A(n('vehicle_hood_open')), L(n('LDN_RV_Hood_Open'))],
   trunk_open: [L(n('LDN_RV_LightDoor_Open'))],
   trunk_close: [L(n('LDN_RV_LightDoor_Close'))],
   handbrake_pull: [A(n('Vehicle_Car_HandBrake'))],
@@ -50,6 +52,13 @@ export const CUE_SPEC: Readonly<Record<string, readonly CuePick[]>> = {
   /** sitting down in a seat, getting up out of it (new: over the door) */
   car_getin: [A(n('action_car_getin'))],
   car_getout: [A(n('action_car_getout'))],
+
+  // ---- wreck discovery & tyre swap (B2 tiered real-recording discovery, B4 0.4 s tyre swap)
+  'loot_reveal:0': [A(n('impact_thud'))],
+  'loot_reveal:1': [A('UI_objectiveComplete_small')],
+  'loot_reveal:2': [A(n('crafting_complete')), A('research_complete')],
+  'loot_reveal:3': [L('short-success-sound-glockenspiel-treasure-video-game-\\d+'), A('UI_objectiveComplete_big')],
+  tyre_swap: [A(n('item_phy_impact_wheel_rubber')), A('item_attach_general_0[1-3]')],
 
   // ---- the tyres (tyreSound.ts), as recorded: the asphalt's squeal (a slide; a driven wheel spinning plays it
   // lower), the gravel's crunch and its slide. The rest of the surfaces have no recordings: synthesized.
@@ -199,6 +208,22 @@ export const CUE_SPEC: Readonly<Record<string, readonly CuePick[]>> = {
   fish_reel_loop: [L('LDN_Fishing_Line_Reel')],
   fish_drag_loop: [A('Clock-Tic'), A('Clock-Toc'), A('Handbrake-Click')],
   fish_tension_loop: [A(n('storm_oneshots_wood_stress')), A(n('item_pickup_wood_big_creaky'))],
+
+  // ---- UI studio SFX (100% real recordings: uiAudio.ts & tools/audio/pack_ui.mjs; ZERO sci-fi beeps or clipped UI2)
+  ui_hover: [A(n('ui_button_hover_1'))],
+  ui_hover_recipe: [A(n('button_hover_recipe')), L('LDN_UI_Radial_Hover')],
+  ui_click: [A(n('ui_button_click_1'))],
+  ui_confirm: [L('LDN_UI_Generic_Select'), L('LDN_UI_Radial_Select')],
+  ui_back: [L('LDN_UI_Radial_Close'), L('LDN_UI_Inventory_Close')],
+  ui_tab: [L('LDN_UI_Radial_Open'), A('Handbrake-Click')],
+  ui_toggle_on: [A('flashlight_switch_on'), A('Clock-Tic')],
+  ui_toggle_off: [A('flashlight_switch_off'), A('Clock-Toc')],
+  ui_slider: [L('LDN_UI_Generic_Toggle'), A('Clock-Tic')],
+  ui_error: [A(n('item_hinge_blocked')), L('LDN_Door_Wooden_Barge_Fail_04')],
+  ui_open: [L('LDN_UI_Inventory_Open'), A('UI_objectivePopup_animate_in')],
+  ui_close: [L('LDN_UI_Inventory_Close'), L('LDN_UI_Radial_Close')],
+  ui_blueprint: [A('Research-Start-Unroll-Blueprint')],
+  ui_chime: [A('UI_objectiveComplete_small'), A('research_complete')],
 };
 
 /**

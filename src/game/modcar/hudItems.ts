@@ -67,7 +67,7 @@ ${CARD_CSS}
 .mc-hot .s .c { position: absolute; right: 5px; bottom: 3px; color: #fff; font: 700 14px/1 var(--key-font); text-shadow: 0 1px 0 var(--ink), 0 -1px 0 var(--ink), 1px 0 0 var(--ink), -1px 0 0 var(--ink), 0 2px 3px rgba(0,0,0,0.6); }
 .mc-hot .s .w { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 4px; font-size: 11px; line-height: 1.25; color: #fff; text-align: center; }
 .mc-bot { position: absolute; left: 50%; bottom: 106px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 460px; z-index: 4; }
-.mc-bot.wb-shift { left: 26%; bottom: 48px; max-width: 480px; z-index: 12; }
+.mc-bot.wb-shift { left: 50%; bottom: 64px; max-width: 480px; z-index: 12; }
 .mc-acts { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .mc-acts div { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; text-align: center; font-size: 17px; font-weight: 700; text-shadow: var(--say-shadow); }
 .mc-acts div b { color: var(--gold); }

@@ -123,9 +123,11 @@ export type FoleyShot =
   // tyres and wrecks
   /** a tyre blowing out under the moving car, heard from the seat: a heavy bang, the air roaring out, the rubber slapping (~0.9 s) */
   | 'tyre_burst'
-  /** a rusted wreck's door or bonnet forced open the first time: a long groan, the rust letting go with a crack (~1 s) */
+  /** a tyre or wheel swapped onto a rim/hub during the 0.4 s swap hold: rubber seating thud + lug wrench clicks (~0.44 s) */
+  | 'tyre_swap'
+  /** a wreck's bonnet or door opened: maps to real hood-open recordings in the archive, with a softened mechanical hinge fallback (~1 s) */
   | 'wreck_creak'
-  /** a wreck's bonnet up on something good: a short warm sting, fuller with `tier` (1-5) */
+  /** a wreck's bonnet up or dish plated: tier 0 understated empty-hood cue, tiers 1-3 escalating discovery cues, tiers 4-5 fuller golden stings */
   | 'loot_reveal'
   // roadside places: containers searched by hand (by `material`), a house's and a shop's door, a filling station's pump
   /** the start of a search (E pressed on a container), by `material`: a cupboard door's catch and hinge, a crate's lid prised up on its nails, a toolbox's clasps or a steel drawer, a bag's zip, a shop's packets shuffled (~0.4-0.9 s) */
@@ -317,7 +319,7 @@ export interface FoleyOpts {
   grind?: GrindMaterial;
   /** scrape_start: what the blade bites into (default metal) */
   surface?: ScrapeSurface;
-  /** loot_reveal: how good the find is, 1-5 (default 3; 1-2 a small sting, 4-5 a fuller, golden one) */
+  /** loot_reveal: how good the find is, 0-5 (0 empty hood, 1-3 wreck finds, 4-5 kitchen dishes; default 3) */
   tier?: number;
   /** linear gain on top of the sound's own level */
   gain?: number;
@@ -2690,35 +2692,78 @@ function rimGrind(): Recipe {
 }
 
 /**
- * A rusted wreck's door or bonnet forced open: the seized hinge groaning low under the strain,
- * grinding, then the rust letting go with a crack (the panel jumping free and ringing, flakes
- * falling), the hinge groaning on higher as it swings (~1 s)
+ * A tyre or wheel swapped onto its rim/hub (~0.44 s): heavy rubber seating with a damped thud,
+ * then crisp lug-wrench clicks stepping tighter and a firm mechanical lock home.
+ */
+function tyreSwap(): Recipe {
+  return (sr, rng) => {
+    const len = 0.44;
+    const x = S(sr, len);
+    // 1) rubber tyre seating onto the rim/hub: damped low thud + thick rubber wall slap
+    thudInto(x, sr, 0.008, rng, 0.85, rng.range(105, 130), 0.024);
+    pinkBurstInto(x, sr, 0.006, 0.09, 0.55, 0.002, 0.022, rng, [['highpass', 75], ['lowpass', 950]]);
+    rubInto(x, sr, 0.045, 0.085, 0.16, rng, 180, 1100, 0.35);
+    // 2) lug-wrench ratchet clicks tightening in (3-4 crisp metallic ticks, slight torque rise)
+    const clicks = 3 + (rng.next() < 0.45 ? 1 : 0);
+    let t = rng.range(0.135, 0.155);
+    for (let k = 0; k < clicks; k++) {
+      const at = Math.floor(t * sr);
+      const rise = 1 + 0.06 * k;
+      strike(
+        x,
+        sr,
+        at,
+        [
+          [rng.range(2600, 3000) * rise, 1, 0.007],
+          [rng.range(4300, 4900) * rise, 0.5, 0.0045],
+          [rng.range(1450, 1750), 0.35, 0.012],
+        ],
+        0.42 + 0.08 * k,
+        rng,
+        0.02,
+      );
+      burst(x, sr, at, 0.0025, 0.25, rng, { attack: 0.0001, decay: 0.0005, filter: [['highpass', 1800], ['lowpass', 7500]] });
+      t += rng.range(0.048, 0.062);
+    }
+    // 3) final snug seat clunk
+    const lock = Math.min(0.37, t + rng.range(0.01, 0.02));
+    thudInto(x, sr, lock, rng, 0.52, rng.range(160, 210), 0.014);
+    strike(x, sr, Math.floor(lock * sr), [[rng.range(760, 920), 0.9, 0.022], [rng.range(1680, 1980), 0.45, 0.013]], 0.32, rng);
+    biquad(x, sr, 'lowpass', 8500, 0.7);
+    return normalize(edges(x, sr, 0.5, 25), 0.72);
+  };
+}
+
+/**
+ * A wreck's bonnet or door opened (synthesized fallback when the real hood-open archive recordings
+ * are unavailable): damped hinge pull, clean mechanical latch release, and smooth lift without
+ * harsh high-pitched rusty squeal (~1 s).
  */
 function wreckCreak(): Recipe {
   return (sr, rng) => {
     const len = rng.range(0.95, 1.15);
     const x = S(sr, len);
     const crack = rng.range(0.3, 0.42);
-    // the strain: a low groan building, the rust grinding in the hinge
-    squealInto(x, sr, 0.01, crack, rng.range(110, 170), 0.5, rng, { bright: 0.95, waver: 0.06, glide: 0.25, grip: 0.65, jitter: 0.04 });
+    // the strain: a damped low hinge pull (rounded overtones so the fallback never screeches)
+    squealInto(x, sr, 0.01, crack, rng.range(110, 170), 0.48, rng, { bright: 0.25, waver: 0.04, glide: 0.2, grip: 0.45, jitter: 0.02 });
     for (let i = 0; i < Math.floor(crack * sr); i++) x[i] *= Math.min(1, (i / sr / crack) * 1.4);
-    creakInto(x, sr, 0.02, crack - 0.02, rng, 0.25, false);
-    // the crack: the rust letting go, the panel jumping free and ringing, a ping of the hinge pin
+    creakInto(x, sr, 0.02, crack - 0.02, rng, 0.14, false);
+    // the latch/panel release: mechanical snap, panel ring, low thud
     const c = Math.floor(crack * sr);
-    burst(x, sr, c, 0.004, 1.4, rng, { attack: 0.0001, decay: 0.0009, filter: [['highpass', 500], ['lowpass', 10000]] });
-    strike(x, sr, c, panelModes(1.2, 1.0), 0.55, rng, 0.03);
-    strike(x, sr, c, metalModes(rng.range(900, 1500), 0.05), 0.3, rng, 0.03);
-    thudInto(x, sr, crack, rng, 0.5, 120, 0.015);
-    // flakes of rust falling off it
-    for (let k = 0; k < 6 + Math.floor(rng.next() * 6); k++) {
-      const t = crack + 0.02 + 0.35 * Math.pow(rng.next(), 1.4);
-      strike(x, sr, Math.floor(t * sr), [[rng.range(3500, 7000), 1, rng.range(0.0008, 0.0018)]], 0.12 * rng.range(0.3, 1), rng);
+    burst(x, sr, c, 0.004, 1.35, rng, { attack: 0.0001, decay: 0.0009, filter: [['highpass', 450], ['lowpass', 5500]] });
+    strike(x, sr, c, panelModes(1.2, 1.25), 0.52, rng, 0.03);
+    strike(x, sr, c, metalModes(rng.range(900, 1500), 0.04), 0.24, rng, 0.03);
+    thudInto(x, sr, crack, rng, 0.55, 120, 0.016);
+    // subtle dust/scale ticks settling
+    for (let k = 0; k < 4 + Math.floor(rng.next() * 4); k++) {
+      const t = crack + 0.02 + 0.3 * Math.pow(rng.next(), 1.4);
+      strike(x, sr, Math.floor(t * sr), [[rng.range(2600, 4800), 1, rng.range(0.0008, 0.0016)]], 0.06 * rng.range(0.3, 1), rng);
     }
-    // the swing: the hinge groaning on, higher, as it goes
+    // the swing: smooth damped hinge lift (no harsh rusty high squeal)
     const sw = crack + rng.range(0.02, 0.05);
-    squealInto(x, sr, sw, len - sw - 0.04, rng.range(260, 420), 0.35, rng, { bright: 0.75, waver: 0.05, glide: 0.3, grip: 0.4, jitter: 0.025 });
-    creakInto(x, sr, sw, Math.min(0.45, len - sw - 0.05), rng, 0.08, true);
-    return normalize(saturate(edges(x, sr, 1, 60), 1.3), 0.8);
+    squealInto(x, sr, sw, len - sw - 0.04, rng.range(260, 420), 0.34, rng, { bright: 0.18, waver: 0.035, glide: 0.22, grip: 0.3, jitter: 0.015 });
+    biquad(x, sr, 'lowpass', 4500, 0.7);
+    return normalize(saturate(edges(x, sr, 1, 60), 1.15), 0.78);
   };
 }
 
@@ -2732,13 +2777,27 @@ function stingNote(x: Float32Array, sr: number, at: number, f: number, amp: numb
 }
 
 /**
- * A wreck's bonnet up on something good: a short warm sting rising in G major. Tier 1-2 two notes
- * (D6, G6), tier 3 three (B5, D6, G6) over a soft pad, tier 4-5 a fourth higher still (B6), a golden
- * low bloom and a tail of shimmer (5 the longest, a last D7 glint) (~0.6-0.95 s)
+ * A wreck's bonnet up or dish plated: tier 0 is a quiet, understated hollow settle for an empty hood
+ * (never a failure buzz); tiers 1-2 two notes (D6, G6), tier 3 three (B5, D6, G6) over a soft pad,
+ * tiers 4-5 a fourth higher still (B6), a golden low bloom and a tail of shimmer (5 the longest,
+ * a last D7 glint) (~0.3-0.95 s). When the sound archive is live, real recordings (`loot_reveal:0..3`)
+ * play in place of this synthesis, normalized to its tier loudness.
  */
 function lootReveal(tier: number): Recipe {
   return (sr, rng) => {
     const t = tierOf(tier);
+    if (t === 0) {
+      // empty hood: a quiet, understated hollow thud and neutral damped cavity settle (no descending "fail" contour)
+      const len = 0.3;
+      const x = S(sr, len);
+      thudInto(x, sr, 0.006, rng, 0.72, 185, 0.026);
+      strike(x, sr, Math.floor(0.008 * sr), [[360, 0.75, 0.032], [610, 0.3, 0.018]], 0.24, rng, 0);
+      burst(x, sr, Math.floor(0.072 * sr), 0.008, 0.14, rng, { attack: 0.001, decay: 0.003, filter: [['bandpass', 1100, 1.4]] });
+      strike(x, sr, Math.floor(0.075 * sr), [[370, 0.45, 0.034], [630, 0.2, 0.02]], 0.14, rng, 0);
+      biquad(x, sr, 'lowpass', 2400, 0.7);
+      for (let i = Math.floor((len - 0.08) * sr); i < x.length; i++) x[i] *= Math.max(0, 1 - (i / sr - (len - 0.08)) / 0.08);
+      return normalize(edges(x, sr, 1, 20), 0.28);
+    }
     const golden = t >= 4;
     const len = t <= 2 ? 0.6 : t === 3 ? 0.72 : t === 4 ? 0.85 : 0.95;
     const x = S(sr, len);
@@ -4795,9 +4854,9 @@ const SHOT_LEVEL: Record<FoleyShot, number> = {
   // spray paint (the valve's pssht set against spray_hiss easing in under it: a few dB over it, then the hiss's own level;
   // the sputter going on from it a little weaker; the shake a little under it; the coat done a little under the ding)
   spray_rattle: 0.42, spray_start: 0.17, spray_sputter: 0.13, paint_done: 0.27,
-  // tyres and wrecks (the blowout a little under the crash, far over a door; the wreck forced open a little under a
-  // door; the find a little over paint_done, a golden one over the ding, under the fanfare)
-  tyre_burst: 0.89, wreck_creak: 0.35, loot_reveal: 0.36,
+  // tyres and wrecks (the blowout a little under the crash, far over a door; the tyre swap between part_remove and
+  // part_install; the wreck hood open a little under a door; the find a little over paint_done, a golden one over the ding, under the fanfare)
+  tyre_burst: 0.89, tyre_swap: 0.68, wreck_creak: 0.35, loot_reveal: 0.36,
   // roadside places (a container opened about as loud as a car door opened, its search under it like the sponge; a
   // house door a little under a car door, the shop's bell gentle; the pump's click like a latch, its run under an idle)
   container_open: 0.5, container_empty: 0.5, container_close: 0.5, door_house_open: 0.29, door_house_close: 0.8, door_shop_open: 0.5, door_shop_close: 0.69,
@@ -4837,7 +4896,7 @@ const LOOP_LEVEL: Record<FoleyLoop, number> = {
  * after another, the counter, strokes begun, bits falling); one of a tune (the chimes that are the same
  * every time; the ding has a few, only its glint different)
  */
-const SHOT_VARIANTS: Partial<Record<FoleyShot, number>> = { hammer_hit: 5, shred: 4, tally: 4, cord_pull: 4, scrape_start: 4, flake_drop: 8, clean_rust_done: 1, clean_car_done: 1, highlight_ping: 1, loot_reveal: 1, container_open: 4, door_house_open: 4, chop: 6, toss: 4, toss_dry: 3, stir: 3, shake: 4, plate_clink: 4, book_page: 4, sizzle_in: 3, dish_fail: 1 };
+const SHOT_VARIANTS: Partial<Record<FoleyShot, number>> = { hammer_hit: 5, shred: 4, tally: 4, cord_pull: 4, scrape_start: 4, flake_drop: 8, clean_rust_done: 1, clean_car_done: 1, highlight_ping: 1, tyre_swap: 4, loot_reveal: 1, container_open: 4, door_house_open: 4, chop: 6, toss: 4, toss_dry: 3, stir: 3, shake: 4, plate_clink: 4, book_page: 4, sizzle_in: 3, dish_fail: 1 };
 
 /** the chimes are tuned: they play at their own pitch and level every time (detuned by a percent or so they would be out of tune with one another, and with themselves) */
 const TUNED: ReadonlySet<string> = new Set<FoleyShot>(['clean_ding', 'clean_rust_done', 'clean_car_done', 'highlight_ping', 'paint_done', 'loot_reveal', 'door_shop_open', 'dish_fail']);
@@ -4852,9 +4911,9 @@ function panelOf(m: FoleyOpts['material']): PanelMaterial {
   return m !== undefined && PANELS.includes(m) ? (m as PanelMaterial) : 'metal';
 }
 
-/** loot_reveal's tier as a whole 1..5 (3 for anything that is not a number) */
+/** loot_reveal's tier as a whole 0..5 (0 empty hood, 1..3 wreck finds, 4..5 kitchen dishes; 3 for anything that is not a number) */
 function tierOf(t: number | undefined): number {
-  return t !== undefined && Number.isFinite(t) ? Math.min(5, Math.max(1, Math.round(t))) : 3;
+  return t !== undefined && Number.isFinite(t) ? Math.min(5, Math.max(0, Math.round(t))) : 3;
 }
 
 function massClass(m: number): number {
@@ -4921,6 +4980,7 @@ export function recipe(kind: FoleyShot | FoleyLoop, o: FoleyOpts = {}): Recipe {
     case 'spray_sputter': return spraySputter();
     case 'paint_done': return paintDone();
     case 'tyre_burst': return tyreBurst();
+    case 'tyre_swap': return tyreSwap();
     case 'wreck_creak': return wreckCreak();
     case 'loot_reveal': return lootReveal(tierOf(o.tier));
     case 'container_open': return containerOpen(containerOf(o.material));
@@ -5108,6 +5168,17 @@ export function cueKeys(kind: FoleyShot | FoleyLoop, o: FoleyOpts = {}): string[
       return [`hammer_hit:${o.grind ?? 'metal'}`];
     case 'pour':
       return [`pour:${o.liquid ?? 'fuel'}`];
+    case 'wreck_creak':
+      return ['wreck_creak', 'hood_open'];
+    case 'loot_reveal': {
+      const t = Math.min(3, tierOf(o.tier));
+      if (t === 1) return ['loot_reveal:1', 'fish_landed_common'];
+      if (t === 2) return ['loot_reveal:2', 'craft_done'];
+      if (t === 3) return ['loot_reveal:3', 'fish_landed_rare'];
+      return ['loot_reveal:0'];
+    }
+    case 'tyre_swap':
+      return ['tyre_swap', 'part_install'];
     default:
       return [kind];
   }
@@ -5179,6 +5250,10 @@ export class Foley {
   private readonly synthLoud = new Map<string, number>();
   /** the recording a loop plays, chosen once for its key */
   private readonly loopRecs = new Map<string, { r: Recording; scale: number }>();
+  /** single-voice slots for cues that must not stack if triggered together (B2 lid open / loot reveal, B4 tyre swap) */
+  private readonly monoVoices = new Map<string, { src: AudioBufferSourceNode; gain: GainNode; at: number }>();
+  /** cached sample peak per decoded archive AudioBuffer so high-crest one-shots never clip their bus */
+  private readonly bufPeak = new WeakMap<AudioBuffer, number>();
 
   constructor(ctx: BaseAudioContext, output: AudioNode, vehicleOutput?: AudioNode) {
     this.ctx = ctx;
@@ -5273,18 +5348,50 @@ export class Foley {
     live.filter.frequency.setTargetAtTime(cutoff ?? open, t, CUTOFF_GLIDE);
   }
 
+  private monoSlot(kind: FoleyShot): string | null {
+    if (kind === 'hood_open' || kind === 'trunk_open' || kind === 'wreck_creak') return 'lid_open';
+    if (kind === 'loot_reveal') return 'loot_reveal';
+    if (kind === 'tyre_swap') return 'tyre_swap';
+    return null;
+  }
+
+  private stopMono(slot: string, t: number): void {
+    const prev = this.monoVoices.get(slot);
+    if (!prev) return;
+    this.monoVoices.delete(slot);
+    try {
+      if (this.ctx.currentTime > prev.at) {
+        const fadeAt = Math.max(this.ctx.currentTime, Math.min(t, this.ctx.currentTime + 0.01));
+        prev.gain.gain.cancelScheduledValues?.(fadeAt);
+        prev.gain.gain.setTargetAtTime?.(0, fadeAt, 0.008);
+        prev.src.stop(fadeAt + 0.04);
+      } else {
+        // Not yet started (future-scheduled or same render quantum): stop and detach cleanly without mutating gain.value
+        prev.src.stop(prev.at);
+        prev.src.disconnect();
+      }
+    } catch {
+      // already ended
+    }
+  }
+
   /** a one-shot */
   play(kind: FoleyShot, o: FoleyOpts = {}, when = 0): void {
     const veh = VEHICLE_FOLEY.has(kind);
+    const slot = this.monoSlot(kind);
+    const tuned = TUNED.has(kind);
     // the archive's recording of it, if it has one and it is in, as loud as the synthesized one
     const rec = this.recorded(kind, o, false);
     if (!rec && this.awaited(kind, o)) return;
     if (rec) {
-      const vary = 0.92 + 0.16 * this.rng.next();
-      this.playBuffer(rec.r.buf, SHOT_LEVEL[kind] * (o.gain ?? 1) * vary * rec.scale, 1 + 0.03 * (this.rng.next() - 0.5), o.pan, when, veh);
+      const vary = tuned ? 1 : 0.92 + 0.16 * this.rng.next();
+      const rate = tuned ? 1 : 1 + 0.03 * (this.rng.next() - 0.5);
+      this.playBuffer(rec.r.buf, SHOT_LEVEL[kind] * (o.gain ?? 1) * vary * rec.scale, rate, o.pan, when, veh, slot);
       return;
     }
     const list = this.buffers(kind, o, this.variants(kind));
+    const t = Math.max(this.ctx.currentTime, when);
+    if (slot) this.stopMono(slot, t);
     const src = this.ctx.createBufferSource();
     // never the same rendering twice running (the hammer struck again, the next thing shredded)
     const k = this.key(kind, o);
@@ -5295,12 +5402,12 @@ export class Foley {
     // a hair of pitch and level variation so repeats are not identical (not for the chimes: they are tuned)
     const detune = 1 + 0.03 * (this.rng.next() - 0.5);
     const vary = 0.92 + 0.16 * this.rng.next();
-    const tuned = TUNED.has(kind);
     src.playbackRate.value = tuned ? 1 : detune;
     const g = this.route(src, SHOT_LEVEL[kind] * (o.gain ?? 1) * (tuned ? 1 : vary), o.pan, undefined, veh);
-    const t = Math.max(this.ctx.currentTime, when);
     src.start(t);
+    if (slot) this.monoVoices.set(slot, { src, gain: g, at: t });
     src.onended = () => {
+      if (slot && this.monoVoices.get(slot)?.src === src) this.monoVoices.delete(slot);
       src.disconnect();
       g.disconnect();
     };
@@ -5401,6 +5508,23 @@ export class Foley {
     return v;
   }
 
+  /** cached peak amplitude of a decoded archive AudioBuffer (0 for minimal test mocks without getChannelData) */
+  private peakOf(buf: AudioBuffer): number {
+    const cached = this.bufPeak.get(buf);
+    if (cached !== undefined) return cached;
+    if (typeof buf.getChannelData !== 'function' || !(buf.numberOfChannels > 0)) return 0;
+    let peak = 0;
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const ch = buf.getChannelData(c);
+      for (let i = 0; i < ch.length; i++) {
+        const a = Math.abs(ch[i]);
+        if (a > peak) peak = a;
+      }
+    }
+    this.bufPeak.set(buf, peak);
+    return peak;
+  }
+
   /** a recording of the archive's for a sound (null: none, or none in yet), and the gain that brings it to the synthesized one's loudness */
   private recorded(kind: FoleyShot | FoleyLoop, o: FoleyOpts, loop: boolean): { r: Recording; scale: number } | null {
     const a = this.archive;
@@ -5410,7 +5534,14 @@ export class Foley {
       const r = a.pick(cue, this.rng.next());
       if (!r) return null;
       const there = loop ? r.loud.rms : r.loud.max;
-      return { r, scale: Math.min(20, Math.max(0.05, this.loudOf(kind, o, loop) / Math.max(1e-5, there))) };
+      let scale = Math.min(20, Math.max(0.05, this.loudOf(kind, o, loop) / Math.max(1e-5, there)));
+      // Keep high-crest archive one-shots (e.g. crisp chime transients like loot_reveal:1) below 0.90 peak on their bus
+      if (!loop) {
+        const pk = this.peakOf(r.buf);
+        const lvl = SHOT_LEVEL[kind as FoleyShot] ?? 0;
+        if (pk > 0 && lvl > 0) scale = Math.max(0.05, Math.min(scale, 0.9 / (lvl * pk)));
+      }
+      return { r, scale };
     }
     return null;
   }
@@ -5434,13 +5565,25 @@ export class Foley {
     return rec;
   }
 
-  private playBuffer(buf: AudioBuffer, gain: number, rate: number, pan: number | undefined, when: number, toVehicle = false): void {
+  private playBuffer(
+    buf: AudioBuffer,
+    gain: number,
+    rate: number,
+    pan: number | undefined,
+    when: number,
+    toVehicle = false,
+    monoSlot: string | null = null,
+  ): void {
+    const t = Math.max(this.ctx.currentTime, when);
+    if (monoSlot) this.stopMono(monoSlot, t);
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = rate;
     const g = this.route(src, gain, pan, undefined, toVehicle);
-    src.start(Math.max(this.ctx.currentTime, when));
+    src.start(t);
+    if (monoSlot) this.monoVoices.set(monoSlot, { src, gain: g, at: t });
     src.onended = () => {
+      if (monoSlot && this.monoVoices.get(monoSlot)?.src === src) this.monoVoices.delete(monoSlot);
       src.disconnect();
       g.disconnect();
     };
@@ -5451,9 +5594,29 @@ export class Foley {
     return !!this.archive?.live && this.archive.has(cue);
   }
 
+  /** warm the first cue key in `keys` that the archive contains (keeps bundled fallbacks pre-warmed too) */
+  private warmFirst(keys: readonly string[]): void {
+    const a = this.archive;
+    if (!a) return;
+    const hit = typeof a.has === 'function' ? keys.find((k) => a.has(k)) : keys[0];
+    if (hit) a.warm(hit);
+  }
+
   /** start fetching the archive's recordings of these cues (ahead of their first play) */
   warmCues(cues: readonly string[]): void {
-    for (const c of cues) this.archive?.warm(c);
+    const a = this.archive;
+    if (!a) return;
+    for (const c of cues) {
+      a.warm(c);
+      if (c === 'hood_open') {
+        this.warmFirst(cueKeys('wreck_creak'));
+        for (let tier = 0; tier <= 3; tier++) this.warmFirst(cueKeys('loot_reveal', { tier }));
+      } else if (c === 'plate_clink') {
+        for (let tier = 1; tier <= 3; tier++) this.warmFirst(cueKeys('loot_reveal', { tier }));
+      } else if (c === 'part_install') {
+        this.warmFirst(cueKeys('tyre_swap'));
+      }
+    }
   }
 
   /**

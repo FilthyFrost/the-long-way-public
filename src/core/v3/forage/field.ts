@@ -10,6 +10,7 @@ import { ECO_TILE } from '../../world/ecotope';
 import { LAYER_CELL, LAYER_TREE, type FloraField, type FloraLayer } from '../../world/flora';
 import { bearsAt, plantIndex, PLANTS } from '../../world/plants';
 import { FORAGE_INDEX, FORAGE_KINDS } from './kinds';
+import { fruitCountAt } from './rules';
 
 /** a point one can pick (ForageField.near fills these) */
 export class ForagePoint {
@@ -29,6 +30,8 @@ export class ForagePoint {
   hidden = false;
   /** what it bears is on the plant (true) or fallen under it (false) */
   on = true;
+  /** WYSIWYG initial fruit/item count borne by this plant (D1: matches `fruitCountAt` / `kind.yield`) */
+  fruits = 1;
 }
 
 /** which forage kind each plant bears (index into FORAGE_KINDS; −1: none), looked up once */
@@ -145,6 +148,7 @@ export class ForageField {
             // the after-rain half: by the plant's own turn, which nothing else reads for this
             p.hidden = FORAGE_KINDS[kind].when?.afterRain === true && t.yaw[i] > 3.141592653589793;
             p.on = plant.bears!.where === 'on';
+            p.fruits = fruitCountAt(FORAGE_KINDS[kind], p.key, p.vary, p.size);
             n++;
           }
         }

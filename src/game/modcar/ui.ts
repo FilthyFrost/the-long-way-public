@@ -12,10 +12,12 @@
 import type { Text } from '../../core/modcar/types';
 import { getActiveKeybinds, KeybindManager, type BindActionId } from '../keybinds';
 import { ASSIST_KEY_NAMES } from './assists';
+import { BRAND_LOGO_CSS, brandLogoSvg, LOGO_ZH_SVG } from './brandLogo';
 import { ItemHud } from './hudItems';
 import { dict } from './i18n';
 import type { Gauges } from './kernel/heldUse';
 import type { Lang, ReticleStyle } from './settings';
+import { playUiSfx } from './uiAudio';
 
 /** the arcs beside the mark: a circle's (radius ARC_R) span between y 12 and 108 of a 64 × 120 box, its centre off to
  * the side by ARC_D; the half-angle it spans */
@@ -109,7 +111,9 @@ const CSS = `
 .mc-banner.bp .t { color: #8fd8ff; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 20px rgba(72,172,255,0.6); }
 .mc-banner.warn .t { color: #ffab7a; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 20px rgba(255,120,76,0.55); }
 .mc-banner.info .t { color: #f6eedc; text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 18px rgba(233,193,74,0.45); }
-.mc-toast { position: absolute; left: 50%; top: 9%; transform: translateX(-50%); padding: 8px 20px; white-space: nowrap; font-size: 16px; font-weight: 700; transition: opacity 0.4s; }
+.mc-toast { position: absolute; left: 50%; top: 9%; transform: translateX(-50%); padding: 8px 20px; white-space: nowrap; font-size: 16px; font-weight: 700; transition: opacity 0.4s; pointer-events: none; z-index: 12; }
+.mc-ui.mc-menu-on .mc-toast { top: auto; bottom: 32px; z-index: 16; padding: 10px 26px; border-radius: 12px; border: 2.5px solid var(--rim); background: var(--grain), var(--smoke), linear-gradient(180deg, rgba(24,22,20,0.95), rgba(32,29,25,0.92)); box-shadow: 0 0 0 2.5px var(--ink), 0 5px 0 rgba(10,8,6,0.58); font-size: 16px; font-weight: 700; letter-spacing: 0.06em; color: #f6e7c1; }
+.mc-ui.mc-bench-on > :not(.mc-craft):not(.mc-ws):not(.mc-toast):not(.mc-bot) { visibility: hidden !important; }
 .mc-list { position: absolute; right: 30px; top: 22px; width: 320px; text-align: right; text-shadow: var(--say-shadow); }
 .mc-list h4 { margin: 0; padding-bottom: 7px; font-size: 19px; font-weight: 700; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.75)) left bottom / 100% 1.5px no-repeat; }
 .mc-list .now { display: flex; justify-content: flex-end; align-items: center; gap: 9px; margin-top: 8px; font-size: 16px; }
@@ -138,13 +142,18 @@ const CSS = `
 .mc-assist span.on, .mc-assist span.off { min-width: 30px; padding: 0 8px; border-radius: 999px; font-size: 13px; font-weight: 700; line-height: 21px; text-align: center; }
 .mc-assist span.on { background: #f2efe8; color: var(--ink); }
 .mc-assist span.off { background: rgba(255,255,255,0.09); color: var(--tx-3); }
-.mc-load { --u: clamp(0.7px, min(100vw / 1280, 100vh / 720), 3px); position: fixed; z-index: 20; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-family: "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif; background: ${GRAIN}, ${SMOKE} 0 0 / 1600px 1600px, #181716; opacity: 1; transition: opacity 0.6s ease; user-select: none; }
-.mc-load .box { width: min(calc(440 * var(--u)), calc(100vw - 48px)); text-align: center; }
-.mc-load h2 { margin: 0 0 calc(8 * var(--u)); font-size: calc(38 * var(--u)); font-weight: 700; letter-spacing: calc(3 * var(--u)); color: #fff; }
-.mc-load .sub { color: #c9c6c0; font-size: calc(16 * var(--u)); margin-bottom: calc(24 * var(--u)); }
-.mc-load .bar { box-sizing: border-box; height: calc(18 * var(--u)); padding: 0; border-radius: calc(999 * var(--u)); overflow: hidden; background: linear-gradient(180deg, rgba(22, 21, 20, 0.9), rgba(30, 29, 28, 0.86)); border: calc(3 * var(--u)) solid #efe6d3; box-shadow: 0 0 0 calc(2.5 * var(--u)) #17120f, 0 calc(6 * var(--u)) 0 calc(1 * var(--u)) rgba(10, 8, 6, 0.55); }
-.mc-load .bar i { display: block; height: 100%; width: 4%; border-radius: calc(999 * var(--u)); background: #f2efe8; transition: width 0.2s ease-out; }
-.mc-load .what { margin-top: calc(14 * var(--u)); color: #8d8a85; font-size: calc(14 * var(--u)); }
+${BRAND_LOGO_CSS}
+@keyframes load-breathe { 0%, 100% { opacity: 0.64; } 50% { opacity: 0.96; } }
+@keyframes load-glow { 0%, 100% { opacity: 0.72; transform: translate(50%, -50%) scale(0.95); } 50% { opacity: 1; transform: translate(50%, -50%) scale(1.18); } }
+.mc-load { --u: clamp(0.7px, min(100vw / 1280, 100vh / 720), 3px); position: fixed; z-index: 20; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff7e9; font-family: "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif; background: radial-gradient(ellipse 66% 52% at 50% 44%, rgba(233, 193, 74, 0.08) 0%, rgba(255, 247, 233, 0.025) 40%, transparent 72%), ${GRAIN}, ${SMOKE} 0 0 / 1600px 1600px, #161412; opacity: 1; transition: opacity 0.65s ease; user-select: none; }
+.mc-load .box { width: min(calc(620 * var(--u)), calc(100vw - 48px)); text-align: center; }
+.mc-load h2.logo-stage { margin: 0 auto calc(20 * var(--u)); width: min(calc(520 * var(--u)), 94%); filter: drop-shadow(0 calc(6 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.56)); }
+.mc-load h2.logo-stage.is-en { width: min(calc(390 * var(--u)), 86%); margin-bottom: calc(16 * var(--u)); }
+.mc-load .sub { color: rgba(255, 247, 233, 0.76); font-size: calc(17.5 * var(--u)); font-weight: 400; letter-spacing: calc(4.8 * var(--u)); padding-left: calc(4.8 * var(--u)); margin-bottom: calc(34 * var(--u)); text-shadow: 0 calc(2 * var(--u)) calc(12 * var(--u)) rgba(0, 0, 0, 0.5); }
+.mc-load .bar { position: relative; box-sizing: border-box; width: min(calc(376 * var(--u)), 80%); height: calc(3 * var(--u)); margin: 0 auto; padding: 0; border-radius: calc(999 * var(--u)); overflow: visible; background: rgba(255, 247, 233, 0.16); border: none; box-shadow: none; }
+.mc-load .bar i { position: relative; display: block; height: 100%; width: 4%; border-radius: calc(999 * var(--u)); background: linear-gradient(90deg, rgba(255, 247, 233, 0.42) 0%, #fff7e9 72%, #f3d77c 100%); box-shadow: 0 0 calc(10 * var(--u)) rgba(243, 215, 124, 0.45); transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+.mc-load .bar i::after { content: ''; position: absolute; right: 0; top: 50%; width: calc(7 * var(--u)); height: calc(7 * var(--u)); border-radius: 50%; background: #fff7e9; box-shadow: 0 0 calc(12 * var(--u)) #f3d77c, 0 0 calc(4 * var(--u)) #fff7e9; animation: load-glow 2.2s ease-in-out infinite; }
+.mc-load .what { margin-top: calc(18 * var(--u)); color: rgba(255, 247, 233, 0.72); font-size: calc(15 * var(--u)); letter-spacing: calc(2.4 * var(--u)); padding-left: calc(2.4 * var(--u)); animation: load-breathe 2.6s ease-in-out infinite; }
 .mc-pause { position: absolute; z-index: 4; left: 50%; top: 64%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 999px; white-space: nowrap; font-size: 16px; font-weight: 700; }
 .mc-pause b { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; height: 23px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #f6f2ea; color: var(--ink); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink); font: 700 13px/1 var(--key-font); }
 .mc-pause i { font-style: normal; color: var(--tx-3); font-weight: 400; }
@@ -380,7 +389,7 @@ export class ModUI {
     } else {
       this.load = el('div', 'mc-load', document.body);
       this.load.id = 'mc-load';
-      this.load.innerHTML = '<div class="box"><h2>公路旅行</h2><div class="sub">前方三百公里，再无修理厂</div><div class="bar mc-frame"><i></i></div><div class="what">正在把零件搬进车库……</div></div>';
+      this.load.innerHTML = `<div class="box"><h2 class="logo-stage" data-load-logo><span class="sr-only">驶向风的那头</span>${LOGO_ZH_SVG}</h2><div class="sub">前方三百公里，再无修理厂</div><div class="bar"><i></i></div><div class="what">正在把零件搬进车库……</div></div>`;
       this.load.style.display = 'none';
     }
     this.refreshKeyPrompts(getActiveKeybinds());
@@ -425,9 +434,15 @@ export class ModUI {
     if (this.lang === lang) return;
     this.lang = lang;
     const d = dict(lang);
-    const h2 = this.load.querySelector('h2');
+    const logoWrap = this.load.querySelector('[data-load-logo]') as HTMLElement | null;
+    if (logoWrap) {
+      logoWrap.classList.toggle('is-en', lang === 'en');
+      logoWrap.innerHTML = `<span class="sr-only">${escHtml(d.title)}</span>${brandLogoSvg(lang)}`;
+    } else {
+      const h2 = this.load.querySelector('h2');
+      if (h2) h2.textContent = d.title;
+    }
     const sub = this.load.querySelector('.sub');
-    if (h2) h2.textContent = d.title;
     if (sub) sub.textContent = d.subtitle;
     this.refreshKeyPrompts(getActiveKeybinds());
   }
@@ -632,13 +647,16 @@ export class ModUI {
 
   /** the assists (F2): their names and whether each is on; null = hide */
   showAssists(items: { label: string; on: boolean }[] | null): void {
+    const was = this.assist.style.display !== 'none';
     this.lastAssistItems = items;
     if (!items) {
       this.assist.style.display = 'none';
+      if (was) playUiSfx('ui_close');
       return;
     }
     const f2 = escHtml(getActiveKeybinds().label('assistsToggle', this.lang));
     this.assist.style.display = '';
+    if (!was) playUiSfx('ui_open');
     this.assist.innerHTML =
       (this.lang === 'en' ? '<h3>Driving Assists</h3>' : '<h3>辅助开关</h3>') +
       items
@@ -696,7 +714,9 @@ export class ModUI {
 
   /** the key card (at the start, and on F1) */
   showHelp(on: boolean): void {
+    const was = this.help.style.display !== 'none';
     this.help.style.display = on ? '' : 'none';
+    if (was !== on) playUiSfx(on ? 'ui_open' : 'ui_close');
   }
 
   get helpShown(): boolean {

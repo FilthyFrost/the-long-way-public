@@ -6,10 +6,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { newInstance } from '../../src/core/modcar/build';
-import { BLUEPRINT_RECIPES, blueprintOf, chapterAt, CHAPTER_END_KM, CHAPTER_KM, chapterRange, itemSalvage, nextBlueprint, partSalvage, partStars, RECIPES, recipeDef, recipeOfBlueprint, recipeOpen, sheetAt, SHEET_KEPT_M, stockOf, toolSalvage, type Cost, type Makes } from '../../src/core/modcar/crafting';
+import { BLUEPRINT_RECIPES, blueprintOf, chapterAt, chapterAtV9, CHAPTER_END_KM, CHAPTER_END_KM_V9, CHAPTER_KM, CHAPTER_KM_V9, chapterRange, chapterRangeV9, itemSalvage, nextBlueprint, partSalvage, partStars, RECIPES, recipeDef, recipeOfBlueprint, recipeOpen, sheetAt, SHEET_KEPT_M, stockOf, toolSalvage, type Cost, type Makes } from '../../src/core/modcar/crafting';
 import { hasItem, itemDef, ITEMS, MATERIAL_IDS, MATERIALS, newItem } from '../../src/core/modcar/items';
 import { PARTS, partDef } from '../../src/core/modcar/parts';
-import { plan, SCHEDULE_V9 } from '../../src/core/modcar/schedule';
+import { plan, SCHEDULE_V9, SCHEDULE_V10 } from '../../src/core/modcar/schedule';
 import { newTool } from '../../src/core/modcar/tools';
 import type { GameContext } from '../../src/game/modcar/kernel/context';
 import type { HandsUse, Held } from '../../src/game/modcar/player';
@@ -65,17 +65,17 @@ describe('F5: what the recycler gives (the plan\'s table)', () => {
     return [Math.min(...vs), Math.max(...vs)];
   };
 
-  it('an engine 20–180 scrap and 2–16 components, a gearbox 10–60 and 1–7, a turbo 10–90 and 2–12, by its stars', () => {
+  it('an engine 13–117 scrap and 1–10 components, a gearbox 7–39 and 1–5, a turbo 7–59 and 1–8 (v10 0.65x wear-scaled salvage), by its stars', () => {
     const within = (r: [number, number], lo: number, hi: number): void => {
       expect(r[0]).toBeGreaterThanOrEqual(lo);
       expect(r[1]).toBeLessThanOrEqual(hi);
     };
-    within(range('engine', 'scrap'), 20, 180);
-    within(range('engine', 'components'), 2, 16);
-    within(range('gearbox', 'scrap'), 10, 60);
-    within(range('gearbox', 'components'), 1, 7);
-    within(range('turbo', 'scrap'), 10, 90);
-    within(range('turbo', 'components'), 2, 12);
+    within(range('engine', 'scrap'), 13, 117);
+    within(range('engine', 'components'), 1, 10);
+    within(range('gearbox', 'scrap'), 7, 39);
+    within(range('gearbox', 'components'), 1, 5);
+    within(range('turbo', 'scrap'), 7, 59);
+    within(range('turbo', 'components'), 1, 8);
     // more stars, more of both
     const engines = PARTS.filter((p) => p.cat === 'engine').sort((a, b) => partStars(a.id) - partStars(b.id));
     const lo = partSalvage(newInstance(engines[0].id));
@@ -84,11 +84,11 @@ describe('F5: what the recycler gives (the plan\'s table)', () => {
     expect(hi.components!).toBeGreaterThan(lo.components!);
   });
 
-  it('a tyre, a door, a bonnet: 2–30 scrap and no components', () => {
+  it('a tyre, a door, a bonnet: 1–20 scrap (v10 0.65x salvage) and no components', () => {
     for (const cat of ['tire', 'door', 'hood']) {
       const s = range(cat, 'scrap');
-      expect(s[0]).toBeGreaterThanOrEqual(2);
-      expect(s[1]).toBeLessThanOrEqual(30);
+      expect(s[0]).toBeGreaterThanOrEqual(1);
+      expect(s[1]).toBeLessThanOrEqual(20);
       expect(range(cat, 'components')).toEqual([0, 0]);
     }
   });
@@ -126,9 +126,9 @@ describe('F5: what the bench makes', () => {
     const table: Record<string, [number, number, number]> = {
       crowbar: [1, 40, 0], jerrycan: [1, 60, 0], battery: [1, 20, 2],
       roof_rack: [2, 70, 0], ladder: [2, 45, 0], grinder: [2, 90, 8], polisher: [2, 90, 8], bat_std: [2, 40, 2], rad_std: [2, 60, 0],
-      cot: [3, 70, 0], wall_shelf: [3, 40, 0], pegboard: [3, 40, 0], tire_kit: [3, 35, 0], rain_bucket: [3, 50, 2], coffee_machine: [3, 70, 6], moto_rack: [3, 80, 0], van_bench: [3, 150, 10],
-      engine_kit: [4, 60, 3], rad_big: [4, 95, 4], creel: [4, 30, 0], spoon: [4, 15, 0], fridge: [4, 100, 12], bat_house: [4, 80, 10], hitch_ball: [4, 40, 0], rod_swift: [4, 120, 6], planter: [4, 60, 0],
-      charger: [5, 40, 4], wheel_road: [5, 80, 0], van_recycler: [5, 160, 14], roof_solar: [5, 120, 15], hob: [5, 80, 8], shovel: [5, 50, 0], rod_rack: [5, 30, 0], rod_pro: [5, 220, 14],
+      cot: [3, 70, 0], wall_shelf: [3, 40, 0], pegboard: [3, 40, 0], tire_kit: [3, 35, 0], bat_repair: [3, 35, 1], rain_bucket: [3, 50, 2], coffee_machine: [3, 70, 6], moto_rack: [3, 80, 0],
+      van_bench: [4, 150, 10], engine_kit: [4, 60, 3], rad_big: [4, 95, 4], creel: [4, 30, 0], spoon: [4, 15, 0], rod_swift: [4, 120, 6], fridge: [4, 100, 12], hitch_ball: [4, 40, 0], planter: [4, 60, 0],
+      bat_house: [5, 80, 10], roof_solar: [5, 120, 15], charger: [5, 40, 4], wheel_road: [5, 80, 0], van_recycler: [5, 160, 14], hob: [5, 80, 8], shovel: [5, 50, 0], rod_rack: [5, 30, 0], rod_pro: [5, 220, 14],
       metal_detector: [6, 110, 12], locker: [6, 90, 0], rod_sea: [6, 350, 24],
       rod_heron: [6, 280, 20],
     };
@@ -231,10 +231,13 @@ describe('F5: learning', () => {
 });
 
 describe('F5: the sheets down the road', () => {
-  it('the chapters by the kilometre (M3 6-chapter scale): 14, 35, 60, 90, 125, end 150', () => {
-    expect([0, 13.9, 14, 34.9, 35, 60, 90, 125, 150, 500].map(chapterAt)).toEqual([1, 1, 2, 2, 3, 4, 5, 6, 6, 6]);
-    expect([...CHAPTER_KM].slice(2)).toEqual([14, 35, 60, 90, 125]);
-    expect(CHAPTER_END_KM).toBe(150);
+  it('the chapters by the kilometre (v10 0–60 km scale: 8, 16, 26, 36, 48, end 60; frozen v9: 14, 35, 60, 90, 125, end 150)', () => {
+    expect([0, 7.9, 8, 15.9, 16, 26, 36, 48, 60, 500].map(chapterAt)).toEqual([1, 1, 2, 2, 3, 4, 5, 6, 6, 6]);
+    expect([...CHAPTER_KM].slice(2)).toEqual([8, 16, 26, 36, 48]);
+    expect(CHAPTER_END_KM).toBe(60);
+    expect([0, 13.9, 14, 34.9, 35, 60, 90, 125, 150, 500].map(chapterAtV9)).toEqual([1, 1, 2, 2, 3, 4, 5, 6, 6, 6]);
+    expect([...CHAPTER_KM_V9].slice(2)).toEqual([14, 35, 60, 90, 125]);
+    expect(CHAPTER_END_KM_V9).toBe(150);
   });
 
   it('the next sheet: the first not learnt, of a chapter one has come to; never the one a lake\'s master has', () => {
@@ -254,19 +257,19 @@ describe('F5: the sheets down the road', () => {
   it('a place keeps its sheet until it is learnt; the next place has another; a sheet missed comes again further on', () => {
     const learned = new Set<string>();
     const kept = new Map<string, { r: string; s: number }>();
-    // two places of the second chapter, three kilometres apart
+    // two places of the second chapter, within SHEET_KEPT_M (3.5 km) of each other
     expect(sheetAt('a', 2, 15_000, learned, kept)?.id).toBe('crowbar');
     expect(sheetAt('a', 2, 15_000, learned, kept)?.id).toBe('crowbar');
-    expect(sheetAt('b', 2, 18_000, learned, kept)?.id).toBe('jerrycan');
+    expect(sheetAt('b', 2, 16_500, learned, kept)?.id).toBe('jerrycan');
     expect(kept.get('a')).toEqual({ r: 'crowbar', s: 15_000 });
     // the first one's learnt: asked again (one comes back), that place has the next one neither learnt nor at the other
     learned.add('crowbar');
     expect(sheetAt('a', 2, 15_000, learned, kept)?.id).toBe('battery');
     // one in the hands is not given again
-    expect(sheetAt('c', 2, 20_000, learned, kept, (r) => r === 'roof_rack')?.id).toBe('ladder');
-    // further on than SHEET_KEPT_M (6 km) from where it lay, a sheet not learnt comes again: the jerrycan's, left at b
-    expect(SHEET_KEPT_M).toBe(6_000);
-    expect(sheetAt('d', 3, 18_000 + SHEET_KEPT_M + 500, learned, kept)?.id).toBe('jerrycan');
+    expect(sheetAt('c', 2, 17_500, learned, kept, (r) => r === 'roof_rack')?.id).toBe('ladder');
+    // further on than SHEET_KEPT_M (3.5 km) from where it lay, a sheet not learnt comes again: the jerrycan's, left at b
+    expect(SHEET_KEPT_M).toBe(3_500);
+    expect(sheetAt('d', 3, 16_500 + SHEET_KEPT_M + 500, learned, kept)?.id).toBe('jerrycan');
     // nothing left to learn so far: nothing (the place has something else), and the place is forgotten
     for (const r of BLUEPRINT_RECIPES) if (r.chapter <= 2) learned.add(r.id);
     kept.set('e', { r: 'crowbar', s: 28_000 });
@@ -274,51 +277,69 @@ describe('F5: the sheets down the road', () => {
     expect(kept.has('e')).toBe(false);
   });
 
-  it('the plan (v9): in each of chapters 1–6 as many places as it has sheets and one more, within its kilometres; from 150 km one every 12–16 km', () => {
+  it('the plan (v9 & v10): in each of chapters 1–6 as many places as it has sheets and one more, within its kilometres; endless recovery beyond arc end', () => {
     for (const seed of [7, 1000, 8919, 31337]) {
-      const p = plan(seed, 300, 'standard', SCHEDULE_V9).filter((f) => 'blueprint' in f.thing);
+      const p9 = plan(seed, 300, 'standard', SCHEDULE_V9).filter((f) => 'blueprint' in f.thing);
       for (let c = 1; c <= 6; c++) {
-        const here = p.filter((f) => f.entry.startsWith(`bp${c}_`));
-        const [a, b] = chapterRange(c);
-        expect(here.length, `chapter ${c}`).toBe(BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length + 1);
+        const here = p9.filter((f) => f.entry.startsWith(`bp${c}_`));
+        const [a, b] = chapterRangeV9(c);
+        expect(here.length, `v9 chapter ${c}`).toBe(BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length + 1);
         for (const f of here) {
           expect(f.s / 1000).toBeGreaterThanOrEqual(a);
           expect(f.s / 1000).toBeLessThanOrEqual(b);
         }
       }
-      const far = p.filter((f) => f.entry === 'bp_endless').map((f) => f.s / 1000);
-      expect(far[0]).toBeGreaterThanOrEqual(CHAPTER_END_KM);
-      expect(far[0]).toBeLessThanOrEqual(CHAPTER_END_KM + 8);
-      for (let i = 1; i < far.length; i++) {
-        expect(far[i] - far[i - 1]).toBeGreaterThanOrEqual(12 - 1e-6);
-        expect(far[i] - far[i - 1]).toBeLessThanOrEqual(16 + 1e-6);
+      const far9 = p9.filter((f) => f.entry === 'bp_endless').map((f) => f.s / 1000);
+      expect(far9[0]).toBeGreaterThanOrEqual(CHAPTER_END_KM_V9);
+      expect(far9[0]).toBeLessThanOrEqual(CHAPTER_END_KM_V9 + 8);
+      for (let i = 1; i < far9.length; i++) {
+        expect(far9[i] - far9[i - 1]).toBeGreaterThanOrEqual(12 - 1e-6);
+        expect(far9[i] - far9[i - 1]).toBeLessThanOrEqual(16 + 1e-6);
       }
-      // 43 finite road slots cover all 37 road blueprints before 150 km
-      const by150 = p.filter((f) => f.s <= CHAPTER_END_KM * 1000).length;
-      expect(by150).toBe(43);
+      // 44 finite road slots cover all 38 road blueprints before 150 km (v9) and before 60 km (v10)
+      const by150 = p9.filter((f) => f.s <= CHAPTER_END_KM_V9 * 1000).length;
+      expect(by150).toBe(44);
       expect(by150).toBeGreaterThanOrEqual(BLUEPRINT_RECIPES.filter((r) => !r.rare).length);
+
+      const p10 = plan(seed, 120, 'standard', SCHEDULE_V10).filter((f) => 'blueprint' in f.thing);
+      for (let c = 1; c <= 6; c++) {
+        const here = p10.filter((f) => f.entry.startsWith(`bp${c}_`));
+        const [a, b] = chapterRange(c);
+        expect(here.length, `v10 chapter ${c}`).toBe(BLUEPRINT_RECIPES.filter((r) => r.chapter === c && !r.rare).length + 1);
+        for (const f of here) {
+          expect(f.s / 1000).toBeGreaterThanOrEqual(a);
+          expect(f.s / 1000).toBeLessThanOrEqual(b);
+        }
+      }
+      const by60 = p10.filter((f) => f.s <= CHAPTER_END_KM * 1000).length;
+      expect(by60).toBe(44);
     }
   });
 
-  it('driven: taking and learning every sheet as it comes, each is learnt in its chapter respecting minKm, none twice', () => {
-    for (const seed of [7, 1000, 8919]) {
-      const learned = new Set<string>();
-      const kept = new Map<string, { r: string; s: number }>();
-      const order: string[] = [];
-      plan(seed, 220, 'standard', SCHEDULE_V9)
-        .filter((f) => 'blueprint' in f.thing)
-        .forEach((f, i) => {
-          const r = sheetAt(`p${i}`, (f.thing as { blueprint: number }).blueprint, f.s, learned, kept);
-          if (!r) return;
-          expect(learned.has(r.id)).toBe(false);
-          // (never a sheet of a chapter one has not come to, nor before minKm)
-          expect(r.chapter).toBeLessThanOrEqual(chapterAt(f.s / 1000));
-          if (r.minKm !== undefined) expect(f.s / 1000).toBeGreaterThanOrEqual(r.minKm);
-          learned.add(r.id);
-          order.push(r.id);
-        });
-      expect(new Set(order)).toEqual(new Set(BLUEPRINT_RECIPES.filter((r) => !r.rare).map((r) => r.id)));
-      expect(order.length).toBe(37);
+  it('driven (v9 & v10): taking and learning every sheet as it comes, each is learnt in its chapter respecting minKm, none twice', () => {
+    for (const [label, table, toKm, chAt] of [
+      ['v9', SCHEDULE_V9, 220, chapterAtV9],
+      ['v10', SCHEDULE_V10, 120, chapterAt],
+    ] as const) {
+      for (const seed of [7, 1000, 8919]) {
+        const learned = new Set<string>();
+        const kept = new Map<string, { r: string; s: number }>();
+        const order: string[] = [];
+        plan(seed, toKm, 'standard', table)
+          .filter((f) => 'blueprint' in f.thing)
+          .forEach((f, i) => {
+            const r = sheetAt(`p${i}`, (f.thing as { blueprint: number }).blueprint, f.s, learned, kept);
+            if (!r) return;
+            expect(learned.has(r.id), `${label}:${seed}:${r.id}`).toBe(false);
+            // (never a sheet of a chapter one has not come to, nor before minKm)
+            expect(r.chapter, `${label}:${seed}:${r.id}`).toBeLessThanOrEqual(chAt(f.s / 1000));
+            if (r.minKm !== undefined) expect(f.s / 1000, `${label}:${seed}:${r.id}`).toBeGreaterThanOrEqual(r.minKm);
+            learned.add(r.id);
+            order.push(r.id);
+          });
+        expect(new Set(order), `${label}:${seed}`).toEqual(new Set(BLUEPRINT_RECIPES.filter((r) => !r.rare).map((r) => r.id)));
+        expect(order.length, `${label}:${seed}`).toBe(38);
+      }
     }
   });
 

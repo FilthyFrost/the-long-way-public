@@ -72,12 +72,12 @@ describe('Pillar 1 — Petrol Generator & Roadside Workshop Hardening', () => {
     expect(generatorFuel(g)).toMatchObject({ empty: false, runs: true, wrong: 0, burnK: 1 });
     expect(generatorLeft(g, ROADSIDE_GENERATOR)).toBeCloseTo(800, 1);
 
+    // v10 unified petrol: legacy diesel argument normalizes to petrol and runs cleanly
     const diesel = newGenerator(GARAGE_GENERATOR, 3.0, 'diesel');
     const df = generatorFuel(diesel);
-    expect(df.runs).toBe(false);
-    expect(df.why?.zh).toBe('请加汽油');
-    expect(df.why?.zh).not.toMatch(/[（）()：:·]/);
-    expect(pullCord(diesel, 0)).toBe('cough');
+    expect(df.runs).toBe(true);
+    expect(df.burnK).toBe(1);
+    expect(pullCord(diesel, 0)).toBe('caught');
 
     // Run roadside 0.5 L initial petrol generator until dry (~200 s idle so players can read recipes)
     const g0 = newGenerator(ROADSIDE_GENERATOR, 0.5);

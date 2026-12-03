@@ -1,7 +1,7 @@
 /**
  * Three real gameplay difficulties (Milestone 3 §3.5):
  *  - 'relaxed'  (轻松公路): 1.35× supply, 0.75× drain/wear/perish, 15 km rescue cooldown, 0 max-HP death penalty
- *  - 'standard' (标准公路): 1.00× baseline experience, 20 km rescue cooldown, -20 death cap loss
+ *  - 'standard' (标准公路): 1.00× baseline experience, 12 km rescue cooldown (no 50 km cutoff), [0.45, 1.45] dynamic pity band, -20 death cap loss
  *  - 'hard'     (荒野挑战): 0.72× supply, 1.30× drain/wear/perish, 30 km rescue cooldown, -25 death cap loss
  * Pure data and maths (Gate L0: core-purity.test.ts).
  */
@@ -71,9 +71,9 @@ export const DIFFICULTY: Record<Difficulty, DifficultyDef> = {
     wear: 1,
     perish: 1,
     deathCapLoss: 20,
-    rescueCooldownKm: 20,
-    needsLo: 0.7,
-    needsHi: 1.35,
+    rescueCooldownKm: 12,
+    needsLo: 0.45,
+    needsHi: 1.45,
   },
   hard: {
     id: 'hard',

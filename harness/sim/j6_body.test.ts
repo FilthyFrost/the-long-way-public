@@ -36,9 +36,9 @@ function run(v: ReturnType<typeof newVitals>, seconds: number, more: Partial<Vit
 }
 
 describe('J6: the body', () => {
-  it("hunger and thirst at Nomad Drive's pace", () => {
-    expect(100 / VITALS.foodDrain / 60).toBeCloseTo(76, 6);
-    expect(100 / VITALS.waterDrain / 60).toBeCloseTo(58, 6);
+  it("hunger and thirst at v10 3x compact pace (25.3 min food, 19.3 min water)", () => {
+    expect(100 / VITALS.foodDrain / 60).toBeCloseTo(76 / 3, 6);
+    expect(100 / VITALS.waterDrain / 60).toBeCloseTo(58 / 3, 6);
   });
 
   it('sleep disabled: energy stays full and player never becomes sleepy', () => {

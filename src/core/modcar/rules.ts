@@ -2,10 +2,13 @@
  * What stops a build from starting or driving, and what it will suffer from (docs/MODCAR.md §3), each in
  * one sentence a player understands. The ignition self-check, the mount hints and the systems read these.
  */
+import { isRepairablePart, NON_REPAIRABLE_CATS } from './build';
 import { frameDef, hubsOf } from './frames';
 import { partDef } from './parts';
 import { tankFuel } from './derive';
-import type { Build, PartDef, Text } from './types';
+import { batteryCapShare, type Build, type PartDef, type Text } from './types';
+
+export { isRepairablePart, NON_REPAIRABLE_CATS };
 
 export type ProblemCode =
   | 'no_battery'
@@ -14,7 +17,6 @@ export type ProblemCode =
   | 'no_engine'
   | 'no_tank'
   | 'no_fuel'
-  | 'wrong_fuel'
   | 'no_oil'
   | 'no_gearbox'
   | 'no_driver_seat'
@@ -25,8 +27,6 @@ export type ProblemCode =
   | 'flat_tire'
   | 'no_radiator'
   | 'low_coolant'
-  | 'two_stroke_oil'
-  | 'fuel_mixed'
   | 'no_handbrake'
   | 'no_diff'
   | 'no_brakes'
@@ -53,11 +53,19 @@ function firstMountOf(build: Build, cat: PartDef['cat']): string | null {
   return frameDef(build.frame).mounts.find((m) => m.cat === cat)?.id ?? null;
 }
 
-/** the battery's charge 0…1 (0 when there is none) */
+/** the battery's effective charge 0…batteryCapShare(cond) (0 when there is none) */
 export function batteryCharge(build: Build): number {
   const id = firstMountOf(build, 'battery');
   const inst = id ? build.parts[id] : undefined;
-  return inst ? (inst.fluids.charge ?? 0) : 0;
+  if (!inst) return 0;
+  return Math.max(0, Math.min(batteryCapShare(inst.cond), inst.fluids.charge ?? 0));
+}
+
+/** effective permanent battery capacity ceiling 0…1 (`max(0.10, cond)` when installed; 0 when no battery) */
+export function batteryCapOf(build: Build): number {
+  const id = firstMountOf(build, 'battery');
+  const inst = id ? build.parts[id] : undefined;
+  return inst ? batteryCapShare(inst.cond) : 0;
 }
 
 export interface FuelQuality {
@@ -65,29 +73,17 @@ export interface FuelQuality {
   runs: boolean;
   /** share of its power it makes on it */
   power: number;
-  /** extra wear per hour of running (a two-stroke on pure petrol) */
+  /** extra wear per hour of running (always 0 under v10 unified petrol) */
   wear: number;
-  /** share of the wrong fuel in the tank */
+  /** share of wrong fuel in the tank (always 0 under v10 unified petrol) */
   wrong: number;
 }
 
-/** how an engine gets on with what is in the tank */
-export function fuelQuality(engine: PartDef, build: Build): FuelQuality {
+/** how an engine gets on with what is in the tank (v10: 100% unified petrol) */
+export function fuelQuality(_engine: PartDef, build: Build): FuelQuality {
   const f = tankFuel(build);
   if (f.total <= 1e-6) return { runs: false, power: 0, wear: 0, wrong: 0 };
-  const want = engine.engine!.fuel;
-  let wrong: number;
-  let wear = 0;
-  if (want === 'diesel') wrong = (f.petrol + f.mix2t) / f.total;
-  else if (want === 'petrol') wrong = f.diesel / f.total;
-  else {
-    // a two-stroke wants its oil mixed in: plain petrol runs, but it eats the engine
-    wrong = f.diesel / f.total;
-    wear = (f.petrol / f.total) * 0.6;
-  }
-  const runs = wrong < 0.3;
-  const power = runs ? 1 - wrong * 2.2 : 0;
-  return { runs, power: Math.max(0, power), wear, wrong };
+  return { runs: true, power: 1, wear: 0, wrong: 0 };
 }
 
 /** what keeps the starter from turning the engine over */
@@ -114,14 +110,7 @@ export function runProblems(build: Build): Problem[] {
     out.push({ code: 'no_tank', severity: 'block', mount: tank ?? undefined, text: T('没有油箱', 'No fuel tank: the engine has nothing to drink.') });
     return out;
   }
-  const q = fuelQuality(eng, build);
   if (tankFuel(build).total <= 1e-6) out.push({ code: 'no_fuel', severity: 'block', mount: tank, text: T('油箱是空的', 'The tank is empty.') });
-  else if (!q.runs) {
-    const zh = eng.engine!.fuel === 'diesel' ? '柴油机里是汽油' : '汽油机里是柴油';
-    const en = eng.engine!.fuel === 'diesel' ? 'Petrol in a diesel: it coughs twice and dies.' : 'Diesel in a petrol engine: it coughs twice and dies.';
-    out.push({ code: 'wrong_fuel', severity: 'block', mount: tank, text: T(zh, en) });
-  } else if (q.wrong > 0.05) out.push({ code: 'fuel_mixed', severity: 'warn', mount: tank, text: T('油里混了别的油', 'Mixed fuel: it runs weak and stutters.') });
-  if (q.wear > 0.05) out.push({ code: 'two_stroke_oil', severity: 'warn', mount: tank, text: T('二冲程机要加混合油', 'A two-stroke wants oil in its petrol: plain petrol will seize it.') });
   const inst = engMount ? build.parts[engMount] : undefined;
   if (eng.engine!.oilL > 0 && (inst?.fluids.oilL ?? 0) < eng.engine!.oilL * 0.15) out.push({ code: 'no_oil', severity: 'block', mount: engMount ?? undefined, text: T('发动机没有机油了', 'The engine is out of oil: top it up first.') });
   return out;
@@ -171,7 +160,7 @@ export function warnings(build: Build): Problem[] {
     if (!ri) out.push({ code: 'no_radiator', severity: 'warn', mount: rad ?? undefined, text: T('水冷发动机没有散热器，行驶中会很快过热停机', 'A water-cooled engine with no radiator: it will overheat and shut down soon.') });
     else {
       const rs = partDef(ri.part).radiator!;
-      if ((ri.fluids.coolantL ?? 0) < rs.coolantL * 0.3) out.push({ code: 'low_coolant', severity: 'warn', mount: rad ?? undefined, text: T('散热器缺水', 'The radiator is low: add some water.') });
+      if ((ri.fluids.coolantL ?? 0) < rs.coolantL * 0.3) out.push({ code: 'low_coolant', severity: 'warn', mount: rad ?? undefined, text: T('散热器缺液', 'The radiator is low: top up coolant or water.') });
     }
   }
   const brakes = frame.mounts.filter((m) => m.cat === 'brakes');
@@ -184,7 +173,7 @@ export function warnings(build: Build): Problem[] {
   const hb = firstMountOf(build, 'handbrake');
   if (hb && !build.parts[hb]) out.push({ code: 'no_handbrake', severity: 'warn', mount: hb, text: T('没有手刹', 'No handbrake: it rolls away on a slope.') });
   const gl = firstMountOf(build, 'gearLever');
-  if (gl && !build.parts[gl] && build.parts[firstMountOf(build, 'gearbox') ?? '']) out.push({ code: 'no_gearlever', severity: 'warn', mount: gl, text: T('没有挡杆', 'No gear lever: stuck in first, no reverse.') });
+  if (gl && !build.parts[gl] && build.parts[firstMountOf(build, 'gearbox') ?? '']) out.push({ code: 'no_gearlever', severity: 'warn', mount: gl, text: T('没有挡杆：可自动前进换挡，无法倒车/驻车', 'No gear lever: forward auto-shifts, no R or P.') });
   const lamps = frame.mounts.filter((m) => m.cat === 'headlight');
   if (lamps.length && lamps.every((m) => !build.parts[m.id])) out.push({ code: 'no_headlights', severity: 'warn', mount: lamps[0].id, text: T('没有大灯', 'No headlamps: blind after dark.') });
   return out;

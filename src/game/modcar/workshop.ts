@@ -18,7 +18,7 @@ import { durabilitySpec } from '../../core/modcar/durability';
 import { isFoodOrConsumableDef, itemDef, itemPaint, MATERIAL_IDS, MATERIALS, newItem, type ItemInstance } from '../../core/modcar/items';
 import { partDef } from '../../core/modcar/parts';
 import { newTool, SCRAPERS, tankLitres, toolName } from '../../core/modcar/tools';
-import type { Text } from '../../core/modcar/types';
+import { CANONICAL_FUEL, mergeLegacyFuel, type Text } from '../../core/modcar/types';
 import { tapeOf } from '../../core/v3/nd/tapes';
 import { initCraftedVessel } from '../../core/v3/nd/water';
 import { BLOW_S, burnGeneratorProcess, CRAFT, flushIngests, GARAGE_GENERATOR, GEN_CRAFT_FUEL_L, GEN_RECYCLE_FUEL_L, generatorFuel, generatorLeft, ingestPose, newGenerator, newIngest, pullCord, RECYCLE, stepGenerator, stepIngests, stopGenerator, type GeneratorSpec, type GeneratorState, type Ingest } from '../../core/modcar/workshop';
@@ -34,8 +34,44 @@ import { partLook, toolLook, type LooseThings } from './loose';
 import { applyMaterials, CarMaterials, type LookOf } from './materials';
 import { heldName, type Held, type TankPort } from './player';
 import type { ModUI } from './ui';
+import { playUiSfx } from './uiAudio';
 
 const text = (zh: string, en: string): Text => ({ zh, en });
+
+/** D8: max horizontal distance (m) from a generator within which out-of-fuel notices and spatial stall audio fire */
+export const GENERATOR_ALERT_RADIUS_M = 25;
+
+/** D8: true when listener `(eyeX, eyeZ)` is within `radiusM` (default 25 m) of generator `(genX, genZ)` */
+export function isWithinGeneratorAlertRadius(
+  eyeX: number,
+  eyeZ: number,
+  genX: number,
+  genZ: number,
+  radiusM = GENERATOR_ALERT_RADIUS_M,
+): boolean {
+  if (
+    !Number.isFinite(eyeX) ||
+    !Number.isFinite(eyeZ) ||
+    !Number.isFinite(genX) ||
+    !Number.isFinite(genZ) ||
+    !Number.isFinite(radiusM) ||
+    radiusM < 0
+  ) {
+    return false;
+  }
+  const dx = eyeX - genX;
+  const dz = eyeZ - genZ;
+  return dx * dx + dz * dz <= radiusM * radiusM;
+}
+
+/** D8: distance-attenuated spatial gain (0..1) for generator stall/power-off audio (strictly 0 beyond `radiusM`) */
+export function generatorAlertGain(distM: number, radiusM = GENERATOR_ALERT_RADIUS_M): number {
+  if (!Number.isFinite(distM) || !Number.isFinite(radiusM) || radiusM < 0 || distM < 0 || distM > radiusM) return 0;
+  if (distM <= 3) return 1;
+  const span = Math.max(1e-6, radiusM - 3);
+  const t = Math.max(0, Math.min(1, (distM - 3) / span));
+  return Math.max(0.08, (1 - t) * (1 - t));
+}
 
 /** where a machine stands: its front faces `heading` (0 = +x, π/2 = +z, as the walker's) */
 export interface MachineSpot {
@@ -450,6 +486,10 @@ export class Workshop {
   private cordBack = 0;
   /** turning over without catching (s left): the engine heard cranking */
   private crankT = 0;
+  /** D8: single-frame spatial stall flag when generator runs dry within GENERATOR_ALERT_RADIUS_M (or at open bench) */
+  private stallJustFired = false;
+  /** D8: deferred dry-stall alert raised when process fuel empties the tank mid-operation */
+  private pendingDryAlert = false;
   private switchB = 0;
   private needleB = -1;
   private shake = 0;
@@ -469,6 +509,18 @@ export class Workshop {
   private job: Job | null = null;
   private hammer: THREE.Object3D | null = null;
   private hammerHeld = false;
+  // browse-mode physical 3D showcase preview on top of the workbench anvil plate
+  private browseId: string | null = null;
+  private browseSeq = 0;
+  private browseObj: THREE.Group | null = null;
+  private browsePivot: THREE.Group | null = null;
+  private browseHeight = 0.24;
+  private browseRadius = 0.24;
+  private browseYaw = 0.45;
+  private browseTargetYaw = 0.45;
+  private browsePitch = 0;
+  private browseTargetPitch = 0;
+  private browseIdleT = 99;
   /** the bench's view: open (the list or the blows), and how far the camera has gone over to it */
   open = false;
   private hud: HTMLDivElement;
@@ -486,14 +538,14 @@ export class Workshop {
     save?: WorkshopSave,
   ) {
     this.spec = plan.spec;
-    // (a new game: the power is off, with a little petrol in the tank; legacy diesel saves migrate losslessly to petrol)
+    // (a new game: the power is off, with petrol in the tank; any legacy fuel keys merge losslessly into canonical petrol)
     const gState: GeneratorState = save?.gen
-      ? { ...newGenerator(plan.spec), ...save.gen, tank: { capacity: plan.spec.tankL, fuel: { ...(save.gen.tank?.fuel ?? {}) } } }
-      : newGenerator(plan.spec, plan.initLitres ?? 3, 'petrol');
-    if (save?.gen && gState.tank.fuel.diesel && gState.tank.fuel.diesel > 0 && !(gState.tank.fuel.petrol && gState.tank.fuel.petrol > 0)) {
-      gState.tank.fuel.petrol = gState.tank.fuel.diesel;
-      gState.tank.fuel.diesel = 0;
-    }
+      ? {
+          ...newGenerator(plan.spec),
+          ...save.gen,
+          tank: { capacity: plan.spec.tankL, fuel: mergeLegacyFuel(save.gen.tank?.fuel, plan.spec.tankL) },
+        }
+      : newGenerator(plan.spec, plan.initLitres ?? 3, CANONICAL_FUEL);
     this.gen = gState;
     if (save) {
       const defL = plan.initLitres ?? 3;
@@ -534,7 +586,10 @@ export class Workshop {
       craft: (id) => this.craft(id),
       close: () => this.closeBench(),
       powerWhy: () => (this.power ? null : '需要供电：启动门外发电机'),
-      statusBadge: () => (this.power ? '已供电' : '断电·只读浏览'),
+      statusBadge: () => (this.power ? '已供电' : '未通电'),
+      onEscapeHint: () => this.host.flash(`按 ${getActiveKeybinds().labelOf('useSecondary')} 离开工作台`),
+      onSelect: (id) => this.showBrowsePreview(id),
+      onPreviewDrag: (dx, dy) => this.dragBrowsePreview(dx, dy),
     });
     if (!document.getElementById('mc-ws-css')) {
       const st = document.createElement('style');
@@ -829,6 +884,8 @@ export class Workshop {
     this.host.sound('cord_pull');
     this.cordBack = 0.3;
     if (r === 'caught') {
+      this.stallJustFired = false;
+      this.pendingDryAlert = false;
       this.host.sound('power_on');
       this.host.ui.say('来电了', 2.2);
     } else if (r === 'cough') {
@@ -846,6 +903,8 @@ export class Workshop {
 
   private stop(): void {
     this.touched = true;
+    this.stallJustFired = false;
+    this.pendingDryAlert = false;
     stopGenerator(this.gen);
     if (this.open) this.closeBench(true);
     this.host.sound('gen_switch');
@@ -875,7 +934,6 @@ export class Workshop {
       foot: {},
     };
     if (f.why && !g.on) card.notes.push({ text: f.why.zh, tone: 'warn' });
-    if (f.runs && f.burnK > 1) card.notes.push({ text: '油里混了柴油：费油', tone: 'warn' });
     if (this.capOpen) card.notes.push({ text: '油箱盖开着', tone: 'info' });
     return card;
   }
@@ -951,7 +1009,9 @@ export class Workshop {
     const start = from?.clone() ?? cam.getWorldPosition(new THREE.Vector3()).add(this.v1.set(0, -0.25, -0.55).applyQuaternion(cam.quaternion));
     const g: InGoing = { core: newIngest(y), obj: null, owner, from: start, seed: Math.random() * 10, grind: grindOf(h), shredded: false };
     this.going.push(g);
+    const wasOn = this.gen.on;
     burnGeneratorProcess(this.gen, GEN_RECYCLE_FUEL_L);
+    if (wasOn && !this.gen.on) this.pendingDryAlert = true;
     this.host.sound('putdown', 2);
     // its model, as it would lie
     void this.host.loose.objectFor(h).then((obj) => {
@@ -1137,12 +1197,106 @@ export class Workshop {
     this.open = true;
     this.host.benchMode(true);
     this.ui.show();
-    this.host.sound('craft_start', 0.6);
+  }
+
+  private clearBrowsePreview(): void {
+    this.browseSeq = (this.browseSeq ?? 0) + 1;
+    this.browseId = null;
+    if (this.browseObj) {
+      this.browseObj.removeFromParent();
+      this.browseObj.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) m.geometry?.dispose?.();
+      });
+      this.browseObj = null;
+      this.browsePivot = null;
+    }
+    this.mats?.drop('ws:preview');
+  }
+
+  private dragBrowsePreview(dx: number, dy: number): void {
+    this.browseIdleT = 0;
+    this.browseTargetYaw += dx * 0.011;
+    this.browseTargetPitch = Math.max(-0.34, Math.min(0.42, this.browseTargetPitch + dy * 0.006));
+  }
+
+  private showBrowsePreview(id: string | null): void {
+    if (!this.open || this.job) {
+      this.clearBrowsePreview();
+      return;
+    }
+    if (id === this.browseId && this.browseObj) return;
+    this.clearBrowsePreview();
+    if (!id) return;
+    let r: Recipe;
+    try {
+      r = recipeDef(id);
+    } catch {
+      return;
+    }
+    this.browseId = id;
+    const seq = ++this.browseSeq;
+    const h = heldOfMakes(r.makes);
+    void this.host.loose.objectFor(h).then((obj) => {
+      if (!this.open || this.job || seq !== this.browseSeq) {
+        obj.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) m.geometry?.dispose?.();
+        });
+        return;
+      }
+      const look = this.mats.look('ws:preview', h.kind === 'part' ? partLook(h.inst) : h.kind === 'tool' ? toolLook(h.tool) : itemPaint(h.item));
+      applyMaterials(obj, look);
+      obj.traverse((o) => {
+        o.layers.disable(LAYER_SHADOW_FAR);
+        o.layers.disable(LAYER_SHADOW_NEAR);
+        o.frustumCulled = false;
+      });
+      const root = new THREE.Group();
+      root.name = 'ws:browse-preview';
+      const spin = new THREE.Group();
+      spin.add(obj);
+      root.add(spin);
+      const plateRender = this.bm.mark('M_craft', new THREE.Vector3(), [0.05, 0.92, 0]);
+      const at = this.rootLocal(plateRender.clone());
+      root.position.copy(at);
+      root.position.y += 0.008;
+      root.rotation.y = -this.plan.bench.heading + Math.PI / 2;
+      this.host.root.add(root);
+      root.updateMatrixWorld(true);
+      obj.updateMatrixWorld(true);
+      const rawBox = new THREE.Box3().setFromObject(obj);
+      const invSpin = spin.matrixWorld.clone().invert();
+      const localBox = rawBox.clone().applyMatrix4(invSpin);
+      const localSize = localBox.getSize(new THREE.Vector3());
+      const localCenter = localBox.getCenter(new THREE.Vector3());
+      const maxRaw = Math.max(0.03, localSize.x, localSize.y, localSize.z);
+      const fitScale = Math.min(
+        1,
+        (BENCH_PREVIEW_MAX.h * 0.92) / Math.max(0.02, localSize.y),
+        (BENCH_PREVIEW_MAX.d * 0.94) / Math.max(0.02, localSize.z),
+        (BENCH_PREVIEW_MAX.w * 0.88) / Math.max(0.02, localSize.x),
+      );
+      // Gently boost tiny tools/lures/batteries so every item is unmistakably clear on the table
+      const boost = maxRaw < 0.24 ? Math.min(2.2, 0.24 / maxRaw) : 1;
+      const scale = Math.min(fitScale * boost, (BENCH_PREVIEW_MAX.h * 0.92) / Math.max(0.02, localSize.y));
+      obj.scale.setScalar(scale);
+      obj.position.set(-localCenter.x * scale, -localBox.min.y * scale, -localCenter.z * scale);
+      this.browseHeight = Math.max(0.12, localSize.y * scale);
+      this.browseRadius = Math.max(0.16, 0.5 * Math.hypot(localSize.x * scale, localSize.y * scale, localSize.z * scale));
+      this.browseYaw = this.browseTargetYaw = 0.42;
+      this.browsePitch = this.browseTargetPitch = 0;
+      this.browseIdleT = 2.0;
+      spin.rotation.set(0, this.browseYaw, 0);
+      this.browseObj = root;
+      this.browsePivot = spin;
+    });
   }
 
   closeBench(force = false): void {
     if (!this.open) return;
     if (this.job && !force) return;
+    this.clearBrowsePreview();
     if (this.job) {
       const j = this.job;
       if (!j.given) {
@@ -1166,20 +1320,24 @@ export class Workshop {
   benchView(eye: THREE.Vector3, at: THREE.Vector3): void {
     this.bm.mark('M_eye', eye, [0.67, 1.47, 0]);
     this.bm.mark('M_craft', at, [0.05, 0.92, 0]);
+    const fwd = this.v1.subVectors(eye, at);
+    fwd.y = 0;
+    if (fwd.lengthSq() < 1e-6) fwd.set(Math.cos(this.plan.bench.heading), 0, Math.sin(this.plan.bench.heading));
+    else fwd.normalize();
+    const plateY = at.y;
     const j = this.job;
     if (j?.previewCenter && j.previewLayout) {
       const lay = j.previewLayout;
-      const fwd = this.v1.subVectors(eye, at);
-      fwd.y = 0;
-      if (fwd.lengthSq() < 1e-6) fwd.set(Math.cos(this.plan.bench.heading), 0, Math.sin(this.plan.bench.heading));
-      else fwd.normalize();
-      const plateY = at.y;
       at.copy(j.previewCenter);
       eye.copy(at).addScaledVector(fwd, lay.camDist);
       eye.y = Math.min(plateY + 1.35, at.y + lay.camLift);
       return;
     }
-    at.y += 0.06;
+    // Arctic Drive showcase framing during blueprint browsing: physical 3D object centered over workbench + pegboard
+    const dist = Math.max(0.84, Math.min(1.26, this.browseRadius * 2.55));
+    at.y = plateY + Math.max(0.11, this.browseHeight * 0.56);
+    eye.copy(at).addScaledVector(fwd, dist);
+    eye.y = Math.min(plateY + 0.95, at.y + dist * 0.32);
   }
 
   /** "make it": the whole cost taken now, then the blows */
@@ -1200,10 +1358,13 @@ export class Workshop {
     }
     spend(s, r.cost);
     this.touched = true;
+    const wasOn = this.gen.on;
     burnGeneratorProcess(this.gen, GEN_CRAFT_FUEL_L);
+    if (wasOn && !this.gen.on) this.pendingDryAlert = true;
     const delta: Cost = {};
     for (const m of MATERIAL_IDS) if (r.cost[m]) delta[m] = -(r.cost[m] ?? 0);
     this.host.stockChanged(delta);
+    this.clearBrowsePreview();
     this.ui.hide();
     const n = hits(r.cost);
     this.job = { recipe: r, hits: n, struck: 0, bubbles: [], ghost: null, previewCenter: null, previewLayout: null, blow: -1, blowT: 0, finish: -1, given: false };
@@ -1325,7 +1486,9 @@ export class Workshop {
       return code === 'Escape' || isTab;
     }
     if (code === 'Escape') {
-      this.host.flash(`按 ${kb.labelOf('useSecondary')} 离开工作台`);
+      if (typeof this.ui?.key === 'function') return this.ui.key(code);
+      playUiSfx('ui_error');
+      this.host.flash(`按 ${kb.label('useSecondary', 'zh')} 离开工作台`);
       return true;
     }
     if (isUse) {
@@ -1333,12 +1496,22 @@ export class Workshop {
       return true;
     }
     if (isTab) return true;
-    return this.ui.key(code);
+    return typeof this.ui?.key === 'function' ? this.ui.key(code) : false;
   }
 
   private stepBench(dt: number): void {
     this.bm.setLamp(this.power ? 1 : 0);
     this.ui.update(dt);
+    if (this.browsePivot && this.open && !this.job) {
+      this.browseIdleT += dt;
+      if (this.browseIdleT > 2.2) {
+        this.browseTargetYaw += 0.36 * dt;
+      }
+      const k = dt > 0 ? 1 - Math.exp(-dt * 12) : 1;
+      this.browseYaw += (this.browseTargetYaw - this.browseYaw) * k;
+      this.browsePitch += (this.browseTargetPitch - this.browsePitch) * k;
+      this.browsePivot.rotation.set(this.browsePitch, this.browseYaw, 0);
+    }
     const j = this.job;
     if (!j) {
       if (this.hammer) this.hammer.visible = false;
@@ -1464,22 +1637,36 @@ export class Workshop {
     const o = this.host.origin;
     this.ear.set(eye.x - o.x, eye.y - o.y, eye.z - o.z);
     // the generator
-    const was = this.gen.on;
-    const ev = stepGenerator(this.gen, this.spec, dt);
-    if (ev === 'dry') {
-      this.host.sound('gen_cough');
-      this.host.sound('power_off');
-      if (this.job) this.closeBench(true);
-      this.host.ui.say('发电机没油了，工坊已断电', 3);
-    } else if (ev === 'choked') {
-      this.host.sound('gen_cough');
-      this.host.sound('power_off');
-      if (this.job) this.closeBench(true);
-      this.host.ui.say('发电机熄火了', 2.4);
+    let ev = stepGenerator(this.gen, this.spec, dt);
+    if (!ev && this.pendingDryAlert) {
+      this.pendingDryAlert = false;
+      if (!this.gen.on) ev = 'dry';
+    } else if (ev) {
+      this.pendingDryAlert = false;
+    }
+    if (ev === 'dry' || ev === 'choked') {
+      const wasOpen = this.open;
+      if (this.open) this.closeBench(true);
+      // D8: HUD out-of-fuel notice and spatial stall audio fire STRICTLY within GENERATOR_ALERT_RADIUS_M (25 m)
+      // (or while actively standing at this workshop's open bench); beyond 25 m the generator shuts down silently.
+      const sp = this.plan.generator;
+      const withinAlert = wasOpen || isWithinGeneratorAlertRadius(eye.x, eye.z, sp.x, sp.z);
+      if (withinAlert) {
+        const distM = Math.hypot(eye.x - sp.x, eye.z - sp.z);
+        const gain = generatorAlertGain(distM);
+        const alertGain = gain > 0 ? gain : wasOpen ? 0.35 : 0;
+        if (alertGain > 0) {
+          this.host.sound('gen_cough', alertGain);
+          this.host.sound('power_off', alertGain * 0.9);
+          this.stallJustFired = true;
+        }
+        this.host.ui.say(ev === 'dry' ? '发电机没油了，工坊已断电' : '发电机熄火了', ev === 'dry' ? 3 : 2.4);
+      } else {
+        this.stallJustFired = false;
+      }
     } else if (this.job && !this.power) {
       this.closeBench(true);
     }
-    void was;
     this.stepGenerator(dt, eye);
     this.stepRecycler(dt);
     this.stepBench(dt);
@@ -1553,8 +1740,15 @@ export class Workshop {
     this.wasGrinding = grinding;
     this.dip *= Math.exp(-dt * 3);
     const load = grinding ? 0.6 : this.job ? 0.3 : 0.15;
-    if (on || this.crankT > 0) this.host.genSound({ running: on, cranking: !on && this.crankT > 0, rpm: on ? 3000 + 60 * Math.sin(this.time * 1.3) - this.dip : 450, load, at });
-    else this.host.genSound(null);
+    const stallOnce = this.stallJustFired;
+    this.stallJustFired = false;
+    if (on || this.crankT > 0) {
+      this.host.genSound({ running: on, cranking: !on && this.crankT > 0, rpm: on ? 3000 + 60 * Math.sin(this.time * 1.3) - this.dip : 450, load, at });
+    } else if (stallOnce) {
+      this.host.genSound({ running: false, cranking: false, rpm: 0, load: 0, at, stalled: true });
+    } else {
+      this.host.genSound(null);
+    }
   }
 
   /** Advance generator fuel burn and engine cool-down across a sleep / world-clock time skip (seconds). */
@@ -1566,6 +1760,8 @@ export class Workshop {
       stepGenerator(this.gen, this.spec, slice);
       rem -= slice;
     }
+    this.pendingDryAlert = false;
+    this.stallJustFired = false;
     if (this.open && !this.power) this.closeBench(true);
     this.needleB = -1;
   }
@@ -1607,7 +1803,16 @@ export class Workshop {
       inHopper: this.inHopper(),
       gen: { on: this.gen.on, litres: Math.round(tankLitres(this.gen.tank) * 100) / 100, fuel: this.gen.tank.fuel, pulls: this.gen.pulls, cold: Math.round(this.gen.cold * 100) / 100, cap: this.capOpen },
       going: this.going.length,
-      bench: { open: this.open, job: this.job?.recipe.id ?? null, struck: this.job?.struck ?? 0, hits: this.job?.hits ?? 0, finish: this.job?.finish ?? -1 },
+      bench: {
+        open: this.open,
+        job: this.job?.recipe.id ?? null,
+        preview: this.browseId,
+        previewReady: !!this.browseObj,
+        previewYaw: Number(this.browseYaw.toFixed(2)),
+        struck: this.job?.struck ?? 0,
+        hits: this.job?.hits ?? 0,
+        finish: this.job?.finish ?? -1,
+      },
       loaded: { generator: this.gm.marks.size > 0, recycler: this.rm.marks.size > 0, bench: this.bm.marks.size > 0 },
     };
   }
@@ -1631,6 +1836,7 @@ export class Workshop {
   }
 
   dispose(): void {
+    this.clearBrowsePreview();
     if (this.open) this.closeBench(true);
     for (const g of this.going) g.obj?.removeFromParent();
     this.going.length = 0;

@@ -32,12 +32,16 @@
  */
 import { frameDef } from '../../core/modcar/frames';
 import type { Text } from '../../core/modcar/types';
-import { RULES_V1, WORLD_REV } from '../../core/world/rules';
+import { NEWEST_WORLD, RULES_V1, WORLD_REV, type WorldVersion } from '../../core/world/rules';
 import { SITE_SLOT, type Site } from '../../core/world/sites';
-import { pushOut, Push, type Solid } from '../../core/world/solids';
+import { pushOut, Push, type Solid, type SolidSource } from '../../core/world/solids';
 import { SpineSample } from '../../core/world/spine';
 import { TerrainPoint, type World } from '../../core/world/terrain';
+import { isDriveFloor, overSolid, type FloorGround } from './floorGround';
 import { worldOfSave, type SavedWorld, type SaveV1 } from './save';
+import { liftAboveFloor, type ModVehicle } from './vehicle';
+
+export { NEWEST_WORLD, WORLD_REV, liftAboveFloor };
 
 /** what the player is told when a save of another revision has been opened */
 export const WORLD_CHANGED: Text = { zh: '世界有了变化，车和人已放回路上', en: 'the world is generated differently since this save was written: the vehicles and the traveller were put back on the road' };
@@ -77,6 +81,11 @@ export interface Rehomed {
   wrecksMoved: number;
 }
 
+/** true when `version` is one of the supported world generator versions (`1..NEWEST_WORLD`, currently `1..10`) */
+export function isSupportedWorldVersion(version: unknown): version is WorldVersion {
+  return typeof version === 'number' && Number.isInteger(version) && version >= 1 && version <= NEWEST_WORLD;
+}
+
 /** what a save says of the world it is written in */
 export function savedWorldOf(world: World, seed: number): SavedWorld {
   const r = world.rules;
@@ -85,13 +94,14 @@ export function savedWorldOf(world: World, seed: number): SavedWorld {
   return { seed, version: r.version, regionCount: r.regionCount, rev: WORLD_REV };
 }
 
-/** is the save of a world this build generates otherwise now: of version 2 and written under another revision */
+/** is the save of a world this build generates otherwise now: of version 2..NEWEST_WORLD and written under another revision */
 export function worldMoved(s: SaveV1): boolean {
   const w = worldOfSave(s);
   return !!w && (w.version ?? 1) >= 2 && w.rev !== WORLD_REV;
 }
 
 const tp = new TerrainPoint();
+const floorTp = new TerrainPoint();
 const st = new SpineSample();
 const push = new Push();
 const near: Solid[] = [];
@@ -134,7 +144,7 @@ function siteOf(world: World, siteId: string, cache: Map<string, Site | null>, l
 function rememberedIds(s: SaveV1): string[] {
   const p = s.places;
   const w = s.wrecks;
-  return [...(p?.searched ?? []), ...Object.keys(p?.left ?? {}), ...Object.keys(p?.pumps ?? {}), ...(p?.taken ?? []), ...Object.keys(p?.shops ?? {}), ...Object.keys(p?.doors ?? {}), ...Object.keys(w?.kept ?? {}), ...(w?.gone ?? [])];
+  return [...(p?.searched ?? []), ...(p?.open ?? []), ...Object.keys(p?.left ?? {}), ...Object.keys(p?.pumps ?? {}), ...(p?.taken ?? []), ...Object.keys(p?.shops ?? {}), ...Object.keys(p?.doors ?? {}), ...Object.keys(w?.kept ?? {}), ...(w?.gone ?? [])];
 }
 
 const cm = (v: number): number => Math.round(v * 100) / 100;
@@ -151,16 +161,16 @@ export function stampWorld(s: SaveV1, world: World, known?: Readonly<Record<stri
   const w = s.world;
   if (!w || world.rules.version < 2) return;
   for (const sv of s.vehicles) {
-    if (onPlot(world, sv.x, sv.z)) continue;
+    if (!Number.isFinite(sv.x) || !Number.isFinite(sv.z) || onPlot(world, sv.x, sv.z)) continue;
     world.shape(sv.x, sv.z, tp);
     sv.s = cm(tp.s);
   }
-  if (!onPlot(world, s.player.x, s.player.z)) {
+  if (Number.isFinite(s.player.x) && Number.isFinite(s.player.z) && !onPlot(world, s.player.x, s.player.z)) {
     world.shape(s.player.x, s.player.z, tp);
     s.player.s = cm(tp.s);
   }
   for (const l of s.loose) {
-    if (l.on !== undefined || onPlot(world, l.x, l.z)) continue;
+    if (l.on !== undefined || !Number.isFinite(l.x) || !Number.isFinite(l.z) || onPlot(world, l.x, l.z)) continue;
     world.shape(l.x, l.z, tp);
     l.s = cm(tp.s);
   }
@@ -347,6 +357,7 @@ export function rehome(s: SaveV1, world: World): Rehomed {
   if (pl) {
     const container = (site: Site, id: string): boolean => site.containers.some((c) => c.id === id);
     pl.searched = keepList(pl.searched, container);
+    if (pl.open) pl.open = keepList(pl.open, container);
     keepKeys(pl.left, container);
     keepKeys(pl.pumps, (site, id) => site.fuel.some((f) => f.id === id));
     pl.taken = keepList(pl.taken, (site, id) => site.loose.some((x) => x.id === id));
@@ -491,4 +502,113 @@ export function pruneSaveBehind(
   }
 
   return { prunedSites: prunedSiteIds.size, prunedWrecks };
+}
+
+/** Ensure sites surrounding world `(x, z)` are laid out, returning the approximate road arc length `s`. */
+function ensureSitesNear(world: World, x: number, z: number): number {
+  world.shape(x, z, floorTp);
+  const s = Number.isFinite(floorTp.s) ? Math.max(0, floorTp.s) : Math.max(0, world.spine.sAtX(x));
+  world.sites.ensure(Math.floor(s / SITE_SLOT) + 1);
+  return s;
+}
+
+/**
+ * Drivable indoor garage/building floor elevation (m) on `site` at `(x, z)`:
+ * matches procedural `:building` slabs and wide ground-level `:prefab` room/garage slabs passing `isDriveFloor`,
+ * strictly excluding narrow shelves, benches, stairs, outdoor porches, and upper storeys.
+ */
+function drivableIndoorFloorOfSite(site: Site, x: number, z: number): number | null {
+  let best = -Infinity;
+  let prefabObj: Site['objects'][number] | null = null;
+  for (let i = 0; i < site.objects.length; i++) {
+    const o = site.objects[i];
+    if (o.kind === 'building') {
+      const c = Math.cos(o.yaw);
+      const sn = Math.sin(o.yaw);
+      const ox = x - o.x;
+      const oz = z - o.z;
+      const u = ox * c + oz * sn;
+      const v = -ox * sn + oz * c;
+      if (Math.abs(u) <= o.w / 2 && Math.abs(v) <= o.d / 2 && Number.isFinite(o.y) && o.y > best) {
+        best = o.y;
+      }
+    } else if (o.kind === 'prefab') {
+      prefabObj = o;
+    }
+  }
+  if (prefabObj) {
+    const minY = prefabObj.y - 0.5;
+    const maxY = prefabObj.y + 1.15;
+    for (let i = 0; i < site.solids.length; i++) {
+      const sd = site.solids[i];
+      if (!sd.tag.endsWith(':prefab') || !isDriveFloor(sd)) continue;
+      if (sd.y1 < minY || sd.y1 > maxY || sd.y1 <= best || !overSolid(sd, x, z)) continue;
+      best = sd.y1;
+    }
+  }
+  return best > -Infinity ? best : null;
+}
+
+/**
+ * Resolve the drivable indoor garage/building floor slab elevation (m) at world `(x, z)` for a `World`,
+ * ensuring the surrounding road stretches are laid out first. Excludes non-drivable prefab shelves/benches/stairs.
+ * Returns `null` when outdoors, on the starting plot, or coordinates are non-finite.
+ */
+export function indoorFloorAt(world: World, x: number, z: number): number | null {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || onPlot(world, x, z)) return null;
+  const s = ensureSitesNear(world, x, z);
+  const sites: Site[] = [];
+  world.sites.between(Math.max(0, s - 120), s + 120, sites);
+  let best = -Infinity;
+  for (let i = 0; i < sites.length; i++) {
+    const fy = drivableIndoorFloorOfSite(sites[i], x, z);
+    if (fy !== null && Number.isFinite(fy) && fy > best) best = fy;
+  }
+  return best > -Infinity ? best : null;
+}
+
+function isWorldLike(src: unknown): src is World {
+  return !!src && typeof src === 'object' && 'sites' in src && 'spine' in src && 'shape' in src;
+}
+
+/**
+ * World v10 Migration #4 — B5 Legacy Sunk Indoor Garage Vehicle Lift:
+ * Invokes `liftAboveFloor` on a restored vehicle resting over an indoor garage/building floor slab BEFORE
+ * physics ticks so any vehicle sunk into a sloped floor is lifted vertically onto the floor top surface
+ * without sideways ejection. Accepts an explicit `floorY: number`, a `FloorGround`, any `SolidSource`, or a
+ * full `World` (ensuring nearby sites are laid out first). Skips vehicles carried on another vehicle's rack.
+ */
+export function liftRestoredVehicle(v: ModVehicle, floorOrSource: number | FloorGround | SolidSource | World): boolean {
+  if (v.carriedBy) return false;
+  if (typeof floorOrSource === 'number') return liftAboveFloor(v, floorOrSource);
+  if (isWorldLike(floorOrSource)) {
+    const px = v.sim.px;
+    const pz = v.sim.pz;
+    if (!Number.isFinite(px) || !Number.isFinite(pz) || onPlot(floorOrSource, px, pz)) return false;
+    ensureSitesNear(floorOrSource, px, pz);
+    if (liftAboveFloor(v, floorOrSource.sites)) return true;
+    // Fallback for ultra-steep legacy saves sunk > INDOOR_FLOOR_STEP (1.8 m) beneath a drivable indoor slab
+    const fy = indoorFloorAt(floorOrSource, px, pz);
+    const bodyBottom = v.sim.py + v.sim.spec.body.bottom;
+    if (fy !== null && fy > bodyBottom && fy - bodyBottom <= 3.0) {
+      return liftAboveFloor(v, fy);
+    }
+    return false;
+  }
+  return liftAboveFloor(v, floorOrSource);
+}
+
+/**
+ * World v10 Migration #4 batch helper: runs `liftRestoredVehicle` across every restored vehicle before physics
+ * ticks, returning how many vehicles were lifted.
+ */
+export function liftRestoredVehicles(
+  vehicles: readonly ModVehicle[],
+  floorOrSource: number | FloorGround | SolidSource | World,
+): number {
+  let lifted = 0;
+  for (let i = 0; i < vehicles.length; i++) {
+    if (liftRestoredVehicle(vehicles[i], floorOrSource)) lifted++;
+  }
+  return lifted;
 }

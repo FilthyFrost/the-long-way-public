@@ -20,10 +20,16 @@
  *
  * Pure: no three, no DOM.
  */
+import { CREEL } from '../fishing/lite/items';
 import { COOLER } from '../kitchen/items';
 import { ND_CHEST } from './dig';
 import { ND_FRIDGE, ND_KITCHEN_STAND, ND_NIGHTSTAND, ND_TABLE } from './items';
 import { footprint, rectsOverlap, type Box3, type Rect } from './place';
+
+/** Always-open carryable crate/box ids registered in STORES (D5). */
+export const OPEN_CRATE_PLASTIC = 'junk_crate_plastic';
+export const OPEN_BOX_CARDBOARD = 'junk_box_food';
+export const OPEN_STORES: readonly string[] = Object.freeze([OPEN_CRATE_PLASTIC, OPEN_BOX_CARDBOARD]);
 
 declare module '../../modcar/items' {
   interface ItemState {
@@ -76,13 +82,32 @@ const B = (y: number, clear: number, x: [number, number], z: [number, number], b
 const CHEST_FLOOR: readonly Board[] = [B(0.05, 0.3, [-0.245, 0.245], [-0.355, 0.355], ['LID'], 'top')];
 
 /**
+ * The 52×36×48 cm deep wicker fishing creel (D7, tools/blender/items/fishing.py):
+ * outer 0.36 m depth (X, front latch +X / hinged LID back -X along Z) × 0.52 m width (Z) × 0.48 m height (Y);
+ * interior floor at y = 0.032 m, clear 0.41 m under the hinged lid, 0.31 × 0.47 m interior plan.
+ */
+export const CREEL_FLOOR: readonly Board[] = [B(0.032, 0.41, [-0.155, 0.155], [-0.235, 0.235], ['LID'], 'top')];
+
+/**
+ * Always-open carryable crates/boxes (D5, `behind: []` so `boardOpen` is always true):
+ * - `junk_crate_plastic` (tools/blender/items/junk.py: 0.50 × 0.35 × 0.28 m, floor y = 0.022 m, open rim clear 0.42 m)
+ * - `junk_box_food` (tools/blender/items/junk.py: 0.35 × 0.25 × 0.20 m, floor y = 0.006 m, open rim clear 0.32 m)
+ */
+export const PLASTIC_CRATE_FLOOR: readonly Board[] = [B(0.022, 0.42, [-0.235, 0.235], [-0.16, 0.16], [], 'top')];
+export const CARDBOARD_BOX_FLOOR: readonly Board[] = [B(0.006, 0.32, [-0.165, 0.165], [-0.115, 0.115], [], 'top')];
+
+/**
  * The boards of the containers (their models: tools/blender/items). The cooler is Nomad Drive's size (its inside 0.53
  * by 0.31 m and clear 0.36 under its lid: cookware.py kit_cooler); the fridge's shelves are its model's own (nd_home.py
  * nd_fridge: its wire shelves end short of the door's, so what stands in the door clears them as it shuts; each of the
- * door's clear up to the one over it); the nightstand's drawer is clear 9 cm under its carcass (nd_home2.py).
+ * door's clear up to the one over it); the nightstand's drawer is clear 9 cm under its carcass (nd_home2.py); the creel
+ * is 52×36×48 cm with a hinged LID (D7); open plastic crates and cardboard boxes have always-open floors (D5).
  */
 export const STORES: Readonly<Record<string, readonly Board[]>> = {
   [COOLER]: [B(0.044, 0.35, [-0.15, 0.15], [-0.26, 0.26], ['LID'], 'top')],
+  [CREEL]: CREEL_FLOOR,
+  [OPEN_CRATE_PLASTIC]: PLASTIC_CRATE_FLOOR,
+  [OPEN_BOX_CARDBOARD]: CARDBOARD_BOX_FLOOR,
   [ND_FRIDGE]: [
     B(0.865, 0.355, [-0.22, 0.12], [-0.25, 0.25], ['P_door'], 'front'),
     B(0.525, 0.325, [-0.22, 0.12], [-0.25, 0.25], ['P_door'], 'front'),
@@ -100,9 +125,22 @@ export const STORES: Readonly<Record<string, readonly Board[]>> = {
   [ND_CHEST]: CHEST_FLOOR,
 };
 
-/** the boards of a kind of thing (none: what it holds is not seen in it — a basket, a creel: their lists) */
+/** the boards of a kind of thing (none: what it holds is not physically rendered inside a board) */
 export function boardsOf(item: string): readonly Board[] {
   return STORES[item] ?? [];
+}
+
+/** True when a board has no covering lid/door/drawer and is always exposed (open crates/boxes, D5). */
+export function isAlwaysOpenBoard(board: Board): boolean {
+  return board.behind.length === 0;
+}
+
+/** True when this container kind has at least one always-open board (`behind: []`, D5). */
+export function isOpenStore(item: string): boolean {
+  const bs = STORES[item];
+  if (!bs) return false;
+  for (let i = 0; i < bs.length; i++) if (bs[i].behind.length === 0) return true;
+  return false;
 }
 
 /** Nomad Drive's interior boards: a twentieth of a thing's base may stand out over an edge, its base at most 0.7 m, 5 mm of slack */
@@ -112,8 +150,9 @@ const GAP = 0.01;
 /** the squares a thing put just so keeps to on a board, from its back left corner (m: nd-home's) */
 export const CELL = 0.05;
 
-/** is a board reached now: one of the movers it is behind stands open */
+/** is a board reached now: always open (`behind` empty), or one of the movers it is behind stands open */
 export function boardOpen(board: Board, open: readonly string[] | undefined): boolean {
+  if (board.behind.length === 0) return true;
   if (!open) return false;
   for (const name of board.behind) if (open.includes(name)) return true;
   return false;

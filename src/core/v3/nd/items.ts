@@ -57,6 +57,8 @@ export const ND_MUG = 'nd_mug';
 export const ND_POT = 'nd_plant_pot';
 export const ND_PLANTER = 'nd_planter';
 export const ND_GRINDER = 'nd_grinder';
+/** One-use battery refurbishment kit restoring +50% battery permanent durability ceiling & cleaning exterior grime/rust (B7) */
+export const ND_BAT_REPAIR = 'nd_bat_repair';
 
 /**
  * The 11 golden growable crops — 100% aligned with all 11 plant-based golden ingredients:
@@ -160,7 +162,7 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: ND_MUG, cat: kitchen, name: { zh: '搪瓷杯', en: 'Enamel mug' }, stars: 1, mass: 0.3, carry: 'small', salvage: { scrap: 1 }, blurb: '一个搪瓷马克杯。', paint: 0x3e7f96, paint2: 0xf1ece0, drink: { litres: 0.35, liquid: 'coffee', rate: 0.1, empty: true } },
     // (frying, Nomad Drive's stoves, pans and meat: the kitchen's — docs/V3/plan/growth.md §三)
     // ---------------------------------------------------------------- the garden
-    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下种子浇水晒太阳慢慢挂果（1100–1600 秒），一次性收获后整株消失，需重新播种。', paint: 0xc0673f, paint2: 0xe8d6b0 },
+    { id: ND_POT, cat: 'garden', name: { zh: '花盆', en: 'Plant pot' }, stars: 3, mass: 6, carry: 'medium', salvage: { scrap: 1 }, blurb: '陶土花盆，土已备好。种下种子浇水晒太阳慢慢挂果（480–840 秒），一次性收获后整株消失，需重新播种。', paint: 0xc0673f, paint2: 0xe8d6b0 },
     { id: ND_PLANTER, cat: 'garden', name: { zh: '种植箱', en: 'Planter box' }, stars: 3, mass: 11, carry: 'medium', salvage: { scrap: 2 }, blurb: '三格木质种植箱，可同时种三棵作物；蒸发较单盆快 25%，适合放车顶、露天货斗或车厢窗台种植。', paint: 0x7a8f5a, paint2: 0xe8d6b0 },
     ...CROP_IDS.map(
       (id): ItemRow => {
@@ -204,7 +206,8 @@ export function ndItemRows(kitchen: string): ItemRow[] {
     { id: 'nd_engine_kit', cat: 'gear', name: { zh: '引擎修理包', en: 'Engine repair kit' }, stars: 3, mass: 2.4, carry: 'medium', salvage: { scrap: 6 }, blurb: '一次性的引擎修理包，修好一半（+50）。', paint: 0xc94a24, paint2: 0xf0ddb0 },
     { id: 'nd_tire_kit', cat: 'gear', name: { zh: '轮胎修理包', en: 'Tyre repair kit' }, stars: 2, mass: 1.8, carry: 'medium', salvage: { scrap: 4 }, blurb: '一次性的补胎工具，修补爆胎并恢复 50% 轮胎耐久。', paint: 0x214266, paint2: 0xf4c430 },
     { id: ND_NOZZLE, cat: 'gear', name: { zh: '加油枪', en: 'Fuel nozzle' }, stars: 0, mass: 1.2, carry: 'small', salvage: { scrap: 2 }, blurb: '加油机的油枪，油管长八米，一秒两升。', paint: 0x2f3236, paint2: 0xefe6cf },
-    { id: 'nd_charger', cat: 'gear', name: { zh: '电瓶充电器', en: 'Battery charger' }, stars: 3, mass: 2.6, carry: 'medium', salvage: { scrap: 5, components: 1 }, blurb: '一次性的充电器，给汽车电瓶充进 65% 的电。', paint: 0x2d4a34, paint2: 0x24282c },
+    { id: 'nd_charger', cat: 'gear', name: { zh: '电瓶充电器', en: 'Battery charger' }, stars: 3, mass: 2.6, carry: 'medium', salvage: { scrap: 5, components: 1 }, blurb: '一次性的充电器，给汽车电瓶充进 65% 的电（不超过当前耐久上限）。', paint: 0x2d4a34, paint2: 0x24282c },
+    { id: ND_BAT_REPAIR, cat: 'gear', name: { zh: '电瓶维修包', en: 'Battery repair kit' }, stars: 3, mass: 2.2, carry: 'medium', salvage: { scrap: 5 }, model: 'nd_bat_repair', blurb: '一次性的电瓶维修包，恢复 +50% 电瓶耐久上限并清理外壳脏锈。', paint: 0x3b6e8c, paint2: 0xe8c25a },
     { id: 'nd_chest_1', cat: 'furniture', carryWalk: FREE, name: { zh: '宝箱', en: 'Treasure chest' }, stars: 3, mass: 5, carry: 'large', salvage: { scrap: 4 }, blurb: '从土里挖出来的木箱，箍着铁条，挂着锁。要一把钥匙才打得开；锁着的也能搬走。', paint: 0x8a5a3c, paint2: 0x5a5f66, holds: { slots: 16, accepts: ['*'], maxKg: 40 } },
     { id: 'nd_key_1', cat: 'gear', name: { zh: '钥匙', en: 'Key' }, stars: 2, mass: 0.05, carry: 'small', salvage: { scrap: 1 }, blurb: '一把旧铁钥匙。能开埋着的宝箱，也能开锁着的门；用一次就留在锁里了。', paint: 0x6f7a82, paint2: 0x5a5f66 },
     { id: 'nd_polisher', cat: 'gear', name: { zh: '抛光机', en: 'Polisher' }, stars: 4, mass: 2.6, carry: 'medium', salvage: { scrap: 9, components: 3 }, blurb: '手持抛光机，让褪色发乌的漆面亮起来。无需电池，纯机身耐久约 240 秒运转，归零后碎裂。', paint: 0x3e7fb0, paint2: 0x2f3236 },

@@ -731,10 +731,12 @@ describe('Milestone 2 · P2-2: Unified Power Ledger, Alternator Realism & Coolan
     const i4Kw = peakKwOf('eng_i4');
     const v8Kw = peakKwOf('eng_v8');
     expect(mowerKw).toBeGreaterThan(0);
-    expect(alternatorWattsOf(mowerKw)).toBeGreaterThan(100);
-    expect(alternatorWattsOf(mowerKw)).toBeLessThan(300);
-    expect(alternatorWattsOf(i4Kw)).toBeGreaterThan(alternatorWattsOf(mowerKw) * 3);
-    expect(alternatorWattsOf(v8Kw)).toBe(ALTERNATOR_W);
+    expect(alternatorWattsOf(mowerKw)).toBeGreaterThanOrEqual(85);
+    expect(alternatorWattsOf(mowerKw)).toBeLessThan(150);
+    expect(alternatorWattsOf(i4Kw)).toBeGreaterThan(alternatorWattsOf(mowerKw) * 1.5);
+    expect(alternatorWattsOf(v8Kw)).toBeGreaterThan(alternatorWattsOf(i4Kw));
+    expect(alternatorWattsOf(v8Kw)).toBeLessThanOrEqual(ALTERNATOR_W);
+    expect(alternatorWattsOf(500)).toBe(ALTERNATOR_W);
   });
 
   it('conserves volumetric coolantRatio across pour/siphon/water-jerrycan/ItemInstance and blocks drinking', () => {

@@ -43,10 +43,10 @@ export const BED_REST = {
   autoStandKmh: 8,
   /** Maximum bed/cot tilt angle allowed to lie down (deg). */
   maxSlopeDeg: 25,
-  /** Gentle food drain per slept hour (clamped by safeFloor). */
-  nightFoodPerHour: 1.8,
-  /** Gentle water drain per slept hour (clamped by safeFloor). */
-  nightWaterPerHour: 2.2,
+  /** Gentle food drain per slept hour under 3× compact vitals (~0.42× awake hourly rate, clamped by safeFloor). */
+  nightFoodPerHour: 2.8,
+  /** Gentle water drain per slept hour under 3× compact vitals (~0.39× awake hourly rate, clamped by safeFloor). */
+  nightWaterPerHour: 3.4,
   /** Gentle acute health-cap recovery per slept hour in bed (when healthy & fed). */
   nightCapPerHour: 3.0,
   /** Slow HP recovery per slept hour when healthy & fed (FIX-6b). */
@@ -149,7 +149,7 @@ export function settleNightRest(
   const capBefore = healthOf(body, R);
   const deathCapBefore = deathCapOf(body, R);
   if (body.dead) return { capBefore, capAfter: capBefore, deathCapBefore, deathCapAfter: deathCapBefore, hpRestored: 0, rested: false };
-  const h = Math.max(0, Math.min(14, hours));
+  const h = Number.isFinite(hours) ? Math.max(0, Math.min(14, hours)) : 0;
   const hpBefore = body.hp;
   const healthy =
     !has(body, 'hurt') &&
@@ -187,10 +187,12 @@ export function settleNightRest(
   delete body.effects.hypo;
   delete body.effects.heat;
 
+  const foodScale = VITALS.foodDrain > 0 && Number.isFinite(R.foodDrain) ? Math.max(0, R.foodDrain / VITALS.foodDrain) : 1;
+  const waterScale = VITALS.waterDrain > 0 && Number.isFinite(R.waterDrain) ? Math.max(0, R.waterDrain / VITALS.waterDrain) : 1;
   const foodFloor = Math.min(body.food, BED_REST.safeFloor);
   const waterFloor = Math.min(body.water, BED_REST.safeFloor);
-  body.food = Math.max(foodFloor, body.food - BED_REST.nightFoodPerHour * h);
-  body.water = Math.max(waterFloor, body.water - BED_REST.nightWaterPerHour * h);
+  body.food = Math.max(foodFloor, body.food - BED_REST.nightFoodPerHour * foodScale * h);
+  body.water = Math.max(waterFloor, body.water - BED_REST.nightWaterPerHour * waterScale * h);
 
   const elapsedS = h * 100;
   for (const k of Object.keys(body.effects) as VitalEffect[]) {

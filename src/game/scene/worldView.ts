@@ -26,6 +26,7 @@ import { siteSlices } from './siteBuild';
 import { TerrainBatch, type TerrainSlot } from './terrainBatch';
 import { TerrainCoverage } from './terrainCoverage';
 import { buildGallery } from './galleryBuild';
+import { wallStainMaterial } from './wallStains';
 import type { Gallery } from '../../core/world/galleries';
 import { LakeBuild, RIVER_CHUNK, SEA_CHUNK, buildBridge, buildRiverChunk, buildStream, riverChunks, riverPoint, seaChunks, seaSlices, type WaterSheet } from './waterBuild';
 import { grassSlices, woodsSlices, type Built, type GrassTile, type Slices, type WoodsTile } from './worldBuild';
@@ -879,9 +880,12 @@ export class WorldView {
     if ((!isWanted && !isPrefetch) || this.terrain.has(key) || this.stagedTerrain.has(key)) return;
     let mat = this.terrainMat;
     let own: { dispose(): void }[] | null = null;
-    if (this.plants && level < 0 && b.chapters) {
+    if (this.plants && b.chapters && (level < 0 || this.world.rules.version >= 11)) {
       // a leaf of the far ring in a world of version 2 keeps the palettes of its own chapters (render/style.ts
       // ownPalettes): far land may lie in a chapter the four rolling slots do not hold
+      // (world version 11: so does every leaf nearer — its places are two and a half kilometres long at the least, and
+      // of four in a row the nearest land of a fifth lay under four kilometres off, painted as the place four on: a
+      // hillside of another belt's colours. A leaf's own palettes are right wherever the traveller goes.)
       const first = b.chapters[0];
       mat = this.farMaterial(first);
       own = [{ dispose: () => this.letFarMaterialGo(first) }];
@@ -1135,6 +1139,21 @@ export class WorldView {
         objects.push(part);
       }
       if (gm.lamps) objects.push(this.add(new THREE.Mesh(gm.lamps, this.lampMat), gm.wx, gm.wy, gm.wz));
+      if (gm.lid) {
+        // (world version 11: a gate's tunnel — the ridge's ground over its cut is the land's own, in the land's paint and
+        // the palettes of its own chapters, as a leaf of the land is)
+        let mat = this.terrainMat;
+        let own: { dispose(): void }[] | null = null;
+        if (this.plants) {
+          const first = gm.lidChapter;
+          mat = this.farMaterial(first);
+          own = [{ dispose: () => this.letFarMaterialGo(first) }];
+        }
+        const lid = this.add(new THREE.Mesh(gm.lid, mat), gm.wx, gm.wy, gm.wz);
+        lid.name = 'gate:lid';
+        if (own) lid.userData.own = own;
+        objects.push(lid);
+      }
       this.water.set(key, { objects });
     } else {
       const b = buildBridge(this.world, f as River);
@@ -1220,7 +1239,16 @@ export class WorldView {
         (mesh.userData.own ??= []).push({ dispose: unreg });
       }
     }
-    this.sites.set(key, { objects: [mesh] });
+    const objects: THREE.Object3D[] = [mesh];
+    // (the second weathering sample: the place's stains, multiplied into its walls and floors — scene/wallStains.ts)
+    const stains = r.value.userData.stains as THREE.BufferGeometry | undefined;
+    if (stains) {
+      const sm = this.add(new THREE.Mesh(stains, wallStainMaterial()), site.x, site.y, site.z);
+      sm.name = 'site:stains';
+      sm.renderOrder = 2;
+      objects.push(sm);
+    }
+    this.sites.set(key, { objects });
   }
 
   private makeGrass(key: string, gx: number, gz: number, near: boolean): void {

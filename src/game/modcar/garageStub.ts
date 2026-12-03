@@ -79,6 +79,12 @@ export interface GarageDevice {
   readonly secondaryOnly?: boolean;
   /** where along the line of sight (render space) it is met, null: missed (a box of its own: a cupboard, a pump); absent: the point and radius */
   hit?(ray: THREE.Ray, reach: number): number | null;
+  /**
+   * how much further off than where the line of sight really meets it its `hit` says it is (m): a container
+   * standing open says it is further, so that what is in it is nearer to the mark than its box — the wall between
+   * (player.ts markDevice) is looked for up to the real point, not to the one behind it
+   */
+  readonly behind?: number;
   /** a look of its own the mark lights up (a thing drawn in an open container: v3/nd-store), when it is no thing lying about */
   readonly lights?: string;
   /** specific 3D object outlined by Frame's white silhouette when aimed (e.g. a cooler lid, cabinet door, or pump) */

@@ -24,15 +24,15 @@ describe('11-crop garden alignment & lifecycle', () => {
     }
   });
 
-  it('grows all 11 crops cleanly through Stage 0 -> 4 at M3 §6.6 pace (1100-1600 s, POT.lastsS = 1750 s, all 11 strictly net water negative)', () => {
+  it('grows all 11 crops cleanly through Stage 0 -> 4 at v10 compact pace (480-840 s, POT.lastsS = 800 s, all 11 strictly net water negative)', () => {
     for (const id of CROP_IDS) {
       const pot = newItem(ND_POT);
       expect(sow(pot, id)).toBe(true);
       expect(stageOf(pot)).toBe(0);
       water(pot, POT.holds);
       const total = growSOf(id);
-      expect(total).toBeGreaterThanOrEqual(1100);
-      expect(total).toBeLessThanOrEqual(1600);
+      expect(total).toBeGreaterThanOrEqual(480);
+      expect(total).toBeLessThanOrEqual(840);
 
       // Step through all stages
       const stages = new Set<number>([stageOf(pot)]);

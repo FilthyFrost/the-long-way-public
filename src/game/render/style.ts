@@ -79,10 +79,29 @@ export interface StyleSpec {
     fov: number;
   };
   lightKeys: LightKey[];
-  morning: { horizon: RGB; glow: RGB; fog: RGB };
+  morning: {
+    horizon: RGB;
+    glow: RGB;
+    fog: RGB;
+    fadeInHour?: [number, number];
+    fadeOutHour?: [number, number];
+    elevFadeIn?: [number, number];
+    elevFadeOut?: [number, number];
+  };
   biomes: Record<string, BiomeStyle>;
   road: { asphalt: { lit: RGB; mid: RGB; deep: RGB }; patch: RGB; gravel: RGB; paint: RGB; paintWhite: RGB };
-  clouds: { cubeSize: Record<string, number>; steps: Record<string, number>; base: number; count: number; puffsPerCloud: number; redrawStripsPerFrame: number; recenterMeters: number };
+  clouds: {
+    cubeSize: Record<string, number>;
+    steps: Record<string, number>;
+    base: number;
+    count: number;
+    puffsPerCloud: number;
+    redrawStripsPerFrame: number;
+    recenterMeters: number;
+    driftRate?: number;
+    relayFadeS?: number;
+    sparseTowerCutoff?: number;
+  };
   grass: { tile: number; cell: number; bladesPerTuft: number; nearTileM: number; keepFar: number; fadeExtra: [number, number]; fadeAll: [number, number]; radius: number };
   acceptance: Record<string, number>;
 }
@@ -227,8 +246,46 @@ export class LightState {
   exposure = 1;
 }
 
+function smooth01(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Smooth morning-tint weight (0..1) for a 24 h clock hour (C4):
+ * fades in smoothly across 01:00–04:00, holds across dawn and morning, and fades out smoothly
+ * across 10:30–14:30 — zero step discontinuity at 12:30 noon, 22:00, or midnight wrap.
+ */
+export function morningWeightAt(hour: number): number {
+  if (!Number.isFinite(hour)) return 0;
+  const h = ((hour % 24) + 24) % 24;
+  const [in0, in1] = STYLE.morning.fadeInHour ?? [1.0, 4.0];
+  const [out0, out1] = STYLE.morning.fadeOutHour ?? [10.5, 14.5];
+  return smooth01(in0, in1, h) * (1 - smooth01(out0, out1, h));
+}
+
+/**
+ * Smooth elevation-based morning-tint weight (0..1) used when a legacy caller only supplies the
+ * boolean `morning` flag: fades in as the sun climbs toward dawn (-18°..-6°) and fades out before
+ * solar noon (34°..52°), eliminating the 12:30 and 22:00 boolean flip jumps even without an hour.
+ */
+export function morningWeightAtElev(elevDeg: number): number {
+  if (!Number.isFinite(elevDeg)) return 0;
+  const [eIn0, eIn1] = STYLE.morning.elevFadeIn ?? [-18, -6];
+  const [eOut0, eOut1] = STYLE.morning.elevFadeOut ?? [34, 52];
+  return smooth01(eIn0, eIn1, elevDeg) * (1 - smooth01(eOut0, eOut1, elevDeg));
+}
+
+let morningHourCtx: number | null = null;
+
+/** Scoped synchronous hour context so `computeLook` -> `lightAt` uses exact hour-based morning fade. */
+export function setMorningHourContext(hour: number | null): void {
+  morningHourCtx = hour !== null && Number.isFinite(hour) ? hour : null;
+}
+
 /** Light of the hour for a sun elevation in degrees (keys are sorted by elevation). */
-export function lightAt(elevDeg: number, morning: boolean, out: LightState): LightState {
+export function lightAt(elevDeg: number, morning: boolean | number, out: LightState): LightState {
   const keys = STYLE.lightKeys;
   let a = keys[0];
   let b = keys[keys.length - 1];
@@ -251,11 +308,25 @@ export function lightAt(elevDeg: number, morning: boolean, out: LightState): Lig
   }
   out.haze = a.haze + (b.haze - a.haze) * t;
   out.exposure = a.exposure + (b.exposure - a.exposure) * t;
-  if (morning) {
+  let mw = 0;
+  if (typeof morning === 'number') {
+    mw = Math.max(0, Math.min(1, morning));
+  } else if (morningHourCtx !== null) {
+    mw = morningWeightAt(morningHourCtx);
+  } else if (morning) {
+    mw = morningWeightAtElev(elevDeg);
+  }
+  if (mw > 0) {
     const m = STYLE.morning;
-    out.horizon.multiply(new THREE.Color(...m.horizon));
-    out.glow.multiply(new THREE.Color(...m.glow));
-    out.fog.multiply(new THREE.Color(...m.fog));
+    out.horizon.r *= 1 + (m.horizon[0] - 1) * mw;
+    out.horizon.g *= 1 + (m.horizon[1] - 1) * mw;
+    out.horizon.b *= 1 + (m.horizon[2] - 1) * mw;
+    out.glow.r *= 1 + (m.glow[0] - 1) * mw;
+    out.glow.g *= 1 + (m.glow[1] - 1) * mw;
+    out.glow.b *= 1 + (m.glow[2] - 1) * mw;
+    out.fog.r *= 1 + (m.fog[0] - 1) * mw;
+    out.fog.g *= 1 + (m.fog[1] - 1) * mw;
+    out.fog.b *= 1 + (m.fog[2] - 1) * mw;
   }
   return out;
 }

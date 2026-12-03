@@ -462,8 +462,11 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
   void rtDirtMasks(float amount, vec3 p, vec3 n, float height, float ao, out float dust, out float mud) {
     float brush = rtTriStroke(p, n, 0.9) - 0.5;
     float big = rtTriNoise(p, n, 2.4).r - 0.5;
-    float hem = amount * 0.62 - 0.06 + big * 0.26 + brush * 0.12;
-    mud = rtStep(hem - height, 0.006) * step(0.02, amount);
+    // Low-dirt showcase vehicles (0.05..0.15) stay free of heavy wheel-arch mud hems;
+    // mud splash only forms once dirt exceeds light road film (> 0.16) and ramps up for wrecks.
+    float mudOn = smoothstep(0.16, 0.42, amount);
+    float hem = amount * 0.62 - 0.08 + (big * 0.26 + brush * 0.12) * mix(0.25, 1.0, mudOn);
+    mud = rtStep(hem - height, 0.006) * step(0.16, amount);
     // rain runs: noise stretched down the side of the part (its own vertical), fine across, long down
     vec2 side = abs(n.x) > abs(n.z) ? p.zy : p.xy;
     float runs = texture2D(tNoise, side * vec2(1.6, 0.12)).g - 0.5;
@@ -478,9 +481,11 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     float patches = rtTriNoise(p, n, 2.2).g - 0.5;
     float ragged = rtTriStroke(p + 3.7, n, 0.7) - 0.5;
     float field = 0.48 * (1.0 - ao) + 0.32 * (1.0 - smoothstep(0.18, 0.8, height)) + patches * 0.62 + ragged * 0.16;
-    float thr = 0.9 - amount * 1.0;
-    rim = rtStep(field - thr + 0.045, 0.004) * step(0.02, amount);
-    return rtStep(field - thr, 0.004) * step(0.02, amount);
+    // Clean showcase vehicles (rust <= 0.06) remain spotless; weathered wrecks break out boldly above 0.07.
+    float thr = 0.94 - amount * 1.06;
+    float rustOn = step(0.07, amount);
+    rim = rtStep(field - thr + 0.045, 0.004) * rustOn;
+    return rtStep(field - thr, 0.004) * rustOn;
   }
   // Crust: grime caked on over years (a barn find, a wreck): whole from 0.55 or so, a dusty coat over
   // everything; thinner (a scraper's first pass), it breaks into blotches with ragged edges that keep to the
@@ -833,6 +838,21 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     float fade = 0.0;
     if (wear.z > 0.001) fade = wear.z * smoothstep(0.25, 0.75, rtTriNoise(vObj, on, 0.9).a * 0.7 + n.y * 0.4 + 0.15) * (1.0 - coatA);
     paint = mix(paint, mix(vec3(rtLuma(paint)), paint, 0.55) * 1.25 + 0.04, fade * 0.75);
+    // Clean showcase vs weathered wreck finish separation (vehicle clearcoats only; matte buildings keep PLACE_GLOSS):
+    // low-dirt/low-rust/zero-crust showcase vehicles (dirt 0.05..0.15, rust 0..0.06, crust 0, cond 0.78..0.92)
+    // read as gleaming drivable finds, while derelict roadside wrecks go dull & chalky.
+    float vehWear = fade * 0.45;
+    #ifdef RT_WEAR
+    vehWear += wear.x * 0.95 + wear.y * 1.45 + wear.w * 2.1;
+    #endif
+    float isVehGloss = smoothstep(0.35, 0.65, gloss);
+    float cleanPolish = (1.0 - smoothstep(0.34, 0.65, vehWear)) * isVehGloss * (1.0 - underRoof);
+    float wreckDull = smoothstep(0.62, 1.25, vehWear) * isVehGloss;
+    if (cleanPolish > 0.001 || wreckDull > 0.001) {
+      float lumP = rtLuma(paint);
+      paint = mix(paint, max(vec3(0.0), mix(vec3(lumP), paint, 1.1)), cleanPolish * 0.75);
+      paint = mix(paint, mix(vec3(lumP), paint, 0.76) * 0.88, wreckDull);
+    }
     // the shade tone is tuned on its own: deeper and more saturated than the lit one, cooled by the sky
     float pk = max(max(paint.r, paint.g), max(paint.b, 1e-3));
     vec3 shadeTone = paint * mix(vec3(1.0), paint / pk, 0.45) * 0.86;
@@ -856,6 +876,7 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     // facets from inside, would break up into a patchwork)
     // (and nothing of the open country at all inside a living space's box: the horizon's band across a wall's lining)
     float coat = gloss * mix(0.3, 1.0, ao) * (1.0 - fade * 0.8) * mix(0.8, 1.0, lit) * (1.0 + 0.3 * wet + 0.7 * coatWet) * (1.0 - mix(0.8, 0.97, inCabin) * underRoof);
+    coat *= mix(1.0, 1.24, cleanPolish) * (1.0 - 0.68 * wreckDull);
     // what the coat mirrors is tinted by the colour under it: the bands stay a light tone of the paint
     // (blue sky added to red reads salmon pink once it is in sRGB)
     vec3 hue = paint / pk;
@@ -868,7 +889,7 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     vec3 brightT = mix(e.bright, vec3(rtLuma(e.bright)) * hue, mix(0.82, 0.7, glare));
     col += upperT * (0.05 + 0.18 * f) * e.sky * (1.0 - e.band) * coat;
     col += brightT * (0.46 + 0.4 * f) * e.band * e.sky * coat;
-    col += e.bright * 0.3 * e.line * coat;
+    col += e.bright * (0.3 + 0.16 * cleanPolish) * e.line * coat;
     // under the horizon everything the coat mirrors is darker than the sky: the far land in a dark band
     // that deepens the colour, the ground nearer a little less — the lower body reads darker than the upper
     float under = 1.0 - e.sky;
@@ -879,16 +900,18 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     // crisp light along creases and tight curves (where the normal turns fast across the screen), on the
     // sides that face the sky: the anime edge highlight that draws a body's lines
     float crease = smoothstep(0.35, 1.2, length(fwidth(n)) * 9.0) * smoothstep(-0.2, 0.6, n.y);
-    col += (e.bright * 0.4 + uSunColor * 0.12 * lit) * crease * coat * 0.8;
+    col += (e.bright * 0.4 + uSunColor * 0.12 * lit) * crease * coat * (0.8 + 0.28 * cleanPolish);
     // Paint scatters the key light through the coat; its falloff stays soft on a flat bonnet.
     float sheen = pow(max(dot(R, uSunDir), 0.0), mix(5.0, 18.0, clamp(gloss, 0.0, 1.0)));
     vec3 sheenTint = mix(vec3(1.0), hue, 0.62);
-    col += min(uSunColor, vec3(1.25)) * sheenTint * sheen * (0.035 + 0.17 * gloss) * sh * ao * openSky * (1.0 - fade);
+    float sheenBoost = mix(1.0, 1.32, cleanPolish) * (1.0 - 0.72 * wreckDull);
+    col += min(uSunColor, vec3(1.25)) * sheenTint * sheen * (0.035 + 0.17 * gloss) * sheenBoost * sh * ao * openSky * (1.0 - fade);
     // rim: the edge turned away catches the sky (less of it under a roof); on the side the sun is, a warm
     // edge of light (the line round a car seen against the light)
-    col += (uSkyColor * 0.5 + uHorizon * 0.25) * uLook.z * pow(1.0 - ndv, 5.0) * ao * openSky * (1.0 - 0.8 * underRoof);
+    float rimScale = mix(1.0, 1.22, cleanPolish) * (1.0 - 0.55 * wreckDull);
+    col += (uSkyColor * 0.5 + uHorizon * 0.25) * uLook.z * rimScale * pow(1.0 - ndv, 5.0) * ao * openSky * (1.0 - 0.8 * underRoof);
     // (only on what faces sideways: a hood seen at a slant is not an edge)
-    col += uSunColor * 0.35 * uLook.z * pow(1.0 - ndv, 3.5) * smoothstep(0.0, 0.35, ndl) * (1.0 - smoothstep(0.45, 0.85, n.y)) * sh * ao;
+    col += uSunColor * 0.35 * uLook.z * rimScale * pow(1.0 - ndv, 3.5) * smoothstep(0.0, 0.35, ndl) * (1.0 - smoothstep(0.45, 0.85, n.y)) * sh * ao;
     // rain: each bead a drop of the deeper colour, a fleck of sky on it, its lower edge alight with the paint
     col = mix(col, deep * 0.8, bead * 0.7);
     col += paint * (sky * 0.6 + uSunColor * 0.25 * lit) * beadLight.y * 0.8;
@@ -939,10 +962,17 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     diffuse += base * uCabinLamp * (0.78 + 0.22 * n.y) * (1.0 - inCabin) * mix(0.75, 1.0, ao);
     #endif
     // a metal is what it mirrors (its gloss is how much): no white diffuse washing chrome flat
+    float metalWear = 0.0;
+    #ifdef RT_WEAR
+    metalWear = wear.x * 0.8 + wear.y * 1.5 + wear.w * 2.0;
+    #endif
+    float metalClean = (1.0 - smoothstep(0.24, 0.55, metalWear)) * smoothstep(0.35, 0.7, gloss) * (1.0 - inCabin);
+    float metalDull = smoothstep(0.45, 1.15, metalWear) * (1.0 - inCabin);
     float fres = mix(0.75, 1.0, pow(1.0 - ndv, 3.0));
-    col = mix(diffuse, env * base * mix(0.85, 1.2, contrast), clamp(gloss * mix(fres, 1.0, contrast), 0.0, 1.0)) * mix(0.45, 1.0, ao);
-    col += uSunColor * mix(0.5, 2.4, contrast) * rtSunSpot(R, uLook.y) * sh * mix(1.0, 0.5, inCabin);
-    col += uSkyColor * uLook.z * pow(1.0 - ndv, 4.0) * ao * (1.0 - inCabin) * openSky;
+    float reflMix = clamp(gloss * mix(fres, 1.0, contrast) * (1.0 - 0.55 * metalDull), 0.0, 1.0);
+    col = mix(diffuse, env * base * mix(0.85, 1.2 + 0.12 * metalClean, contrast), reflMix) * mix(0.45, 1.0, ao);
+    col += uSunColor * mix(0.5, 2.4, contrast) * mix(1.0, 1.25, metalClean) * (1.0 - 0.65 * metalDull) * rtSunSpot(R, uLook.y) * sh * mix(1.0, 0.5, inCabin);
+    col += uSkyColor * uLook.z * (1.0 - 0.5 * metalDull) * pow(1.0 - ndv, 4.0) * ao * (1.0 - inCabin) * openSky;
     // rain: beads break the mirror into drops, each with its fleck of sky
     col = mix(col, col * 0.55, bead * 0.5);
     col += (e.bright + 0.15) * fleck * 0.8;
@@ -1070,8 +1100,10 @@ const GLSL_CAR_FRAGMENT = uniformWearColorShader(headlightGlintZeroShader(/* gls
     #ifdef RT_WEAR
     // dust on the glass: a pale film over the pane, thicker toward its foot (low on the body, where the road throws
     // it and the rain runs it down), lit by the day — from the cabin a veil the light through it catches
+    // Clean showcase vehicles (dirt <= 0.15) keep crystal-clear glass; haze ramps cleanly for dusty/wrecked cars.
     float low = 1.0 - smoothstep(0.4, 0.95, height / max(uBodyHeight, 0.3));
-    float haze = wear.x * (0.3 + 0.7 * low) * (0.55 + 0.45 * rtTriNoise(vObj, on, 1.2).r);
+    float glassDirt = smoothstep(0.15, 0.4, wear.x) * wear.x;
+    float haze = glassDirt * (0.3 + 0.7 * low) * (0.55 + 0.45 * rtTriNoise(vObj, on, 1.2).r);
     float hz = min(0.85, haze * mix(1.0, 1.8, inside));
     col = mix(col, vec3(0.32, 0.28, 0.22) * (sky + uSunColor * mix(0.2, 0.35, inside)), hz);
     alpha = mix(alpha, 0.92, hz);

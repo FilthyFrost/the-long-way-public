@@ -12,9 +12,9 @@
  */
 import { DEVICE_BLURB, FRAME_BLURB, PART_BLURB, SCRAPER_BLURB, SPRAY_BLURB, TOOL_BLURB } from '../../core/modcar/blurbs';
 import { partSalvage, toolSalvage } from '../../core/modcar/crafting';
-import { countOf, freshNow, freshStage, insideMass, itemCat, itemDef, itemMass, itemName, itemVeil, MATERIALS, MATERIAL_IDS, salvageOf, stackMax, type DrinkLiquid, type FreshStage, type ItemCat, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
+import { countOf, freshNow, freshStage, insideMass, isRawUnsafe, itemCat, itemDef, itemMass, itemName, itemVeil, MATERIALS, MATERIAL_IDS, rawUnsafeEffect, rawUnsafeFood, salvageOf, stackMax, type DrinkLiquid, type FreshStage, type ItemCat, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
 import { BRAKE_HEAT, heatKindOf } from '../../core/modcar/brakeHeat';
-import { mountsFor } from '../../core/modcar/build';
+import { isRepairablePart, mountsFor } from '../../core/modcar/build';
 import { boostedCurve } from '../../core/modcar/derive';
 import { CAT_LABEL, FRAMES } from '../../core/modcar/frames';
 import { PALETTE, paintHex } from '../../core/modcar/palette';
@@ -23,6 +23,7 @@ import { TYRE_STAGES, tyreStage } from '../../core/modcar/tyres';
 import { COFFEE_QUENCH, MILK_FOOD, MILK_WATER } from '../../core/modcar/vitals';
 import { BUFFS } from '../../core/v3/cooking/buffs';
 import { formatTemp, formatTempDelta } from '../../core/modcar/units';
+import { ND_BAT_REPAIR } from '../../core/v3/nd/items';
 import { DECK, tapeOf } from '../../core/v3/nd/tapes';
 import { BATTERY, chargeLeft } from '../../core/v3/nd/battery';
 import { partDef, PARTS } from '../../core/modcar/parts';
@@ -32,20 +33,22 @@ import { engineHeatOf, HEAT_SHUTDOWN, HEAT_UNLOCK } from '../../core/modcar/syst
 import { SCRAPERS, TOOL_INFO, toolCoolantRatio, toolName, type Tool } from '../../core/modcar/tools';
 import { BAIT_MAX_USES, baitUsesLeft, SPOON_MAX_USES } from '../../core/v3/fishing/lite/items';
 import { itemCoolantRatio } from '../../core/v3/nd/water';
-import type { Category, FuelType, PartDef, PartInstance, Text } from '../../core/modcar/types';
+import { batteryCapShare, CANONICAL_FUEL, LEGACY_FUELS, mergeLegacyFuel, type Category, type FuelType, type PartDef, type PartInstance, type Text } from '../../core/modcar/types';
 import type { GarageDevice } from './garageStub';
 import { itemNow } from './itemTime';
 import { seatCushion } from './seatShake';
 import type { ModVehicle } from './vehicle';
 
 /** what a bar is filled with (its colour) */
-export type Tone = 'petrol' | 'diesel' | 'mix2t' | 'water' | 'oil' | 'charge' | 'good' | 'mid' | 'bad';
+export type Tone = FuelType | 'alcohol' | 'water' | 'oil' | 'charge' | 'good' | 'mid' | 'bad';
 
 export interface CardBar {
   label: string;
   /** filled share 0…1 is value / max */
   value: number;
   max: number;
+  /** optional effective ceiling in the same units as value/max (e.g. battery capacity share 0.1…1, B7) */
+  cap?: number;
   /** the numbers beside it ("7.9 / 20 L") */
   text: string;
   tone: Tone;
@@ -147,10 +150,58 @@ const GROUP: Partial<Record<Category, [string, CardIcon]>> = {
   radio: ['电气', 'electric'],
 };
 
-export const FUEL_ZH: Record<FuelType, string> = { petrol: '汽油', diesel: '柴油', mix2t: '混合油' };
-/** Compact crosshair/card fuel-type badges ([汽油] / [柴油] / [混油]) for engines & fuel tanks (Milestone 3 §7.1) */
-export const FUEL_BADGE: Record<FuelType, string> = { petrol: '[汽油]', diesel: '[柴油]', mix2t: '[混油]' };
-const FUEL_BADGE_TONE: Record<FuelType, 'note' | 'warn' | 'meme'> = { petrol: 'note', diesel: 'warn', mix2t: 'meme' };
+export const FUEL_ZH: Record<FuelType, string> = Object.fromEntries(LEGACY_FUELS.map((k) => [k, '汽油'])) as Record<FuelType, string>;
+/** Unified petrol badge ([汽油]) for engines & fuel tanks (v10: 100% unified petrol) */
+export const FUEL_BADGE: Record<FuelType, string> = Object.fromEntries(LEGACY_FUELS.map((k) => [k, '[汽油]'])) as Record<FuelType, string>;
+const FUEL_BADGE_TONE: Record<FuelType, 'note'> = Object.fromEntries(LEGACY_FUELS.map((k) => [k, 'note'])) as Record<FuelType, 'note'>;
+
+/** Tyre condition / tread percentage 0…100 (flat -> 0, else clamped tread/cond, B4). */
+export function tyreCondPct(inst: PartInstance): number {
+  if (inst.flat) return 0;
+  const raw = inst.tread !== undefined && Number.isFinite(inst.tread) ? inst.tread : Number.isFinite(inst.cond) ? inst.cond : 1;
+  return Math.round(Math.max(0, Math.min(1, raw)) * 100);
+}
+
+/** Concise Chinese tyre condition label ("69%" or "爆胎 (0%)", B4). */
+export function tyreCondText(inst: PartInstance): string {
+  return inst.flat ? '爆胎 (0%)' : `${tyreCondPct(inst)}%`;
+}
+
+/** Clean before -> after comparison row for tyre swaps (B4). */
+export function tyreCompareRow(incoming: PartInstance, current: PartInstance | null): CardRow {
+  const nextPct = tyreCondPct(incoming);
+  const curPct = current ? tyreCondPct(current) : -1;
+  const tone: CardRow['tone'] =
+    incoming.flat && !current?.flat
+      ? 'bad'
+      : curPct < 0
+        ? nextPct > 0
+          ? 'good'
+          : 'bad'
+        : nextPct > curPct
+          ? 'good'
+          : nextPct < curPct
+            ? 'bad'
+            : undefined;
+  return {
+    label: '胎纹成色',
+    from: current ? tyreCondText(current) : '无胎',
+    value: tyreCondText(incoming),
+    tone,
+  };
+}
+
+/** Action prompt text for swapping a held tyre onto a mounted or loose rim ("换上 <b>公路胎</b> 69%（车上 45%）", B4). */
+export function tyreSwapPrompt(incoming: PartInstance, current: PartInstance, where: 'car' | 'ground' = 'car'): string {
+  const name = partDef(incoming.part).name.zh;
+  const hostWord = where === 'car' ? '车上' : '钢圈上';
+  return `换上 <b>${name}</b> ${tyreCondText(incoming)}（${hostWord} ${tyreCondText(current)}）`;
+}
+
+/** Completion toast text after swapping off a tyre ("换下 公路胎 45%", B4). */
+export function tyreSwapDone(removed: PartInstance): string {
+  return `换下 ${partDef(removed.part).name.zh} ${tyreCondText(removed)}`;
+}
 
 /** Human-readable torque tier label + peak N·m badge for engines (alerts heavy-vehicle swap limits) */
 export function engineTorqueTier(peakNm: number): { tier: string; badge: string } {
@@ -196,7 +247,7 @@ function badgesOf(def: PartDef): ItemCard['badges'] {
 
 /** the vehicles a part goes on ("方糖、骡子"), or where it goes when it is not on a mount of its own */
 function fitsOf(def: PartDef): string {
-  if (def.cat === 'tire') return '装在带胎的车轮上';
+  if (def.cat === 'tire') return '要装在钢圈上';
   if (def.cat === 'turbo') {
     const engines = PARTS.filter((p) => p.engine?.turbo).map((p) => p.name.zh);
     return engines.length ? `装在 ${engines.join('、')} 上` : '';
@@ -205,17 +256,16 @@ function fitsOf(def: PartDef): string {
   return names.length ? names.join('、') : '';
 }
 
-/** the fuel in a tank (or a jerrycan's) as a bar of its kinds */
+/** the fuel in a tank (or a jerrycan's) as a unified petrol bar (merges any legacy fuel fields losslessly) */
 export function fuelBar(label: string, fuel: Partial<Record<FuelType, number>>, max: number): CardBar {
-  const kinds = (['petrol', 'diesel', 'mix2t'] as FuelType[]).filter((k) => (fuel[k] ?? 0) > 0.005);
-  const total = kinds.reduce((s, k) => s + (fuel[k] ?? 0), 0);
+  const total = mergeLegacyFuel(fuel).petrol ?? 0;
   return {
     label,
     value: total,
     max,
     text: `${L(total)} / ${L(max)} L`,
-    tone: kinds.length === 1 ? kinds[0] : 'petrol',
-    parts: kinds.map((k) => ({ tone: k, value: fuel[k] ?? 0, text: `${L(fuel[k] ?? 0)} L ${FUEL_ZH[k]}` })),
+    tone: CANONICAL_FUEL,
+    parts: total > 0.005 ? [{ tone: CANONICAL_FUEL, value: total, text: `${L(total)} L ${FUEL_ZH[CANONICAL_FUEL]}` }] : [],
   };
 }
 
@@ -297,6 +347,8 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
   const blurb = PART_BLURB[def.id];
   const catLabel = CAT_LABEL[def.cat].zh;
   const subKind = def.rim ? '钢圈' : def.tire ? '轮胎' : '';
+  const rawState = inst.sub.tire?.cond ?? inst.cond;
+  const safeState = Number.isFinite(rawState) ? Math.max(0, Math.min(1, rawState)) : def.battery ? 1 : undefined;
   const card: ItemCard = {
     key: `part:${inst.uid}:${inst.part}:${inst.sub.tire?.part ?? ''}:${inst.sub.turbo?.part ?? ''}`,
     icon,
@@ -305,7 +357,7 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
     stars: blurb?.stars ?? 0,
     level: partLevel(blurb?.stars ?? 0),
     // (a wheel's is its tyre's: what wears, and what a tyre repair kit mends)
-    state: inst.sub.tire?.cond ?? inst.cond,
+    state: safeState,
     badges: badgesOf(def),
     blurb: blurb?.zh ?? '',
     rows: [],
@@ -332,16 +384,16 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
     card.badges.splice(
       insertAt,
       0,
-      { text: FUEL_BADGE[e.fuel], tone: FUEL_BADGE_TONE[e.fuel] },
+      { text: FUEL_BADGE[CANONICAL_FUEL], tone: FUEL_BADGE_TONE[CANONICAL_FUEL] },
       { text: tq.badge, tone: peakNm >= 220 ? 'stock' : 'note' },
     );
     row(`${p.kw.toFixed(0)} kW`, '最大功率');
     row(`${peakNm} N·m（${tq.tier}）`, '峰值扭矩');
-    row(FUEL_BADGE[e.fuel], e.fuel === 'mix2t' ? '燃料 · 汽油里要掺机油' : '燃料');
+    row(FUEL_BADGE[CANONICAL_FUEL], '燃料');
     row(e.cooling === 'water' ? '水冷' : '风冷', e.cooling === 'water' ? '要装散热器、加水' : '不用水箱');
     if (e.turbo) card.badges.push({ text: turbo ? `已装涡轮：${turbo.name.zh}` : '能装涡轮', tone: 'note' });
     if (e.oilL > 0) card.bars.push({ label: '机油', value: inst.fluids.oilL ?? 0, max: e.oilL, text: `${L(inst.fluids.oilL ?? 0)} / ${L(e.oilL)} L`, tone: 'oil' });
-    else card.notes.push({ text: '二冲程：不用加机油，机油掺在汽油里', tone: 'info' });
+    else card.notes.push({ text: '二冲程：不用加机油，直接加汽油即可', tone: 'info' });
     const heat = engineHeatOf(inst);
     const heatPct = Math.round(heat);
     const colour = heat < 50 ? '#55cf6a' : heat < 75 ? '#f0b43a' : heat < 90 ? '#f28b3c' : '#ff6b5a';
@@ -368,38 +420,47 @@ export function partCard(inst: PartInstance, ctx: PartContext = {}): ItemCard {
   }
   if (def.radiator) {
     const r = def.radiator;
+    if (!isRepairablePart(def)) {
+      card.badges.push({ text: '不可修理', tone: 'warn' });
+      row('不可修理，需更换', '维护方式', 'bad');
+    }
     row(`${r.coolKw} kW`, '散热能力（车速快时）');
     const cL = inst.fluids.coolantL ?? 0;
     const cMix = cL > 0.01 ? Math.max(0, Math.min(1, inst.fluids.coolantMix ?? 0)) : 0;
     const cPct = Math.max(1, Math.min(100, Math.round(cMix * 100)));
     const cText = cMix > 1e-4 ? `${L(cL)} / ${L(r.coolantL)} L · 冷却液 ${cPct}%` : `${L(cL)} / ${L(r.coolantL)} L`;
     card.bars.push({ label: '冷却液', value: cL, max: r.coolantL, text: cText, tone: 'water' });
+    if (!isRepairablePart(def)) {
+      card.notes.push({ text: '不可修理，需更换；优先加冷却液可减少蒸发与老化', tone: 'warn' });
+    }
+    if (inst.cond <= 0.35) {
+      card.notes.push({ text: '水箱已严重老化漏水：请尽快更换新水箱', tone: 'warn' });
+    }
   }
   if (def.battery) {
-    const c = inst.fluids.charge ?? 0;
-    row(`${def.battery.kWh} kWh`, '容量');
-    card.bars.push({ label: '电量', value: c, max: 1, text: pct(c), tone: 'charge' });
+    const cond = Number.isFinite(inst.cond) ? Math.max(0, Math.min(1, inst.cond)) : 1;
+    const cap = batteryCapShare(cond);
+    const rawCharge = Number.isFinite(inst.fluids.charge) ? inst.fluids.charge! : 0;
+    const c = Math.max(0, Math.min(cap, rawCharge));
+    const effKwh = def.battery.kWh * cap;
+    if (def.battery.deepCycle) card.badges.push({ text: '深循环 · 损耗减半', tone: 'stock' });
+    row(`${def.battery.kWh} kWh`, '额定容量');
+    row(`${pct(cap)}（${effKwh.toFixed(2)} kWh）`, '有效电量上限', cap < 0.35 ? 'bad' : cap >= 0.7 ? 'good' : undefined);
+    card.bars.push(
+      { label: '电量', value: c, max: 1, cap, text: `${pct(c)} / 上限 ${pct(cap)}`, tone: c < 0.2 ? 'bad' : 'charge' },
+      { label: '耐久上限', value: cond, max: 1, text: `${pct(cond)}（上限 ${pct(cap)}）`, tone: condTone(cond) },
+    );
+    if (cap <= 0.2) {
+      card.notes.push({ text: `电瓶严重老化（上限仅 ${pct(cap)}）：需使用电瓶维修包或更换`, tone: 'warn' });
+    } else if (cond < 0.6) {
+      card.notes.push({ text: '耐久衰减限制充电上限：可用电瓶维修包恢复 +50%', tone: 'info' });
+    }
   }
   if (def.fuelTank) {
     const fuel = inst.fluids.fuel ?? {};
-    const kinds = (['petrol', 'diesel', 'mix2t'] as FuelType[]).filter((k) => (fuel[k] ?? 0) > 0.005);
     const insertAt = ctx.mount ? 1 : 0;
-    if (ctx.engineFuel) {
-      card.badges.splice(insertAt, 0, { text: `需加 ${FUEL_BADGE[ctx.engineFuel]}`, tone: FUEL_BADGE_TONE[ctx.engineFuel] });
-      row(FUEL_BADGE[ctx.engineFuel], '适配油品');
-      if (kinds.some((k) => k !== ctx.engineFuel)) {
-        card.notes.push({ text: `油箱含非匹配油品（当前引擎需 ${FUEL_BADGE[ctx.engineFuel]}）`, tone: 'warn' });
-      }
-    } else if (kinds.length > 0) {
-      card.badges.splice(
-        insertAt,
-        0,
-        ...kinds.map((k) => ({ text: FUEL_BADGE[k], tone: FUEL_BADGE_TONE[k] })),
-      );
-      row(kinds.map((k) => FUEL_BADGE[k]).join(' / '), '当前油品');
-    } else {
-      card.badges.splice(insertAt, 0, { text: '[汽油]/[柴油]/[混油]', tone: 'note' });
-    }
+    card.badges.splice(insertAt, 0, { text: ctx.engineFuel ? `需加 ${FUEL_BADGE[CANONICAL_FUEL]}` : FUEL_BADGE[CANONICAL_FUEL], tone: FUEL_BADGE_TONE[CANONICAL_FUEL] });
+    row(FUEL_BADGE[CANONICAL_FUEL], ctx.engineFuel ? '适配油品' : '适用油品');
     card.bars.push(fuelBar('油量', fuel, def.fuelTank.litres));
   }
   if (def.exhaust) {
@@ -538,7 +599,7 @@ export function toolCard(t: Tool): ItemCard {
                 ? '油桶（冷却液）'
                 : `油桶（冷却液 ${crPct}%）`
               : '油桶（清水）'
-            : `油桶（${FUEL_ZH[t.fuel ?? 'petrol']}）`
+            : `油桶（${FUEL_ZH[CANONICAL_FUEL]}）`
         : t.kind === 'bottle' && hasCoolant && l > 0.01
           ? fullCoolant
             ? '冷却液壶'
@@ -578,7 +639,7 @@ export function toolCard(t: Tool): ItemCard {
         card.notes.push({ text: '装的是清水：可浇花、倒水或给散热器加水', tone: 'ok' });
       }
     } else {
-      card.bars.push(fuelBar('液体含量', { [t.fuel ?? 'petrol']: l }, info.capacity));
+      card.bars.push(fuelBar('液体含量', { [CANONICAL_FUEL]: l }, info.capacity));
     }
     card.rows.push({ value: `${info.rate} L/秒`, label: '倒得多快' });
   } else if (t.kind === 'bottle') {
@@ -641,7 +702,7 @@ const DRINK_ZH: Record<DrinkLiquid, string> = {
 
 /** the colour of a drink's bar */
 export function drinkTone(liquid: DrinkLiquid): Tone {
-  return liquid === 'water' || liquid === 'milk' ? 'water' : liquid === 'beer' || liquid === 'spirit' || liquid === 'alcohol' ? 'mix2t' : liquid === 'coffee' || liquid === 'cola' ? 'oil' : liquid === 'soda' ? 'petrol' : 'charge';
+  return liquid === 'water' || liquid === 'milk' ? 'water' : liquid === 'beer' || liquid === 'spirit' || liquid === 'alcohol' ? 'alcohol' : liquid === 'coffee' || liquid === 'cola' ? 'oil' : liquid === 'soda' ? 'petrol' : 'charge';
 }
 
 /** what the recycler gives for it, in words ("10 废料 · 3 元件"), or '' for nothing */
@@ -846,25 +907,63 @@ export function itemCard(inst: ItemInstance, nowS: number = itemNow()): ItemCard
   const each = stacks ? '（每个）' : '';
   if (stacks) card.rows.push({ value: `${n} 个`, label: `一叠（最多 ${d.stack} 个）` });
   if (inst.q !== undefined) card.rows.push({ value: `${inst.q} 星`, label: '品质', stars: inst.q });
-  if (d.eat && d.cat !== 'meal' && (d.eat.food > 0 || d.eat.hp > 0)) {
-    if (d.eat.food > 0) card.rows.push({ value: `+${d.eat.food}`, label: `饱腹${each}`, tone: 'good' });
-    if (d.eat.hp > 0) card.rows.push({ value: `+${d.eat.hp}`, label: `生命${each}`, tone: 'good' });
-  }
-  if (d.eat?.effect === 'warm1' || d.eat?.effect === 'warm2') card.notes.push({ text: `吃完身上暖和一阵（${d.eat.effect === 'warm2' ? '5' : '3'} 分钟）`, tone: 'ok' });
-  if (d.eat?.effect === 'sick1' || d.eat?.effect === 'sick2') card.notes.push({ text: '生吃会闹肚子：煮熟后安全', tone: 'warn' });
-  if (d.eat?.water && d.cat !== 'meal') {
-    if (d.eat.water > 0) card.rows.push({ value: `+${d.eat.water}`, label: `解渴${each}`, tone: 'good' });
-    else card.rows.push({ value: `${d.eat.water}`, label: `口渴${each}`, tone: 'bad' });
-  }
-  if (d.eat?.temp && d.cat !== 'meal') {
-    card.rows.push({ value: formatTempDelta(d.eat.temp), label: '体温', tone: 'good' });
-  }
-  if (d.eat?.cure) card.notes.push({ text: '缓解闹肚子', tone: 'ok' });
-  if (d.eat?.buffs?.length && d.cat !== 'meal') {
-    for (const bf of d.eat.buffs) {
-      const def = BUFFS[bf.id];
-      if (def) card.rows.push({ value: `${bf.sec}秒`, label: `超能力 · ${def.name.zh}`, tone: 'good' });
+  if (d.eat && d.cat !== 'meal') {
+    const rawUnsafe = isRawUnsafe(d);
+    const effFood = rawUnsafe ? rawUnsafeFood(d.eat.food) : d.eat.food;
+    const effHp = rawUnsafe ? Math.min(0, d.eat.hp) : d.eat.hp;
+    const effEffect = rawUnsafe ? rawUnsafeEffect(d.eat.effect) : d.eat.effect;
+    if (effFood > 0) {
+      card.rows.push(
+        rawUnsafe
+          ? { value: `+${effFood}`, label: `生吃饱腹${each}（仅 30%）`, tone: 'bad' }
+          : { value: `+${effFood}`, label: `饱腹${each}`, tone: 'good' },
+      );
     }
+    if (effHp > 0) card.rows.push({ value: `+${effHp}`, label: `生命${each}`, tone: 'good' });
+    else if (effHp < 0) card.rows.push({ value: `${effHp}`, label: `生命${each}`, tone: 'bad' });
+    if (!rawUnsafe && (effEffect === 'warm1' || effEffect === 'warm2')) {
+      card.notes.push({ text: `吃完身上暖和一阵（${effEffect === 'warm2' ? '5' : '3'} 分钟）`, tone: 'ok' });
+    }
+    if (effEffect === 'sick2') {
+      const warn =
+        d.id === 'fly_agaric'
+          ? '剧毒：生吃会重度闹肚子/中毒（慎食）'
+          : d.id === 'ing_spoiled' || d.id === 'forage_spoiled'
+            ? '已变质：食用会重度闹肚子'
+            : rawUnsafe
+              ? '生吃会重度闹肚子（仅 30% 饱腹）：煮熟后安全'
+              : '食用会重度闹肚子';
+      card.notes.push({ text: warn, tone: 'warn' });
+    } else if (effEffect === 'sick1') {
+      card.notes.push({
+        text: rawUnsafe
+          ? '生吃会闹肚子（3 分钟双倍口渴、半体力回复，仅 30% 饱腹）：煮熟后安全'
+          : '食用会闹肚子（3 分钟双倍口渴、半体力回复）',
+        tone: 'warn',
+      });
+    }
+    if (d.eat.water) {
+      if (d.eat.water > 0) card.rows.push({ value: `+${d.eat.water}`, label: `解渴${each}`, tone: 'good' });
+      else card.rows.push({ value: `${d.eat.water}`, label: `口渴${each}`, tone: 'bad' });
+    }
+    if (!rawUnsafe && d.eat.temp) {
+      card.rows.push({ value: formatTempDelta(d.eat.temp), label: '体温', tone: 'good' });
+    }
+    if (!rawUnsafe && d.eat.cure) card.notes.push({ text: '缓解闹肚子', tone: 'ok' });
+    if (!rawUnsafe && d.eat.buffs?.length) {
+      for (const bf of d.eat.buffs) {
+        const def = BUFFS[bf.id];
+        if (def) card.rows.push({ value: `${bf.sec}秒`, label: `超能力 · ${def.name.zh}`, tone: 'good' });
+      }
+    }
+  }
+  if (d.id === ND_BAT_REPAIR) {
+    card.rows.push({ value: '+50%', label: '电瓶耐久上限', tone: 'good' });
+    card.rows.push({ value: '一次性', label: '使用次数' });
+    card.notes.push({ text: '对准电瓶长按使用：恢复 +50% 耐久上限并清理外壳脏锈', tone: 'ok' });
+  } else if (d.id === 'nd_charger') {
+    card.rows.push({ value: '+65%', label: '电瓶充电（不超上限）', tone: 'good' });
+    card.notes.push({ text: '仅补充电量，不恢复耐久上限', tone: 'info' });
   }
   if (d.drink) {
     const l = inst.litres ?? 0;
@@ -1096,8 +1195,7 @@ export function vehicleCard(v: ModVehicle): ItemCard {
     foot: { mass: d.mass, cond: b.cond },
   };
   if (d.engine) {
-    const ef = d.engine.engine!.fuel;
-    card.badges.push({ text: FUEL_BADGE[ef], tone: FUEL_BADGE_TONE[ef] });
+    card.badges.push({ text: FUEL_BADGE[CANONICAL_FUEL], tone: FUEL_BADGE_TONE[CANONICAL_FUEL] });
   }
   const at = (cat: Category): PartInstance | null => {
     const m = frame.mounts.find((mm) => mm.cat === cat && b.parts[mm.id]);
@@ -1116,14 +1214,33 @@ export function vehicleCard(v: ModVehicle): ItemCard {
     card.bars.push({ label: '冷却液', value: rad.fluids.coolantL ?? 0, max, text: `${L(rad.fluids.coolantL ?? 0)} / ${L(max)} L`, tone: 'water' });
   }
   const bat = at('battery');
-  if (bat) card.bars.push({ label: '电瓶', value: bat.fluids.charge ?? 0, max: 1, text: pct(bat.fluids.charge ?? 0), tone: 'charge' });
+  if (bat) {
+    const cap = batteryCapShare(bat.cond);
+    const ch = Math.max(0, Math.min(cap, Number.isFinite(bat.fluids.charge) ? bat.fluids.charge! : 0));
+    card.bars.push({
+      label: '电瓶',
+      value: ch,
+      max: 1,
+      cap,
+      text: cap < 0.995 ? `${pct(ch)} / 上限 ${pct(cap)}` : pct(ch),
+      tone: ch < 0.2 ? 'bad' : 'charge',
+    });
+  }
   // what it still needs: the blocking problems first, then what it will suffer from
   const block = [...crankProblems(b), ...runProblems(b).filter((p) => p.severity === 'block'), ...driveProblems(b)];
   const warn = [...runProblems(b).filter((p) => p.severity === 'warn'), ...warnings(b)];
   for (const p of block.slice(0, 3)) card.notes.push({ text: p.text.zh, tone: 'warn' });
   if (block.length > 3) card.notes.push({ text: `还有 ${block.length - 3} 个问题`, tone: 'warn' });
-  if (!block.length) card.notes.push({ text: '能开', tone: 'ok' });
-  for (const p of warn.slice(0, block.length ? 1 : 2)) card.notes.push({ text: p.text.zh, tone: 'info' });
+  const isLimp = v.sys.limp || (!!eng && eng.cond <= 0);
+  if (isLimp) card.notes.push({ text: '发动机磨损严重（跛行限速 26 km/h）', tone: 'warn' });
+  if (!block.length && !isLimp) card.notes.push({ text: '能开', tone: 'ok' });
+  const shownWarn = warn.slice(0, block.length ? 1 : 2);
+  for (const p of shownWarn) card.notes.push({ text: p.text.zh, tone: 'info' });
+  const noLever = v.sys.missingGearLever || warn.some((p) => p.code === 'no_gearlever');
+  if (noLever && !shownWarn.some((p) => p.code === 'no_gearlever')) {
+    const glWarn = warn.find((p) => p.code === 'no_gearlever');
+    card.notes.push({ text: glWarn ? glWarn.text.zh : '没有挡杆：可自动前进换挡，无法倒车/驻车', tone: 'info' });
+  }
   return card;
 }
 
@@ -1131,19 +1248,37 @@ export function vehicleCard(v: ModVehicle): ItemCard {
  * A part held up to a mount: the vehicle as it is against the vehicle with the part on it (stats.ts
  * compare), and what would come off into the hands.
  */
-export function fitCard(v: ModVehicle, mountLabel: string, inst: PartInstance, lines: StatLine[]): ItemCard {
+export function fitCard(v: ModVehicle, mountLabel: string, inst: PartInstance, lines: StatLine[], current?: PartInstance | null): ItemCard {
   const frame = v.view.frame;
+  const def = partDef(inst.part);
   const s = (x: StatLine['before']): string => (typeof x === 'string' ? x : x.zh);
+  const rows: CardRow[] = lines
+    .filter((l) => l.note || s(l.before) !== s(l.after))
+    .map((l) => (l.note ? { value: s(l.after), label: l.label.zh } : { value: s(l.after), from: s(l.before), label: l.label.zh, tone: l.better > 0 ? 'good' : l.better < 0 ? 'bad' : undefined }));
+  // B4: always display tyre condition/tread comparison even when swapping identical tyre models (or losing a tyre to a bare rim)
+  if (def.cat === 'tire' || def.cat === 'rim') {
+    const newTire = def.cat === 'tire' ? inst : (inst.sub.tire ?? null);
+    let curTire: PartInstance | null = null;
+    if (current !== undefined) {
+      curTire = current ? (partDef(current.part).cat === 'tire' ? current : (current.sub.tire ?? null)) : null;
+    } else {
+      const m = frame.mounts.find((mm) => mm.id === mountLabel || mm.label.zh === mountLabel || mm.label.en === mountLabel);
+      const onHub = m ? v.build.parts[m.id] : undefined;
+      curTire = onHub ? (partDef(onHub.part).cat === 'tire' ? onHub : (onHub.sub.tire ?? null)) : null;
+    }
+    if (newTire) rows.unshift(tyreCompareRow(newTire, curTire));
+    else if (curTire) rows.unshift({ label: '胎纹成色', from: tyreCondText(curTire), value: '无胎', tone: 'bad' });
+  }
   const card: ItemCard = {
     key: `fit:${v.build.uid}:${mountLabel}:${inst.uid}`,
     icon: 'car',
     cat: `装上之后 · ${frame.name.zh}的${mountLabel}`,
-    name: partDef(inst.part).name.zh,
+    name: def.name.zh,
     stars: 0,
     badges: [],
     blurb: '',
     // (only what it changes)
-    rows: lines.filter((l) => l.note || s(l.before) !== s(l.after)).map((l) => (l.note ? { value: s(l.after), label: l.label.zh } : { value: s(l.after), from: s(l.before), label: l.label.zh, tone: l.better > 0 ? 'good' : l.better < 0 ? 'bad' : undefined })),
+    rows,
     bars: [],
     // (what stops it going on is said when the button is pressed, not here: docs/V3/plan/prompts.md §五)
     notes: [],

@@ -75,9 +75,9 @@ describe('Two-Layer Emergent Cooking Engine', () => {
     expect(steak.dish?.id).toBe('steak');
     expect(steak.zh).toBe('香煎牛排');
     expect(steak.stars).toBeGreaterThanOrEqual(3);
-    // v8 FIX-5: rawSum * (1.35 + 0.10 * unique) cap — FOOD.beef.food(16) -> round(16 * 1.45) = 23
-    expect(steak.food).toBeGreaterThan(16);
-    expect(steak.food).toBeLessThanOrEqual(24);
+    // v10 compact 3x survival: cooked dishes span 45–95 satiety (beating 16–34 canned goods) while 1-garlic anti-alchemy stays <= 8
+    expect(steak.food).toBeGreaterThanOrEqual(45);
+    expect(steak.food).toBeLessThanOrEqual(80);
     expect(steak.buffs.some((b) => b.id === 'sturdy')).toBe(true);
     // 1 clove of garlic soup <= 8 food even if perfect
     expect(cook({ way: 'boil', items: ['garlic'], done: 1, cut: 1, seasoned: true }).food).toBeLessThanOrEqual(8);
@@ -128,13 +128,12 @@ describe('Two-Layer Emergent Cooking Engine', () => {
     }
   });
 
-  it('burst durations follow ★1–★5 pacing (45s–90s) and magic lobster hits ★5 with FIX-5 capped food & dual buffs', () => {
+  it('burst durations follow ★1–★5 v10 pacing (90s–180s) and magic lobster hits ★5 with capped 95 food & dual buffs', () => {
     const lobsterFeast = cook({ way: 'fry', items: ['lobster', 'butter', 'garlic'], done: 1 });
     expect(lobsterFeast.stars).toBe(5);
-    // FOOD: lobster(18) + butter(12) + garlic(4) = 34, unique = 3 -> cap = round(34 * 1.65) = 56
-    expect(lobsterFeast.food).toBeGreaterThanOrEqual(52);
-    expect(lobsterFeast.food).toBeLessThanOrEqual(58);
-    expect(lobsterFeast.buffs.some((b) => b.sec >= 85 && b.sec <= 115)).toBe(true);
+    expect(lobsterFeast.food).toBeGreaterThanOrEqual(85);
+    expect(lobsterFeast.food).toBeLessThanOrEqual(95);
+    expect(lobsterFeast.buffs.some((b) => b.sec >= 135 && b.sec <= 180)).toBe(true);
     expect(lobsterFeast.buffs.some((b) => b.id === 'lucky')).toBe(true);
 
     // Only burnt, undercooked, or toxic fail

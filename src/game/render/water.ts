@@ -112,12 +112,34 @@ export function waterMaterial(planar = false): THREE.ShaderMaterial {
         float nv = max(dot(n, V), 0.0);
         float fres = 0.05 + 0.95 * pow(1.0 - nv, 4.0);
         vec3 R = reflect(-V, n);
-        // long horizontal strokes: the reflection is smeared along the way the camera looks. One direction
-        // for the whole frame — the line of sight of each pixel, taken against world coordinates
-        // kilometres from their origin, turned the strokes into a fine hatching far off
-        vec2 look = -vec2(viewMatrix[0][2], viewMatrix[2][2]);
-        look = look / max(length(look), 1e-4);
-        float streak = (rtNoiseAt(vec2(dot(w, vec2(look.y, -look.x)) * 0.6, dot(w, look) * 0.045) + drift * 0.2, 14.0).a - 0.5) * 0.16 * (1.0 - frozen);
+        // C7: painterly broken horizontal reflection strokes in orthogonal world-space eye-to-water
+        // polar coordinates (azimuth, sqrt-radial distance) — zero viewMatrix/camera-yaw dependence,
+        // compass-isotropic (no diagonal Jacobian singularity at any heading), and seam-free across
+        // 360° via dual opposite-cut even-harmonic atan blending.
+        vec2 relXZ = vPos.xz - cameraPosition.xz;
+        float horiz = length(relXZ);
+        vec2 rayDir = horiz > 1e-4 ? relXZ / horiz : vec2(1.0, 0.0);
+        float footFade = smoothstep(0.35, 2.5, horiz);
+        vec2 camW = rtWorldXZ(cameraPosition);
+        // Dual opposite-cut azimuths in [0, 1): for any EVEN repeat count K, u1 and u2 differ by exact
+        // integer K/2 so RepeatWrapping samples the identical field while keeping branch cuts opposite.
+        float az1 = atan(rayDir.y, rayDir.x) * 0.15915494;
+        float az2 = atan(-rayDir.y, -rayDir.x) * 0.15915494;
+        float seamMix = smoothstep(-0.18, 0.18, rayDir.x);
+        float rad = sqrt(horiz + 4.0);
+        vec2 camPhase = rtUV(camW, 256.0);
+        vec2 driftPhase = rtUV(drift, 64.0) * 0.35;
+        // Broad horizontal strokes (low azimuth freq K=2, higher radial freq) + finer broken shimmer (K=6)
+        vec2 uv1A = vec2(az1 * 2.0, rad * 0.42) + camPhase + driftPhase;
+        vec2 uv1B = vec2(az2 * 2.0, rad * 0.42) + camPhase + driftPhase;
+        float nBroad = mix(texture2D(tNoise, uv1B).a, texture2D(tNoise, uv1A).a, seamMix);
+        vec2 uv2A = vec2(az1 * 6.0, rad * 0.95) - camPhase * 0.5 + driftPhase * 0.7;
+        vec2 uv2B = vec2(az2 * 6.0, rad * 0.95) - camPhase * 0.5 + driftPhase * 0.7;
+        float nFineRaw = mix(texture2D(tNoise, uv2B).g, texture2D(tNoise, uv2A).g, seamMix);
+        // Distance-based anti-aliasing (purely world-distance dependent so camera yaw rotation changes nothing)
+        float fineKeep = 1.0 - smoothstep(140.0, 380.0, horiz);
+        float nStreak = nBroad * 0.65 + mix(0.5, nFineRaw, fineKeep) * 0.35;
+        float streak = (nStreak - 0.5) * 0.16 * footFade * (1.0 - frozen);
         R = normalize(R + vec3(0.0, streak * (0.4 + near), 0.0));
         vec3 sky = rtSkyMirror(R);
         // far off, under the far shore, the water takes the dark of the land beyond it, in broken strokes

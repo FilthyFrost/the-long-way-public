@@ -13,8 +13,8 @@
  *                     star), a first-aid box (30), and by itself when one is well: fed and watered over six tenths,
  *                     neither cold nor hot nor ill, 1 every four minutes. So a bed, a good meal and warm clothes
  *                     are what mend one; a tin and a bottle only keep one going.
- *   stamina 100       sprinting −6/s, a jump −12; back at +7.5/s two seconds after the last of them
- *   food 100          −0.0219/s (76 minutes); water 100 −0.0287/s (58 minutes), half again as fast in hot air
+ *   stamina 100       sprinting −6/s, a jump −12; back at +7.5/s two seconds after the last of them (0.5× while ill)
+ *   food 100          −0.0658/s (~25.3 min, 3× compact pace); water 100 −0.0862/s (~19.3 min), faster in hot air & 2× while ill
  *   energy 100        awake −0.0222/s: under 20 (an hour on) one is sleepy — yawns, the view dims now and then, the
  *                     steering slower — never more than that; sitting still in a seat brings it back slowly, coffee
  *                     at once (40 a mug) and halves the loss for half an hour, sleep to the full
@@ -23,8 +23,8 @@
  *                     a coat in the desert is a bad thing to wear); between the two it comes back to 37.5, quickly
  *                     from the cold (0.3 °C/s), in under a minute from the heat (0.05 °C/s); water drunk cools a hot
  *                     body 2 °C a litre
- *   ill               something bad eaten (spoiled, raw, a poisonous mushroom): health off as above, sick up every
- *                     90 s (60 s badly), food and water with it; four (eight) minutes, or the stomach pills
+ *   ill               something bad eaten (spoiled, raw, a poisonous mushroom): 2× thirst burn, 0.5× stamina regen,
+ *                     health off as above, sick up every 90 s (60 s badly); three (eight) minutes, or the stomach pills
  *   hurt              a blow of over 8: a limp for five minutes; a bandage or painkillers end it
  *
  * Dead with no life left, or no health left.
@@ -106,6 +106,10 @@ export interface VitalsRules {
   coldMul?: number;
   /** difficulty extreme-temp / injury damage multiplier (default 1) */
   hurtMul?: number;
+  /** thirst drain multiplier while ill with sick1/sick2 (D3 diarrhea; default 2) */
+  sickThirstMult?: number;
+  /** stamina regen multiplier while ill with sick1/sick2 (D3 diarrhea; default 0.5) */
+  sickStaminaK?: number;
 }
 
 /** Tier-1 body temperature warning thresholds (°C; milestone3 §9.2) */
@@ -118,6 +122,10 @@ export const MAX_COOL = 0.10;
 export const MAX_HEAT = 0.04;
 export const WET_COLD_BASE = 16;
 export const WET_SHIFT_CAP = 8;
+/** D3 unified raw-food diarrhea duration (s), thirst burn multiplier, and stamina regen multiplier */
+export const SICK1_S = 180;
+export const SICK_THIRST_MULT = 2;
+export const SICK_STAMINA_K = 0.5;
 
 export const VITALS: VitalsRules = {
   hpMax: 100,
@@ -126,8 +134,8 @@ export const VITALS: VitalsRules = {
   jumpCost: 12,
   staminaBack: 7.5,
   staminaDelay: 2,
-  foodDrain: 100 / (76 * 60),
-  waterDrain: 100 / (58 * 60),
+  foodDrain: (100 / (76 * 60)) * 3,
+  waterDrain: (100 / (58 * 60)) * 3,
   starveHp: 1,
   starveEvery: 6,
   thirstHp: 1,
@@ -172,6 +180,8 @@ export const VITALS: VitalsRules = {
   sleepCapBed: 5,
   coldMul: 1,
   hurtMul: 1,
+  sickThirstMult: SICK_THIRST_MULT,
+  sickStaminaK: SICK_STAMINA_K,
 };
 
 /** what lasts a while */
@@ -194,7 +204,7 @@ export const EFFECT_ZH: Record<VitalEffect, string> = {
 };
 
 /** how long each lasts when it starts (s); frozen and heat-struck last while the body is */
-const EFFECT_S: Record<VitalEffect, number> = { drunk: 30, energy: 30, sick1: 240, sick2: 480, warm1: 180, warm2: 300, hypo: 0, heat: 0, wet: 60, hurt: 300, pain: 300, rested: 600, awake: 1800 };
+const EFFECT_S: Record<VitalEffect, number> = { drunk: 30, energy: 30, sick1: SICK1_S, sick2: 480, warm1: 180, warm2: 300, hypo: 0, heat: 0, wet: 60, hurt: 300, pain: 300, rested: 600, awake: 1800 };
 
 /** what took health: the mark at the bar's grey end */
 export type HealthLoss = 'sick' | 'cold' | 'heat' | 'poison';
@@ -343,6 +353,15 @@ export interface VitalsEvents {
 }
 
 function add(v: Vitals, e: VitalEffect, s = EFFECT_S[e]): void {
+  if (e === 'sick1' && has(v, 'sick2')) {
+    // D3: applying sick1 must NEVER downgrade an active sick2 (e.g. fly_agaric / nd_mushroom);
+    // only retain a trailing sick1 timer if it would outlast the remaining sick2 duration.
+    if (s > (v.effects.sick2 ?? 0)) v.effects.sick1 = Math.max(v.effects.sick1 ?? 0, s);
+    return;
+  }
+  if (e === 'sick2' && (v.effects.sick1 ?? 0) <= s) {
+    delete v.effects.sick1;
+  }
   v.effects[e] = Math.max(v.effects[e] ?? 0, s);
 }
 
@@ -404,7 +423,8 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   const warmAt = R.warmAbove ?? warmAbove;
   if (v.spawnSafe && v.spawnSafe > 0) v.spawnSafe = Math.max(0, v.spawnSafe - dt);
   const safe = (v.spawnSafe ?? 0) > 0;
-  // stamina: spent sprinting and jumping, back two seconds after (−25% regen in Tier-1/Tier-2 cold or warm stress)
+  const ill = has(v, 'sick1') || has(v, 'sick2');
+  // stamina: spent sprinting and jumping, back two seconds after (−25% regen in Tier-1/Tier-2 thermal stress, 0.5× while ill)
   if (inp.sprinting && v.stamina > 0) {
     v.stamina = Math.max(0, v.stamina - R.sprintCost * (m?.sprintK ?? 1) * dt);
     v.rest = 0;
@@ -415,8 +435,9 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   }
   if (!inp.sprinting && !inp.jumped) v.rest += dt;
   const thermalStamK = v.temp < chillyAt || v.temp > warmAt ? 0.75 : 1;
+  const sickStamK = ill ? (R.sickStaminaK ?? SICK_STAMINA_K) : 1;
   if (v.rest >= R.staminaDelay) {
-    v.stamina = Math.min(R.staminaMax, v.stamina + R.staminaBack * (m ? m.staminaK : 1) * thermalStamK * dt);
+    v.stamina = Math.min(R.staminaMax, v.stamina + R.staminaBack * (m ? m.staminaK : 1) * thermalStamK * sickStamK * dt);
   }
   // effective felt temperature: air + sun exposure (immune during post-revive protection) - wind chill
   if (inp.rain) add(v, 'wet');
@@ -431,13 +452,14 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
   const hot = !cold && effC > hotLine;
   const dHot = hot ? effC - hotLine : 0;
   const dCold = cold ? coldLine - effC : 0;
-  // continuous heat thirst multiplier (1.0x..3.0x) + Tier-1 warm body mild thirst (+15% when temp > 38.5°C)
+  // continuous heat thirst multiplier (1.0x..3.0x) + Tier-1 warm body mild thirst (+15% when temp > 38.5°C) + D3 2× ill thirst burn
   const heatThirstMult = hot ? 1 + Math.min(2.0, 0.08 * dHot) : 1;
   const warmThirstMult = v.temp > warmAt ? 1.15 : 1;
   const thirstThermMult = Math.min(3.0, heatThirstMult * warmThirstMult);
+  const sickThirstK = ill ? (R.sickThirstMult ?? SICK_THIRST_MULT) : 1;
   const restDrainK = rested ? 0.85 : 1;
   v.food = Math.max(0, v.food - R.foodDrain * (m ? m.foodK : 1) * restDrainK * dt);
-  v.water = Math.max(0, v.water - R.waterDrain * (m ? m.waterK * (effC > HOT_AIR ? m.heatWaterK : 1) : 1) * thirstThermMult * restDrainK * dt);
+  v.water = Math.max(0, v.water - R.waterDrain * (m ? m.waterK * (effC > HOT_AIR ? m.heatWaterK : 1) : 1) * thirstThermMult * sickThirstK * restDrainK * dt);
   // (sleep mechanic removed 2026-11-27: energy stays full, no drowsy state)
   v.energy = 100;
   // what a meal or a drink is still giving (in-place compaction: zero per-frame array allocations at 240fps)
@@ -591,7 +613,6 @@ export function stepVitals(v: Vitals, inp: VitalsInput, R: VitalsRules = VITALS)
     if (actualDelta > 0) v.thermalCapLoss = (v.thermalCapLoss ?? 0) + actualDelta;
   }
   // ill: health off now and then, and sick up the odd time (twice as often badly)
-  const ill = has(v, 'sick1') || has(v, 'sick2');
   if (ill && !safe) {
     const bad = has(v, 'sick2') ? 2 : 1;
     v.ticks.sick += dt;
@@ -880,8 +901,10 @@ export function sleep(v: Vitals, hours: number, R: VitalsRules = VITALS, seconds
     v.hp = Math.min(v.cap, v.hp + 4 * hours);
     clampThermalCapLoss(v, R);
   }
-  v.food = Math.max(0, v.food - R.foodDrain * 0.5 * s);
-  v.water = Math.max(0, v.water - R.waterDrain * 0.5 * s);
+  const foodFloor = Math.min(v.food, 15);
+  const waterFloor = Math.min(v.water, 15);
+  v.food = Math.max(foodFloor, v.food - R.foodDrain * 0.5 * s);
+  v.water = Math.max(waterFloor, v.water - R.waterDrain * 0.5 * s);
   v.stamina = R.staminaMax;
   for (const k of Object.keys(v.effects) as VitalEffect[]) {
     if (k === 'hypo' || k === 'heat' || k === 'hurt' || k === 'sick1' || k === 'sick2') continue;

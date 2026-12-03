@@ -11,13 +11,13 @@ import { NO_ENGINE, type AxleSpec, type VehicleSpec } from '../vehicle/spec';
 import { AXLE_CATS, stockBuild, stockTireFor } from './build';
 import { frameDef, hubsOf } from './frames';
 import { midHeight, partGeo } from './geo';
-import { partDef } from './parts';
-import type { Build, Category, FrameDef, MountDef, PartDef, PartInstance, SuspensionStats, V3 } from './types';
+import { FUEL_BURN_SCALE, partDef } from './parts';
+import { CANONICAL_FUEL, mergeLegacyFuel, type Build, type Category, type FrameDef, type MountDef, type PartDef, type PartInstance, type SuspensionStats, type V3 } from './types';
 
 const G = 9.81;
 export const DRIVER_KG = 75;
 export const SURFACE_N = 7;
-export const FUEL_KG_PER_L: Record<string, number> = { petrol: 0.74, diesel: 0.84, mix2t: 0.75 };
+export const FUEL_KG_PER_L: Record<string, number> = { [CANONICAL_FUEL]: 0.74 };
 /** a flat tyre keeps this share of its sidewall */
 const FLAT_SIDEWALL = 0.45;
 /** extra drag area for each panel missing on an enclosed body (m²) */
@@ -75,6 +75,8 @@ export interface Derived {
   steerPull: number;
   engine: PartDef | null;
   gearbox: PartDef | null;
+  /** true when a gear lever is installed on the frame (forward gears still auto-shift without one; B9) */
+  hasGearLever: boolean;
   fuelTankL: number;
   peakKw: number;
   peakRpm: number;
@@ -106,17 +108,11 @@ const CG_UP: Partial<Record<PartDef['cat'], number>> = {
 };
 
 function fuelLitres(inst: PartInstance): number {
-  const f = inst.fluids.fuel;
-  if (!f) return 0;
-  return (f.petrol ?? 0) + (f.diesel ?? 0) + (f.mix2t ?? 0);
+  return mergeLegacyFuel(inst.fluids.fuel).petrol ?? 0;
 }
 
 function fuelKg(inst: PartInstance): number {
-  const f = inst.fluids.fuel;
-  if (!f) return 0;
-  let kg = 0;
-  for (const [k, l] of Object.entries(f)) kg += (l ?? 0) * (FUEL_KG_PER_L[k] ?? 0.75);
-  return kg;
+  return fuelLitres(inst) * FUEL_KG_PER_L[CANONICAL_FUEL];
 }
 
 /** every mass in the vehicle with where it sits (frame model space): frame, parts, fluids and the driver */
@@ -602,7 +598,7 @@ export function derive(build: Build): Derived {
       centerX: (frontX + rearX) / 2 - cg.x,
     },
     eye: { x: eyeModel.x - cg.x, y: eyeModel.y - cg.y, z: eyeModel.z - cg.z },
-    fuel: { tankL: tank?.def.fuelTank?.litres ?? 0, lPerKWh: e?.lPerKWh ?? 1.5, idleLph: e?.idleLph ?? 0 },
+    fuel: { tankL: tank?.def.fuelTank?.litres ?? 0, lPerKWh: e?.lPerKWh ?? 1.5 * FUEL_BURN_SCALE, idleLph: e?.idleLph ?? 0 },
   };
   if (single) spec.balance = { assist: 1 };
   // the axle radius follows the fitted wheels: an empty hub grinds on its drum at the frame's own scale
@@ -659,6 +655,7 @@ export function derive(build: Build): Derived {
     steerPull,
     engine: engine?.def ?? null,
     gearbox: gearbox?.def ?? null,
+    hasGearLever: lever !== null,
     fuelTankL: tank?.def.fuelTank?.litres ?? 0,
     peakKw,
     peakRpm,
@@ -677,16 +674,13 @@ function wheelSidewall(w: DerivedWheel): number {
   return (t?.sidewall ?? 0.12) * profile * (w.flat ? FLAT_SIDEWALL : 1);
 }
 
-/** litres of fuel in a build's tank, by type */
-export function tankFuel(build: Build): { total: number; petrol: number; diesel: number; mix2t: number } {
+/** litres of unified petrol in a build's tank (merges any legacy fuel keys losslessly) */
+export function tankFuel(build: Build): { total: number; petrol: number } {
   const frame = frameDef(build.frame);
   const m = frame.mounts.find((mm) => mm.cat === 'fuelTank');
   const inst = m ? build.parts[m.id] : undefined;
-  const f = inst?.fluids.fuel ?? {};
-  const petrol = f.petrol ?? 0;
-  const diesel = f.diesel ?? 0;
-  const mix2t = f.mix2t ?? 0;
-  return { total: petrol + diesel + mix2t, petrol, diesel, mix2t };
+  const petrol = mergeLegacyFuel(inst?.fluids.fuel).petrol ?? 0;
+  return { total: petrol, petrol };
 }
 
 export { fuelLitres };

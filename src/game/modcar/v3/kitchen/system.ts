@@ -30,6 +30,7 @@ import {
 } from '../../../../core/v3/kitchen/kit';
 import { FISH } from '../../../../core/v3/fishing/lite/fish';
 import { fishKitchenFood, fishOfItem, typicalKg } from '../../../../core/v3/fishing/lite/items';
+import { fuelLabelZh } from '../../../../core/v3/nd/fuel';
 import { isCleanWaterVessel, isCoolantContaminated, toolCoolantRatio, type Vessel } from '../../../../core/v3/nd/water';
 import { heldVessel, LIQUID, openingsOf } from '../../nd/vessel';
 import { markerOf } from '../../nd/kit';
@@ -99,8 +100,7 @@ export function inspectPotLiquidHeld(held: NonNullable<Held>): PotLiquidInspect 
         return { ok: false, reason: 'coolant', why: POT_COOLANT_MSG };
       }
       if (tl.kind === 'jerrycan' && !tl.water && (tl.litres ?? 0) > 1e-4) {
-        const f = tl.fuel === 'diesel' ? '柴油' : tl.fuel === 'mix2t' ? '混合油' : '汽油';
-        return { ok: false, reason: 'fuel', why: `油桶里装的是${f}，不能倒入汤锅（先长按 F 倒空）` };
+        return { ok: false, reason: 'fuel', why: `油桶里装的是${fuelLabelZh()}，不能倒入汤锅（先长按 F 倒空）` };
       }
       const v = heldVessel(held);
       if (v && isCleanWaterVessel(v)) {

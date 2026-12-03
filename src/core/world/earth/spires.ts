@@ -113,12 +113,14 @@ function footOf(world: World, tp: TerrainPoint, x: number, z: number, r: number)
 function plan(world: World, p: EarthPiece, rc: Recipe, tp: TerrainPoint, st: SpineSample): Spire[] {
   const out: Spire[] = [];
   const key = (world.seed | 0) ^ Math.imul(p.index + 7, 0x2545f491);
-  const n = Math.floor((p.end - p.start) / SPACING);
+  const compact = world.rules.version >= 10 && p.end - p.start < 4500;
+  const spacing = compact ? 105 : SPACING;
+  const n = Math.floor((p.end - p.start) / spacing);
   const lerp = (a: readonly [number, number], t: number): number => a[0] + (a[1] - a[0]) * t;
   for (let i = 1; i < n; i++) {
     const q = (j: number): number => hash(key, i * 31 + j);
     if (q(0) > rc.share) continue;
-    const s = p.start + (i + 0.7 * (q(1) - 0.5)) * SPACING;
+    const s = p.start + (i + 0.7 * (q(1) - 0.5)) * spacing;
     world.spine.at(s, st);
     let side: number;
     let shore = 0;
@@ -221,8 +223,9 @@ function plan(world: World, p: EarthPiece, rc: Recipe, tp: TerrainPoint, st: Spi
   // coast so that the road looks through it ("海蚀柱与拱")
   if (rc.kind === 'stack' && rc.share > 0.5) {
     const q = (j: number): number => hash(key, 9001 + j);
-    if (q(0) < 0.6) {
-      for (let tries = 0; tries < 6; tries++) {
+    if (q(0) < (compact ? 0.72 : 0.6)) {
+      const archTries = compact ? 8 : 6;
+      for (let tries = 0; tries < archTries; tries++) {
         const s = p.start + (0.2 + 0.6 * q(1 + tries)) * (p.end - p.start);
         const c = world.sea.seaAt(s);
         if (!c) continue;

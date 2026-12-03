@@ -21,7 +21,8 @@ import type { SaveSlice } from '../../../../core/kernel/slices';
 import { hash2 } from '../../../../core/math/rng';
 import { itemDef, type DrinkLiquid } from '../../../../core/modcar/items';
 import { curvesFor, v8Curve } from '../../../../core/modcar/v8Curves';
-import type { Text } from '../../../../core/modcar/types';
+import { CANONICAL_FUEL, type Text } from '../../../../core/modcar/types';
+import { fuelLabelZh } from '../../../../core/v3/nd/fuel';
 import {
   catchRain,
   flowWhy,
@@ -453,11 +454,8 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       seen.add(l);
       l.device = true;
       if (this.lying.has(l)) continue;
-      // (found where a place laid it: by where, the same every visit; v8/v9 gates large vessel fill by versioned vesselFill curve)
-      const fillChance =
-        ctx.world && ctx.world.rules.version >= 8
-          ? Math.min(1, v8Curve(curvesFor(ctx.world.rules.version).vesselFill, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
-          : 1;
+      // (found where a place laid it: by where, the same every visit; v8/v9/v10 gates large vessel fill by versioned vesselFill curve)
+      const fillChance = this.vesselFillChance(ctx, l.x);
       if (l.item && foundFill(l.item, hash2(Math.round(l.x * 20), Math.round(l.z * 20), seed), fillChance)) this.rev = -1;
       const open = openingsOf(l);
       const rainMin = (l.item && VESSELS[l.item.item]?.rainMin) || 0;
@@ -480,14 +478,18 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     }
   }
 
+  /** Versioned large-vessel / pump fill scale (`V10_VESSEL_FILL` in World v10, `V9`/`V8` in earlier versioned worlds, 1 in legacy). */
+  private vesselFillChance(ctx: GameContext, x: number): number {
+    const ver = ctx.world?.rules.version ?? 0;
+    if (!ctx.world || ver < 8) return 1;
+    return Math.min(1, v8Curve(curvesFor(ver).vesselFill, ctx.world.spine.sAtX(x)) * (ctx.supplyScale?.() ?? 1));
+  }
+
   private addPump(l: Loose, seed: number): void {
     // (a pump is known by where it stands: Nomad Drive's fixture key)
     const key = `${Math.round(l.x * 10)},${Math.round(l.z * 10)}`;
     const ctx = this.ctx!;
-    const fillScale =
-      ctx.world && ctx.world.rules.version >= 8
-        ? Math.min(1, v8Curve(curvesFor(ctx.world.rules.version).vesselFill, ctx.world.spine.sAtX(l.x)) * (ctx.supplyScale?.() ?? 1))
-        : 1;
+    const fillScale = this.vesselFillChance(ctx, l.x);
     const start = Math.max(PUMP_MIN_L, pumpFound(seed, hashStr(key), fillScale));
     const p: Pump = {
       l,
@@ -842,10 +844,9 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
       if (tl.kind === 'jerrycan') {
         const isCool = toolCoolantRatio(tl) > 1e-4;
         const isW = !!tl.water && !isCool;
-        const f = tl.fuel ?? 'petrol';
-        const fuelLabel = f === 'diesel' ? '柴油' : f === 'mix2t' ? '混合油' : '汽油';
-        const colour = isCool ? 0x36d6a8 : isW ? LIQUID.water.hex : f === 'diesel' ? 0xd9c23c : f === 'mix2t' ? 0xc77ddb : 0xff9a2a;
-        const tone: Tone = isCool ? 'charge' : isW ? 'water' : f;
+        const fuelLabel = fuelLabelZh();
+        const colour = isCool ? 0x36d6a8 : isW ? LIQUID.water.hex : 0xff9a2a;
+        const tone: Tone = isCool ? 'charge' : isW ? 'water' : CANONICAL_FUEL;
         return {
           name: isCool ? '油桶 · 冷却液' : isW ? '油桶 · 水' : `油桶 · ${fuelLabel}`,
           liquidLabel: isCool ? '冷却液' : isW ? '水' : fuelLabel,
@@ -867,6 +868,7 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
               return true;
             }
             tl.litres = Math.round(next * 1000) / 1000;
+            if (!isW && !isCool) tl.fuel = CANONICAL_FUEL;
             return false;
           },
         };
@@ -1118,9 +1120,12 @@ export class NdWater implements System<GameContext>, InteractSource, SolidSource
     if (this.activeLock) {
       if (!heldDown || !this.heldV()) this.activeLock = null;
     }
-    // the one in the hands, first seen: as it was found (by its own id)
+    // the one in the hands, first seen: as it was found (by its own id, respecting versioned vesselFill curve)
     const h = ctx.player.held;
-    if (h?.kind === 'item' && VESSELS[h.item.item]?.found && !h.item.state?.found) foundFill(h.item, hashStr(h.item.uid));
+    if (h?.kind === 'item' && VESSELS[h.item.item]?.found && !h.item.state?.found) {
+      const px = ctx.seated ? ctx.seated.sim.px : ctx.player.walker?.x ?? 0;
+      foundFill(h.item, hashStr(h.item.uid), this.vesselFillChance(ctx, px));
+    }
     // the rain on what is left out
     const rain = ctx.env.state.rain ?? 0;
     for (const ly of this.lying.values()) {

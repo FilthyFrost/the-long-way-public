@@ -1,17 +1,28 @@
 /**
- * The things one works on a vehicle with (docs/MODCAR.md §5.3): a jerrycan of petrol or diesel, a
- * bottle of water for the radiator, a can of oil, a spray can (one colour, three sizes, so much paint in it:
+ * The things one works on a vehicle with (docs/MODCAR.md §5.3): a jerrycan of unified petrol, a
+ * bottle of water or coolant for the radiator, a can of oil, a spray can (one colour, three sizes, so much paint in it:
  * paint.ts, §16), a sponge, a cleaning scraper (made at the bench, §14), a wire brush — and what each does
  * when it is held up to the right place and the button is held.
  * A tank that is not a vehicle's (the generator's) takes a can's fuel the same way (FuelTank). The sponge, the
  * scrapers and the brush clean (CLEANERS, §15): each pass over a surface takes off so much of the dirt, the
  * crust and the rust, in a band as wide as the tool, and wears the tool down by the area it went over.
  */
+import { BAT_REPAIR_COND, isRepairablePart, NON_REPAIRABLE_CATS, repairBattery } from './build';
 import { frameDef } from './frames';
 import { partDef } from './parts';
 import { PALETTE } from './palette';
 import { SPRAY_TIERS, sprayLeft, sprayTier } from './paint';
-import type { Build, FuelType, PartInstance, Text } from './types';
+import { CANONICAL_FUEL, mergeLegacyFuel, normalizeFuelType, type Build, type FuelType, type PartInstance, type Text, type UnifiedFuelType } from './types';
+
+export { BAT_REPAIR_COND, isRepairablePart, NON_REPAIRABLE_CATS, repairBattery };
+
+/** Item id of the one-use battery repair kit (+50% permanent durability ceiling, B7) */
+export const ND_BAT_REPAIR_ID = 'nd_bat_repair';
+
+/** Apply a battery repair kit (`nd_bat_repair`, +50% permanent `cond` & visual refresh, B7) to a battery instance. */
+export function applyBatteryRepairKit(inst: PartInstance, amount = BAT_REPAIR_COND): boolean {
+  return repairBattery(inst, amount);
+}
 
 export type ToolKind = 'jerrycan' | 'bottle' | 'oilcan' | 'spray' | 'sponge' | 'scraper' | 'brush';
 
@@ -182,10 +193,8 @@ export function wearCleaner(t: Tool, area: number): number {
   return t.life;
 }
 
-const FUEL_NAME: Record<FuelType, Text> = {
-  petrol: { zh: '汽油', en: 'petrol' },
-  diesel: { zh: '柴油', en: 'diesel' },
-  mix2t: { zh: '混合油', en: 'two-stroke mix' },
+const FUEL_NAME: Record<UnifiedFuelType, Text> = {
+  [CANONICAL_FUEL]: { zh: '汽油', en: 'petrol' },
 };
 
 let n = 0;
@@ -210,6 +219,7 @@ export function newTool(kind: ToolKind, o: Partial<Tool> = {}): Tool {
   // (a spray can: a medium one, cherry red, full, unless said otherwise — a can found lying about is not full: paint.ts sprayFound)
   const spray = kind === 'spray' ? { tier: o.tier ?? 2, colour: o.colour ?? 13, paint: o.paint ?? SPRAY_TIERS[o.tier ?? 2].capacity } : {};
   const tool: Tool = { uid: `t${n.toString(36)}`, kind, litres: o.litres ?? TOOL_INFO[kind].capacity, ...(kind === 'scraper' ? { tier: o.tier ?? 1 } : {}), ...spray, ...(cleans ? { life: 1 } : {}), ...o };
+  if (kind === 'jerrycan' && !tool.water) tool.fuel = normalizeFuelType(o.fuel);
   if (o.coolantRatio !== undefined) setToolCoolant(tool, o.coolantRatio);
   else if (o.coolant && (tool.litres ?? 0) > 0.001) tool.coolantRatio = 1;
   return tool;
@@ -230,7 +240,7 @@ export function toolName(t: Tool, lang: 'zh' | 'en' = 'zh'): string {
       }
       return `${base}（${lang === 'zh' ? '水' : 'water'} ${l.toFixed(1)} L）`;
     }
-    return `${base}（${FUEL_NAME[t.fuel ?? 'petrol'][lang]} ${l.toFixed(0)} L）`;
+    return `${base}（${FUEL_NAME[CANONICAL_FUEL][lang]} ${l.toFixed(0)} L）`;
   }
   if (t.kind === 'bottle') {
     const l = t.litres ?? 0;
@@ -258,36 +268,37 @@ export interface FuelTank {
 }
 
 export function tankLitres(t: FuelTank): number {
-  return (t.fuel.petrol ?? 0) + (t.fuel.diesel ?? 0) + (t.fuel.mix2t ?? 0);
+  return mergeLegacyFuel(t.fuel).petrol ?? 0;
 }
 
-/** pour a jerrycan into such a tank for dt seconds (litres moved) */
+/** pour a jerrycan into such a tank for dt seconds (litres moved; unified petrol) */
 export function pourTank(can: Tool, tank: FuelTank, dt: number): number {
-  if (can.kind !== 'jerrycan' || can.water) return 0;
-  const l = Math.min(can.litres ?? 0, TOOL_INFO.jerrycan.rate * dt, tank.capacity - tankLitres(tank));
-  if (l <= 0) return 0;
-  const k = can.fuel ?? 'petrol';
-  tank.fuel[k] = (tank.fuel[k] ?? 0) + l;
+  if (can.kind !== 'jerrycan' || can.water || !(dt > 0)) return 0;
+  const cur = tankLitres(tank);
+  const l = Math.min(can.litres ?? 0, TOOL_INFO.jerrycan.rate * dt, tank.capacity - cur);
+  if (!(l > 0)) return 0;
+  tank.fuel = { [CANONICAL_FUEL]: cur + l };
+  can.fuel = CANONICAL_FUEL;
   can.litres = (can.litres ?? 0) - l;
   if (can.litres <= 0.001) can.litres = 0;
   return l;
 }
 
-/** draw a tank's fuel back into a jerrycan for dt seconds: an empty can takes the kind there is most of */
+/** draw a tank's fuel back into a jerrycan for dt seconds (unified petrol) */
 export function siphonTank(can: Tool, tank: FuelTank, dt: number): number {
-  if (can.kind !== 'jerrycan') return 0;
+  if (can.kind !== 'jerrycan' || !(dt > 0)) return 0;
   if (can.water && (can.litres ?? 0) > 0.01) return 0;
-  const f = tank.fuel;
+  const cur = tankLitres(tank);
   if ((can.litres ?? 0) <= 0.01) {
     delete can.water;
     setToolCoolant(can, 0);
-    const most = (['petrol', 'diesel', 'mix2t'] as FuelType[]).reduce((a, k) => ((f[k] ?? 0) > (f[a] ?? 0) ? k : a), 'petrol' as FuelType);
-    if ((f[most] ?? 0) > 0) can.fuel = most;
+    if (cur > 0) can.fuel = CANONICAL_FUEL;
   }
-  const k = can.fuel ?? 'petrol';
-  const l = Math.min(TOOL_INFO.jerrycan.capacity - (can.litres ?? 0), TOOL_INFO.jerrycan.rate * SIPHON_RATE * dt, f[k] ?? 0);
-  if (l <= 0) return 0;
-  f[k] = (f[k] ?? 0) - l;
+  const l = Math.min(TOOL_INFO.jerrycan.capacity - (can.litres ?? 0), TOOL_INFO.jerrycan.rate * SIPHON_RATE * dt, cur);
+  if (!(l > 0)) return 0;
+  const rem = Math.max(0, cur - l);
+  tank.fuel = rem > 1e-6 ? { [CANONICAL_FUEL]: rem } : {};
+  can.fuel = CANONICAL_FUEL;
   can.litres = (can.litres ?? 0) + l;
   return l;
 }
@@ -301,15 +312,14 @@ export function tankUse(can: Tool, tank: FuelTank): { in: { can: boolean; why?: 
       out: { can: false, why: { zh: '油桶里装的是水', en: 'Contains water' } },
     };
   }
-  const room = tank.capacity - tankLitres(tank);
+  const cur = tankLitres(tank);
+  const room = tank.capacity - cur;
   const pin = (can.litres ?? 0) <= 0.01 ? { can: false, why: { zh: '油桶空了', en: 'The can is empty' } } : room <= 0.05 ? { can: false, why: { zh: '油箱满了', en: 'The tank is full' } } : { can: true };
-  const k = (can.litres ?? 0) > 0.01 ? (can.fuel ?? 'petrol') : null;
-  const there = k ? (tank.fuel[k] ?? 0) : tankLitres(tank);
   const pout =
     (can.litres ?? 0) >= TOOL_INFO.jerrycan.capacity - 0.02
       ? { can: false, why: { zh: '油桶满了', en: 'The can is full' } }
-      : there <= 0.01
-        ? { can: false, why: k && tankLitres(tank) > 0.01 ? { zh: `油箱里没有${FUEL_NAME[k].zh}`, en: `No ${FUEL_NAME[k].en} in the tank` } : { zh: '油箱是空的', en: 'The tank is empty' } }
+      : cur <= 0.01
+        ? { can: false, why: { zh: '油箱是空的', en: 'The tank is empty' } }
         : { can: true };
   return { in: pin, out: pout };
 }
@@ -334,7 +344,7 @@ export function toolUse(t: Tool, build: Build): { where: 'fuelTank' | 'radiator'
     const room = partDef(tank.part).fuelTank!.litres - fuelIn(tank);
     if ((t.litres ?? 0) <= 0) return { where: 'fuelTank', word: { zh: '加油', en: 'Refuel' }, can: false, why: { zh: '油桶空了', en: 'The can is empty' } };
     if (room <= 0.05) return { where: 'fuelTank', word: { zh: '加油', en: 'Refuel' }, can: false, why: { zh: '油箱满了', en: 'The tank is full' } };
-    return { where: 'fuelTank', word: { zh: `加${FUEL_NAME[t.fuel ?? 'petrol'].zh}`, en: `Pour ${FUEL_NAME[t.fuel ?? 'petrol'].en}` }, can: true };
+    return { where: 'fuelTank', word: { zh: `加${FUEL_NAME[CANONICAL_FUEL].zh}`, en: `Pour ${FUEL_NAME[CANONICAL_FUEL].en}` }, can: true };
   }
   if (t.kind === 'bottle') {
     const rad = instOf(build, 'radiator');
@@ -356,22 +366,22 @@ export function toolUse(t: Tool, build: Build): { where: 'fuelTank' | 'radiator'
 }
 
 function fuelIn(tank: PartInstance): number {
-  const f = tank.fluids.fuel ?? {};
-  return (f.petrol ?? 0) + (f.diesel ?? 0) + (f.mix2t ?? 0);
+  return mergeLegacyFuel(tank.fluids.fuel).petrol ?? 0;
 }
 
 /** pour for dt seconds; returns the litres moved (0 when there is nothing to do) */
 export function pour(t: Tool, build: Build, dt: number): number {
+  if (!(dt > 0)) return 0;
   const info = TOOL_INFO[t.kind];
   const want = Math.min(t.litres ?? 0, info.rate * dt);
-  if (want <= 0) return 0;
+  if (!(want > 0)) return 0;
   if (t.kind === 'jerrycan') {
     if (t.water) {
       const rad = instOf(build, 'radiator');
       if (!rad) return 0;
       const room = partDef(rad.part).radiator!.coolantL - (rad.fluids.coolantL ?? 0);
       const l = Math.min(want, room);
-      if (l <= 0) return 0;
+      if (!(l > 0)) return 0;
       const was = rad.fluids.coolantL ?? 0;
       const mix = rad.fluids.coolantMix ?? 0;
       rad.fluids.coolantL = was + l;
@@ -386,12 +396,12 @@ export function pour(t: Tool, build: Build, dt: number): number {
     }
     const tank = instOf(build, 'fuelTank');
     if (!tank) return 0;
-    const room = partDef(tank.part).fuelTank!.litres - fuelIn(tank);
+    const cur = fuelIn(tank);
+    const room = partDef(tank.part).fuelTank!.litres - cur;
     const l = Math.min(want, room);
-    if (l <= 0) return 0;
-    const f = (tank.fluids.fuel ??= {});
-    const k = t.fuel ?? 'petrol';
-    f[k] = (f[k] ?? 0) + l;
+    if (!(l > 0)) return 0;
+    tank.fluids.fuel = { [CANONICAL_FUEL]: cur + l };
+    t.fuel = CANONICAL_FUEL;
     t.litres = (t.litres ?? 0) - l;
     if (t.litres <= 0.001) t.litres = 0;
     return l;
@@ -401,7 +411,7 @@ export function pour(t: Tool, build: Build, dt: number): number {
     if (!rad) return 0;
     const room = partDef(rad.part).radiator!.coolantL - (rad.fluids.coolantL ?? 0);
     const l = Math.min(want, room);
-    if (l <= 0) return 0;
+    if (!(l > 0)) return 0;
     // (what is in it a mix of water and coolant: exact volumetric conservation)
     const was = rad.fluids.coolantL ?? 0;
     const mix = rad.fluids.coolantMix ?? 0;
@@ -419,7 +429,7 @@ export function pour(t: Tool, build: Build, dt: number): number {
     if (!eng) return 0;
     const cap = partDef(eng.part).engine!.oilL;
     const l = Math.min(want, cap - (eng.fluids.oilL ?? 0));
-    if (l <= 0) return 0;
+    if (!(l > 0)) return 0;
     eng.fluids.oilL = (eng.fluids.oilL ?? 0) + l;
     t.litres = (t.litres ?? 0) - l;
     return l;
@@ -434,14 +444,14 @@ export function tankRoomOf(build: Build): number | null {
   return Math.max(0, partDef(tank.part).fuelTank!.litres - fuelIn(tank));
 }
 
-/** so many litres of a fuel straight into a vehicle's tank (a filling station's pump): what went in */
+/** so many litres of unified petrol straight into a vehicle's tank (a filling station's pump): what went in */
 export function pumpInto(build: Build, fuel: FuelType, litres: number): number {
   const tank = instOf(build, 'fuelTank');
   if (!tank || !(litres > 0)) return 0;
-  const l = Math.min(litres, partDef(tank.part).fuelTank!.litres - fuelIn(tank));
+  const cur = fuelIn(tank);
+  const l = Math.min(litres, partDef(tank.part).fuelTank!.litres - cur);
   if (l <= 0) return 0;
-  const f = (tank.fluids.fuel ??= {});
-  f[fuel] = (f[fuel] ?? 0) + l;
+  tank.fluids.fuel = { [normalizeFuelType(fuel)]: cur + l };
   return l;
 }
 
@@ -457,10 +467,8 @@ export function siphonUse(t: Tool, build: Build): { can: boolean; why?: Text } {
       return (instOf(build, 'radiator')?.fluids.coolantL ?? 0) > 0.01 ? { can: true } : { can: false, why: { zh: '散热器里没有水', en: 'No water in the radiator' } };
     }
     const tank = instOf(build, 'fuelTank');
-    const f = tank?.fluids.fuel ?? {};
-    const k = (t.litres ?? 0) > 0.01 ? (t.fuel ?? 'petrol') : null;
-    const there = k ? (f[k] ?? 0) : fuelIn(tank ?? ({ fluids: {} } as PartInstance));
-    if (there <= 0.01) return { can: false, why: k && fuelIn(tank ?? ({ fluids: {} } as PartInstance)) > 0.01 ? { zh: `油箱里没有${FUEL_NAME[k].zh}`, en: `No ${FUEL_NAME[k].en} in the tank` } : { zh: '油箱是空的', en: 'The tank is empty' } };
+    const there = tank ? fuelIn(tank) : 0;
+    if (there <= 0.01) return { can: false, why: { zh: '油箱是空的', en: 'The tank is empty' } };
     return { can: true };
   }
   if (t.kind === 'bottle') return (instOf(build, 'radiator')?.fluids.coolantL ?? 0) > 0.01 ? { can: true } : { can: false, why: { zh: '散热器里没有水', en: 'No water in the radiator' } };
@@ -469,14 +477,14 @@ export function siphonUse(t: Tool, build: Build): { can: boolean; why?: Text } {
 }
 
 /**
- * Draw liquid back out of a vehicle into the held can for dt seconds (a siphon): fuel out of the tank — an
- * empty can takes the kind there is most of, a can with some in it only its own kind — water out of the
- * radiator, oil out of the engine. Returns the litres moved.
+ * Draw liquid back out of a vehicle into the held can for dt seconds (a siphon): unified petrol out of the tank,
+ * water/coolant out of the radiator, oil out of the engine. Returns the litres moved.
  */
 export function siphon(t: Tool, build: Build, dt: number): number {
+  if (!(dt > 0)) return 0;
   const info = TOOL_INFO[t.kind];
   const want = Math.min(info.capacity - (t.litres ?? 0), info.rate * SIPHON_RATE * dt);
-  if (want <= 0) return 0;
+  if (!(want > 0)) return 0;
   if (t.kind === 'jerrycan') {
     if (t.water && (t.litres ?? 0) > 0.01) {
       const rad = instOf(build, 'radiator');
@@ -495,18 +503,19 @@ export function siphon(t: Tool, build: Build, dt: number): number {
       setToolCoolant(t, mixCoolantRatio(oldL, oldR, l, radMix));
       return l;
     }
-    const f = instOf(build, 'fuelTank')?.fluids.fuel;
-    if (!f) return 0;
+    const tank = instOf(build, 'fuelTank');
+    if (!tank) return 0;
+    const cur = fuelIn(tank);
     if ((t.litres ?? 0) <= 0.01) {
       delete t.water;
       setToolCoolant(t, 0);
-      const most = (['petrol', 'diesel', 'mix2t'] as FuelType[]).reduce((a, k) => ((f[k] ?? 0) > (f[a] ?? 0) ? k : a), 'petrol' as FuelType);
-      if ((f[most] ?? 0) > 0) t.fuel = most;
+      if (cur > 0) t.fuel = CANONICAL_FUEL;
     }
-    const k = t.fuel ?? 'petrol';
-    const l = Math.min(want, f[k] ?? 0);
+    const l = Math.min(want, cur);
     if (l <= 0) return 0;
-    f[k] = (f[k] ?? 0) - l;
+    const rem = Math.max(0, cur - l);
+    tank.fluids.fuel = rem > 1e-6 ? { [CANONICAL_FUEL]: rem } : {};
+    t.fuel = CANONICAL_FUEL;
     t.litres = (t.litres ?? 0) + l;
     return l;
   }

@@ -346,16 +346,17 @@ describe('ModCar rules', () => {
     const empty = stockBuild('sedan', { fuel: 0 });
     expect(codes(empty)).toContain('no_fuel');
 
+    // v10 unified petrol: legacy diesel/mix2t fuels & engines all run cleanly on petrol without wrong_fuel or two_stroke_oil blocks
     const diesel = stockBuild('sedan');
     diesel.parts.fuelTank.fluids.fuel = { diesel: 20 };
-    expect(codes(diesel)).toContain('wrong_fuel');
+    expect(codes(diesel)).not.toContain('wrong_fuel');
 
     const dieselEngine = decodeBuild('stock:sedan;engine=eng_i4d');
     dieselEngine.parts.fuelTank.fluids.fuel = { petrol: 20 };
-    expect(codes(dieselEngine)).toContain('wrong_fuel');
+    expect(codes(dieselEngine)).not.toContain('wrong_fuel');
 
     const twoStroke = decodeBuild('stock:sedan;engine=eng_2t');
-    expect(codes(twoStroke)).toContain('two_stroke_oil');
+    expect(codes(twoStroke)).not.toContain('two_stroke_oil');
 
     // an air-cooled engine needs no radiator
     const flat6 = decodeBuild('stock:sedan;engine=eng_flat6;-radiator');

@@ -24,12 +24,12 @@ import { GRASSY, accentColour, barkColour, paletteOfPlace, patchesOf, stoneColou
 import { ROAD_BUILD, type RoadType } from '../../earth/roads';
 import { hash2 } from '../../math/rng';
 
-/** the journeys there are of the emergent Earth: version 4's, version 5's with its roads, version 7's (12 km gentle), version 9's (20 km gentle) */
-export type EarthVersion = 4 | 5 | 7 | 9;
+/** the journeys there are of the emergent Earth: version 4's, version 5's with its roads, version 7's (12 km gentle), version 9's (20 km gentle), version 10's (1.7 km full-random tour), version 11's (belts: great places 5 km, lesser 2.5 km) */
+export type EarthVersion = 4 | 5 | 7 | 9 | 10 | 11;
 
 /** the id of the region of a world's place k (each Earth version keeps its own prefix so same-seed worlds never collide) */
 export function earthRegionId(seed: number, k: number, version: EarthVersion = 4): string {
-  return version === 9 ? `earth9:${seed | 0}:${k}` : version === 7 ? `earth7:${seed | 0}:${k}` : version === 5 ? `earth5:${seed | 0}:${k}` : `earth:${seed | 0}:${k}`;
+  return version === 11 ? `earth11:${seed | 0}:${k}` : version === 10 ? `earth10:${seed | 0}:${k}` : version === 9 ? `earth9:${seed | 0}:${k}` : version === 7 ? `earth7:${seed | 0}:${k}` : version === 5 ? `earth5:${seed | 0}:${k}` : `earth:${seed | 0}:${k}`;
 }
 
 /** the land's own noise of place k (in place of a registry index: biomes.ts RegionDef.noise) */
@@ -82,9 +82,16 @@ function roadTemplateOf(m: Macro): string {
   }
 }
 
-/** the kinds of country its road runs through, stretch by stretch (routeProfiles.ts routeSetting), by the lie of its land — or by its road's kind (world version 5) */
-export function settingsOf(sc: Scene, road?: RoadType): readonly LandKind[] {
-  if (road) return road.land;
+/** the kinds of country its road runs through, stretch by stretch (routeProfiles.ts routeSetting), by the lie of its land — or by its road's kind (world version 5+) */
+export function settingsOf(sc: Scene, road?: RoadType, version?: EarthVersion): readonly LandKind[] {
+  if (road) {
+    // (world version 10: 1.7 km chapters span 1–2 slots, so lead with the road's heart cross-sections)
+    if (version === 10 && road.land.length >= 4) return [road.land[1], road.land[2], road.land[0], road.land[3]];
+    // (world version 11: a great place its road's four stretches — its way in, its heart, its way out; a lesser place,
+    // two stretches long, its road's heart)
+    if (version === 11 && !sc.big && road.land.length >= 4) return [road.land[1], road.land[2]];
+    return road.land;
+  }
   const m = sc.macro;
   if (sc.look.landform.silhouette === 'canyon') return ['canyon', 'ridge', 'open', 'canyon'];
   // (the ice's valleys: walls on both sides all the way)
@@ -259,7 +266,8 @@ export function lookOfPlace(sc: Scene, seed = 0, k = sc.index): EarthLook {
     dryness: clamp(Math.max(pal.parched, (0.42 - w) / 0.4), 0, 1),
     grass: pan ? 0 : grassy,
     grassSize: e.struct === 'savanna' ? 1.3 : e.struct === 'tundra' ? 0.5 : e.struct === 'farmland' ? 1.1 : 1,
-    flowerAmount: clamp((e.flowers?.length ?? 0) * 0.08 + (e.code.startsWith('T7.1') ? 0.2 : 0), 0, 0.6),
+    // (world version 11: under a belt's snow no meadow is in flower — the alpine meadow's poppies stood red on the white)
+    flowerAmount: snow && sc.belt !== undefined ? 0 : clamp((e.flowers?.length ?? 0) * 0.08 + (e.code.startsWith('T7.1') ? 0.2 : 0), 0, 0.6),
     rockStart: e.struct === 'bare' || e.struct === 'desert' ? 0.45 : e.struct === 'tundra' ? 0.6 : 0.85,
     snow: snow ? 1 : 0,
     // (its rock in layers where its rock shows — the dry and bare country, the tables, canyons, cliffs and towers:
@@ -293,7 +301,10 @@ function groundOf(sc: Scene): number {
  * (world version 5) A place's road made of its region: how its road winds and climbs, its kinds of country and how
  * strong each is, as its kind of road asks (core/earth/roads.ts), sized by how high its country rises.
  */
-function roadOfPlace(sc: Scene, road: RoadType, relief: RegionRelief, seed: number, k: number): Partial<RegionDef> & { relief: RegionRelief } {
+function roadOfPlace(sc: Scene, road: RoadType, relief: RegionRelief, seed: number, k: number, version?: EarthVersion): Partial<RegionDef> & { relief: RegionRelief } {
+  // (a place shorter than its road's four stretches — version 10's every place, version 11's lesser places: its
+  // lookout, its viaduct, its gallery, its stream and its hairpins in its first two stretches)
+  const v10 = version === 10 || (version === 11 && !sc.big);
   const R = Math.max(20, sc.macro.relief);
   const a = road.align;
   const g = road.grade;
@@ -323,9 +334,12 @@ function roadOfPlace(sc: Scene, road: RoadType, relief: RegionRelief, seed: numb
   // its dice say so; under snow the gallery an avalanche shed, else a gallery with windows or a tunnel through a spur)
   const build = ROAD_BUILD[road.id];
   const dice = (salt: number): number => (hash2(k, salt, seed) & 0xffff) / 65536;
-  const viaduct = build.viaduct && dice(0x7a1d) < build.viaduct[1] ? build.viaduct[0] : undefined;
-  const gallery = build.gallery && dice(0x6a11) < build.gallery[1] ? build.gallery[0] : undefined;
+  const hairpins = road.hairpins ? (v10 ? [0] : road.hairpins) : undefined;
+  const viaduct = build.viaduct && dice(0x7a1d) < build.viaduct[1] ? (v10 ? (hairpins ? 1 : 0) : build.viaduct[0]) : undefined;
+  const gallery = build.gallery && dice(0x6a11) < build.gallery[1] ? (v10 ? (viaduct === 0 ? 1 : 0) : build.gallery[0]) : undefined;
   const galleryKind = sc.look.sig.snow ? 'shed' : dice(0x6a12) < 0.42 ? 'tunnel' : 'rock';
+  const lookout = build.lookout !== undefined ? (v10 ? (viaduct === 0 || hairpins ? 1 : 0) : build.lookout) : undefined;
+  const streams = build.stream ? (v10 ? [0] : build.stream) : undefined;
   return {
     designKmh: a.kmh,
     straightMin: a.straightLen[0],
@@ -342,12 +356,12 @@ function roadOfPlace(sc: Scene, road: RoadType, relief: RegionRelief, seed: numb
     // (a cliff road: the sea far below it — the sea's level hung that far under the road's lowest along its shore)
     ...(road.id === 'cliff_coast' ? { cliff: size.shelf } : {}),
     // (a switchback climb: its stacks where its kind has them, spine.ts)
-    ...(road.hairpins ? { hairpins: road.hairpins } : {}),
+    ...(hairpins ? { hairpins } : {}),
     // (its surface and edges, and the lookout its view is given: docs/V3/nodes/R3-structures.md)
     roadStyle: ROAD_BUILD[road.id].style,
-    ...(ROAD_BUILD[road.id].lookout !== undefined ? { lookouts: [ROAD_BUILD[road.id].lookout!] } : {}),
+    ...(lookout !== undefined ? { lookouts: [lookout] } : {}),
     ...(viaduct !== undefined ? { viaducts: [viaduct] } : {}),
-    ...(build.stream ? { streams: build.stream } : {}),
+    ...(streams ? { streams } : {}),
     ...(gallery !== undefined ? { galleries: [gallery], gallery: galleryKind } : {}),
     // (a lakeshore road: a lake by it all the way through its heart, now on one side, now on the other)
     ...(road.id === 'lakeshore' && !landOfPlace(sc).dry ? { water: { ...waterOfPlace(sc), lake: 1, river: 0, shore: true } } : {}),
@@ -418,7 +432,7 @@ export function regionOfPlace(sc: Scene, seed: number, k: number, kind?: RoadTyp
     earth: lookOfPlace(sc, seed, k),
   };
   if (!kind) return def;
-  // (world version 5: its road its kind's)
-  const made = roadOfPlace(sc, kind, def.relief!, seed, k);
+  // (world version 5+: its road its kind's)
+  const made = roadOfPlace(sc, kind, def.relief!, seed, k, version);
   return { ...def, ...made, land: { ...def.land, ...made.land } };
 }

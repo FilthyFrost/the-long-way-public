@@ -37,6 +37,10 @@ export interface PlantDef {
 
 /** the deepest water (m) a plant that grows in water stands in */
 export const AQUATIC_DEPTH = 0.7;
+/** D2: fraction of fruit trees & fruiting berry shrubs that actually bear harvestable fruit (35%) */
+export const FRUIT_BEAR_SHARE = 0.35;
+/** D2: fraction of ground wild vegetables / mushrooms / herbs that bear harvestable yield (40%) */
+export const GROUND_FORAGE_SHARE = 0.4;
 
 const ALL: PlantDef[] = [];
 
@@ -58,32 +62,32 @@ P('spruce', 'tree', '云杉', 'Spruce', 14, 2.6, 0.28, 'conifer', { evergreen: t
 P('juniper', 'tree', '刺柏', 'Juniper', 5, 1.9, 0.22, 'juniper', { evergreen: true, tint: [0x6f8f5a, 0x7a6248] });
 P('camphor', 'tree', '香樟', 'Camphor', 12, 5.2, 0.4, 'broadleaf2', { evergreen: true, tint: [0x4f9a55, 0x5c4a38] });
 P('bamboo', 'tree', '毛竹', 'Bamboo', 12, 2.2, 0.14, 'bamboo', { evergreen: true, tint: [0x7fbf55, 0x9fcf6a], bears: { forage: 'bamboo_cane', where: 'on', share: 0.08 } });
-P('apple_tree', 'tree', '苹果树', 'Apple tree', 6, 3.2, 0.22, 'fruit_tree', { tint: [0x7fb060, 0xd8483a], bears: { forage: 'wild_apple', where: 'on' } });
+P('apple_tree', 'tree', '苹果树', 'Apple tree', 6, 3.2, 0.22, 'fruit_tree', { tint: [0x7fb060, 0xd8483a], bears: { forage: 'wild_apple', where: 'on', share: FRUIT_BEAR_SHARE } });
 P('cherry_tree', 'tree', '樱桃树', 'Cherry tree', 7, 3.4, 0.22, 'fruit_tree', { tint: [0x86b866, 0xb3202c] });
-P('persimmon_tree', 'tree', '美洲柿树', 'American persimmon tree', 8, 3.4, 0.26, 'fruit_tree', { tint: [0xa9a24e, 0xf08a24], bears: { forage: 'persimmon', where: 'on' } });
+P('persimmon_tree', 'tree', '美洲柿树', 'American persimmon tree', 8, 3.4, 0.26, 'fruit_tree', { tint: [0xa9a24e, 0xf08a24], bears: { forage: 'persimmon', where: 'on', share: FRUIT_BEAR_SHARE } });
 P('chestnut_tree', 'tree', '欧洲甜栗', 'Sweet chestnut', 12, 4.8, 0.38, 'broadleaf', { tint: [0x86a84e, 0x5a4034] });
-P('walnut_tree', 'tree', '美洲黑核桃', 'Black walnut', 12, 4.6, 0.36, 'broadleaf3', { tint: [0x8fb25a, 0x5e4a38], bears: { forage: 'walnut', where: 'under' } });
+P('walnut_tree', 'tree', '美洲黑核桃', 'Black walnut', 12, 4.6, 0.36, 'broadleaf3', { tint: [0x8fb25a, 0x5e4a38], bears: { forage: 'walnut', where: 'under', share: FRUIT_BEAR_SHARE } });
 P('saguaro', 'tree', '巨人柱', 'Saguaro', 6, 0.9, 0.3, 'cactus', { evergreen: true, bears: { forage: 'saguaro_fruit', where: 'on', share: 0.3 } });
 P('baobab', 'tree', '猴面包树', 'Baobab', 14, 5.5, 1.6, 'baobab', { tint: [0x8fa860, 0x8a7a66] });
-P('pepper_tree', 'tree', '花椒树', 'Sichuan pepper tree', 4, 2.2, 0.14, 'fruit_tree', { tint: [0x5f9a4c, 0xb0302c], bears: { forage: 'sichuan_pepper', where: 'on' } });
+P('pepper_tree', 'tree', '花椒树', 'Sichuan pepper tree', 4, 2.2, 0.14, 'fruit_tree', { tint: [0x5f9a4c, 0xb0302c], bears: { forage: 'sichuan_pepper', where: 'on', share: FRUIT_BEAR_SHARE } });
 
 // ------------------------------------------------------------------ shrubs
 
 P('bush', 'shrub', '灌木', 'Bush', 1.6, 1.3, 0, 'bush');
 P('hazel', 'shrub', '榛丛', 'Hazel', 2.6, 1.8, 0, 'bush', { tint: [0x7fae5a, 0x6a5540] });
-P('berry_bush', 'shrub', '野生黑莓丛', 'Blackberry bramble', 1.35, 1.25, 0, 'berry_bush', { tint: [0x5ea644, 0xb82462], bears: { forage: 'wild_berry', where: 'on' } });
+P('berry_bush', 'shrub', '野生黑莓丛', 'Blackberry bramble', 1.35, 1.25, 0, 'berry_bush', { tint: [0x5ea644, 0xb82462], bears: { forage: 'wild_berry', where: 'on', share: FRUIT_BEAR_SHARE } });
 P('blueberry_bush', 'shrub', '笃斯越橘丛', 'Bog bilberry shrub', 0.6, 0.8, 0, 'berry_bush', { tint: [0x5f9450, 0x3d4f9c] });
 P('cranberry_bush', 'shrub', '蔓越莓丛', 'Cranberry bush', 0.4, 0.9, 0, 'berry_bush', { tint: [0x6a8f52, 0xb01f3c] });
-P('rose_bush', 'shrub', '野蔷薇', 'Wild rose', 1.45, 1.3, 0, 'berry_bush', { tint: [0x66ac48, 0xf03e24], bears: { forage: 'rose_hip', where: 'on' } });
+P('rose_bush', 'shrub', '野蔷薇', 'Wild rose', 1.45, 1.3, 0, 'berry_bush', { tint: [0x66ac48, 0xf03e24], bears: { forage: 'rose_hip', where: 'on', share: FRUIT_BEAR_SHARE } });
 P('tea_bush', 'shrub', '茶丛', 'Tea bush', 0.9, 0.8, 0, 'tea_bush', { evergreen: true, tint: [0x3f8a4a, 0x6fb060], bears: { forage: 'tea_leaf', where: 'on', share: 0.25 } });
 P('sage_bush', 'shrub', '蒿灌丛', 'Sagebrush', 0.8, 0.9, 0, 'sage', { evergreen: true, tint: [0x9aa88a, 0x8a84b0] });
-P('agave', 'shrub', '龙舌兰', 'Agave', 1.1, 1.0, 0, 'agave', { evergreen: true, tint: [0x7fa58a, 0xc8d6a0], bears: { forage: 'agave_heart', where: 'on', share: 0.5 } });
-P('prickly_pear', 'shrub', '仙人掌', 'Prickly pear', 1.0, 1.0, 0, 'prickly_pear', { evergreen: true, tint: [0x6fa060, 0xd0406a], bears: { forage: 'cactus_fruit', where: 'on', share: 0.35 } });
+P('agave', 'shrub', '龙舌兰', 'Agave', 1.1, 1.0, 0, 'agave', { evergreen: true, tint: [0x7fa58a, 0xc8d6a0], bears: { forage: 'agave_heart', where: 'on', share: FRUIT_BEAR_SHARE } });
+P('prickly_pear', 'shrub', '仙人掌', 'Prickly pear', 1.0, 1.0, 0, 'prickly_pear', { evergreen: true, tint: [0x6fa060, 0xd0406a], bears: { forage: 'cactus_fruit', where: 'on', share: FRUIT_BEAR_SHARE } });
 P('reed', 'shrub', '芦苇丛', 'Reeds', 2.2, 1.0, 0, 'reed', { tint: [0xa9b866, 0xcbb890], bears: { forage: 'reed', where: 'on', share: 0.08 } });
 P('fern', 'shrub', '蕨丛', 'Ferns', 0.7, 0.9, 0, 'fern', { tint: [0x4f9450, 0x6fae5a] });
 P('buckthorn_bush', 'shrub', '沙棘丛', 'Sea buckthorn', 1.8, 1.3, 0, 'berry_bush', { tint: [0x9aa878, 0xf09a1c] });
 P('jasmine_bush', 'shrub', '茉莉丛', 'Jasmine', 1.2, 1.0, 0, 'berry_bush', { evergreen: true, tint: [0x4f9a50, 0xfaf8f0] });
-P('grape_vine', 'shrub', '野葡萄藤', 'Wild grape vine', 1.6, 1.4, 0, 'vine', { tint: [0x7fa850, 0x5a2a6a], bears: { forage: 'wild_grape', where: 'on' } });
+P('grape_vine', 'shrub', '野葡萄藤', 'Wild grape vine', 1.6, 1.4, 0, 'vine', { tint: [0x7fa850, 0x5a2a6a], bears: { forage: 'wild_grape', where: 'on', share: FRUIT_BEAR_SHARE } });
 P('sunflower', 'shrub', '向日葵', 'Sunflower', 1.9, 0.5, 0, 'sunflower', { tint: [0x5f9a44, 0xf2c23c] });
 P('sorghum_stand', 'shrub', '高粱丛', 'Sorghum', 2.0, 0.7, 0, 'tall_grass', { tint: [0x8a9a4c, 0xa83a2a] });
 P('rice_stand', 'shrub', '栽培稻丛', 'Cultivated rice', 1.1, 0.7, 0, 'tall_grass', { tint: [0x7fa850, 0xc8b46a], bears: { forage: 'wild_rice', where: 'on', share: 0.3 }, aquatic: true });
@@ -101,7 +105,7 @@ P('flower_clump', 'ground', '花丛', 'Flower clump', 0.4, 0.6, 0, 'flower_clump
 
 /** a ground plant that bears the forage kind of the same name: `id` is the kind's id with `_plant` */
 function F(kind: string, zh: string, en: string, height: number, crown: number, model: string, tint: readonly [number, number], o: Partial<PlantDef> = {}): void {
-  P(`${kind}_plant`, 'ground', zh, en, height, crown, 0, model, { tint, bears: { forage: kind, where: 'on' }, ...o });
+  P(`${kind}_plant`, 'ground', zh, en, height, crown, 0, model, { tint, bears: { forage: kind, where: 'on', share: GROUND_FORAGE_SHARE }, ...o });
 }
 
 // mushrooms (enlarged to 0.42–0.54 m so plump caps tower cleanly over 45–52 cm meadow grass)

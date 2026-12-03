@@ -28,6 +28,7 @@ import { PLANTS, type PlantDef } from '../../core/world/plants';
 import { PART_ROCK_SMOOTH, buildPlantModels } from './plantModels';
 import { groundModels } from './groundModels';
 import { buildPlants } from './vegetation';
+import { FORAGE_LOOK } from '../modcar/v3/forage/view/gardenSlots';
 
 /** which draw of a tile a plant goes in: the trees, or the shrubs and what lies on the ground */
 export type PlantClass = 'tree' | 'small';
@@ -239,7 +240,8 @@ export class PlantRegistry {
   private drawOf(p: PlantDef): PlantDraw {
     const f = FAMILIES[p.model];
     // (what is picked from the ground is the forager's to draw, near the player: node W3)
-    const drawn = f !== undefined && !(p.layer === 'ground' && p.bears !== undefined);
+    // (the forage plants' garden look, where it is on: the bramble is the forager's to draw too — a sample, gardenSlots.ts)
+    const drawn = f !== undefined && !(p.layer === 'ground' && p.bears !== undefined) && !(FORAGE_LOOK.garden && p.id === 'berry_bush');
     const fam = f ?? FAMILIES.bush;
     const near = this.atlas.models[fam.near];
     const far = fam.far ? this.atlas.models[fam.far] : null;

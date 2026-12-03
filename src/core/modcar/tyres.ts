@@ -1,14 +1,21 @@
 /**
  * Tyre wear as Drive Beyond Horizons has it (docs/MODCAR.md §18): every tyre wears on its own, through four stages
- * — new, a little worn, very worn, "good luck" — each a quarter of its life (a road tyre's 40 km of asphalt: ten
- * kilometres each, half an hour's driving or so all told). In the last stage a tyre may blow at any moment, more
- * readily the balder it is and on rough ground. Sliding (a handbrake turn, a drift, a burnout, locked brakes)
- * wears it six times as fast as rolling; an off-road tyre takes rough ground better than a road tyre, a slick
- * worst of all. The grip falls progressively with the tread (derive.ts: gripByTread/rrByTread), and in the wet
- * a worn tyre loses a good deal more on hard ground (aquaplaning, skating on the wet). Pure maths.
+ * — new, a little worn, very worn, "good luck" — each a quarter of its life (v10 compact pacing: road 38 km,
+ * off-road 48 km, truck 55 km of asphalt). In the last stage a tyre may blow at any moment, more readily the balder
+ * it is and on rough ground. Sliding (a handbrake turn, a drift, a burnout, locked brakes) wears it six times as fast
+ * as rolling; an off-road tyre takes rough ground better than a road tyre, a slick worst of all. The grip falls
+ * progressively with the tread (derive.ts: gripByTread/rrByTread), and in the wet a worn tyre loses a good deal more
+ * on hard ground (aquaplaning, skating on the wet). Pure maths.
  */
 import { Surface } from '../world/ground';
 import type { Text, TireStats } from './types';
+
+/** v10 compact-pacing tyre lifespan benchmarks by tyre grade (km of asphalt before bald) */
+export const TYRE_LIFE_KM = {
+  road: 38,
+  offroad: 48,
+  truck: 55,
+} as const;
 
 /** the four stages, from new (by the tread left: 3 · 2 · 1 · 0 quarters) */
 export const TYRE_STAGES: readonly Text[] = [

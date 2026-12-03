@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import { itemDef } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
+import { CREEL } from '../../../../core/v3/fishing/lite/items';
 import { COOLER } from '../../../../core/v3/kitchen/items';
 import type { GarageDevice } from '../../garageStub';
 import type { GameContext } from '../../kernel/context';
@@ -23,7 +24,7 @@ import { boxHit, modelOf, type PartBox } from '../../nd/kit';
 const T = (zh: string, en: string): Text => ({ zh, en });
 
 /** the kinds whose models' LID is a lid one opens (not a pot's lid: the kitchen's own) */
-const LIDDED: ReadonlySet<string> = new Set([COOLER]);
+export const LIDDED: ReadonlySet<string> = new Set([COOLER, CREEL]);
 /** how far it swings open (rad, about the hinge's +z: 150° as Nomad Drive's cooler) and how quickly (s) */
 const OPEN = (150 * Math.PI) / 180;
 const SWING_S = 0.5;
@@ -162,12 +163,16 @@ export class Lids implements System<GameContext> {
   }
 
   lateUpdate(dt: number, ctx: GameContext): void {
-    // (a cooler taken into the hands: its lid shut, as it is carried)
-    const h = ctx.player.held;
-    if (h?.kind === 'item' && LIDDED.has(h.item.item) && h.item.state?.open) {
-      delete h.item.state.open;
-      if (!Object.keys(h.item.state).length) delete h.item.state;
-    }
+    // (a cooler or creel taken into the hands / hotbar: its lid shut, as it is carried)
+    const shutInHand = (h: typeof ctx.player.held): void => {
+      if (h?.kind === 'item' && LIDDED.has(h.item.item) && h.item.state?.open) {
+        delete h.item.state.open;
+        if (!Object.keys(h.item.state).length) delete h.item.state;
+      }
+    };
+    shutInHand(ctx.player.held);
+    const slots = (ctx.player as { slots?: readonly (typeof ctx.player.held)[] }).slots;
+    if (slots) for (let i = 0; i < slots.length; i++) shutInHand(slots[i]);
     for (const [l, lid] of this.lids) {
       if (!ctx.loose.list.includes(l) || modelOf(l) !== lid.model) {
         this.lids.delete(l);

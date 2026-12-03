@@ -30,6 +30,7 @@ import { newTool, SCRAPERS, toolName } from '../../../../core/modcar/tools';
 import { tapeOf } from '../../../../core/v3/nd/tapes';
 import { initCraftedVessel } from '../../../../core/v3/nd/water';
 import { surfaceMaterial } from '../../../render/materials';
+import { BenchStudio } from '../../benchStudio';
 import { CraftUi, type CraftRow } from '../../craftUi';
 import { intoHands, type ListSource } from '../../listSources';
 import type { GarageDevice } from '../../garageStub';
@@ -38,7 +39,7 @@ import type { InteractSource, PlanPoint } from '../../kernel/interact';
 import { itemCardKept, type ItemCard } from '../../itemInfo';
 import { itemNow } from '../../itemTime';
 import type { BoardAim, Loose } from '../../loose';
-import { heldName, heldOf, type Held } from '../../player';
+import { carriedMassOf, heldName, heldOf, type Held } from '../../player';
 import { boxHit, extraOf, FaceTheHand, meshHit, modelOf, type PartBox } from '../../nd/kit';
 import { massOf } from '../../cargo';
 import type { ModVehicle } from '../../vehicle';
@@ -249,22 +250,26 @@ export interface Carried {
   lie?: 'z' | 'x';
   /** how it was turned in the piece's frame, when it hung on it or lay across it (a tool on the board): its quaternion */
   q?: [number, number, number, number];
+  /** optional NdStore board spot record ([b, x, z, r, lie, up]) for tools/parts stored inside open crates */
+  spot?: number[];
+  /** true when `at` already records the exact seated model origin (captured by pickUp, not a shelf-surface spawn point) */
+  exact?: true;
 }
 
 declare module '../../../../core/modcar/items' {
   interface ItemState {
     /** the doors and drawers of a piece of furniture standing open (their names) */
     open?: string[];
-    /** what stood in a piece of furniture when it was taken up: it goes where the piece goes, and stands in it again when it is put down */
+    /** what stood in a piece of furniture or open crate when carried: goes where it goes and renders inside it */
     carried?: Carried[];
   }
 }
 
 /**
  * A piece taken up with things in it carries them along while they weigh no more than this together (kg); over it,
- * 先拿走里面的东西 (docs/V3/plan/finish.md §十一 2)
+ * 太重了，先拿走里面的东西 (docs/V3/plan/finish.md §十一 2; aligned with D5 open-crate 25 kg carry cap).
  */
-export const CARRY_WITH_KG = 12;
+export const CARRY_WITH_KG = 25;
 
 const T = (zh: string, en: string): Text => ({ zh, en });
 
@@ -748,24 +753,36 @@ export class NdHome implements System<GameContext>, InteractSource {
     }
     // what stands in it goes with it — when that is light enough to carry in it (preserving any deferred closed-door carried loot)
     const deferred = p.item.state?.carried;
+    const weightOfEntry = (h: NonNullable<Held>): number => massOf(h) + (h.kind === 'item' ? carriedMassOf(h.item) : 0);
     const deferredKg = (deferred ?? []).reduce(
-      (a, c) => a + massOf(c.part ? { kind: 'part', inst: c.part } : c.tool ? { kind: 'tool', tool: c.tool } : { kind: 'item', item: c.item! }),
+      (a, c) => a + weightOfEntry(c.part ? { kind: 'part', inst: c.part } : c.tool ? { kind: 'tool', tool: c.tool } : { kind: 'item', item: c.item! }),
       0,
     );
     const inIt = this.contentsOf(p);
-    const kg = deferredKg + inIt.reduce((a, t) => a + massOf(heldOf(t.l)), 0);
+    const kg = deferredKg + inIt.reduce((a, t) => a + weightOfEntry(heldOf(t.l)), 0);
     if (kg > CARRY_WITH_KG) {
-      ctx.player.flashWhy('先拿走里面的东西');
+      ctx.player.flashWhy('太重了，先拿走里面的东西');
       return true;
     }
     p.l.obj.updateMatrixWorld(true);
     const pq = p.l.obj.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const invLieZ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -Math.PI / 2);
+    const invLieX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+    const relEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     const carried: Carried[] = inIt.map((t) => {
-      const q = t.room < 0 ? pq.clone().multiply(t.l.obj.getWorldQuaternion(new THREE.Quaternion())) : null;
+      t.l.obj.updateMatrixWorld(true);
+      const relQ = pq.clone().multiply(t.l.obj.getWorldQuaternion(new THREE.Quaternion()));
+      const q = t.room < 0 ? relQ : null;
+      let relYaw = t.l.yaw - p.l.yaw;
+      if (t.room >= 0 && p.l.riding) {
+        const flatQ = t.l.lie ? relQ.clone().multiply(t.l.lie === 'z' ? invLieZ : invLieX) : relQ;
+        relYaw = -relEuler.setFromQuaternion(flatQ, 'YXZ').y;
+      }
       return {
         ...(t.l.part ? { part: t.l.part } : t.l.tool ? { tool: t.l.tool } : { item: t.l.item! }),
         at: [t.lx, t.ly, t.lz] as [number, number, number],
-        yaw: t.l.yaw - p.l.yaw,
+        yaw: relYaw,
+        exact: true as const,
         ...(t.l.lie ? { lie: t.l.lie } : {}),
         ...(q ? { q: [q.x, q.y, q.z, q.w] as [number, number, number, number] } : {}),
       };
@@ -842,8 +859,11 @@ export class NdHome implements System<GameContext>, InteractSource {
     const list = p.item.state?.carried;
     if (!list?.length) return;
     delete p.item.state!.carried;
+    if (p.item.state && !Object.keys(p.item.state).length) delete p.item.state;
     const o = ctx.core.origin;
     p.l.obj.updateMatrixWorld(true);
+    const pq = p.l.obj.getWorldQuaternion(new THREE.Quaternion());
+    const on = p.l.riding?.on;
     for (const c of list) {
       const w = p.l.obj.localToWorld(this.v3.set(c.at[0], c.at[1], c.at[2]));
       const x = w.x + o.x;
@@ -854,10 +874,31 @@ export class NdHome implements System<GameContext>, InteractSource {
       if (!t) continue;
       if (c.lie) t.lie = c.lie;
       // (what hung on it hangs on it again, turned as it was — where the piece hangs on a wall again; else it stands by it)
-      const on = p.l.riding?.on;
       if (c.q && on) {
-        const wq = p.l.obj.getWorldQuaternion(new THREE.Quaternion()).multiply(new THREE.Quaternion(c.q[0], c.q[1], c.q[2], c.q[3]));
+        const wq = pq.clone().multiply(new THREE.Quaternion(c.q[0], c.q[1], c.q[2], c.q[3]));
         this.rideAt(t, on, w, wq);
+        continue;
+      }
+      if (c.exact || c.lie) {
+        // `c.at` is already the exact seated model origin from pickUp(): never double-apply seat(..., center=true),
+        // and preserve full 3D furniture tilt when unstashing onto a pitched/rolled vehicle.
+        if (on) {
+          on.frame.updateMatrixWorld(true);
+          const localQ = new THREE.Quaternion().setFromAxisAngle(UP, -(c.yaw ?? 0));
+          if (c.lie === 'z') localQ.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2));
+          else if (c.lie === 'x') localQ.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
+          const wq = pq.clone().multiply(localQ);
+          const pos = on.frame.worldToLocal(w.clone());
+          const rot = on.frame.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(wq);
+          ctx.loose.ride(t, on, { pos, rot });
+          t.stow = p.l.stow;
+          t.touched = true;
+          const v = ctx.vehicles.find((vh) => (vh as unknown) === on);
+          if (v) ctx.cargo.weigh(v);
+        } else {
+          ctx.loose.rest(t);
+          t.touched = true;
+        }
         continue;
       }
       ctx.loose.seat(t, y, false, true);
@@ -990,6 +1031,7 @@ export class NdHome implements System<GameContext>, InteractSource {
   }
 
   private vanBenchUi: CraftUi | null = null;
+  private vanBenchStudio: BenchStudio | null = null;
   private vanBenchPiece: Piece | null = null;
 
   private nameOfMakes(m: Makes): string {
@@ -1002,12 +1044,15 @@ export class NdHome implements System<GameContext>, InteractSource {
     return m.tire ? `${partDef(m.part).name.zh} + ${partDef(m.tire).name.zh}` : partDef(m.part).name.zh;
   }
 
-  /** Open the unified CraftUi in portable van-workbench mode (instant craft, no 0.0 kg fake rows, allows read-only browsing when unpowered). */
+  /** Open the unified CraftUi in portable van-workbench mode with zero-clipping BenchStudio 3D preview. */
   openVanBench(p: Piece): void {
     const ctx = this.ctx;
     if (!ctx) return;
     const self = this;
     this.vanBenchPiece = p;
+    if (!this.vanBenchStudio && ctx.core?.renderer) {
+      this.vanBenchStudio = new BenchStudio(ctx.core);
+    }
     if (!this.vanBenchUi) {
       this.vanBenchUi = new CraftUi(ctx.ui.root, {
         title: '车载工作台',
@@ -1048,10 +1093,16 @@ export class NdHome implements System<GameContext>, InteractSource {
         },
         close: () => self.closeVanBench(),
         onEscapeHint: () => ctx.ui.say('按 E 离开工作台', 1.8),
+        onSelect: (id) => {
+          if (self.vanBenchStudio && ctx.loose) {
+            self.vanBenchStudio.showRecipe(id, ctx.loose, (rid) => heldOfMakes(recipeDef(rid).makes));
+          }
+        },
+        onPreviewDrag: (dx, dy) => self.vanBenchStudio?.drag(dx, dy),
       });
     }
+    this.vanBenchStudio?.open();
     this.vanBenchUi.show();
-    ctx.sound('craft_start', 0.55);
     ctx.setPortableBench?.({
       get open() {
         return !!self.vanBenchUi?.open;
@@ -1064,6 +1115,7 @@ export class NdHome implements System<GameContext>, InteractSource {
   closeVanBench(): void {
     if (!this.vanBenchUi?.open) return;
     this.vanBenchUi.hide();
+    this.vanBenchStudio?.close();
     this.vanBenchPiece = null;
     this.ctx?.setPortableBench?.(null);
   }
@@ -1949,6 +2001,8 @@ export class NdHome implements System<GameContext>, InteractSource {
 
   dispose(): void {
     this.closeVanBench();
+    this.vanBenchStudio?.dispose();
+    this.vanBenchStudio = null;
     this.vanBenchUi?.dispose();
     this.vanBenchUi = null;
     for (const p of this.pieces.values()) {
@@ -1971,6 +2025,8 @@ export class NdHome implements System<GameContext>, InteractSource {
 
   lateUpdate(dt: number, ctx: GameContext): void {
     this.time += dt;
+    this.vanBenchUi?.update(dt);
+    this.vanBenchStudio?.update(dt);
     this.refresh(ctx);
     this.hideShut(ctx);
     const hh = ctx.player.held;

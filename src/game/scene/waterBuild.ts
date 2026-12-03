@@ -439,9 +439,27 @@ export function buildBridge(world: World, f: River): BridgeMesh {
     }
     T.quad(under, pt(a, -out, -slab), pt(a, out, -slab), pt(c, out, -slab), pt(c, -out, -slab));
   }
-  // closing faces at both ends
-  for (const s of [s0, s1]) {
-    T.quad(under, pt(s, -out, wall), pt(s, out, wall), pt(s, out, -slab), pt(s, -out, -slab));
+  // closing end-caps at both bridge approaches: ONLY close the below-deck slab (up <= -0.02)
+  // and the two side kerbs/parapets (|d| >= KERB_AT), leaving the entire roadway (-KERB_AT..+KERB_AT)
+  // open from road level upward so vehicles drive onto/off bridges with zero blocking end-walls (E1).
+  // Winding: (B-A)x(C-A) points along +s when flip=false, so s0 flips to face outward (-s) and s1 faces (+s).
+  for (const [s, flip] of [[s0, true], [s1, false]] as const) {
+    // Deck slab end-cap strictly below the road surface (up: -0.02 down to -slab)
+    if (!flip) {
+      T.quad(under, pt(s, -out, -0.02), pt(s, out, -0.02), pt(s, out, -slab), pt(s, -out, -slab));
+    } else {
+      T.quad(under, pt(s, out, -0.02), pt(s, -out, -0.02), pt(s, -out, -slab), pt(s, out, -slab));
+    }
+    // Side kerb / parapet end-caps only (strictly outside [-KERB_AT, +KERB_AT])
+    for (const sd of [-1, 1]) {
+      const lo = sd < 0 ? -out : KERB_AT;
+      const hi = sd < 0 ? -KERB_AT : out;
+      if (!flip) {
+        T.quad(body, pt(s, lo, wall), pt(s, hi, wall), pt(s, hi, -0.02), pt(s, lo, -0.02));
+      } else {
+        T.quad(body, pt(s, hi, wall), pt(s, lo, wall), pt(s, lo, -0.02), pt(s, hi, -0.02));
+      }
+    }
   }
 
   if (arch) {
@@ -497,12 +515,14 @@ export function buildBridge(world: World, f: River): BridgeMesh {
         }
       }
     }
-    // lamp-less stone posts at the four corners
+    // lamp-less stone posts at the four corners (strictly outside KERB_AT and aligned with bridge heading)
     for (const s of [f.span0 - 2, f.span1 + 2]) {
+      sp.at(s, st);
+      const yaw = -st.phi;
       for (const sd of [-1, 1]) {
-        const p = pt(s, sd * (KERB_AT + 0.25), 0);
-        b.box(p[0], p[1] + 0.65, p[2], 0.6, 1.3, 0.6, STONE_CAP);
-        b.box(p[0], p[1] + 1.36, p[2], 0.75, 0.14, 0.75, STONE);
+        const p = pt(s, sd * (KERB_AT + 0.35), 0);
+        b.box(p[0], p[1] + 0.65, p[2], 0.56, 1.3, 0.56, STONE_CAP, { ry: yaw });
+        b.box(p[0], p[1] + 1.36, p[2], 0.66, 0.14, 0.66, STONE, { ry: yaw });
       }
     }
   } else {

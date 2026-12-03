@@ -53,12 +53,16 @@ const STEP = 5;
 function plan(world: World, p: EarthPiece, share: number, reach: number, tp: TerrainPoint, st: SpineSample): Fall[] {
   const out: Fall[] = [];
   const key = (world.seed | 0) ^ Math.imul(p.index + 11, 0x27d4eb2f);
-  const n = Math.floor((p.end - p.start) / SPACING);
+  const compact = world.rules.version >= 10 && p.end - p.start < 4500;
+  const spacing = compact ? 140 : SPACING;
+  const effShare = compact ? Math.min(0.9, share * 1.3) : share;
+  const minRise = compact ? 22 : 28;
+  const n = Math.floor((p.end - p.start) / spacing);
   const wet = p.scene?.place.macro.wet ?? 0.5;
   for (let i = 1; i < n; i++) {
     const q = (j: number): number => hash(key, i * 17 + j);
-    if (q(0) > share) continue;
-    const s = p.start + (i + 0.6 * (q(1) - 0.5)) * SPACING;
+    if (q(0) > effShare) continue;
+    const s = p.start + (i + 0.6 * (q(1) - 0.5)) * spacing;
     // (V10) where the road looks from 200 m before: of the ways out from it, the fall it looks at is the one kept
     world.spine.at(Math.max(p.start, s - 200), st);
     const bx = st.x;
@@ -99,7 +103,7 @@ function plan(world: World, p: EarthPiece, share: number, reach: number, tp: Ter
         }
       }
       // (… nor one whose whole rise is in a step or two of the walk — a sheer wall, a pit's or a crater's: a fall has a course)
-      if (bestRise < 28 || b0 < 0 || b1 - b0 < 3) continue;
+      if (bestRise < minRise || b0 < 0 || b1 - b0 < 3) continue;
       // (the lip a little back from the top of the rise, where the stream comes over it; no fall on a road above)
       const path: number[] = [];
       for (let k = b1; k >= b0; k--) {

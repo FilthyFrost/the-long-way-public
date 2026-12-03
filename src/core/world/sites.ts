@@ -32,7 +32,7 @@ import { Solid, solidWithin, type SolidSource } from './solids';
 import { BiomeBlend, SpineSample } from './spine';
 import { routeOffset } from './routeProfiles';
 import type { TerrainPoint, World } from './terrain';
-import type { Lake, River } from './water';
+import type { Lake, River, Stream } from './water';
 
 /** how likely a stretch is to have a place, one, two, three or more stretches after the last (WorldOptions.placeOdds) */
 const PLACE_ODDS: readonly [number, number, number] = [0.2, 0.45, 0.8];
@@ -178,6 +178,8 @@ export interface SiteObject {
   pitch: number;
   roll: number;
   b: BuildingSpec | null;
+  /** floor elevation (world m) when resting directly on an indoor building floor surface (e.g. garage bay car) */
+  floorY?: number;
 }
 
 export interface SiteContainer {
@@ -292,6 +294,61 @@ export class Site {
 
 /** World v9 heavy vehicle clearance radius (m) for T5 elephant/camel yard expansion (§2.3). */
 export const VEHICLE_CLEAR_LARGE = 6.6;
+/** Road distance (m) where ND prefab yards expand to fit giant T5 vehicles (`rv`/`elephant`/`camel`). */
+export const LARGE_YARD_FROM_M_V9 = 120_000;
+export const LARGE_YARD_FROM_M_V10 = 68_000;
+
+/** World v10 building milestone thresholds (m): camping cot at 16 km, carryable fridge at 33 km. */
+export const COT_FROM_M_V10 = 16_000;
+export const FRIDGE_FROM_M_V10 = 33_000;
+
+/** E2 slope tightening (World v10): max elevation drop allowed within 4 m for stands/building pads (m). */
+export const E2_MAX_DROP_4M = 0.6;
+
+/**
+ * Floor elevation (world m) if `(x, z)` lies within an indoor building floor surface of `site`, else `null`.
+ * Uses exact footprints for procedural buildings and ground-level `:prefab` floor solids for ND prefabs
+ * (avoiding outdoor yard/forecourt false positives), providing consistent elevation for `siteBuild`,
+ * `places`, `floorGround`, and indoor garage vehicles (B5).
+ */
+export function indoorFloorY(site: Site, x: number, z: number): number | null {
+  let prefabObj: SiteObject | null = null;
+  for (const o of site.objects) {
+    if (o.kind === 'building') {
+      const c = Math.cos(o.yaw);
+      const s = Math.sin(o.yaw);
+      const ox = x - o.x;
+      const oz = z - o.z;
+      const u = ox * c + oz * s;
+      const v = -ox * s + oz * c;
+      if (Math.abs(u) <= o.w / 2 && Math.abs(v) <= o.d / 2) return o.y;
+    } else if (o.kind === 'prefab') {
+      prefabObj = o;
+    }
+  }
+  if (prefabObj) {
+    let best = -Infinity;
+    const minY = prefabObj.y - 0.5;
+    const maxY = prefabObj.y + 1.15;
+    for (const sd of site.solids) {
+      if (!sd.floor || !sd.tag.endsWith(':prefab')) continue;
+      if (sd.y1 < minY || sd.y1 > maxY || sd.y1 <= best) continue;
+      const dx = x - sd.x;
+      const dz = z - sd.z;
+      if (sd.hz === 0) {
+        if (dx * dx + dz * dz <= sd.hx * sd.hx) best = sd.y1;
+      } else {
+        const c = Math.cos(sd.yaw);
+        const s = Math.sin(sd.yaw);
+        const u = dx * c + dz * s;
+        const v = -dx * s + dz * c;
+        if (Math.abs(u) <= sd.hx && Math.abs(v) <= sd.hz) best = sd.y1;
+      }
+    }
+    if (best > -Infinity) return best;
+  }
+  return null;
+}
 
 /**
  * (world version 7; docs/V3/plan/finish.md §二 6) The ten waters with a lord of their own: the first due from this far
@@ -314,6 +371,13 @@ export const LORD_EVERY_M_V9 = 9_000;
 export const LORD_APART_V9 = 3;
 export const LORD_APART_LATE_V9 = 1;
 export const LORD_LATE_M_V9 = 2_000;
+
+/** World v10 (Compact Pacing) compressed Lake Lord cadence: 3-4 Lake Lords within 0-60 km (starting at 26 km). */
+export const LORD_FROM_M_V10 = 26_000;
+export const LORD_EVERY_M_V10 = 5_000;
+export const LORD_APART_V10 = 2;
+export const LORD_APART_LATE_V10 = 1;
+export const LORD_LATE_M_V10 = 1_500;
 
 /** a place's refrigerator as it stands (m: across, deep, tall): the ice box's model, a little smaller than a filling station's */
 const FRIDGE: readonly [number, number, number] = [0.75, 0.65, 1.65];
@@ -435,10 +499,19 @@ export class SitePlan implements SolidSource {
   private readonly cold: boolean;
   /** (world version 9) Milestone 3 outdoor workshop density, compressed Lake Lords, large-vehicle yards & 6-chapter gating */
   private readonly v9: boolean;
+  /** (world version 10) Compact pacing: 68 km large yards, 26 km Lake Lords, 16/33 km cot/fridge, 0.55/km wrecks, 0-20 km >=11 variety, E2 slope, B5 flat garage */
+  private readonly v10: boolean;
   private readonly ndAt = new Map<string, number>();
   /** (world version 7) retry queue for oversized major ND prefabs that failed fit(), plus per-card spawn counts for bag-weighted fairness */
   private readonly pendingMajor: string[] = [];
   private readonly ndCount = new Map<string, number>();
+  /** (world version 10) per-building-type & per-procedural-kind spawn counters and run-length guards for early 0-20 km variety */
+  private readonly seenTypes = new Map<string, number>();
+  private readonly seenKinds = new Map<SiteKind, number>();
+  private lastType = '';
+  private lastTypeRun = 0;
+  private prevKind: SiteKind = 'roadside';
+  private lastKindRun = 0;
 
   /**
    * @param tp a point of the caller's to write into (the plan asks the land about itself while
@@ -453,6 +526,7 @@ export class SitePlan implements SolidSource {
     this.nd = world.rules.version >= 6;
     this.cold = world.rules.version >= 7;
     this.v9 = world.rules.version >= 9;
+    this.v10 = world.rules.version >= 10;
     // (a world of version 6 lays Nomad Drive's buildings: made without their cards it would be another world)
     if (this.nd) for (const d of PREFAB_DICE) if (!prefabCard(d.id)) throw new Error(`a world of version 6 lays the prefab '${d.id}', and its card is not registered (import core/v3/nd/cards first)`);
   }
@@ -626,6 +700,16 @@ export class SitePlan implements SolidSource {
     // stretch it fits in, as the stretch's place — prefabs.ts; without it nothing here is asked or thrown)
     const prefab = this.world.prefabs && k >= 1 && !this.world.spine.pinned(k) ? this.makePrefab(k) : null;
     // (world version 5: no place by a switchback stack's legs)
+    const recordV10 = (s: Site | null): void => {
+      if (!this.v10 || !s || s.kind === 'roadside') return;
+      const key = s.prefab ? `nd:${s.prefab}` : s.kind;
+      this.seenTypes.set(key, (this.seenTypes.get(key) ?? 0) + 1);
+      if (!s.prefab) this.seenKinds.set(s.kind, (this.seenKinds.get(s.kind) ?? 0) + 1);
+      this.lastTypeRun = key === this.lastType ? this.lastTypeRun + 1 : 1;
+      this.lastType = key;
+      this.lastKindRun = s.kind === this.prevKind ? this.lastKindRun + 1 : 1;
+      this.prevKind = s.kind;
+    };
     const place = prefab ?? (k >= 1 && !this.world.spine.pinned(k) ? this.makePlace(k, r) : null);
     if (place) {
       here.push(place);
@@ -634,6 +718,7 @@ export class SitePlan implements SolidSource {
       this.sinceStation = place.kind === 'station' ? 0 : this.sinceStation + 1;
       this.sinceGarage = place.kind === 'garage' ? 0 : this.sinceGarage + 1;
       if (place.kind === 'station') this.stations++;
+      recordV10(place);
     } else {
       this.sincePlace++;
       this.sinceStation++;
@@ -643,13 +728,17 @@ export class SitePlan implements SolidSource {
     // outside the count: the rhythm of the other places (and every place there was before it existed)
     // stays what it was. (World version 6: else, now and then, one of Nomad Drive's small places — outside the count too.)
     const extra = place || this.world.spine.pinned(k) ? null : (this.makeWorks(k) ?? (this.nd ? this.diceMinor(k, null) : null));
-    if (extra) here.push(extra);
+    if (extra) {
+      here.push(extra);
+      recordV10(extra);
+    }
     // (ModCar: a second place in a stretch that has one, well away from it — dice of their own, so that the
     // first place and the verges are what they would be without it)
     const second = place && !prefab && this.world.secondPlace > 0 ? this.makeSecond(k, place, new Rng(hash2(k, 0x51e2, this.seed))) : null;
     if (second) {
       here.push(second);
       if (this.cold && second.kind === 'garage') this.sinceGarage = 0;
+      recordV10(second);
     }
     if (this.v9) {
       const hasWs = !!(place?.hasWorkshop || extra?.hasWorkshop || second?.hasWorkshop);
@@ -719,8 +808,11 @@ export class SitePlan implements SolidSource {
     (card.furnish as FurnishWithVersion | undefined)?.(site.seed, this.cold ? site.s : Infinity, th, boxes.length ? new Set(boxes.map((b) => b.spot)) : undefined, this.world.rules.version);
     for (let i = 0; i < th.length; i++) {
       const t = th[i];
-      // World v8 (frozen): nd_fridge >= 121.5 km, nd_cot >= 30 km; World v9 (§4.3/§6.6): nd_fridge >= 60 km, nd_cot >= 35 km
-      if (this.v9) {
+      // World v8 (frozen): nd_fridge >= 121.5 km, nd_cot >= 30 km; v9: 60/35 km; v10: 33/16 km
+      if (this.v10) {
+        if (t.item === 'nd_fridge' && site.s < FRIDGE_FROM_M_V10) continue;
+        if (t.item === 'nd_cot' && site.s < COT_FROM_M_V10) continue;
+      } else if (this.v9) {
         if (t.item === 'nd_fridge' && site.s < 60_000) continue;
         if (t.item === 'nd_cot' && site.s < 35_000) continue;
       } else if (this.world.rules.version >= 8) {
@@ -753,15 +845,16 @@ export class SitePlan implements SolidSource {
    * the same card as one within ND_MAJOR_GAP stretches nor the sort of place just passed. Null: none here (no room for
    * the ones tried, or the dice say ours): the stretch's place is ours.
    */
-  private diceMajor(k: number, kind: SiteKind): Site | null {
+  private diceMajor(k: number, kind: SiteKind, force = false): Site | null {
     const r = new Rng(hash2(k, 0x9d06, this.seed));
-    const majorGap = this.cold ? 5 : ND_MAJOR_GAP;
+    const earlyV10 = this.v10 && k <= 16;
+    const majorGap = earlyV10 ? 3 : this.cold ? 5 : ND_MAJOR_GAP;
     if (this.cold && k >= 2 && this.pendingMajor.length) {
       for (let pi = 0; pi < this.pendingMajor.length; pi++) {
         const pid = this.pendingMajor[pi];
         const entry = PREFAB_DICE.find((d) => d.id === pid);
         if (!entry || entry.for !== kind) continue;
-        if (k - (this.ndAt.get(pid) ?? -1e9) < majorGap || prefabCard(pid)!.siteKind === this.lastKind) continue;
+        if (k - (this.ndAt.get(pid) ?? -1e9) < majorGap || (!force && prefabCard(pid)!.siteKind === this.lastKind)) continue;
         const site = this.layDice(k, prefabCard(pid)!, r, null);
         if (site) {
           this.pendingMajor.splice(pi, 1);
@@ -771,9 +864,16 @@ export class SitePlan implements SolidSource {
         }
       }
     }
-    const share = this.cold && kind === 'house' ? 0.55 : (ND_SHARE[kind] ?? 0);
+    let share = this.cold && kind === 'house' ? 0.55 : (ND_SHARE[kind] ?? 0);
+    if (this.v10 && (share > 0 || force)) {
+      const hasUnseenNd = PREFAB_DICE.some((d) => d.for === kind && (this.ndCount.get(d.id) ?? 0) === 0);
+      const seenProc = (this.seenKinds.get(kind) ?? 0) > 0;
+      if (force) share = hasUnseenNd ? 1.0 : 0;
+      else if (earlyV10 && !seenProc) share = 0.25;
+      else if (seenProc && hasUnseenNd) share = 0.92;
+    }
     if (k < 2 || r.next() >= share) return null;
-    const list = PREFAB_DICE.filter((d) => d.for === kind && k - (this.ndAt.get(d.id) ?? -1e9) >= majorGap && prefabCard(d.id)!.siteKind !== this.lastKind);
+    const list = PREFAB_DICE.filter((d) => d.for === kind && k - (this.ndAt.get(d.id) ?? -1e9) >= majorGap && (force || prefabCard(d.id)!.siteKind !== this.lastKind));
     return this.diceTry(k, list, r, null);
   }
 
@@ -783,12 +883,26 @@ export class SitePlan implements SolidSource {
    * in a slot the dice left empty (ND_MINOR_EMPTY; never a quiet one, nor between canyon walls) — not the same card as one
    * within ND_MINOR_GAP stretches. Null: none here.
    */
-  private diceMinor(k: number, first: Site | null, kind: SiteKind | null = null): Site | null {
-    if (first && kind !== 'camp' && kind !== 'hide') return null;
+  private diceMinor(k: number, first: Site | null, kind: SiteKind | null = null, force = false): Site | null {
+    const earlyV10 = this.v10 && k <= 16;
+    const needVariety = earlyV10 && this.seenTypes.size < 14;
+    if (!force && first && kind !== 'camp' && kind !== 'hide' && !(needVariety && kind !== null && (this.seenKinds.get(kind) ?? 0) > 0)) return null;
     const r = new Rng(hash2(k, first ? 0x9d07 : 0x9d08, this.seed));
-    if (k < 1 || r.next() >= (first ? ND_MINOR_SECOND : ND_MINOR_EMPTY)) return null;
-    if (!first && (this.world.quiet(k) || this.world.land.kindOf(k) === 'canyon')) return null;
-    const list = PREFAB_DICE.filter((d) => d.for === 'small' && k - (this.ndAt.get(d.id) ?? -1e9) >= ND_MINOR_GAP);
+    const secondOdds = force || (earlyV10 && this.seenTypes.size < 12) ? 1.0 : needVariety ? 0.9 : earlyV10 ? 0.75 : ND_MINOR_SECOND;
+    const emptyOdds = force || (earlyV10 && this.seenTypes.size < 12) ? 1.0 : needVariety ? 0.92 : earlyV10 ? 0.65 : ND_MINOR_EMPTY;
+    const minorGap = earlyV10 ? 2 : ND_MINOR_GAP;
+    if (k < 1 || r.next() >= (first ? secondOdds : emptyOdds)) return null;
+    if (!first && ((this.world.quiet(k) && !needVariety && !force) || this.world.land.kindOf(k) === 'canyon')) return null;
+    const list = PREFAB_DICE.filter((d) => {
+      if (d.for !== 'small') return false;
+      if (k - (this.ndAt.get(d.id) ?? -1e9) < minorGap) return false;
+      if (this.v10) {
+        const sk = prefabCard(d.id)!.siteKind;
+        if (sk === this.prevKind && this.lastKindRun >= 2) return false;
+        if (first && sk === first.kind && first.kind === this.prevKind) return false;
+      }
+      return true;
+    });
     return this.diceTry(k, list, r, first);
   }
 
@@ -796,9 +910,14 @@ export class SitePlan implements SolidSource {
   private diceTry(k: number, list: (typeof PREFAB_DICE)[number][], r: Rng, avoid: Site | null): Site | null {
     const left = list.slice();
     for (let tries = 0; tries < 5 && left.length; tries++) {
-      const weights = this.cold
-        ? left.map((d) => d.weight / (1 + (this.ndCount.get(d.id) ?? 0) * 1.5))
-        : left.map((d) => d.weight);
+      const weights = this.v10
+        ? left.map((d) => {
+            const cnt = this.ndCount.get(d.id) ?? 0;
+            return cnt === 0 ? d.weight * 8 : d.weight / (1 + cnt * 3);
+          })
+        : this.cold
+          ? left.map((d) => d.weight / (1 + (this.ndCount.get(d.id) ?? 0) * 1.5))
+          : left.map((d) => d.weight);
       const i = r.weighted(weights);
       const id = left[i].id;
       const site = this.layDice(k, prefabCard(id)!, r, avoid);
@@ -827,16 +946,17 @@ export class SitePlan implements SolidSource {
    */
   private layDice(k: number, card: PrefabCard, r: Rng, avoid: Site | null): Site | null {
     let yard = card.yard ?? 0;
-    // World v9 (§2.3): expand ND prefab yard width from 120 km+ so T5 heavy vehicles (elephant/camel, clear=6.6m) fit cleanly
-    if (this.v9 && !avoid && k * SITE_SLOT >= 120_000 && yard > 0) {
+    // World v9 (§2.3): expand ND prefab yard width from 120 km+; World v10: compressed to 68 km+ so rv/elephant/camel fit cleanly
+    const largeYardFrom = this.v10 ? LARGE_YARD_FROM_M_V10 : LARGE_YARD_FROM_M_V9;
+    if (this.v9 && !avoid && k * SITE_SLOT >= largeYardFrom && yard > 0) {
       yard = Math.max(yard + 4, Math.ceil(VEHICLE_CLEAR_LARGE * 2 + 2));
     }
     const front = PAD_FROM + Math.max(card.setback, ND_FRONT);
     const L = card.w / 2 + card.margin + yard / 2;
     const baseW = front + card.d + card.margin;
-    const W = this.v9 && !avoid && k * SITE_SLOT >= 120_000 && yard > 0 ? Math.max(baseW, PAD_FROM + 16) : baseW;
+    const W = this.v9 && !avoid && k * SITE_SLOT >= largeYardFrom && yard > 0 ? Math.max(baseW, PAD_FROM + 16) : baseW;
     const skirt = 14;
-    const fit = this.fit(k, L, W, skirt, null, 0, r.next() < 0.5 ? 1 : -1, 7.5, r, null, avoid);
+    const fit = this.fit(k, L, W, skirt, null, 0, r.next() < 0.5 ? 1 : -1, this.v10 ? 9.0 : 7.5, r, null, avoid);
     if (!fit) return null;
     const site = this.open(k, card.siteKind, fit, L, W, skirt, r, avoid ? 'q' : 'p');
     // (from here on the land of this slot is levelled: heights asked now are the heights things stand on)
@@ -865,6 +985,8 @@ export class SitePlan implements SolidSource {
     const odds = placeOddsOf(this.region((k + 0.5) * SITE_SLOT));
     let kind: SiteKind | null = null;
     const lake = water && water.kind === 'lake' ? water : null;
+    const stream = this.v10 && water && water.kind === 'stream' && water.frozen <= 0.5 ? water : null;
+    const river = this.v10 && water && water.kind === 'river' && water.frozen <= 0.5 && !water.wall ? water : null;
     // a filling station is never more than a tank away: one in the first few stretches, then every 22 km at the latest
     const needStation = this.sinceStation >= (world.rules.version >= 2 ? 16 : 18) || (this.stations === 0 && k >= 5);
     // (world version 7-8, Pillar 1) roadside workshop pity: at least one garage every 14 stretches;
@@ -873,12 +995,27 @@ export class SitePlan implements SolidSource {
     const needWorkshop = this.v9 && this.sinceWorkshop >= 6;
     // every stretch of coast road has its lighthouse, about the middle of it
     const light = this.lightRun(k);
-    // (world version 7+: open-water lake due for a Lake Lord; v9 also lets due Lake Lords break quiet stretches so 0-150 km reliably delivers ~7-8 lords)
-    const lordLake = lake !== null && lake.frozen <= 0.5 && this.shoreGap(lake) < 60 && this.lordDue(k);
-    // a quiet stretch is left alone (quiet.ts) — unless the tank, workshop pity, lighthouse, or a v9 due Lake Lord needs it
-    if (!needStation && !needGarage && !needWorkshop && !light && !(this.v9 && lordLake) && world.quiet(k)) return null;
-    // between canyon walls there is no room for more than a lay-by, where the walls stand back
+    // (world version 7+: open-water lake due for a Lake Lord; v9 breaks quiet stretches; v10 widens lake gap, includes open streams,
+    // and falls back to open non-viaduct rivers on water-drought seeds when <3 lords by 35 km+)
+    const lordLake = lake !== null && lake.frozen <= 0.5 && this.shoreGap(lake) < (this.v10 ? 130 : 60) && this.lordDue(k);
+    const lordStream = stream !== null && this.lordDue(k);
+    const overdueLord = this.v10 && k * SITE_SLOT - (LORD_FROM_M_V10 + this.lords * LORD_EVERY_M_V10) >= 3_500;
+    const lordRiver = river !== null && this.lords < 4 && ((k >= 23 && this.lords < 3) || overdueLord) && this.lordDue(k);
+    const lordWater = lordLake || lordStream || lordRiver;
+    const earlyVarietyBoost = this.v10 && k <= 16 && (this.seenTypes.size < 12 || (this.seenTypes.size < 13 && this.sincePlace >= 1));
+    // a quiet stretch is left alone (quiet.ts) — unless the tank, workshop pity, lighthouse, v9+ due Lake Lord, or v10 early variety needs it
+    if (!needStation && !needGarage && !needWorkshop && !light && !(this.v9 && lordWater) && !earlyVarietyBoost && world.quiet(k)) return null;
+    // between canyon walls there is no room for more than a lay-by (or a compact v10 Lake Lord stream jetty), where the walls stand back
     if (land === 'canyon') {
+      if (this.v10 && lordStream) {
+        const canyonJetty = this.tryPlace(k, 'jetty', stream, r);
+        if (canyonJetty && canyonJetty.objects.some((o) => o.kind === 'jetty')) {
+          canyonJetty.lord = this.lords++;
+          this.lordAt = k;
+          return canyonJetty;
+        }
+      }
+      if (this.v10 && !needWorkshop && this.prevKind === 'camp' && this.lastKindRun >= 2) return null;
       if (!needWorkshop && r.next() >= (this.sincePlace === 0 ? 0.2 : this.sincePlace === 1 ? 0.45 : 0.8)) return null;
       const canyonCamp = this.tryPlace(k, 'camp', null, r);
       if (canyonCamp && this.v9 && this.sinceWorkshop >= 7 && this.placeOutdoorWorkshopAnchor(canyonCamp)) {
@@ -896,48 +1033,104 @@ export class SitePlan implements SolidSource {
     // (the view first: the tank's filling station can wait a stretch, it would not fit on such a road anyway)
     // (world version 7: and so can it for the jetty of a lake a water with a lord is due at — lakes are fewer than
     // stretches; open water: a frozen lake has a hut over a hole in its ice and no jetty, its fish are not a lord's)
-    if (view) kind = 'lookout';
-    else if (needStation && !lordLake) kind = 'station';
-    else if ((needGarage || needWorkshop) && !lordLake && !light) kind = 'garage';
-    else if (light) kind = 'lighthouse';
+    if (view && !(this.v10 && (lordWater || (light && this.lordDue(k)) || (k <= 16 && this.seenTypes.size < 13 && (this.seenKinds.get('lookout') ?? 0) >= 1)))) kind = 'lookout';
+    else if (needStation && !lordWater && !(this.v10 && light && this.lordDue(k))) {
+      if (this.v10 && this.nd && (this.seenKinds.get('station') ?? 0) > 0) {
+        const ndSt = this.diceMajor(k, 'station', true);
+        if (ndSt) return ndSt;
+      }
+      kind = 'station';
+    } else if ((needGarage || needWorkshop) && !lordWater && !light) {
+      if (this.v10 && this.nd && k <= 16 && (this.seenKinds.get('garage') ?? 0) > 0) {
+        const ndWs = this.diceMajor(k, 'works', true);
+        if (ndWs && ndWs.hasWorkshop) return ndWs;
+      }
+      kind = 'garage';
+    } else if (light) kind = 'lighthouse';
     else if (k === 1) kind = 'camp';
-    // (not every lake has its jetty: two in five; the others keep their shores to themselves — but, world version 7,
-    // the lake a water with a lord is due at has its jetty for certain)
-    else if (lake && this.shoreGap(lake) < 60 && (lordLake || r.next() < 0.42)) kind = 'jetty';
+    // (not every lake has its jetty: two in five; the others keep their shores to themselves — but, world version 7+,
+    // a water with a lord due at it has its jetty for certain)
+    else if (lordStream || lordRiver || (lake && this.shoreGap(lake) < (this.v10 && lordLake ? 130 : 60) && (lordLake || r.next() < 0.42))) kind = 'jetty';
     else {
       const po = this.world.placeOdds ?? PLACE_ODDS;
-      const p = this.sincePlace === 0 ? po[0] : this.sincePlace === 1 ? po[1] : po[2];
+      let p = this.sincePlace === 0 ? po[0] : this.sincePlace === 1 ? po[1] : po[2];
+      if (this.v10 && k <= 16 && this.seenTypes.size < 13) {
+        p = this.seenTypes.size < 12 || this.sincePlace > 0 ? 1.0 : Math.max(p, 0.85);
+      }
       if (r.next() >= p) return null;
       kind = 'camp';
       const picks = this.cold ? PICKS_V7 : PICKS;
-      const pickOdds = this.cold ? [...odds, 0.06] : odds;
-      for (let tries = 0; tries < 4; tries++) {
-        const pick = picks[r.weighted(pickOdds)];
-        // two filling stations are never neighbours, and a lookout wants something to look out over
-        if (pick === 'station' && this.sinceStation < 8) continue;
-        if (pick === 'works' && k < 4) continue;
-        if (pick === 'lookout' && land !== 'ridge' && land !== 'hillside' && land !== 'shelf' && land !== 'rim') continue;
-        // (and the same kind of place twice running is dull)
-        if (pick === this.lastKind && tries < 3) continue;
-        kind = pick;
-        break;
+      if (this.v10) {
+        const earlyV10 = k <= 16;
+        const baseOdds = [...odds, earlyV10 ? 0.16 : 0.08];
+        const weights = picks.map((pk, idx) => {
+          const w0 = baseOdds[idx] ?? 0.06;
+          if (w0 <= 0) return 0;
+          if (pk === 'station' && this.sinceStation < (earlyV10 ? 5 : 8)) return 0;
+          if (pk === 'works' && k < 2) return 0;
+          if (pk === 'lookout' && land !== 'ridge' && land !== 'hillside' && land !== 'shelf' && land !== 'rim') return 0;
+          if (pk === this.lastKind || (pk === this.prevKind && this.lastKindRun >= 2)) return 0;
+          const procSeen = this.seenKinds.get(pk) ?? 0;
+          const hasUnseenNd = PREFAB_DICE.some((d) => d.for === pk && (this.ndCount.get(d.id) ?? 0) === 0);
+          if (procSeen === 0) return w0 * (earlyV10 ? 8.0 : 2.2);
+          if (hasUnseenNd) return w0 * (earlyV10 ? 5.0 : 1.6);
+          return w0 / (1 + procSeen * (earlyV10 ? 3.5 : 1.2));
+        });
+        if (weights.some((w) => w > 0)) kind = picks[r.weighted(weights)];
+      } else {
+        const pickOdds = this.cold ? [...odds, 0.06] : odds;
+        for (let tries = 0; tries < 4; tries++) {
+          const pick = picks[r.weighted(pickOdds)];
+          // two filling stations are never neighbours, and a lookout wants something to look out over
+          if (pick === 'station' && this.sinceStation < 8) continue;
+          if (pick === 'works' && k < 4) continue;
+          if (pick === 'lookout' && land !== 'ridge' && land !== 'hillside' && land !== 'shelf' && land !== 'rim') continue;
+          // (and the same kind of place twice running is dull)
+          if (pick === this.lastKind && tries < 3) continue;
+          kind = pick;
+          break;
+        }
       }
-      // (world version 6: in a share of these, one of Nomad Drive's big places in its stead — never beside a river's bridge: no room)
-      const nd = this.nd && !(water && water.kind === 'river') ? this.diceMajor(k, kind) : null;
+      // (world version 6: in a share of these, one of Nomad Drive's big places in its stead — v6-9 skip river slots; v10 lets fit() clear the bridge)
+      const nd = this.nd && (this.v10 || !(water && water.kind === 'river')) ? this.diceMajor(k, kind) : null;
       if (nd) return nd;
+      // v10 early 0-20 km variety: if chosen procedural kind was already seen (and ND major didn't fit), try an unseen procedural kind before duplicating
+      if (this.v10 && k <= 16 && this.seenTypes.size < 13 && (this.seenKinds.get(kind) ?? 0) > 0) {
+        const unseenProc = picks.filter(
+          (pk) =>
+            (this.seenKinds.get(pk) ?? 0) === 0 &&
+            pk !== this.lastKind &&
+            pk !== this.prevKind &&
+            (pk !== 'station' || this.sinceStation >= 5) &&
+            (pk !== 'works' || k >= 2) &&
+            (pk !== 'lookout' || land === 'ridge' || land === 'hillside' || land === 'shelf' || land === 'rim'),
+        );
+        if (unseenProc.length) kind = unseenProc[r.int(unseenProc.length)];
+      }
     }
-    // a river's bridge takes the middle of its stretch: only small places fit beside it (except overdue station / workshop pity)
-    if (water && water.kind === 'river' && kind !== 'station' && !((needGarage || needWorkshop) && kind === 'garage')) kind = kind === 'house' || kind === 'camp' ? kind : 'camp';
-    const site = this.tryPlace(k, kind, lake, r, kind === 'lighthouse' ? light : null);
+    // a river's bridge takes the middle of its stretch: in v1-v9 only small places fit beside it; v10 lets fit() clear the bridge and falls back to camp if needed
+    if (!this.v10 && water && water.kind === 'river' && kind !== 'station' && !((needGarage || needWorkshop) && kind === 'garage')) kind = kind === 'house' || kind === 'camp' ? kind : 'camp';
+    const waterForJetty: Lake | Stream | River | null = kind === 'jetty' ? (lake ?? stream ?? (lordRiver ? river : null)) : null;
+    const site = this.tryPlace(k, kind, waterForJetty, r, kind === 'lighthouse' ? light : null);
     // (a jetty — or a lighthouse, with its pier out over the sea — laid where a water with a lord was due: it is that
     // water's, if the jetty one fishes it from is there: the water was found below the yard)
-    if (site && (kind === 'jetty' ? lordLake : kind === 'lighthouse' && this.lordDue(k)) && site.objects.some((o) => o.kind === 'jetty')) {
+    if (site && (kind === 'jetty' ? lordWater : kind === 'lighthouse' && this.lordDue(k)) && site.objects.some((o) => o.kind === 'jetty')) {
       site.lord = this.lords++;
       this.lordAt = k;
     }
     if (site) return site;
+    // v10 early 0-20 km variety: if a large place couldn't fit on hilly terrain, prefer a compact unseen ND landmark before falling back to a duplicate lay-by
+    if (this.v10 && this.nd && k <= 16 && this.seenTypes.size < 13 && !needWorkshop) {
+      const ndCompact = this.diceMinor(k, null, null, true);
+      if (ndCompact) return ndCompact;
+    }
     // no room for it as drawn: a lay-by with a few crates may still fit (and under overdue v9 workshop pity, hosts a compact outdoor bench)
     if (kind === 'camp') return null;
+    if (this.v10 && this.prevKind === 'camp' && this.lastKindRun >= 2) {
+      const ndFallback = this.nd ? this.diceMinor(k, null, null, true) : null;
+      if (ndFallback) return ndFallback;
+      return null;
+    }
     const fallback = this.tryPlace(k, 'camp', null, r);
     if (fallback && this.v9 && this.sinceWorkshop >= 7 && this.placeOutdoorWorkshopAnchor(fallback)) {
       fallback.hasWorkshop = true;
@@ -1039,12 +1232,15 @@ export class SitePlan implements SolidSource {
    */
   private lordDue(k: number): boolean {
     if (!this.cold || this.lords >= LORD_WATERS) return false;
-    const from = this.v9 ? LORD_FROM_M_V9 : LORD_FROM_M;
-    const every = this.v9 ? LORD_EVERY_M_V9 : LORD_EVERY_M;
-    const apart = this.v9 ? LORD_APART_V9 : LORD_APART;
-    const apartLate = this.v9 ? LORD_APART_LATE_V9 : LORD_APART_LATE;
-    const lateM = this.v9 ? LORD_LATE_M_V9 : LORD_LATE_M;
-    const late = k * SITE_SLOT - (from + this.lords * every);
+    const from = this.v10 ? LORD_FROM_M_V10 : this.v9 ? LORD_FROM_M_V9 : LORD_FROM_M;
+    const every = this.v10 ? LORD_EVERY_M_V10 : this.v9 ? LORD_EVERY_M_V9 : LORD_EVERY_M;
+    const apart = this.v10 ? LORD_APART_V10 : this.v9 ? LORD_APART_V9 : LORD_APART;
+    const apartLate = this.v10 ? LORD_APART_LATE_V10 : this.v9 ? LORD_APART_LATE_V9 : LORD_APART_LATE;
+    const lateM = this.v10 ? LORD_LATE_M_V10 : this.v9 ? LORD_LATE_M_V9 : LORD_LATE_M;
+    // World v10: 3-4 Lake Lords cleanly paced in 0-60 km (lords 0..3 from 26 km every 5 km);
+    // remaining 6 lords (4..9) continue in 60+ km endless mode so 0-60 km never over-spawns 5-6 lords.
+    const dueM = this.v10 && this.lords >= 4 ? 60_000 + (this.lords - 4) * every : from + this.lords * every;
+    const late = k * SITE_SLOT - dueM;
     return late >= 0 && k - this.lordAt >= (late >= lateM ? apartLate : apart);
   }
 
@@ -1054,23 +1250,46 @@ export class SitePlan implements SolidSource {
    */
   private makeSecond(k: number, first: Site, r: Rng): Site | null {
     const world = this.world;
-    if (r.next() >= world.secondPlace) return null;
+    const effSecond = this.v10 && k <= 16 && this.seenTypes.size < 13 && world.secondPlace > 0 ? (this.seenTypes.size < 12 ? 1.0 : Math.max(world.secondPlace, 0.92)) : world.secondPlace;
+    if (r.next() >= effSecond) return null;
     const land = world.land.kindOf(k);
-    if (land === 'canyon' || world.quiet(k)) return null;
+    if (land === 'canyon' || (world.quiet(k) && !(this.v10 && k <= 16 && this.seenTypes.size < 13))) return null;
     const water = world.water.feature(k);
-    if (water && water.kind === 'river') return null;
+    if (!this.v10 && water && water.kind === 'river') return null;
     const odds = placeOddsOf(this.region((k + 0.5) * SITE_SLOT));
     let kind: SiteKind = 'camp';
-    for (let tries = 0; tries < 6; tries++) {
-      const pick = PICKS[r.weighted(odds)];
-      if (pick === 'station' || pick === 'lookout' || pick === first.kind) continue;
-      kind = pick;
-      break;
+    if (this.v10) {
+      const earlyV10 = k <= 16;
+      const baseOdds = [...odds, earlyV10 ? 0.16 : 0.07];
+      const weights = PICKS_V7.map((pk, idx) => {
+        const w0 = baseOdds[idx] ?? 0.06;
+        if (w0 <= 0) return 0;
+        if (pk === 'station' || pk === 'lookout' || pk === first.kind) return 0;
+        if (pk === this.prevKind && this.lastKindRun >= 2) return 0;
+        if (pk === 'works' && k < 2) return 0;
+        const procSeen = this.seenKinds.get(pk) ?? 0;
+        if (procSeen === 0) return w0 * (earlyV10 ? 8.0 : 2.2);
+        return w0 / (1 + procSeen * (earlyV10 ? 3.5 : 1.2));
+      });
+      if (weights.some((w) => w > 0)) kind = PICKS_V7[r.weighted(weights)];
+    } else {
+      for (let tries = 0; tries < 6; tries++) {
+        const pick = PICKS[r.weighted(odds)];
+        if (pick === 'station' || pick === 'lookout' || pick === first.kind) continue;
+        kind = pick;
+        break;
+      }
     }
     // (world version 6: a lay-by or a stand, in a share of them one of Nomad Drive's small places in its stead — its own dice)
     const nd = this.nd ? this.diceMinor(k, first, kind) : null;
     if (nd) return nd;
-    return this.tryPlace(k, kind, null, r, null, first) ?? (kind !== 'camp' && first.kind !== 'camp' ? this.tryPlace(k, 'camp', null, r, null, first) : null);
+    const placed = this.tryPlace(k, kind, null, r, null, first);
+    if (placed) return placed;
+    if (this.v10 && this.nd && k <= 16 && this.seenTypes.size < 13) {
+      const ndCompact = this.diceMinor(k, first, null, true);
+      if (ndCompact) return ndCompact;
+    }
+    return kind !== 'camp' && first.kind !== 'camp' && !(this.v10 && this.prevKind === 'camp' && this.lastKindRun >= 2) ? this.tryPlace(k, 'camp', null, r, null, first) : null;
   }
 
   /**
@@ -1082,6 +1301,13 @@ export class SitePlan implements SolidSource {
     if (!c) return null;
     for (const run of c.runs) {
       if (k < run.k0 || k > run.k1) continue;
+      if (this.v10) {
+        // v10 compressed coast runs (1-2 slots): allow any slot in the run until a lighthouse has been placed on it
+        let placed = false;
+        for (let q = run.k0; q < k; q++) if (this.places[q]?.kind === 'lighthouse') placed = true;
+        if (!placed) return run;
+        continue;
+      }
       const mid = run.k0 + ((run.k1 - run.k0) >> 1);
       if (k === mid) return run;
       if (k === mid + 1 && this.places[mid]?.kind !== 'lighthouse') return run;
@@ -1097,13 +1323,13 @@ export class SitePlan implements SolidSource {
     return Math.abs(-dx * l.az + dz * l.ax) - l.b;
   }
 
-  private tryPlace(k: number, kind: SiteKind, lake: Lake | null, r: Rng, coast: CoastRun | null = null, avoid: Site | null = null): Site | null {
+  private tryPlace(k: number, kind: SiteKind, waterObj: Lake | Stream | River | null, r: Rng, coast: CoastRun | null = null, avoid: Site | null = null): Site | null {
     const world = this.world;
     const land = world.land.kindOf(k);
     const pad = PADS[kind];
     let wantSide = r.next() < 0.5 ? 1 : -1;
     let only = 0;
-    if (kind === 'jetty' && lake) only = lake.side;
+    if (kind === 'jetty' && waterObj && waterObj.kind !== 'river') only = waterObj.side;
     else if (coast) only = world.sea.coastOf(k)?.side ?? 0;
     // a lookout looks out: on the side where the land falls away
     else if (kind === 'lookout' && (land === 'hillside' || land === 'shelf')) only = -world.land.sideOf(k);
@@ -1112,24 +1338,33 @@ export class SitePlan implements SolidSource {
     else if (kind === 'lookout' && world.sea.coastOf(k)) only = world.sea.coastOf(k)!.side;
     const canyon = land === 'canyon';
     for (let size = canyon ? 1 : 0; size < 2; size++) {
-      const L = canyon ? 11 : pad[size * 2];
-      let W = canyon ? 10 : pad[size * 2 + 1];
+      const L = canyon ? (kind === 'jetty' ? 10 : 11) : pad[size * 2];
+      let W = canyon ? (kind === 'jetty' ? 9 : 10) : pad[size * 2 + 1];
       let skirt = canyon ? 4 : 14;
-      if (kind === 'jetty' && lake) {
-        // between the road and the water: as much ground as there is
-        W = Math.max(9, Math.min(W, this.shoreGap(lake) - 10));
-        skirt = 8;
+      if (kind === 'jetty' && waterObj) {
+        if (waterObj.kind === 'river') {
+          W = Math.min(W, 12);
+          skirt = 8;
+        } else {
+          // between the road and the water: as much ground as there is
+          const gap = waterObj.kind === 'lake' ? this.shoreGap(waterObj) : waterObj.gap;
+          W = Math.max(9, Math.min(W, gap - 10));
+          skirt = 8;
+        }
       }
       // (world version 5: a lookout over a void stands out over it, on a road as winding as such roads are)
       const brink = kind === 'lookout' && world.rules.version >= 5;
-      const cutLimit = kind === 'jetty' || coast || (this.v9 && kind === 'garage' && this.sinceWorkshop >= 6) ? 7.5 : 5;
-      const fit = this.fit(k, L, W, skirt, kind === 'jetty' ? lake : null, only, wantSide, cutLimit, r, coast, avoid, brink);
+      const coastBluff = this.v10 && coast !== null;
+      const cutLimit = kind === 'jetty' || coast || (this.v9 && kind === 'garage' && this.sinceWorkshop >= 6)
+        ? (coastBluff ? 15 : this.v10 ? 11 : 7.5)
+        : (this.v10 ? 7.0 : 5);
+      const fit = this.fit(k, L, W, skirt, kind === 'jetty' ? waterObj : null, only, wantSide, cutLimit, r, coast, avoid, brink);
       if (!fit) continue;
       const site = this.open(k, kind, fit, L, W, skirt, r, avoid ? 'q' : null);
       // (from here on the land of this slot is levelled: heights asked now are the heights things stand on)
       if (avoid) this.seconds[k] = site;
       else this.places[k] = site;
-      this.furnish(site, lake, r);
+      this.furnish(site, waterObj, r);
       this.finish(site);
       return site;
     }
@@ -1141,26 +1376,33 @@ export class SitePlan implements SolidSource {
    * straight, nearly level road, no bridge, no water, and land that need not be cut or filled
    * much to meet it. The best of twelve places (with a little chance, so it is not always the flattest).
    */
-  private fit(k: number, L: number, W: number, skirt: number, lake: Lake | null, only: number, wantSide: number, maxCut: number, r: Rng, coast: CoastRun | null = null, avoid: Site | null = null, brink = false): Fit | null {
+  private fit(k: number, L: number, W: number, skirt: number, waterObj: Lake | Stream | River | null, only: number, wantSide: number, maxCut: number, r: Rng, coast: CoastRun | null = null, avoid: Site | null = null, brink = false): Fit | null {
     const world = this.world;
     const sp = world.spine;
     const tp = this.tp;
     let lo = k * SITE_SLOT + 150;
     let hi = (k + 1) * SITE_SLOT - 150;
     if (coast) {
-      // (where the shore is fully at the road, not where it is still coming in)
-      lo = Math.max(lo, coast.s0 + COAST_FADE + 30);
-      hi = Math.min(hi, coast.s1 - COAST_FADE - 30);
+      // (where the shore is fully at the road, not where it is still coming in; v10 compressed 1.3 km coast runs scale fade proportionally)
+      const fade = this.v10 ? Math.min(COAST_FADE + 30, Math.max(80, (coast.s1 - coast.s0) * 0.22)) : COAST_FADE + 30;
+      lo = Math.max(lo, coast.s0 + fade);
+      hi = Math.min(hi, coast.s1 - fade);
       if (hi - lo < 40) return null;
     }
     // towards water the land is meant to fall away, and the water must be a walk from the lay-by
-    const water = lake ? 1 : coast ? 3 : 0;
+    const water = waterObj ? (waterObj.kind === 'lake' ? 1 : 2) : coast ? 3 : 0;
     let best: Fit | null = null;
     for (let c = 0; c < 12; c++) {
       let sc: number;
-      // (a jetty stands where the lake comes nearest the road: about the middle of its length)
-      if (lake) sc = Math.max(lo, Math.min(hi, lake.s + lake.a * 0.05 * (c - 5.5)));
-      else sc = lo + (hi - lo) * ((c + r.next()) / 12);
+      // (a jetty stands where the lake/stream/river comes nearest the road)
+      if (waterObj?.kind === 'lake') sc = Math.max(lo, Math.min(hi, waterObj.s + waterObj.a * 0.05 * (c - 5.5)));
+      else if (waterObj?.kind === 'stream') sc = Math.max(lo, Math.min(hi, waterObj.s + (waterObj.s1 - waterObj.s0) * 0.06 * (c - 5.5)));
+      else if (waterObj?.kind === 'river') {
+        const after = c % 2 === 0;
+        const step = Math.floor(c / 2) * 16;
+        sc = after ? waterObj.span1 + L + 52 + step : waterObj.span0 - L - 52 - step;
+        if (sc < lo || sc > hi) continue;
+      } else sc = lo + (hi - lo) * ((c + r.next()) / 12);
       // (a second place in the slot: well away from the first)
       if (avoid && Math.abs(sc - avoid.s) < avoid.halfL + L + 300) continue;
       // ---- the road there
@@ -1173,8 +1415,11 @@ export class SitePlan implements SolidSource {
         if (kp > bend) bend = kp;
         if (g > slope) slope = g;
       }
-      // (a short lay-by can follow a bend; a forecourt with buildings on it wants the road nearly straight)
-      if (bend > (brink ? 0.022 : L > 16 ? 0.004 : 0.006) || slope > (brink ? 0.085 : 0.055)) continue;
+      // (a short lay-by can follow a bend; a forecourt with buildings on it wants the road nearly straight;
+      // in v10 1.7 km compressed biomes raise routine road grade to 5-7%, still <= 0.35 m drop over 4 m << E2 0.6 m)
+      const maxSlope = this.v10 ? (brink || coast ? 0.095 : water > 0 ? 0.088 : 0.075) : (brink ? 0.085 : 0.055);
+      const maxBend = brink || (this.v10 && coast) ? 0.022 : this.v10 ? (L > 16 ? 0.007 : 0.011) : (L > 16 ? 0.004 : 0.006);
+      if (bend > maxBend || slope > maxSlope) continue;
       let onBridge = false;
       for (let q = sc - L - 45; q <= sc + L + 45 && !onBridge; q += 15) {
         world.water.bridgeAt(q, this.br);
@@ -1183,6 +1428,8 @@ export class SitePlan implements SolidSource {
       if (onBridge) continue;
       // (world version 5: nothing in a gallery's rock, nor by its mouths — docs/V3/nodes/R7-wrapup.md)
       if (world.galleries.near(sc, L + 60)) continue;
+      // (world version 11: nor on a gate's ridge — gates.ts)
+      if (world.gates.near(sc, L + 30)) continue;
       // ---- the land on either side
       for (const side of only !== 0 ? [only] : [wantSide, -wantSide]) {
         let cut = 0;
@@ -1209,12 +1456,26 @@ export class SitePlan implements SolidSource {
         if (water) {
           // … and the water itself must be a short walk from the lay-by, not across a wide beach
           sp.at(sc, st);
+          const tx = Math.cos(st.phi);
+          const tz = Math.sin(st.phi);
           const nx = -Math.sin(st.phi) * side;
           const nz = Math.cos(st.phi) * side;
           let shore = false;
-          for (let b = W; b <= W + (lake ? 75 : 170) && !shore; b += 3) {
-            world.shape(st.x + nx * b, st.z + nz * b, tp);
-            shore = tp.wkind === water && tp.wl > tp.bed + 0.03;
+          if (waterObj?.kind === 'river') {
+            const dir = Math.sign(waterObj.s - sc) || 1;
+            for (const b of [W + 10, W + 22, W + 36]) {
+              for (let a = 12; a <= 110 && !shore; a += 4) {
+                world.shape(st.x + tx * (dir * a) + nx * b, st.z + tz * (dir * a) + nz * b, tp);
+                shore = tp.wkind === 2 && tp.wl > tp.bed + 0.3;
+              }
+              if (shore) break;
+            }
+          } else {
+            const maxWalk = waterObj ? (this.v10 ? 135 : 75) : 170;
+            for (let b = W; b <= W + maxWalk && !shore; b += 3) {
+              world.shape(st.x + nx * b, st.z + nz * b, tp);
+              shore = tp.wkind === water && tp.wl > tp.bed + 0.03;
+            }
           }
           if (!shore) continue;
         }
@@ -1309,7 +1570,8 @@ export class SitePlan implements SolidSource {
     const s = Math.sin(o.yaw);
     const x = o.x + c * u - s * v;
     const z = o.z + s * u + c * v;
-    site.containers.push({ id: `${site.id}/c${i}`, kind, x, y: this.groundAt(x, z), z, yaw: o.yaw, hx, h: 1.0, hz, shelf: 0.03, solid: false, obj: -1, seed: hash2(site.seed, i, 0xc0a7) });
+    const y = this.v10 && o.floorY !== undefined ? o.floorY : this.groundAt(x, z);
+    site.containers.push({ id: `${site.id}/c${i}`, kind, x, y, z, yaw: o.yaw, hx, h: 1.0, hz, shelf: 0.03, solid: false, obj: -1, seed: hash2(site.seed, i, 0xc0a7) });
   }
 
   /** a thing lying on the ground at (a, b), or on top of another thing */
@@ -1412,7 +1674,7 @@ export class SitePlan implements SolidSource {
     return [k, ...WRECK_SIZE[k]];
   }
 
-  private furnish(site: Site, lake: Lake | null, r: Rng): void {
+  private furnish(site: Site, lake: Lake | Stream | River | null, r: Rng): void {
     const L = site.halfL;
     const W = site.depth;
     // one in two is laid out the other way round
@@ -1484,6 +1746,12 @@ export class SitePlan implements SolidSource {
       case 'garage': {
         site.hasWorkshop = true;
         const gb = W - 8.4;
+        if (this.v10) {
+          // B5: flatten garage pad to the bay entrance height so shop.y = flat + 0.14 everywhere (<= FLOOR_STEP 0.35 m)
+          const gx = site.x + site.e1x * (-2 * f) + site.e2x * (gb - 4.1);
+          const gz = site.z + site.e1z * (-2 * f) + site.e2z * (gb - 4.1);
+          site.flat = this.groundAt(gx, gz);
+        }
         const shop = this.building(site, -2 * f, gb, 0, 11.6, 8.2, 4.0, { roof: r.next() < 0.6 ? 'mono' : 'flat', doorAt: -2.3 * f, doorW: 4.4, gate: true, windows: [3.7 * f], windowW: 1.6, sign: SIGN.wrench }, paint);
         const floor: SiteObject = { ...shop, h: 0 };
         this.putIn(site, shop, 'lift', -2.3 * f, 0.7, 0, 3.3, 0.4, 2.6);
@@ -1491,6 +1759,7 @@ export class SitePlan implements SolidSource {
           const [t, w, d, h] = this.wreckSize(r);
           if (t !== 3) {
             const car = this.putIn(site, shop, 'wreck', -2.3 * f, 0.5, Math.PI / 2, w, d, h, t);
+            car.floorY = shop.y;
             this.containerBy(site, 'glovebox', car, car.w * 0.1, -car.d / 2 - 0.28, 0.45, 0.24);
           }
         }
@@ -1602,8 +1871,8 @@ export class SitePlan implements SolidSource {
           // Move bed well clear of front doorAt (-1.7*f) and its full swing arc onto the opposite front corner
           const bp = pl.placeWall('front', 2.6 * f, 2.0, 1.0) ?? pl.placeWall(farWall, -1.2, 2.0, 1.0) ?? { u: 2.6 * f, v: -2.5, yaw: Math.PI };
           bed = this.putIn(site, b, 'bed', bp.u, bp.v, bp.yaw, 2.0, 1.0, 0.5);
-          // Carryable nd_fridge (3 in 4 houses) — v8 frozen >= 121.5 km; v9 (§6.6) Ch.4 >= 60 km
-          const fridgeFrom = this.v9 ? 60_000 : this.world.rules.version >= 8 ? 121_500 : 0;
+          // Carryable nd_fridge (3 in 4 houses) — v8 >= 121.5 km; v9 >= 60 km; v10 >= 33 km
+          const fridgeFrom = this.v10 ? FRIDGE_FROM_M_V10 : this.v9 ? 60_000 : this.world.rules.version >= 8 ? 121_500 : 0;
           if (site.s >= fridgeFrom && (hash2(site.seed, 0xf21d, 7) & 0xff) < 192) {
             const fp = pl.placeWall('back', 1.3 * f, 0.72, 0.66);
             if (fp) this.looseIn(site, b, 'nd_fridge', fp.u, fp.v, fp.yaw);
@@ -1639,7 +1908,7 @@ export class SitePlan implements SolidSource {
               const ch = pl.placeWall(farWall, 1.3, 0.46, 0.46);
               if (ch) this.looseIn(site, b, 'nd_chair', ch.u, ch.v, ch.yaw);
             }
-          } else if (site.s >= (this.v9 ? 35_000 : this.world.rules.version >= 8 ? 30_000 : 0)) {
+          } else if (site.s >= (this.v10 ? COT_FROM_M_V10 : this.v9 ? 35_000 : this.world.rules.version >= 8 ? 30_000 : 0)) {
             const ct = pl.placeWall(farWall, 0.3, 1.92, 0.72);
             if (ct) this.looseIn(site, b, 'nd_cot', ct.u, ct.v, ct.yaw);
           }
@@ -1849,15 +2118,190 @@ export class SitePlan implements SolidSource {
   }
 
   /** the water's edge below a lay-by: a jetty out over it (or a hut on the ice), a boat, a drying rack */
-  private shore(site: Site, lake: Lake, f: number, r: Rng): void {
+  private shore(site: Site, waterObj: Lake | Stream | River, f: number, r: Rng): void {
     const tp = this.tp;
     const world = this.world;
+    const wantWkind = waterObj.kind === 'lake' ? 1 : 2;
+    if (this.v10) {
+      const sampleWater = (a: number, b: number): { ok: boolean; depth: number; wl: number } => {
+        world.shape(site.x + site.e1x * a + site.e2x * b, site.z + site.e1z * a + site.e2z * b, tp);
+        const ok = tp.wkind === wantWkind && Number.isFinite(tp.wl);
+        return { ok, depth: ok ? tp.wl - tp.bed : -1, wl: tp.wl };
+      };
+      type JettyPick = { aRoot: number; bRoot: number; turn: number; len: number; tipDepth: number; level: number; score: number };
+      const evalJetty = (aRoot: number, bRoot: number, turn: number, len: number): JettyPick | null => {
+        const ca = Math.cos(turn);
+        const sa = Math.sin(turn);
+        // root must anchor on dry bank so players can walk onto the deck and standOf() selects the water end
+        const rootBack = sampleWater(aRoot - ca * 0.6, bRoot - sa * 0.6);
+        if (rootBack.depth > 0.25) return null;
+        const farBack = sampleWater(aRoot - ca * 2.3, bRoot - sa * 2.3);
+        const tip = sampleWater(aRoot + ca * len, bRoot + sa * len);
+        if (!tip.ok || tip.depth < 0.35) return null;
+        const p2 = sampleWater(aRoot + ca * (len + 2.3), bRoot + sa * (len + 2.3));
+        const p3 = sampleWater(aRoot + ca * (len + 3), bRoot + sa * (len + 3));
+        const p8 = sampleWater(aRoot + ca * (len + 8), bRoot + sa * (len + 8));
+        if (!p2.ok || !p3.ok || !p8.ok || p2.depth < 0.5 || p3.depth < 0.5 || p8.depth < 0.5) return null;
+        if (farBack.depth >= p2.depth) return null;
+        const p12 = sampleWater(aRoot + ca * (len + 12), bRoot + sa * (len + 12));
+        const score = Math.min(p3.depth, p8.depth) + 0.25 * Math.max(0, p12.depth) + 0.08 * Math.min(2.5, tip.depth);
+        return { aRoot, bRoot, turn, len, tipDepth: tip.depth, level: p3.wl, score };
+      };
+      const placeJetty = (pick: JettyPick, boatA: number, boatB: number, boatYaw: number, rackA: number, rackB: number, bootA: number, bootB: number): void => {
+        const ca = Math.cos(pick.turn);
+        const sa = Math.sin(pick.turn);
+        const cx = pick.aRoot + ca * (pick.len / 2);
+        const cz = pick.bRoot + sa * (pick.len / 2);
+        const jetty = this.put(site, 'jetty', cx, cz, pick.turn, pick.len, 1.8, 0.5 + Math.max(0.4, pick.tipDepth));
+        jetty.y = pick.level + 0.5;
+        this.container(site, 'tacklebox', this.putIn(site, jetty, 'tacklebox', pick.len * 0.18, 0.55, 0.4, 0.5, 0.3, 0.3));
+        this.lie(site, 'bait.worm', 1, -pick.len * 0.2, -0.5, r, { ...jetty, h: 0 });
+        if (r.next() < 0.75) this.put(site, 'boat', boatA, boatB, boatYaw, 3.4, 1.3, 0.55, r.int(3));
+        const rack = this.put(site, 'rack', rackA, rackB, 0.2, 2.4, 0.2, 1.9, 1);
+        this.lie(site, 'mat.bamboo', 1, rack.w * 0.3, 0.3, r, { ...rack, h: 0 });
+        if (r.next() < 0.3) this.lie(site, 'junk.boot', 1, bootA, bootB, r);
+        const za = pick.aRoot + ca * (pick.len + 4);
+        const zb = pick.bRoot + sa * (pick.len + 4);
+        site.zoneX = site.x + site.e1x * za + site.e2x * zb;
+        site.zoneZ = site.z + site.e1z * za + site.e2z * zb;
+        site.zoneR = 22;
+      };
+
+      if (waterObj.kind === 'river') {
+        const towardRiver = (Math.sign(waterObj.s - site.s) || 1) * site.side;
+        let best: JettyPick | null = null;
+        let bestShoreA = 0;
+        let bestShoreB = site.depth + 12;
+        for (const b of [site.depth + 8, site.depth + 14, site.depth + 20, site.depth + 28, site.depth + 36]) {
+          let aShore = NaN;
+          for (let step = 8; step <= 115; step += 1.0) {
+            const a = towardRiver * step;
+            world.shape(site.x + site.e1x * a + site.e2x * b, site.z + site.e1z * a + site.e2z * b, tp);
+            if (tp.wkind === 2 && tp.wl > tp.bed + 0.03) {
+              aShore = a;
+              break;
+            }
+          }
+          if (!Number.isFinite(aShore)) continue;
+          const aRoot = aShore - towardRiver * 0.9;
+          for (const ang of [0, 0.32, 0.55, 0.85, -0.32, -0.55]) {
+            const turn = towardRiver > 0 ? ang : Math.PI - ang;
+            for (const len of [6.5, 8.0]) {
+              const cand = evalJetty(aRoot, b, turn, len);
+              if (cand && (!best || cand.score > best.score)) {
+                best = cand;
+                bestShoreA = aShore;
+                bestShoreB = b;
+              }
+            }
+          }
+        }
+        if (!best) return;
+        const riverYaw = towardRiver > 0 ? 0 : Math.PI;
+        placeJetty(best, bestShoreA - towardRiver * 2.4, bestShoreB + 4.6 * f, riverYaw + 0.5 * f, bestShoreA - towardRiver * 3.6, bestShoreB - 4.2 * f, bestShoreA - towardRiver * 1.4, bestShoreB + 2.2 * f);
+        return;
+      }
+
+      if (waterObj.kind === 'stream') {
+        let best: JettyPick | null = null;
+        let bestAj = -1.5 * f;
+        let bestBs = site.depth + 8;
+        for (const aj of [-1.5 * f, 4 * f, -6 * f, 10 * f, -10 * f]) {
+          let bs = -1;
+          for (let b = site.depth; b < site.depth + 135; b += 0.5) {
+            world.shape(site.x + site.e1x * aj + site.e2x * b, site.z + site.e1z * aj + site.e2z * b, tp);
+            if (tp.wkind === 2 && tp.wl > tp.bed + 0.03) {
+              bs = b;
+              break;
+            }
+          }
+          if (bs < 0) continue;
+          // angle the jetty along the narrow stream channel so cast lines stay in deep flowing water instead of the opposite bank
+          for (const ang of [0.28, 0.38, 0.50, 0.65, Math.PI / 2]) {
+            const turns = ang === Math.PI / 2 ? [ang] : [ang, Math.PI - ang];
+            for (const turn of turns) {
+              for (const len of [6.5, 8.0]) {
+                const cand = evalJetty(aj, bs - 0.8, turn, len);
+                if (cand && (!best || cand.score > best.score)) {
+                  best = cand;
+                  bestAj = aj;
+                  bestBs = bs;
+                }
+              }
+            }
+          }
+        }
+        if (!best) return;
+        const alongDir = Math.cos(best.turn) >= 0 ? 1 : -1;
+        placeJetty(best, bestAj - alongDir * 4.6, bestBs - 2.4, Math.PI / 2 + 0.5 * alongDir, bestAj + alongDir * 4.2, bestBs - 3.6, bestAj - alongDir * 2.2, bestBs - 1.2);
+        return;
+      }
+
+      // v10 Lake (open water): verify fishable depth past jetty tip; search nearby shore offsets/angles if default hits a shallow cove
+      if (waterObj.frozen <= 0.5) {
+        let best: JettyPick | null = null;
+        let bestAj = -1.5 * f;
+        let bestBs = site.depth + 8;
+        // Try default straight-out jetty first
+        const defAj = -1.5 * f;
+        let defBs = -1;
+        for (let b = site.depth; b < site.depth + 135; b += 0.5) {
+          world.shape(site.x + site.e1x * defAj + site.e2x * b, site.z + site.e1z * defAj + site.e2z * b, tp);
+          if (tp.wkind === 1 && tp.wl > tp.bed + 0.03) {
+            defBs = b;
+            break;
+          }
+        }
+        if (defBs >= 0) {
+          let defLen = 7;
+          for (; defLen < 13; defLen += 0.5) {
+            const b = defBs + defLen - 1;
+            world.shape(site.x + site.e1x * defAj + site.e2x * b, site.z + site.e1z * defAj + site.e2z * b, tp);
+            if (tp.wl - tp.bed > 1.5) break;
+          }
+          const defCand = evalJetty(defAj, defBs - 1, Math.PI / 2, defLen);
+          if (defCand) {
+            placeJetty(defCand, defAj + 4.6 * f, defBs - 2.4, Math.PI / 2 + 0.5 * f, defAj - 4.2 * f, defBs - 3.6, defAj + 2.2 * f, defBs - 1.2);
+            return;
+          }
+        }
+        for (const aj of [-1.5 * f, 0, 4 * f, -5 * f, 8 * f, -8 * f, 12 * f, -12 * f]) {
+          let bs = -1;
+          for (let b = site.depth; b < site.depth + 135; b += 0.5) {
+            world.shape(site.x + site.e1x * aj + site.e2x * b, site.z + site.e1z * aj + site.e2z * b, tp);
+            if (tp.wkind === 1 && tp.wl > tp.bed + 0.03) {
+              bs = b;
+              break;
+            }
+          }
+          if (bs < 0) continue;
+          for (const turn of [Math.PI / 2, Math.PI / 2 + 0.35, Math.PI / 2 - 0.35, Math.PI / 2 + 0.65, Math.PI / 2 - 0.65]) {
+            for (const len of [5.5, 7, 10, 13]) {
+              const cand = evalJetty(aj, bs - 1, turn, len);
+              if (cand && (!best || cand.score > best.score)) {
+                best = cand;
+                bestAj = aj;
+                bestBs = bs;
+              }
+            }
+          }
+        }
+        if (best) {
+          placeJetty(best, bestAj + 4.6 * f, bestBs - 2.4, Math.PI / 2 + 0.5 * f, bestAj - 4.2 * f, bestBs - 3.6, bestAj + 2.2 * f, bestBs - 1.2);
+          return;
+        }
+        // If no deep spot found even after searching, do not place an unfishable jetty on a dry peninsula
+        return;
+      }
+    }
+
+    if (waterObj.kind === 'river') return;
     const aj = -1.5 * f;
     // walk out from the lay-by until the water begins
     let bs = -1;
     for (let b = site.depth; b < site.depth + 110; b += 0.5) {
       world.shape(site.x + site.e1x * aj + site.e2x * b, site.z + site.e1z * aj + site.e2z * b, tp);
-      if (tp.wkind === 1 && tp.wl > tp.bed + 0.03) {
+      if (tp.wkind === wantWkind && tp.wl > tp.bed + 0.03) {
         bs = b;
         break;
       }
@@ -1865,7 +2309,7 @@ export class SitePlan implements SolidSource {
     if (bs < 0) return;
     const level = tp.wl;
     const turn = Math.PI / 2;
-    if (lake.frozen > 0.5) {
+    if (waterObj.frozen > 0.5) {
       // on the ice: a hut over a hole
       const hut = this.put(site, 'building', aj, bs + 13, 0, 2.3, 2.3, 2.0, 5);
       hut.y = level + 0.02;
@@ -1939,34 +2383,105 @@ export class SitePlan implements SolidSource {
     let tb = bt;
     let top = 0;
     let least = Infinity;
-    for (const b of [bt, bt - 9, bt + 9, bt - 18, bt - 27, site.depth + 8]) {
-      if (b < site.depth + 7 || b > bs - 22) continue;
-      for (const a of [11 * f, 15 * f, 7 * f]) {
-        let lo = Infinity;
-        let hi = -Infinity;
-        for (const [u, v] of [[0, 0], [-2.7, 0], [2.7, 0], [0, -2.7], [0, 2.7]] as const) {
-          const g = at(a + u, b + v).bed;
-          if (g < lo) lo = g;
-          if (g > hi) hi = g;
+    if (this.v10) {
+      const diag = 4 * Math.SQRT1_2;
+      const dirs8: readonly (readonly [number, number])[] = [
+        [4, 0], [-4, 0], [0, 4], [0, -4],
+        [diag, diag], [diag, -diag], [-diag, diag], [-diag, -diag],
+      ];
+      const bCands = [bt, bt - 9, bt + 9, bt - 18, bt - 27, site.depth + 8, site.depth + 4, site.depth + 1, site.depth - 2.0, site.depth - 3.8, site.depth - 5.5, PAD_FROM + 2.6];
+      const aCands = [11 * f, 14 * f, 8.5 * f, 12.5 * f, 15.5 * f, 6 * f, 3.2 * f, 2.0 * f, 9.5 * f];
+      const safeD4 = E2_MAX_DROP_4M * 0.90;
+      for (const b of bCands) {
+        if (b < PAD_FROM + 2.4 || b > bs - 20) continue;
+        const onYard = b < site.depth + 3.2;
+        for (const a of aCands) {
+          if (onYard && Math.abs(a) > site.halfL - 2.0) continue;
+          const x = site.x + site.e1x * a + site.e2x * b;
+          const z = site.z + site.e1z * a + site.e2z * b;
+          if (onYard) {
+            let blocked = false;
+            for (const o of site.objects) {
+              const oc = Math.cos(o.yaw);
+              const os = Math.sin(o.yaw);
+              const lu = (x - o.x) * oc + (z - o.z) * os;
+              const lv = -(x - o.x) * os + (z - o.z) * oc;
+              const pad = o.kind === 'building' ? 0.9 : 0.35;
+              if (Math.abs(lu) < 2.6 + o.w / 2 + pad && Math.abs(lv) < 2.6 + o.d / 2 + pad) {
+                blocked = true;
+                break;
+              }
+            }
+            if (blocked) continue;
+          }
+          let lo = Infinity;
+          let hi = -Infinity;
+          let wet = false;
+          for (const [u, v] of [[0, 0], [-2.7, 0], [2.7, 0], [0, -2.7], [0, 2.7]] as const) {
+            const px = site.x + site.e1x * (a + u) + site.e2x * (b + v);
+            const pz = site.z + site.e1z * (a + u) + site.e2z * (b + v);
+            world.shape(px, pz, tp);
+            if (tp.wkind === 3 && tp.wl > tp.bed - 0.5) {
+              wet = true;
+              break;
+            }
+            const g = tp.h;
+            if (g < lo) lo = g;
+            if (g > hi) hi = g;
+          }
+          if (wet || lo < level + 2.4) continue;
+          const h0 = this.groundAt(x, z);
+          let maxD4 = 0;
+          for (const [du, dv] of dirs8) {
+            const px = site.x + site.e1x * (a + du) + site.e2x * (b + dv);
+            const pz = site.z + site.e1z * (a + du) + site.e2z * (b + dv);
+            const d = Math.abs(this.groundAt(px, pz) - h0);
+            if (d > maxD4) maxD4 = d;
+          }
+          const e2Pen = maxD4 > safeD4 ? 100 + (maxD4 - safeD4) * 20 : 0;
+          const score = e2Pen + maxD4 * 2.5 + (hi - lo) + 0.015 * Math.abs(b - bt);
+          if (score < least - 0.05) {
+            least = score;
+            ta = a;
+            tb = b;
+            top = hi;
+          }
         }
-        // (never on the beach itself: the foot well above the tide)
-        if (lo < level + 2.4) continue;
-        // (it belongs out towards the water: a spot back by the yard has to be a good deal flatter to win)
-        const score = hi - lo + 0.03 * Math.abs(b - bt);
-        if (score < least - 0.15) {
-          least = score;
-          ta = a;
-          tb = b;
-          top = hi;
+      }
+    } else {
+      for (const b of [bt, bt - 9, bt + 9, bt - 18, bt - 27, site.depth + 8]) {
+        if (b < site.depth + 7 || b > bs - 22) continue;
+        for (const a of [11 * f, 15 * f, 7 * f]) {
+          let lo = Infinity;
+          let hi = -Infinity;
+          for (const [u, v] of [[0, 0], [-2.7, 0], [2.7, 0], [0, -2.7], [0, 2.7]] as const) {
+            const g = at(a + u, b + v).bed;
+            if (g < lo) lo = g;
+            if (g > hi) hi = g;
+          }
+          // (never on the beach itself: the foot well above the tide)
+          if (lo < level + 2.4) continue;
+          // (it belongs out towards the water: a spot back by the yard has to be a good deal flatter to win)
+          const score = hi - lo + 0.03 * Math.abs(b - bt);
+          if (score < least - 0.15) {
+            least = score;
+            ta = a;
+            tb = b;
+            top = hi;
+          }
         }
       }
     }
     const tower = this.put(site, 'lighthouse', ta, tb, 0, 5.2, 5.2, 19 + 4 * r.next(), r.int(4));
     // (its foot is level with the highest ground under it; the plinth takes up the fall of the slope)
     tower.y = (least < Infinity ? top : tower.y) + 0.12;
-    // the pier: out until the water is deep enough, 30 m at most
+    // the pier: out until the water is deep enough, 30 m at most (v10: up to 40 m on shallow shelves so d3 & d8 >= 0.5 m)
     let len = 14;
-    for (; len < 30; len += 0.5) if (at(ap, bs + len - 1).wl - tp.bed > 1.4) break;
+    const maxPier = this.v10 ? 40 : 30;
+    for (; len < maxPier; len += 0.5) {
+      const tipDepth = at(ap, bs + len - 1).wl - tp.bed;
+      if (tipDepth > 1.4 && (!this.v10 || (at(ap, bs + len + 2).wl - tp.bed >= 0.5 && at(ap, bs + len + 7).wl - tp.bed >= 0.5))) break;
+    }
     const pier = this.put(site, 'jetty', ap, bs - 1.5 + len / 2, Math.PI / 2, len, 2.1, 0.8 + Math.max(0.5, tp.wl - tp.bed), 1);
     pier.y = level + 0.8;
     this.container(site, 'tacklebox', this.putIn(site, pier, 'tacklebox', len * 0.3, 0.6, 0.4, 0.5, 0.3, 0.3));
@@ -1984,27 +2499,50 @@ export class SitePlan implements SolidSource {
   private wood(site: Site, f: number, r: Rng): void {
     const tp = this.tp;
     const world = this.world;
+    // E2 (v10): 0.85 * 0.6 m = 0.51 m on 8 site-aligned rays guarantees <= 0.6 m across all 360-degree headings
+    const maxDrop = this.v10 ? E2_MAX_DROP_4M * 0.85 : 1.5;
+    const diag = 4 * Math.SQRT1_2;
     const level = (a: number, b: number): boolean => {
       const x = site.x + site.e1x * a + site.e2x * b;
       const z = site.z + site.e1z * a + site.e2z * b;
       world.shape(x, z, tp);
       if (tp.wl > -1e8 && tp.wl > tp.bed - 0.4) return false;
-      const h0 = tp.bed;
+      const h0 = this.v10 ? tp.h : tp.bed;
       world.shape(x + site.e2x * 4, z + site.e2z * 4, tp);
-      const d1 = tp.bed - h0;
+      const d1 = (this.v10 ? tp.h : tp.bed) - h0;
+      if (d1 >= maxDrop || d1 <= -maxDrop) return false;
       world.shape(x + site.e1x * 4, z + site.e1z * 4, tp);
-      const d2 = tp.bed - h0;
-      return d1 < 1.5 && d1 > -1.5 && d2 < 1.5 && d2 > -1.5;
+      const d2 = (this.v10 ? tp.h : tp.bed) - h0;
+      if (d2 >= maxDrop || d2 <= -maxDrop) return false;
+      if (this.v10) {
+        // E2: check all remaining cardinal & diagonal directions at radius 4 m so elevation drop within 4 m is strictly <= 0.6 m
+        const offs: readonly (readonly [number, number])[] = [
+          [-site.e2x * 4, -site.e2z * 4],
+          [-site.e1x * 4, -site.e1z * 4],
+          [(site.e1x + site.e2x) * diag, (site.e1z + site.e2z) * diag],
+          [(site.e1x - site.e2x) * diag, (site.e1z - site.e2z) * diag],
+          [(-site.e1x + site.e2x) * diag, (-site.e1z + site.e2z) * diag],
+          [(-site.e1x - site.e2x) * diag, (-site.e1z - site.e2z) * diag],
+        ];
+        for (const [dx, dz] of offs) {
+          world.shape(x + dx, z + dz, tp);
+          const dd = tp.h - h0;
+          if (dd >= maxDrop || dd <= -maxDrop) return false;
+        }
+      }
+      return true;
     };
-    for (const dist of [85, 70, 100, 115, 60]) {
-      for (const da of [0, 22 * f, -22 * f]) {
+    const dists = this.v10 ? [85, 70, 100, 115, 60, 50, 130] : [85, 70, 100, 115, 60];
+    const das = this.v10 ? [0, 18 * f, -18 * f, 34 * f, -34 * f, 50 * f, -50 * f] : [0, 22 * f, -22 * f];
+    for (const dist of dists) {
+      for (const da of das) {
         if (!level(da, dist)) continue;
         const stand = this.put(site, 'stand', da, dist, 0, 2.6, 2.6, 2.4);
         const bag = this.putIn(site, stand, 'bag', 0.75, 0.7, 0.4, 0.5, 0.4, 0.45, 0, 2.4);
         this.container(site, 'gamebag', bag);
         if (r.next() < 0.5) this.lie(site, 'ammo.bullet', 2, -0.6, 0.6, r, { ...stand, h: 2.4 });
         let lick = stand;
-        for (const more of [42, 32, 54]) {
+        for (const more of this.v10 ? [42, 32, 54, 26, 62] : [42, 32, 54]) {
           if (!level(da, dist + more)) continue;
           lick = this.put(site, 'trough', da, dist + more, 0.3, 1.6, 0.5, 0.55);
           break;
@@ -2029,8 +2567,9 @@ export class SitePlan implements SolidSource {
     const tp = this.tp;
     const out: Site[] = [];
     const canyon = world.land.kindOf(k) === 'canyon';
+    const diag4 = 4 * Math.SQRT1_2;
     /** a free spot on the verge: null when the dice land on a bridge, in water, on a steep bank, or on the place */
-    const spot = (s: number, off: number): Site | null => {
+    const spot = (s: number, off: number, strictE2 = true): Site | null => {
       if (place && Math.abs(s - place.s) < place.halfL + 70) return null;
       if (second && Math.abs(s - second.s) < second.halfL + 70) return null;
       world.water.bridgeAt(s - 14, this.br);
@@ -2038,25 +2577,53 @@ export class SitePlan implements SolidSource {
       world.water.bridgeAt(s + 14, this.br);
       if (this.br.mask > 0) return null;
       if (world.galleries.near(s, 24)) return null;
+      if (world.gates.near(s, 20)) return null;
       const side = r.next() < 0.5 ? 1 : -1;
       sp.at(s, st);
-      const x = st.x - Math.sin(st.phi) * off * side;
-      const z = st.z + Math.cos(st.phi) * off * side;
+      const tx = Math.cos(st.phi);
+      const tz = Math.sin(st.phi);
+      const nx = -Math.sin(st.phi) * side;
+      const nz = Math.cos(st.phi) * side;
+      const x = st.x + nx * off;
+      const z = st.z + nz * off;
       world.shape(x, z, tp);
       if (tp.wl > -1e8 && tp.wl > tp.bed - 0.3) return null;
       const h0 = tp.h;
-      world.shape(x - Math.sin(st.phi) * 1.6 * side, z + Math.cos(st.phi) * 1.6 * side, tp);
-      if (tp.h - h0 > 0.9 || tp.h - h0 < -0.9) return null;
+      if (this.v10 && strictE2) {
+        // E2: verify elevation drop within 4 m in all 8 road-aligned directions is <= 0.88 * 0.6 m (guaranteeing <= 0.6 m in all 360-degree headings)
+        const lim = E2_MAX_DROP_4M * 0.88;
+        const offs: readonly (readonly [number, number])[] = [
+          [nx * 4, nz * 4],
+          [-nx * 4, -nz * 4],
+          [tx * 4, tz * 4],
+          [-tx * 4, -tz * 4],
+          [(tx + nx) * diag4, (tz + nz) * diag4],
+          [(tx - nx) * diag4, (tz - nz) * diag4],
+          [(-tx + nx) * diag4, (-tz + nz) * diag4],
+          [(-tx - nx) * diag4, (-tz - nz) * diag4],
+        ];
+        for (const [dx, dz] of offs) {
+          world.shape(x + dx, z + dz, tp);
+          if (Math.abs(tp.h - h0) > lim) return null;
+        }
+      } else {
+        world.shape(x + nx * 1.6, z + nz * 1.6, tp);
+        const bankLimit = this.v10 ? 0.55 : 0.9;
+        if (tp.h - h0 > bankLimit || tp.h - h0 < -bankLimit) return null;
+      }
       const site = this.open(k, 'roadside', { s, side, cost: 0 }, 0, 0, 0, r);
       site.id = `site${k}v${out.length}`;
       return site;
     };
     const lo = k * SITE_SLOT + 30;
     const span = SITE_SLOT - 60;
-    // ---- wrecks: most stretches have one or two. Three in five were stripped long ago; the others
-    // still have something under the dash, and now and then petrol in the tank
+    // ---- wrecks: v1-v9 ~0.82/km (1.02/slot); v10 compressed to ~0.55/km realized total (with E2 4 m slope filter)
     const t = r.next();
-    const wrecks = k < 1 ? 0 : t < 0.32 ? 0 : t < 0.72 ? 1 : t < 0.94 ? 2 : 3;
+    const wrecks = k < 1
+      ? 0
+      : this.v10
+        ? (t < 0.46 ? 0 : t < 0.89 ? 1 : t < 0.99 ? 2 : 3)
+        : (t < 0.32 ? 0 : t < 0.72 ? 1 : t < 0.94 ? 2 : 3);
     for (let i = 0; i < wrecks; i++) {
       const [type, w, d, h] = this.wreckSize(r);
       const off = (canyon ? 5.7 : 5.7 + 2.6 * r.next()) + d * 0.5;
@@ -2078,7 +2645,7 @@ export class SitePlan implements SolidSource {
     for (let i = 0; i < heaps; i++) {
       // (just off the shoulder, where the grass is thin and a driver sees them)
       const off = canyon ? 5.5 : 5.5 + 1.1 * r.next();
-      const site = spot(k === 0 ? 260 + 160 * r.next() : lo + span * r.next(), off);
+      const site = spot(k === 0 ? 260 + 160 * r.next() : lo + span * r.next(), off, k > 0);
       if (!site) continue;
       const n = 1 + r.int(3);
       for (let j = 0; j < n; j++) {

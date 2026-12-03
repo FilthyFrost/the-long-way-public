@@ -12,7 +12,7 @@ import { ForageField, ForagePoint } from '../../src/core/v3/forage/field';
 import { FORAGE_KINDS } from '../../src/core/v3/forage/kinds';
 import { PLANTS } from '../../src/core/world/plants';
 import { forage } from '../../src/game/modcar/v3/forage/index';
-import { buildForageAtlas, FAMILIES, FAMILY_INDEX } from '../../src/game/modcar/v3/forage/view/families';
+import { buildForageAtlas, FAMILIES, FAMILY_INDEX, replacesGroundBase } from '../../src/game/modcar/v3/forage/view/families';
 import { FADE_FAR, FADE_NEAR, forageMaterial } from '../../src/game/modcar/v3/forage/view/material';
 import { ForageView } from '../../src/game/modcar/v3/forage/view/view';
 import { forageRig, forestSpot, WORLD } from './v3/forageRig';
@@ -146,18 +146,25 @@ describe('forage view: the batch', () => {
       const fam = data.getX(i);
       if (plant.layer === 'ground') {
         plants++;
-        expect(fam).toBe(FAMILY_INDEX[plant.model]);
+        const replaced = replacesGroundBase(FORAGE_KINDS[pt.kind].id);
+        expect(fam).toBe(replaced ? -2 : FAMILY_INDEX[plant.model]);
         expect(d).toBeLessThanOrEqual(FADE_FAR + 15 + 1e-3);
         // stretched to the plant's own crown and height, the small ones a little larger than life
         const k = plant.crown <= 0.4 ? 1.35 : plant.crown >= 0.75 ? 1 : 1.35 - (0.35 * (plant.crown - 0.4)) / 0.35;
-        expect(sc.x).toBeCloseTo(Math.max(0.1, plant.crown * pt.size * k), 4);
-        expect(sc.y).toBeCloseTo(Math.max(0.06, plant.height * pt.size * k), 4);
-        expect(sc.z).toBeCloseTo(sc.x, 4);
+        const expectedUp = Math.max(0.06, plant.height * pt.size * k);
+        if (!replaced) {
+          expect(sc.x).toBeCloseTo(Math.max(0.1, plant.crown * pt.size * k), 4);
+          expect(sc.y).toBeCloseTo(expectedUp, 4);
+          expect(sc.z).toBeCloseTo(sc.x, 4);
+        } else {
+          // E4 replaced ground species draw individual meshes in fruitMesh/sampleMesh and keep a minimal glint anchor in base mesh
+          expect(view.fruitCountRendered(pt.key)).toBe(pt.fruits);
+        }
         c.setHex(plant.tint![0]);
         expect(tintA.getX(i)).toBeCloseTo(c.r, 5);
         expect(tintA.getY(i)).toBeCloseTo(c.g, 5);
         // its glint stands over its top
-        expect(more.getX(i)).toBeCloseTo(sc.y + 0.16, 4);
+        expect(more.getX(i)).toBeCloseTo(expectedUp + 0.16, 4);
       } else {
         glints++;
         expect(fam).toBe(-2);
@@ -170,11 +177,22 @@ describe('forage view: the batch', () => {
     const ground = points.slice(0, n).filter((x) => PLANTS[x.plant].layer === 'ground' && Math.hypot(x.x - at.x, x.z - at.z) <= FADE_FAR + 15).length;
     expect(plants).toBe(ground);
     const stats = view.stats();
-    expect(stats.calls).toBe(1);
+    // E4 mode renders up to 3 instanced batches (base plants/glints + E4 sample canopies + removable individual fruits)
+    expect(stats.calls).toBeGreaterThanOrEqual(1);
+    expect(stats.calls).toBeLessThanOrEqual(3);
     expect(stats.instances).toBe(count);
-    expect(stats.triangles).toBe(count * view.atlas.total);
-    expect(stats.drawn).toBeLessThan(count * 202);
-    console.log(`[v3 forage] the batch at a forest stop (${n} bearing plants within 70 m): 1 draw call, ${count} instances (${plants} plants, ${glints} glints of trees and bushes), ${stats.triangles} triangles handed to the renderer of which ${stats.drawn} are drawn (the rest, the other families' of each instance, are put outside the view by the vertex shader)`);
+    expect(stats.triangles).toBe(
+      count * view.atlas.total + stats.sampleInstances * view.sampleAtlas.total + stats.fruitInstances * view.fruitAtlas.total,
+    );
+    const maxBase = Math.max(...view.atlas.triangles) + 2;
+    const maxSample = Math.max(...view.sampleAtlas.triangles);
+    const maxFruit = Math.max(...view.fruitAtlas.triangles);
+    expect(stats.drawn).toBeGreaterThan(0);
+    expect(stats.drawn).toBeLessThanOrEqual(
+      count * maxBase + stats.sampleInstances * maxSample + stats.fruitInstances * maxFruit,
+    );
+    expect(stats.drawn).toBeLessThan(stats.triangles * 0.25);
+    console.log(`[v3 forage] the batch at a forest stop (${n} bearing plants within 70 m): ${stats.calls} draw call(s), ${count} instances (${plants} plants, ${glints} glints of trees and bushes, ${stats.sampleInstances} E4 canopies, ${stats.fruitInstances} fruits), ${stats.triangles} triangles handed to the renderer of which ${stats.drawn} are drawn (the rest, the other families' of each instance, are put outside the view by the vertex shader)`);
     // with the developer's mark every point is in the batch
     view.update(1 / 60, ctx, at.x, at.y, at.z, 8, true);
     view.show(points, n, aimY, at);
@@ -221,7 +239,7 @@ describe('forage view: the batch', () => {
     expect(view.mesh.count).toBe(count);
     const dying = [...Array(count).keys()].find((i) => data.getW(i) !== 1e6)!;
     expect(data.getW(dying)).toBeCloseTo(-0.1, 4);
-    expect(data.getX(dying)).toBe(FAMILY_INDEX[PLANTS[gone.plant].model]);
+    expect(data.getX(dying)).toBe(replacesGroundBase(FORAGE_KINDS[gone.kind].id) ? -2 : FAMILY_INDEX[PLANTS[gone.plant].model]);
     view.update(0.5, ctx, at.x, at.y, at.z, 8, false);
     view.show(rest, n - 1, restAim, at);
     expect(view.mesh.count).toBe(count - 1);
@@ -270,7 +288,8 @@ describe('forage view: in a game', () => {
     const pt = r.shown().find((p) => p.layer === 'ground' && p.dist < 30)!;
     r.frames(1);
     expect(drawn(pt)).toBe(true);
-    r.pick(pt);
+    // D1 WYSIWYG: pick all visible fruits on this point to deplete it
+    for (let k = 0; k < pt.fruits; k++) r.pick(pt);
     // (still in the batch, shrinking; a second on it is gone)
     r.frames(1);
     expect(drawn(pt)).toBe(true);
@@ -281,7 +300,7 @@ describe('forage view: in a game', () => {
     r.game.seated = { sim: { kmh: 60, px: w.x, py: w.y, pz: w.z } } as never;
     r.frames(2);
     expect(view.mesh.count).toBeGreaterThan(5);
-    expect(view.stats().calls).toBe(1);
+    expect(view.stats().calls).toBeLessThanOrEqual(3);
     r.game.seated = null;
     // a frame with the real view allocates nothing either
     r.settle();

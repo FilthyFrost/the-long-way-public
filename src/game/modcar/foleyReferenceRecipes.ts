@@ -15,7 +15,7 @@ export function* foleyReferenceEntries(): Generator<readonly [FoleyShot | FoleyL
   for (const grind of ['metal', 'plastic', 'organic', 'cloth', 'wood'] as const)
     for (const kind of ['shred', 'hammer_hit'] as const) yield [kind, { grind }];
   for (const surface of ['glass', 'metal', 'rust', 'mud'] as const) yield ['scrape_start', { surface }];
-  for (let tier = 1; tier <= 5; tier++) yield ['loot_reveal', { tier }];
+  for (let tier = 0; tier <= 5; tier++) yield ['loot_reveal', { tier }];
 }
 
 export function renderFoleyReference(kind: FoleyShot | FoleyLoop, opts: FoleyOpts, sampleRate: number): number {

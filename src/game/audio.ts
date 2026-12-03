@@ -26,6 +26,7 @@ export class AudioEngine {
   private nodes: {
     master: GainNode;
     pauseGate: GainNode;
+    uiBus: GainNode;
     vehicleBus: GainNode;
     sfxBus: GainNode;
     ambienceBus: GainNode;
@@ -68,8 +69,9 @@ export class AudioEngine {
   private blurMuted = false;
   /** the menu holds every world voice where it is */
   private held = false;
-  private chimeActive = false;
-  private chimeTimer: ReturnType<typeof setTimeout> | null = null;
+  private uiWakeActive = false;
+  private uiWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private uiChimeHandler: (() => boolean) | null = null;
   private preparedGraph: { nodes: NonNullable<AudioEngine['nodes']>; sources: AudioScheduledSourceNode[] } | null = null;
   private preparingSources: AudioScheduledSourceNode[] | null = null;
 
@@ -77,6 +79,7 @@ export class AudioEngine {
     if (!n) return;
     const s = this.mixState;
     n.master.gain.value = s.muted || this.blurMuted ? 0 : 0.55 * s.master;
+    n.uiBus.gain.value = s.sfx;
     n.vehicleBus.gain.value = s.vehicle;
     n.sfxBus.gain.value = s.sfx;
     n.ambienceBus.gain.value = s.ambience;
@@ -118,56 +121,55 @@ export class AudioEngine {
     this.syncBusGains();
     if (!this.ctx) return;
     if (on) {
-      if (!this.chimeActive) void this.ctx.suspend();
+      if (!this.uiWakeActive) void this.ctx.suspend();
     } else {
+      if (this.uiWakeTimer !== null) {
+        clearTimeout(this.uiWakeTimer);
+        this.uiWakeTimer = null;
+      }
+      this.uiWakeActive = false;
       void this.ctx.resume();
     }
   }
 
-  /** Play a crisp two-note UI preview chime (works even while paused in Settings, respecting master/sfx/mute). */
-  playTestChime(): boolean {
+  /** Register real studio-recorded chime callback (replaces legacy oscillator). */
+  setUiChimeHandler(fn: (() => boolean) | null): void {
+    this.uiChimeHandler = fn;
+  }
+
+  /**
+   * Wake the AudioContext temporarily for crisp UI SFX on Title/Pause menus while world buses
+   * remain completely silenced behind `pauseGate` (gain = 0). Automatically suspends again after `holdMs`.
+   */
+  wakeForUi(holdMs = 1500): boolean {
     if (!this.start()) return false;
     const ctx = this.ctx;
-    const n = this.nodes;
-    if (!ctx || !n) return false;
+    if (!ctx || !this.nodes) return false;
     this.syncBusGains();
-    if (this.chimeTimer !== null) {
-      clearTimeout(this.chimeTimer);
-      this.chimeTimer = null;
+    if (this.uiWakeTimer !== null) {
+      clearTimeout(this.uiWakeTimer);
+      this.uiWakeTimer = null;
     }
-    this.chimeActive = true;
-    if (ctx.state === 'suspended') void ctx.resume();
-    const t = ctx.currentTime + 0.01;
-    const notes: [number, number, number][] = [
-      [659.25, 0, 0.14], // E5
-      [987.77, 0.09, 0.24], // B5
-    ];
-    const chimeBus = ctx.createGain();
-    chimeBus.gain.value = this.mixState.sfx;
-    chimeBus.connect(n.master);
-    for (const [freq, off, dur] of notes) {
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t + off);
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, t + off);
-      env.gain.exponentialRampToValueAtTime(0.28, t + off + 0.012);
-      env.gain.exponentialRampToValueAtTime(0.0001, t + off + dur);
-      osc.connect(env).connect(chimeBus);
-      osc.start(t + off);
-      osc.stop(t + off + dur + 0.02);
-      osc.onended = () => {
-        osc.disconnect();
-        env.disconnect();
-      };
+    this.uiWakeActive = true;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
     }
-    this.chimeTimer = setTimeout(() => {
-      this.chimeTimer = null;
-      this.chimeActive = false;
-      chimeBus.disconnect();
-      if (this.held && this.ctx && this.ctx.state === 'running') void this.ctx.suspend();
-    }, 450);
+    if (this.held) {
+      this.uiWakeTimer = setTimeout(() => {
+        this.uiWakeTimer = null;
+        this.uiWakeActive = false;
+        if (this.held && this.ctx && this.ctx.state === 'running') {
+          void this.ctx.suspend().catch(() => {});
+        }
+      }, Math.max(250, holdMs));
+    }
     return true;
+  }
+
+  /** Play the real studio UI test chime (zero synth oscillators; works while paused in Settings). */
+  playTestChime(): boolean {
+    if (!this.wakeForUi(1800)) return false;
+    return this.uiChimeHandler ? this.uiChimeHandler() : true;
   }
 
   /** Call from a user gesture. Safe to call repeatedly. */
@@ -208,6 +210,7 @@ export class AudioEngine {
 
     const master = ctx.createGain();
     const pauseGate = ctx.createGain();
+    const uiBus = ctx.createGain();
     const vehicleBus = ctx.createGain();
     const sfxBus = ctx.createGain();
     const ambienceBus = ctx.createGain();
@@ -216,6 +219,7 @@ export class AudioEngine {
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
 
+    uiBus.connect(master);
     vehicleBus.connect(pauseGate);
     sfxBus.connect(pauseGate);
     ambienceBus.connect(pauseGate);
@@ -324,6 +328,7 @@ export class AudioEngine {
     const built = {
       master,
       pauseGate,
+      uiBus,
       vehicleBus,
       sfxBus,
       ambienceBus,
@@ -413,6 +418,11 @@ export class AudioEngine {
 
   get masterBus(): GainNode | null {
     return this.nodes ? this.nodes.master : null;
+  }
+
+  /** Dedicated UI SFX bus routed directly into master (bypasses pauseGate, tracks sfxBus volume). */
+  get uiBus(): GainNode | null {
+    return this.nodes ? this.nodes.uiBus : null;
   }
 
   get vehicleBus(): GainNode | null {
@@ -535,6 +545,7 @@ export class AudioEngine {
       buses: n
         ? {
             master: n.master.gain.value,
+            ui: n.uiBus.gain.value,
             vehicle: n.vehicleBus.gain.value,
             sfx: n.sfxBus.gain.value,
             ambience: n.ambienceBus.gain.value,

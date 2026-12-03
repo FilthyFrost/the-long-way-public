@@ -47,6 +47,35 @@ export class Solid {
   }
 }
 
+/**
+ * What of a place's things shuts off the line of sight when it is wide and tall: its buildings' walls and shut
+ * doors, a prefab's walls, a wall by the road, a shelter's back, a tank, a caravan, a machine. The rest of what a
+ * place lays out is furniture — a wardrobe, a cupboard, shelves, a counter — however tall: one looks into it, and
+ * what stands in it is reached (a place's solids are tagged `<site id>:<kind of object>`, sites.ts).
+ */
+const SIGHT_KINDS: ReadonlySet<string> = new Set(['building', 'prefab', 'door', 'wallrun', 'shelter', 'tank', 'caravan', 'machine']);
+
+/** a wall is at least this wide (m, its longer side on the plan) and this tall (m) */
+export const SIGHT_WALL_WIDE = 1.3;
+export const SIGHT_WALL_TALL = 2.0;
+
+/**
+ * Does this solid shut off the line of sight as a wall or a shut door does (nothing behind it is reached or
+ * worked)? A floor, a round post and anything narrow or low does not; nor does a place's furniture, whatever
+ * its size — a cupboard standing open must not hide what is in it, nor itself. A solid that is no place's
+ * (the garage's walls, a building of the workshop's) is judged by its size alone, as before.
+ */
+export function shutsSight(s: Solid): boolean {
+  if (s.floor || s.round) return false;
+  if (Math.max(s.hx, s.hz) * 2 < SIGHT_WALL_WIDE || s.y1 - s.y0 < SIGHT_WALL_TALL) return false;
+  const tag = s.tag;
+  if (tag.startsWith('site')) {
+    const cut = tag.lastIndexOf(':');
+    if (cut > 0) return SIGHT_KINDS.has(tag.slice(cut + 1));
+  }
+  return true;
+}
+
 export interface SolidSource {
   /** append every solid whose plan comes within r metres of (x, z) */
   solidsNear(x: number, z: number, r: number, out: Solid[]): void;

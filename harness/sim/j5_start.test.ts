@@ -32,8 +32,8 @@ describe('J5: three balanced difficulties (relaxed / standard / hard)', () => {
     for (const raw of [undefined, 'nightmare', 'unknown']) {
       expect(difficultyOf(raw), String(raw)).toBe('standard');
     }
-    // a standard game's food lasts Nomad Drive's 76 minutes (J6)
-    expect(Math.round(100 / vitalsRules('standard').foodDrain / 60)).toBe(76);
+    // a standard game's food lasts v10 compact 3x pace (~25.3 minutes)
+    expect(Math.round(100 / vitalsRules('standard').foodDrain / 60)).toBe(25);
   });
 });
 
@@ -68,12 +68,13 @@ describe('J5: the Sugar Cube from a bare shell', () => {
     expect(eng.inst.cond).toBe(START_ENGINE_COND);
     expect(eng.inst.fluids.oilL).toBeGreaterThan(0);
     expect(parts.find((p) => p.mount === 'steering')!.inst.part).toBe('steer_bad');
-    // the radiator dry (the board asks for water), the battery half charged, the tyres with most of their tread (J7: they wear fast on gravel)
+    // the radiator dry (the board asks for water), the battery charged up to its cond ceiling (B7), and v10 starter tyres at 60–75% tread
     expect(parts.find((p) => p.mount === 'radiator')!.inst.fluids.coolantL).toBe(0);
-    expect(parts.find((p) => p.mount === 'battery')!.inst.fluids.charge).toBe(0.5);
+    const bat = parts.find((p) => p.mount === 'battery')!.inst;
+    expect(bat.fluids.charge).toBeCloseTo(Math.min(0.5, Math.max(0.1, bat.cond)), 6);
     for (const w of parts.filter((p) => p.mount.startsWith('hub_'))) {
-      expect(w.inst.sub.tire?.tread).toBeGreaterThanOrEqual(0.8);
-      expect(w.inst.sub.tire?.tread).toBeLessThanOrEqual(0.95);
+      expect(w.inst.sub.tire?.tread).toBeGreaterThanOrEqual(0.6);
+      expect(w.inst.sub.tire?.tread).toBeLessThanOrEqual(0.75);
     }
     // the same every new game
     expect(startParts().map((p) => `${p.mount}:${p.inst.cond}`)).toEqual(parts.map((p) => `${p.mount}:${p.inst.cond}`));

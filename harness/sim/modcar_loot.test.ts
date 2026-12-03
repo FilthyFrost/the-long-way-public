@@ -85,12 +85,12 @@ describe('ModCar loot at the places by the road', () => {
     expect(looseFound('mat.plank', 5, 0, 'house')).toEqual(looseFound('mat.plank', 5, 0, 'house'));
   });
 
-  it('a filling station holds petrol and diesel: a tank of each and more', () => {
+  it('a filling station holds unified petrol (zero diesel)', () => {
     for (const seed of SEEDS.slice(0, 50)) {
       const f = stationFuel(15 + (seed & 15), seed);
       expect(f.petrol).toBeGreaterThan(60);
       expect(f.petrol).toBeLessThan(220);
-      expect(f.diesel).toBeGreaterThan(30);
+      expect(f.diesel).toBe(0);
     }
   });
 });

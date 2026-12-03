@@ -14,7 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import { partStars } from '../../src/core/modcar/crafting';
 import { hasItem, itemDef } from '../../src/core/modcar/items';
-import { AHEAD_COAT, AHEAD_WATER, BEFORE_BORDER_M, climateAhead, LONG_WAY_M, lookAheadFinds, regionsAlong, type RoadRegion } from '../../src/core/modcar/lookahead';
+import { AHEAD_COAT, AHEAD_WATER, BEFORE_BORDER_M, CLIMATE_AHEAD_M, CLIMATE_AHEAD_M_V9, climateAhead, LONG_WAY_M, lookAheadFinds, regionsAlong, type RoadRegion } from '../../src/core/modcar/lookahead';
 import { larder, LOOT_V6, LOOT_V7, lootRules, planBoxes, rollContainer, THICK_WARMTH, type Found } from '../../src/core/modcar/loot';
 import { partDef } from '../../src/core/modcar/parts';
 import type { PlanPlace } from '../../src/core/modcar/schedule';
@@ -176,15 +176,22 @@ describe('F6: looking down the road', () => {
   const regions = [R(0, 20_000, 'mild'), R(20_000, 30_000, 'snow'), R(30_000, 40_000, 'mild'), R(40_000, 45_000, 'snow'), R(45_000, 60_000, 'mild'), R(60_000, 70_000, 'hot'), R(70_000, 90_000, 'mild'), R(90_000, 100_000, 'snow')];
   const P = (s: number, kind: PlanPlace['kind'], boxes = 2): PlanPlace => ({ s, kind, boxes });
 
-  it('what the road is like from a place on: cold within ten kilometres of the snow, hot before the desert', () => {
+  it('what the road is like from a place on: cold within CLIMATE_AHEAD_M (3.5 km v10, 10 km legacy v9) of the snow, hot before the desert', () => {
+    expect(CLIMATE_AHEAD_M).toBe(3_500);
+    expect(CLIMATE_AHEAD_M_V9).toBe(10_000);
+    // v10 default 3.5 km lookahead
     expect(climateAhead(regions, 5000)).toBe('mild');
-    expect(climateAhead(regions, 10_500)).toBe('cold');
+    expect(climateAhead(regions, 10_500)).toBe('mild');
+    expect(climateAhead(regions, 17_000)).toBe('cold');
     expect(climateAhead(regions, 25_000)).toBe('cold');
-    // (out of the snow, the next of it five kilometres on)
-    expect(climateAhead(regions, 35_500)).toBe('cold');
+    expect(climateAhead(regions, 37_000)).toBe('cold');
     expect(climateAhead(regions, 48_000)).toBe('mild');
-    expect(climateAhead(regions, 52_000)).toBe('hot');
+    expect(climateAhead(regions, 57_000)).toBe('hot');
     expect(climateAhead(regions, 72_000)).toBe('mild');
+    // legacy 10 km lookahead preserved via explicit parameter
+    expect(climateAhead(regions, 10_500, CLIMATE_AHEAD_M_V9)).toBe('cold');
+    expect(climateAhead(regions, 35_500, CLIMATE_AHEAD_M_V9)).toBe('cold');
+    expect(climateAhead(regions, 52_000, CLIMATE_AHEAD_M_V9)).toBe('hot');
   });
 
   it('a thick coat within three kilometres before the snow, at a home\'s sort of place if there is one; not again for thirty kilometres', () => {

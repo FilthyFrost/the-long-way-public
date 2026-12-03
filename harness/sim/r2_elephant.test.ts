@@ -148,7 +148,7 @@ describe('R2: the Old Elephant', () => {
 });
 
 describe('R2: unified single battery (v8)', () => {
-  it('bat_house (2.4 kWh) fits standard battery mounts, charges via 1100W alternator while running and 250W solar roof in sun', () => {
+  it('bat_house (2.4 kWh) fits standard battery mounts, charges via B7 420W alternator (+0.8%/min cap) while running and 250W solar roof in sun', () => {
     const b = stockBuild('elephant');
     fitPart(b, 'battery', newInstance('bat_house'));
     expect(partDef('bat_house').battery?.kWh).toBe(2.4);
@@ -163,7 +163,7 @@ describe('R2: unified single battery (v8)', () => {
     expect(r.sys.running).toBe(true);
     const h0 = charge(b, 'battery');
     run(r, 60, NIGHT);
-    expect(charge(b, 'battery')).toBeGreaterThan(h0 + 0.03);
+    expect(charge(b, 'battery')).toBeGreaterThan(h0 + 0.006);
     // a solar panel on the roof: in the sun, the engine off, charges the single unified battery
     r.sys.stop('');
     fitPart(b, 'roof', newInstance('roof_solar'));

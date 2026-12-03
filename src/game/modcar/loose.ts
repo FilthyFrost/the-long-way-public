@@ -360,8 +360,17 @@ interface PendingLooseMerge {
 }
 
 export class LooseThings {
-  /** placed at the world's origin (render space): the things in it, and their merge, are in world metres */
+  /** placed at the world's origin (render space): the things in it are in world metres */
   readonly root = new THREE.Group();
+  /**
+   * Local-origin anchor under `root` for static-batched meshes (`MergedCar`): sits near `core.origin` (or the
+   * merged items' centroid) so baked Float32 vertices and GPU `modelViewMatrix` transforms stay near `(0, 0, 0)`
+   * at any road distance (preventing Float32 vertex crushing and outline drift on D6).
+   */
+  private readonly mergeRoot = new THREE.Group();
+  private mergeAnchorX = 0;
+  private mergeAnchorY = 0;
+  private mergeAnchorZ = 0;
   readonly list: Loose[] = [];
   private readonly loads = new Set<Promise<unknown>>();
   /**
@@ -432,7 +441,7 @@ export class LooseThings {
   private lastOriginY = NaN;
   private lastOriginZ = NaN;
 
-  /** Place a non-riding loose item's object at (x, y, z) with its upright yaw or static side-lie quaternion (zero alloc). */
+  /** Place a non-riding loose item's object at (x, y, z) with its exact upright yaw or static side-lie quaternion (zero alloc). */
   private poseStatic(l: Loose): void {
     l.obj.position.set(l.x, l.y, l.z);
     if (l.lie) {
@@ -440,8 +449,16 @@ export class LooseThings {
       this.qLie.multiply(l.lie === 'z' ? LIE_Z : LIE_X);
       l.obj.quaternion.copy(this.qLie);
     } else {
-      l.obj.rotation.set(0, -l.yaw, 0);
+      l.obj.quaternion.setFromAxisAngle(Y_AXIS, -l.yaw);
     }
+    if (!this.placementAnimating.has(l)) {
+      l.obj.scale.set(1, 1, 1);
+    }
+    l.poseX = l.x;
+    l.poseY = l.y;
+    l.poseZ = l.z;
+    l.poseYaw = l.yaw;
+    l.poseLie = l.lie;
   }
 
   constructor(
@@ -451,6 +468,8 @@ export class LooseThings {
     public surfaceAt: SurfaceAt,
   ) {
     this.root.name = 'modcar:loose';
+    this.mergeRoot.name = 'modcar:loose:merged';
+    this.root.add(this.mergeRoot);
     core.scene.add(this.root);
     core.onRebase?.(() => {
       this.rebased = true;
@@ -666,26 +685,103 @@ export class LooseThings {
    * with dropShown.
    */
   shownItem(item: ItemInstance, owner: string, fitted: (g: THREE.Group) => void): THREE.Group {
+    return this.shownHeld({ kind: 'item', item }, owner, fitted);
+  }
+
+  /**
+   * Any held thing (item, tool, or vehicle part) rendered in its colours inside an open container (D5: plastic crates,
+   * cardboard boxes, fridges, coolers, creels). Not a loose world entity; owner dropped via dropShown.
+   */
+  shownHeld(
+    held: { kind: 'part'; inst: PartInstance } | { kind: 'tool'; tool: Tool } | { kind: 'item'; item: ItemInstance },
+    owner: string,
+    fitted: (g: THREE.Group) => void,
+  ): THREE.Group {
     const g = new THREE.Group();
-    const look = this.mats.look(owner, itemPaint(item));
-    if (owner.startsWith('nd-store:')) {
-      const hostUid = owner.split(':')[1];
-      const host = hostUid ? this.list.find((x) => x.uid === hostUid) : undefined;
-      look.setCabinLamp(this.cabinLampOf(host?.riding?.on ?? null));
-    }
-    const obj = itemStandIn(item);
-    applyMaterials(obj, look);
-    g.add(obj);
-    g.userData.box = new THREE.Box3().setFromObject(obj);
-    fitted(g);
-    void this.track(itemGlb(itemModelOf(item))).then((m) => {
-      if (!m || obj.parent !== g) return;
-      const real = cloneModel(m);
-      applyMaterials(real, look);
-      (g.userData.box as THREE.Box3).setFromObject(real);
-      obj.removeFromParent();
-      g.add(real);
+    const bindLamp = (look: CarLook): void => {
+      if (owner.startsWith('nd-store:')) {
+        const hostUid = owner.split(':')[1];
+        const host = hostUid ? this.list.find((x) => x.uid === hostUid) : undefined;
+        look.setCabinLamp(this.cabinLampOf(host?.riding?.on ?? null));
+      }
+    };
+    if (held.kind === 'item') {
+      const item = held.item;
+      const look = this.mats.look(owner, itemPaint(item));
+      bindLamp(look);
+      const obj = itemStandIn(item);
+      applyMaterials(obj, look);
+      g.add(obj);
+      g.userData.box = new THREE.Box3().setFromObject(obj);
       fitted(g);
+      void this.track(itemGlb(itemModelOf(item))).then((m) => {
+        if (!m || obj.parent !== g) return;
+        const real = cloneModel(m);
+        applyMaterials(real, look);
+        (g.userData.box as THREE.Box3).setFromObject(real);
+        obj.removeFromParent();
+        g.add(real);
+        fitted(g);
+      });
+      return g;
+    }
+    if (held.kind === 'tool') {
+      const tool = held.tool;
+      const look = this.mats.look(owner, toolLook(tool));
+      bindLamp(look);
+      const obj = toolModel(tool);
+      applyMaterials(obj, look);
+      g.add(obj);
+      g.userData.box = new THREE.Box3().setFromObject(obj);
+      fitted(g);
+      void this.track(toolGlb(toolModelId(tool))).then((m) => {
+        if (!m || obj.parent !== g) return;
+        const real = cloneModel(m);
+        applyMaterials(real, look);
+        (g.userData.box as THREE.Box3).setFromObject(real);
+        obj.removeFromParent();
+        g.add(real);
+        fitted(g);
+      });
+      return g;
+    }
+    const inst = held.inst;
+    const def = partDef(inst.part);
+    const look = this.mats.look(owner, partLook(inst));
+    bindLamp(look);
+    g.userData.box = new THREE.Box3(new THREE.Vector3(-0.08, 0, -0.08), new THREE.Vector3(0.08, 0.12, 0.08));
+    fitted(g);
+    void this.track(partModel(inst.part)).then((model) => {
+      if (!g.parent) return;
+      const obj = cloneModel(model);
+      applyMaterials(obj, look);
+      if (def.cat === 'rim' || def.cat === 'tire') {
+        obj.rotation.x = Math.PI / 2;
+        obj.position.y = (def.rim?.width ?? def.tire?.width ?? 0.15) / 2;
+      }
+      // Measure while detached so g's world rotation/tilt never inflates its local AABB.
+      obj.updateMatrixWorld(true);
+      const localBox = (g.userData.box as THREE.Box3).setFromObject(obj);
+      g.add(obj);
+      fitted(g);
+      const t = inst.sub.tire;
+      if (t && def.cat === 'rim') {
+        const tl = this.mats.look(`${owner}+tire`, looseTireLook(t));
+        bindLamp(tl);
+        void this.track(partModel(t.part, inst.part)).then((tmodel) => {
+          if (!g.parent) return;
+          const to = seatTyres(model, tmodel, def.rim!, partDef(t.part).tire!.sidewall, !!t.flat);
+          applyMaterials(to, tl);
+          const wrap = new THREE.Group();
+          wrap.add(to);
+          wrap.rotation.x = Math.PI / 2;
+          wrap.position.y = (def.rim?.width ?? 0.15) / 2;
+          wrap.updateMatrixWorld(true);
+          localBox.union(new THREE.Box3().setFromObject(wrap));
+          g.add(wrap);
+          fitted(g);
+        });
+      }
     });
     return g;
   }
@@ -693,10 +789,12 @@ export class LooseThings {
   /** a shown thing's look let go, and where a shown thing is drawn told to its look */
   dropShown(owner: string): void {
     this.mats.drop(owner);
+    this.mats.drop(`${owner}+tire`);
   }
 
   placeShown(owner: string, g: THREE.Object3D): void {
     this.mats.setFrameOf(owner, g.matrixWorld);
+    this.mats.setFrameOf(`${owner}+tire`, g.matrixWorld);
   }
 
   /**
@@ -837,6 +935,15 @@ export class LooseThings {
     type Entry = { id: number; uid: string; object: THREE.Object3D; readLook?: () => LookOf; look: LookOf };
     const entries: Entry[] = [];
     const matte = new Map<number, Entry[]>();
+    const o = this.core.origin;
+    const ox = o ? o.x : 0;
+    const oy = o ? o.y : 0;
+    const oz = o ? o.z : 0;
+    let nearOrigin = false;
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    let mergeCount = 0;
     for (const l of this.list) {
       // (what rides on a vehicle moves with it: not merged; what is being cleaned has its mask;
       //  a rim with a mounted tyre carries two independent looks — rim and +tire — so keep it unmerged)
@@ -845,6 +952,14 @@ export class LooseThings {
       if (l.obj.userData.ownLook) continue;
       // Ensure static pose (including side-lying shelf items) is stamped on l.obj before MergedCar snapshots matrices
       this.poseStatic(l);
+      const dx = l.x - ox;
+      const dy = l.y - oy;
+      const dz = l.z - oz;
+      if (dx * dx + dy * dy + dz * dz <= 2048 * 2048) nearOrigin = true;
+      sumX += l.x;
+      sumY += l.y;
+      sumZ += l.z;
+      mergeCount++;
       const look: LookOf = looseMergeLook(l);
       // (a gloss of its own: with the others of that gloss)
       if (look.matte !== undefined) {
@@ -867,6 +982,15 @@ export class LooseThings {
       entries.push({ id, uid: l.uid, object: l.obj, look });
     }
     if (!entries.length && !matte.size) return;
+    // Anchor mergeRoot near the active floating origin (or the items' centroid when origin is un-rebased) so
+    // MergedCar bakes vertices in small local Float32 coordinates rather than huge highway world metres.
+    const ax = nearOrigin ? Math.round(ox) : mergeCount ? Math.round(sumX / mergeCount) : 0;
+    const ay = nearOrigin ? Math.round(oy) : mergeCount ? Math.round(sumY / mergeCount) : 0;
+    const az = nearOrigin ? Math.round(oz) : mergeCount ? Math.round(sumZ / mergeCount) : 0;
+    this.mergeAnchorX = ax;
+    this.mergeAnchorY = ay;
+    this.mergeAnchorZ = az;
+    this.mergeRoot.position.set(ax, ay, az);
     this.root.updateMatrixWorld(true);
     const moves = (o: THREE.Object3D): boolean => MOVES.test(o.name) || !!o.userData.mover;
     if (this.jobsOn) {
@@ -878,7 +1002,7 @@ export class LooseThings {
           e.readLook = () => looseMergeLook(l);
         }
         const at = performance.now();
-        const snapshot = new MergeSnapshot(this.root, lot, moves, this.leasesOn && this.captureOn);
+        const snapshot = new MergeSnapshot(this.mergeRoot, lot, moves, this.leasesOn && this.captureOn);
         const elapsed = performance.now() - at;
         this.mergeStats.snapshotMs += elapsed;
         this.mergeStats.snapshotMaxMs = Math.max(this.mergeStats.snapshotMaxMs, elapsed);
@@ -900,28 +1024,28 @@ export class LooseThings {
             return valid;
           },
         } : undefined;
-        this.mergeJobs.push({ merged: new MergedCar(this.root, lot, moves, true, lease), entries: lot, snapshot, matte: gloss });
+        this.mergeJobs.push({ merged: new MergedCar(this.mergeRoot, lot, moves, true, lease), entries: lot, snapshot, matte: gloss });
       };
       if(entries.length) queue(entries);
       for(const [gloss,lot] of matte) queue(lot,gloss);
       return;
     }
     if (entries.length) {
-      const merged = new MergedCar(this.root, entries, moves);
-      this.root.add(merged.group);
+      const merged = new MergedCar(this.mergeRoot, entries, moves);
+      this.mergeRoot.add(merged.group);
       const look = this.mats.look('merged', { paint: 0x8f3a2c, paint2: 0xd8d4c8 });
       applyMaterials(merged.group, look, true);
-      look.setCarFrame(this.root.matrixWorld);
+      look.setCarFrame(this.mergeRoot.matrixWorld);
       merged.castThroughHull(false);
       this.merged = merged;
       this.mergedLook = look;
     }
     for (const [gloss, lot] of matte) {
-      const merged = new MergedCar(this.root, lot, moves);
-      this.root.add(merged.group);
+      const merged = new MergedCar(this.mergeRoot, lot, moves);
+      this.mergeRoot.add(merged.group);
       const look = this.mats.look(`merged:matte:${gloss}`, { paint: 0x8f3a2c, paint2: 0xd8d4c8, matte: gloss });
       applyMaterials(merged.group, look, true);
-      look.setCarFrame(this.root.matrixWorld);
+      look.setCarFrame(this.mergeRoot.matrixWorld);
       merged.castThroughHull(false);
       this.matteMerges.set(gloss, { merged, look, ids: new Map(lot.map((e) => [e.uid, e.id])), lit: -1 });
     }
@@ -948,10 +1072,10 @@ export class LooseThings {
     this.mergeJobs.shift();
     this.mergeStats.completed++;
     const { merged, entries, matte } = job;
-    this.root.add(merged.group);
+    this.mergeRoot.add(merged.group);
     const look = this.mats.look(matte === undefined ? 'merged' : `merged:matte:${matte}`, { paint: 0x8f3a2c, paint2: 0xd8d4c8, ...(matte === undefined ? {} : { matte }) });
     applyMaterials(merged.group, look, true);
-    look.setCarFrame(this.root.matrixWorld);
+    look.setCarFrame(this.mergeRoot.matrixWorld);
     merged.castThroughHull(false);
     if (matte === undefined) {
       for (const e of entries) {
@@ -1143,6 +1267,7 @@ export class LooseThings {
       const pos = on.frame.worldToLocal(this.va.set(l.x - o.x, l.y - o.y, l.z - o.z)).clone();
       // its turn relative to the carrier's (clone: this.qa is reused every frame in follow())
       const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, -l.yaw);
+      if (l.lie) q.multiply(l.lie === 'z' ? LIE_Z : LIE_X);
       const rot = on.frame.getWorldQuaternion(this.qa).invert().multiply(q).clone();
       l.riding = { on, pos, rot };
     }
@@ -1666,6 +1791,11 @@ export class LooseThings {
     // (the floating origin may have moved since update)
     this.core.place(this.root, 0, 0, 0);
     this.root.updateMatrixWorld();
+    if (this.rebased && (this.mergedLook || this.matteMerges.size)) {
+      this.mergeRoot.updateMatrixWorld();
+      this.mergedLook?.setCarFrame(this.mergeRoot.matrixWorld);
+      for (const m of this.matteMerges.values()) m.look.setCarFrame(this.mergeRoot.matrixWorld);
+    }
     for (const l of this.list) {
       const r = l.riding;
       if (!r) continue;
@@ -1698,7 +1828,17 @@ export class LooseThings {
     this.lastOriginX = ox;
     this.lastOriginY = oy;
     this.lastOriginZ = oz;
-    if (rebased) this.root.updateMatrixWorld();
+    if (rebased) {
+      this.root.updateMatrixWorld();
+      // Re-anchor static merges whenever the floating origin moves far from the previous merge anchor so baked
+      // Float32 vertices never lose precision during long highway drives.
+      if (
+        (this.merged || this.matteMerges.size || this.mergeJobs.length) &&
+        Math.hypot(ox - this.mergeAnchorX, oy - this.mergeAnchorY, oz - this.mergeAnchorZ) > 256
+      ) {
+        this.unmerge();
+      }
+    }
     for (const l of this.list) {
       // thrown, flying; let fall, falling (onto the surface under it, as drawn: docs/V3/plan/finish.md §十九 step 6)
       if (l.fly) this.flyStep(l, dt);
@@ -1806,8 +1946,9 @@ export class LooseThings {
     if ((rebased || this.mergeFrameDirty) && (this.mergedLook || this.matteMerges.size)) {
       this.mergeFrameDirty = false;
       this.root.updateMatrixWorld();
-      this.mergedLook?.setCarFrame(this.root.matrixWorld);
-      for (const m of this.matteMerges.values()) m.look.setCarFrame(this.root.matrixWorld);
+      this.mergeRoot.updateMatrixWorld();
+      this.mergedLook?.setCarFrame(this.mergeRoot.matrixWorld);
+      for (const m of this.matteMerges.values()) m.look.setCarFrame(this.mergeRoot.matrixWorld);
     }
   }
 

@@ -8,7 +8,7 @@ export type Dict = typeof ZH;
 
 const ZH = {
   // Loading
-  title: '公路旅行',
+  title: '驶向风的那头',
   subtitle: '前方三百公里，再无修理厂',
   tagline: '从一副车架开始',
   loadAssets: '正在把零件搬进车库……',
@@ -122,6 +122,15 @@ const ZH = {
   unsavedSave: '保存并返回',
   on: '开',
   off: '关',
+  explainHeading: '当前项说明',
+  explainEmpty: '将鼠标移至左侧任意选项，查看效果与性能影响说明。',
+  secQuality: '画质与性能',
+  secStyle: '画面风格',
+  secWorld: '场景与镜头',
+  secAudioMix: '分轨混音',
+  secAudioSys: '系统音频',
+  secCtrlInterface: '语言与界面',
+  secCtrlCamera: '视角与操控',
 
   // Settings · Display & Graphics
   setPreset: '画质预设',
@@ -236,7 +245,7 @@ const ZH = {
 };
 
 const EN: Dict = {
-  title: 'ROAD TRIP',
+  title: 'DRIVE WHERE THE WIND GOES',
   subtitle: '300 km ahead, no garage in sight',
   tagline: 'Start from a bare chassis',
   loadAssets: 'Moving parts into the garage…',
@@ -344,6 +353,15 @@ const EN: Dict = {
   unsavedSave: 'Save & Exit',
   on: 'On',
   off: 'Off',
+  explainHeading: 'OPTION DETAILS',
+  explainEmpty: 'Hover over any option on the left to view its effect and performance impact.',
+  secQuality: 'Graphics & Performance',
+  secStyle: 'Visual Style',
+  secWorld: 'World & Camera',
+  secAudioMix: 'Audio Mixer',
+  secAudioSys: 'Audio System',
+  secCtrlInterface: 'Language & Interface',
+  secCtrlCamera: 'Camera & Controls',
 
   setPreset: 'Quality Preset',
   presetLow: 'Low',

@@ -57,11 +57,11 @@ describe('F7: a dish is worth making', () => {
     }
     console.info(`[F7 kitchen] ${n} signature dishes: least cooked/raw ratio ${least.toFixed(2)}× (${leastOf})`);
     expect(least).toBeGreaterThanOrEqual(1.3);
-    // stirred and done just right with >= 2 ingredients: a quarter more again (M3 §6.1 Zelda-lite perfect)
+    // stirred and done just right with >= 2 ingredients: v10 +12% perfect bonus (within 45-95 satiety band)
     const plain = cook({ way: 'fry', items: ['tomato', 'egg'], done: 1 });
     const perfect = cook({ way: 'fry', items: ['tomato', 'egg'], done: 1, stirred: true });
     expect(perfect.perfect).toBe(true);
-    expect(perfect.food).toBeGreaterThan(plain.food * 1.2);
+    expect(perfect.food).toBeGreaterThan(plain.food * 1.1);
   });
 });
 

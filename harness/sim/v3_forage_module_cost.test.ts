@@ -19,11 +19,11 @@ import { ALLOCATES, HEAP_RUNS, heapGrowth } from './v3/heap';
 import { SpineSample } from '../../src/core/world/spine';
 
 describe('forage module: what a step costs', () => {
-  it('standing among sixty or more points: far inside 0.2 ms, and nothing on the heap', async () => {
+  it('standing among thirty or more points (D2 density): far inside 0.2 ms, and nothing on the heap', async () => {
     const r = await forageRig({ at: forestSpot(WORLD, 41228, 220) });
     r.settle();
     const found = (forage.telemetry() as { found: number }).found;
-    expect(found).toBeGreaterThan(50);
+    expect(found).toBeGreaterThan(25);
     const frame = (): void => r.game.frame(1 / 60);
     const bytes = heapGrowth(frame) / HEAP_RUNS;
     expect(heapGrowth(frame)).toBeLessThan(ALLOCATES / 4);

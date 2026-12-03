@@ -19,6 +19,7 @@ import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken } from '../..
 import { itemDef, rebaseAllFresh, rebaseFresh, type ItemInstance } from '../../../../core/modcar/items';
 import type { Text } from '../../../../core/modcar/types';
 import { appOf, appState, applianceOf, channelOf, COFFEE_POT, nextChannel, recordVolOf, stepRecordVol, toggle, type ApplianceKind } from '../../../../core/v3/appliances/appliances';
+import { chestVinylAllowed } from '../../../../core/v3/nd/dig';
 import { ND_FRIDGE } from '../../../../core/v3/nd/items';
 import { DECK, deckFalloff, nextOf } from '../../../../core/v3/nd/tapes';
 import { vinylDeck, vinylOf, VINYLS, type Vinyl } from '../../../../core/v3/nd/vinyls';
@@ -109,6 +110,7 @@ const DESK_BULB_LOCAL = new THREE.Vector3(0.26, 0.30, 0);
 const DESK_DIR_LOCAL = new THREE.Vector3(0.55, -0.835, 0).normalize();
 const SOLAR_BULB_LOCAL = new THREE.Vector3(0, 0.444, 0);
 const LAMP_POS_TMP = new THREE.Vector3();
+const LAMP_BULB_TMP = new THREE.Vector3();
 const LAMP_DIR_TMP = new THREE.Vector3();
 const LAMP_Q_TMP = new THREE.Quaternion();
 
@@ -446,6 +448,26 @@ class Unit implements GarageDevice {
   }
 }
 
+interface LampCand {
+  uid: string;
+  d2: number;
+  px: number;
+  py: number;
+  pz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  reach: number;
+  cosOut: number;
+  cosIn: number;
+  r: number;
+  g: number;
+  b: number;
+  assigned: boolean;
+}
+
+const LAMP_CAND_SORT = (a: LampCand, b: LampCand): number => a.d2 - b.d2;
+
 export class Appliances implements System<GameContext>, InteractSource {
   readonly id = 'appliances';
   readonly budget = { cpuMs: 0.4 };
@@ -468,6 +490,12 @@ export class Appliances implements System<GameContext>, InteractSource {
   private root: THREE.Group | null = null;
   private readonly now: LookNow = { on: false, ch: 0, hour: 12, coffee: -1, light: 1, exposure: 1, t: 0, dt: 0, onWall: false, vinyl: null, model: null };
   private readonly lamps = new Map<ModVehicle, THREE.Color>();
+  /** stable per-UID slot assignment for portable lamps (slots 0..3) with distance hysteresis to prevent multi-lamp flicker */
+  private readonly lampSlots: (string | null)[] = new Array(MAX_PORTABLE_LAMPS).fill(null);
+  /** reusable zero-allocation scratch buffers for 240fps syncLocalLamps() */
+  private readonly lampPool: LampCand[] = [];
+  private readonly lampSlotted: (LampCand | null)[] = new Array(MAX_PORTABLE_LAMPS).fill(null);
+  private readonly lampUnassigned: LampCand[] = [];
   private readonly sum = new THREE.Color();
   private vinylVoice: VinylVoice | null = null;
   private heardRecord: Unit | null = null;
@@ -478,7 +506,19 @@ export class Appliances implements System<GameContext>, InteractSource {
   private lastDealtVinyl = '';
   private vinylScanRev = -1;
   private readonly vehicleHitsSeen = new WeakMap<ModVehicle, number>();
-  private readonly chestDealer = (): string[] => [this.dealVinyl()];
+  private readonly chestDealer = (_rare = false, chestS?: number): string[] => {
+    const ctx = this.ctx;
+    const ver = ctx?.world?.rules.version ?? 0;
+    if (ver >= 10) {
+      let sM = chestS;
+      if (sM === undefined && ctx?.world) {
+        const px = ctx.seated ? ctx.seated.sim.px : ctx.player?.walker?.x;
+        sM = px !== undefined ? ctx.world.spine.sAtX(px) : 0;
+      }
+      if (!chestVinylAllowed(sM ?? 0, ver) || ctx?.withheld?.('nd_vinyl_01')) return [];
+    }
+    return [this.dealVinyl()];
+  };
   private readonly powerGuard = (l: Loose): 'on' | 'flat' | null | undefined => (l.item?.item === ND_FRIDGE && isBroken(l.item) ? null : undefined);
   private readonly skipHandler = (seconds: number): void => {
     if (this.ctx && seconds > 0) this.stepFridges(seconds, this.ctx, false);
@@ -635,15 +675,17 @@ export class Appliances implements System<GameContext>, InteractSource {
   private scanAndDealVinyls(ctx: GameContext): void {
     if (ctx.loose.rev !== this.vinylScanRev) {
       this.vinylScanRev = ctx.loose.rev;
-      const deal = (it: ItemInstance): void => {
-        if (!vinylOf(it.item) || it.state?.dealt) return;
+      const deal = (it: ItemInstance): boolean => {
+        if (!vinylOf(it.item) || it.state?.dealt) return false;
+        const prev = it.item;
         it.item = this.dealVinyl();
         (it.state ??= {}).dealt = true;
+        return it.item !== prev;
       };
       for (const l of ctx.loose.list) {
         const it = l.item;
         if (!it) continue;
-        deal(it);
+        if (deal(it)) ctx.loose.retype?.(l);
         if (it.inside) for (const x of it.inside) deal(x);
         const carried = it.state?.carried;
         if (carried) {
@@ -866,7 +908,7 @@ export class Appliances implements System<GameContext>, InteractSource {
       const it = u.item;
       const s = appOf(it);
       const kind = u.potOnly ? null : u.kind;
-      const on = !!s.on && (kind !== 'solar' || night > 0.35);
+      const on = !!s.on && !u.loose.shut && (kind !== 'solar' || night > 0.35);
       // what is drawn of it, where it lies
       if (this.root) {
         if (!u.look) {
@@ -876,8 +918,14 @@ export class Appliances implements System<GameContext>, InteractSource {
         const look = u.look;
         if (look) {
           const g = look.group;
-          g.position.copy(u.loose.obj.position);
-          g.quaternion.copy(u.loose.obj.quaternion);
+          if (this.resolveRenderPose(u, ctx, LAMP_POS_TMP, LAMP_Q_TMP)) {
+            const o = ctx.core.origin;
+            g.position.set(LAMP_POS_TMP.x + (o?.x ?? 0), LAMP_POS_TMP.y + (o?.y ?? 0), LAMP_POS_TMP.z + (o?.z ?? 0));
+            g.quaternion.copy(LAMP_Q_TMP);
+          } else {
+            g.position.copy(u.loose.obj.position);
+            g.quaternion.copy(u.loose.obj.quaternion);
+          }
           n.on = on;
           n.ch = channelOf(it);
           n.coffee = u.potOnly ? (it.litres ?? 0) / (itemDef(COFFEE_POT).drink?.litres ?? 1) : -1;
@@ -959,38 +1007,193 @@ export class Appliances implements System<GameContext>, InteractSource {
     this.syncLocalLamps(ctx, night);
   }
 
-  /** push nearest lit portable desk lamps and solar lanterns into shaderlib uLocalLamp* uniforms (slots 0..3 only) */
+  /**
+   * Resolve an appliance's exact current-frame render-space pose (`outPos`, `outQuat`):
+   * - For vehicle/carrier-riding appliances (`u.loose.riding`), transforms directly through `riding.on.frame.matrixWorld`
+   *   so pose & spotlight uniforms match the vehicle on the EXACT same frame even before `loose.follow()` runs.
+   * - For static appliances under `ctx.loose.root`, subtracts `ctx.core.origin` directly to avoid 1-frame jumps on rebase frames.
+   * Returns `true` when resolved directly from a riding carrier frame.
+   */
+  private resolveRenderPose(u: Unit, ctx: GameContext, outPos: THREE.Vector3, outQuat: THREE.Quaternion): boolean {
+    const l = u.loose;
+    const r = l.riding;
+    if (r && r.on?.frame) {
+      r.on.frame.updateWorldMatrix(true, false);
+      outPos.copy(r.pos).applyMatrix4(r.on.frame.matrixWorld);
+      r.on.frame.getWorldQuaternion(outQuat).multiply(r.rot);
+      return true;
+    }
+    const o = ctx.core.origin;
+    if (l.obj.parent && l.obj.parent === ctx.loose?.root && o) {
+      outPos.set(l.obj.position.x - o.x, l.obj.position.y - o.y, l.obj.position.z - o.z);
+      outQuat.copy(l.obj.quaternion);
+      return false;
+    }
+    l.obj.updateWorldMatrix(true, false);
+    l.obj.getWorldPosition(outPos);
+    l.obj.getWorldQuaternion(outQuat);
+    return false;
+  }
+
+  /**
+   * Post-vehicle-pose synchronization hook (C6): syncs all appliance overlay meshes (`u.look.group`) and GLSL
+   * `uLocalLamp*` uniforms (slots 0..3) to the current frame's vehicle transforms.
+   * Already invoked via direct `riding.on.frame` reads inside `lateUpdate()`, and safe for `ModGame.ts` to call
+   * explicitly right after vehicle pose updates / `loose.follow()` with zero allocations.
+   */
+  syncLamps(ctxOverride?: GameContext): void {
+    const ctx = ctxOverride ?? this.ctx;
+    if (!ctx) return;
+    this.refresh(ctx);
+    if (this.root) {
+      const o = ctx.core.origin;
+      const ox = o?.x ?? 0;
+      const oy = o?.y ?? 0;
+      const oz = o?.z ?? 0;
+      for (let i = 0; i < this.list.length; i++) {
+        const u = this.list[i];
+        const look = u.look;
+        if (!look) continue;
+        const g = look.group;
+        if (this.resolveRenderPose(u, ctx, LAMP_POS_TMP, LAMP_Q_TMP)) {
+          g.position.set(LAMP_POS_TMP.x + ox, LAMP_POS_TMP.y + oy, LAMP_POS_TMP.z + oz);
+          g.quaternion.copy(LAMP_Q_TMP);
+        } else {
+          g.position.copy(u.loose.obj.position);
+          g.quaternion.copy(u.loose.obj.quaternion);
+        }
+        g.updateMatrixWorld(true);
+      }
+    }
+    const night = ctx.env.sky?.night ?? 0;
+    this.syncLocalLamps(ctx, night);
+  }
+
+  /** push up to MAX_PORTABLE_LAMPS (slots 0..3) lit desk/solar lamps into shaderlib uLocalLamp* uniforms with stable slot hysteresis (zero allocations) */
   private syncLocalLamps(ctx: GameContext, night: number): void {
     const cam = ctx.core.camera?.position;
     const pArr = globals.uLocalLampP.value as Float32Array;
     const dArr = globals.uLocalLampD.value as Float32Array;
     const cArr = globals.uLocalLampC.value as Float32Array;
-    const cands: { u: Unit; d2: number; px: number; py: number; pz: number; dx: number; dy: number; dz: number; reach: number; cosOut: number; cosIn: number; r: number; g: number; b: number }[] = [];
+    let candCount = 0;
     for (let i = 0; i < this.list.length; i++) {
       const u = this.list[i];
-      if (u.potOnly || u.glow <= 0.01) continue;
+      if (u.potOnly || u.loose.shut || u.glow <= 0.01) continue;
       if (u.kind !== 'lamp' && u.kind !== 'solar') continue;
-      u.loose.obj.updateMatrixWorld(true);
       const isDesk = u.kind === 'lamp';
-      LAMP_POS_TMP.copy(isDesk ? DESK_BULB_LOCAL : SOLAR_BULB_LOCAL).applyMatrix4(u.loose.obj.matrixWorld);
-      const d2 = cam ? LAMP_POS_TMP.distanceToSquared(cam) : 0;
-      if (d2 > 900) continue;
+      this.resolveRenderPose(u, ctx, LAMP_POS_TMP, LAMP_Q_TMP);
+      LAMP_BULB_TMP.copy(isDesk ? DESK_BULB_LOCAL : SOLAR_BULB_LOCAL).applyQuaternion(LAMP_Q_TMP).add(LAMP_POS_TMP);
+      const d2 = cam ? LAMP_BULB_TMP.distanceToSquared(cam) : 0;
+      const uid = u.loose.uid;
+      let alreadySlotted = false;
+      for (let s = 0; s < MAX_PORTABLE_LAMPS; s++) {
+        if (this.lampSlots[s] === uid) {
+          alreadySlotted = true;
+          break;
+        }
+      }
+      const maxD2 = alreadySlotted ? 961 : 900;
+      if (d2 > maxD2) continue;
+      let cand = this.lampPool[candCount];
+      if (!cand) {
+        cand = { uid: '', d2: 0, px: 0, py: 0, pz: 0, dx: 0, dy: -1, dz: 0, reach: 0, cosOut: 0, cosIn: 0, r: 0, g: 0, b: 0, assigned: false };
+        this.lampPool.push(cand);
+      }
+      candCount++;
+      cand.uid = uid;
+      cand.d2 = d2;
+      cand.px = LAMP_BULB_TMP.x;
+      cand.py = LAMP_BULB_TMP.y;
+      cand.pz = LAMP_BULB_TMP.z;
+      cand.assigned = false;
       if (isDesk) {
-        u.loose.obj.getWorldQuaternion(LAMP_Q_TMP);
         LAMP_DIR_TMP.copy(DESK_DIR_LOCAL).applyQuaternion(LAMP_Q_TMP).normalize();
         const gain = 1.4 * u.glow * (0.58 + 0.68 * night);
-        cands.push({ u, d2, px: LAMP_POS_TMP.x, py: LAMP_POS_TMP.y, pz: LAMP_POS_TMP.z, dx: LAMP_DIR_TMP.x, dy: LAMP_DIR_TMP.y, dz: LAMP_DIR_TMP.z, reach: 5.0, cosOut: 0.28, cosIn: 0.78, r: 1.0 * gain, g: 0.76 * gain, b: 0.44 * gain });
+        cand.dx = LAMP_DIR_TMP.x;
+        cand.dy = LAMP_DIR_TMP.y;
+        cand.dz = LAMP_DIR_TMP.z;
+        cand.reach = 5.0;
+        cand.cosOut = 0.28;
+        cand.cosIn = 0.78;
+        cand.r = 1.0 * gain;
+        cand.g = 0.76 * gain;
+        cand.b = 0.44 * gain;
       } else {
         const gain = 0.9 * u.glow;
-        cands.push({ u, d2, px: LAMP_POS_TMP.x, py: LAMP_POS_TMP.y, pz: LAMP_POS_TMP.z, dx: 0, dy: -1, dz: 0, reach: 3.8, cosOut: -1.0, cosIn: 0.0, r: 1.0 * gain, g: 0.86 * gain, b: 0.58 * gain });
+        cand.dx = 0;
+        cand.dy = -1;
+        cand.dz = 0;
+        cand.reach = 3.8;
+        cand.cosOut = -1.0;
+        cand.cosIn = 0.0;
+        cand.r = 1.0 * gain;
+        cand.g = 0.86 * gain;
+        cand.b = 0.58 * gain;
       }
     }
-    if (cands.length > 1) cands.sort((a, b) => a.d2 - b.d2);
-    const n = Math.min(MAX_PORTABLE_LAMPS, cands.length);
+    // Step 1: retain already-assigned active lamps in their exact shader slot (prevents multi-lamp index swaps)
+    const slotted = this.lampSlotted;
+    for (let i = 0; i < MAX_PORTABLE_LAMPS; i++) {
+      slotted[i] = null;
+      const uid = this.lampSlots[i];
+      if (uid === null) continue;
+      let hit: LampCand | null = null;
+      for (let ci = 0; ci < candCount; ci++) {
+        const c = this.lampPool[ci];
+        if (c.uid === uid && !c.assigned) {
+          hit = c;
+          break;
+        }
+      }
+      if (hit) {
+        slotted[i] = hit;
+        hit.assigned = true;
+      } else {
+        this.lampSlots[i] = null;
+      }
+    }
+    // Step 2: fill empty slots with nearest unassigned lamps, and only evict farthest slot with distance hysteresis
+    const unassigned = this.lampUnassigned;
+    unassigned.length = 0;
+    for (let ci = 0; ci < candCount; ci++) {
+      const c = this.lampPool[ci];
+      if (!c.assigned) unassigned.push(c);
+    }
+    if (unassigned.length > 1) unassigned.sort(LAMP_CAND_SORT);
+    for (let ui = 0; ui < unassigned.length; ui++) {
+      const cand = unassigned[ui];
+      let emptyIdx = -1;
+      for (let i = 0; i < MAX_PORTABLE_LAMPS; i++) {
+        if (slotted[i] === null) {
+          emptyIdx = i;
+          break;
+        }
+      }
+      if (emptyIdx >= 0) {
+        slotted[emptyIdx] = cand;
+        this.lampSlots[emptyIdx] = cand.uid;
+        cand.assigned = true;
+        continue;
+      }
+      let worstIdx = -1;
+      let worstD2 = -1;
+      for (let i = 0; i < MAX_PORTABLE_LAMPS; i++) {
+        const cur = slotted[i]!;
+        if (cur.d2 > worstD2) {
+          worstD2 = cur.d2;
+          worstIdx = i;
+        }
+      }
+      if (worstIdx >= 0 && cand.d2 < worstD2 * 0.85 - 0.5) {
+        slotted[worstIdx] = cand;
+        this.lampSlots[worstIdx] = cand.uid;
+        cand.assigned = true;
+      }
+    }
     for (let i = 0; i < MAX_PORTABLE_LAMPS; i++) {
       const k = i * 4;
-      if (i < n) {
-        const s = cands[i];
+      const s = slotted[i];
+      if (s) {
         pArr[k] = s.px;
         pArr[k + 1] = s.py;
         pArr[k + 2] = s.pz;
@@ -1226,6 +1429,10 @@ export class Appliances implements System<GameContext>, InteractSource {
     }
     this.vinylVoice?.dispose();
     this.vinylVoice = null;
+    this.lampSlots.fill(null);
+    this.lampSlotted.fill(null);
+    this.lampUnassigned.length = 0;
+    this.lampPool.length = 0;
     const pArr = globals.uLocalLampP.value as Float32Array;
     const dArr = globals.uLocalLampD.value as Float32Array;
     const cArr = globals.uLocalLampC.value as Float32Array;

@@ -254,7 +254,7 @@ describe('v8 Overhaul · Boundary 5: Unified single battery & lossless legacy ho
       expect(f.mounts.some((m) => m.cat === 'battery'), fid).toBe(true);
       expect(f.mounts.some((m) => m.id === 'houseBattery'), fid).toBe(false);
     }
-    expect(ALTERNATOR_W).toBe(1100);
+    expect(ALTERNATOR_W).toBe(420);
     expect(STARTER_KEEP).toBe(0.2);
   });
 
@@ -666,8 +666,9 @@ describe('v8 Overhaul · Cooking FIX-5, 11/11 net-water-negative crops, fishing 
 });
 
 describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel rescue, 38 blueprints (39 recipes), generator process fuel & balanced difficulty', () => {
-  it('World v8 has ~21% quiet slots while keeping v7/v8 frozen; NEWEST_WORLD is 9', () => {
-    expect(NEWEST_WORLD).toBe(9);
+  it('World v8 has ~21% quiet slots while keeping v7/v8/v9 frozen; NEWEST_WORLD is 11', () => {
+    expect(NEWEST_WORLD).toBe(11);
+    expect(rulesFor(10).version).toBe(10);
     expect(rulesFor(9).version).toBe(9);
     expect(rulesFor(8).version).toBe(8);
     expect(rulesFor(7).version).toBe(7);
@@ -680,11 +681,11 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     expect(quiet / total).toBeLessThan(0.26);
   });
 
-  it('diesel vehicles receive diesel jerrycan rescues (never petrol); hardcore disables rescues', () => {
+  it('all vehicles receive unified petrol jerrycan rescues (v10); hardcore disables rescues', () => {
     const st: RescueState = {};
-    const dieselRes = rescueFinds(st, 50_000, { tankFrac: 0.08, cansL: 0, food: 80, water: 80 }, { v8: true, cooldownKm: 25, fuelType: 'diesel' });
-    expect(dieselRes.length).toBe(1);
-    expect(dieselRes[0].thing).toMatchObject({ tool: 'jerrycan', fuel: 'diesel' });
+    const petrolRes = rescueFinds(st, 50_000, { tankFrac: 0.08, cansL: 0, food: 80, water: 80 }, { v8: true, cooldownKm: 25, fuelType: 'diesel' as never });
+    expect(petrolRes.length).toBe(1);
+    expect(petrolRes[0].thing).toMatchObject({ tool: 'jerrycan', fuel: 'petrol' });
 
     // Cooldown prevents re-trigger within 25 km
     const st2: RescueState = { lastS: 50_000 };
@@ -694,9 +695,10 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     expect(rescueFinds({}, 90_000, { tankFrac: 0.02, cansL: 0, food: 0, water: 0 }, { v8: true, cooldownKm: Infinity, fuelType: 'petrol' })).toEqual([]);
   });
 
-  it('Boundary #10: 38 blueprints / 39 recipes (incl. fridge Ch.4 & hob Ch.5), roadside generator 0.5 L = 200 s idle + recycle/craft process fuel', () => {
-    expect(BLUEPRINT_RECIPES.length).toBe(38);
-    expect(RECIPES.length).toBe(39);
+  it('Boundary #10: 39 blueprints / 40 recipes (incl. bat_repair Ch.3, fridge Ch.4 & hob Ch.5), roadside generator 0.5 L = 200 s idle + recycle/craft process fuel', () => {
+    expect(BLUEPRINT_RECIPES.length).toBe(39);
+    expect(RECIPES.length).toBe(40);
+    expect(BLUEPRINT_RECIPES.some((r) => r.id === 'bat_repair' && r.chapter === 3)).toBe(true);
     expect(BLUEPRINT_RECIPES.some((r) => r.id === 'fridge' && r.chapter === 4)).toBe(true);
     expect(BLUEPRINT_RECIPES.some((r) => r.id === 'hob' && r.chapter === 5)).toBe(true);
 
@@ -729,7 +731,7 @@ describe('v8 Overhaul · Boundaries 9 & 10: World v8 quiet stretches, diesel res
     expect(def.wear).toBe(1);
     expect(def.perish).toBe(1);
     expect(def.deathCapLoss).toBe(20);
-    expect(def.rescueCooldownKm).toBe(20);
+    expect(def.rescueCooldownKm).toBe(12);
     expect(DIFFICULTY.relaxed.deathCapLoss).toBe(0);
     expect(DIFFICULTY.hard.deathCapLoss).toBe(25);
 

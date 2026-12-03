@@ -41,7 +41,7 @@ describe('R3: the Camel', () => {
     expect(f.mounts.filter((m) => m.cat === 'door').map((m) => m.id)).toEqual(['door_side']);
     const b = stockBuild('camel');
     expect(b.parts.engine.part).toBe('eng_d6');
-    expect(partDef(b.parts.engine.part).engine!.fuel).toBe('diesel');
+    expect(partDef(b.parts.engine.part).engine!.fuel).toBe('petrol');
     expect(partDef(b.parts.hub_RL.part).rim?.dual).toBe(true);
     expect(b.parts.battery.part).toBe('bat_truck');
     for (const m of ['seat_driver', 'door_side', 'trunk', 'hood', 'radiator', 'battery']) expect(b.parts[m], m).toBeTruthy();

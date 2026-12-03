@@ -6,19 +6,20 @@
  *    takes its nozzle off the holster into it (the item nd_nozzle, its hose drawn after it from the pump); with the
  *    nozzle in the hands, E on the pump hangs it back.
  *  - Held to a vehicle's filler (its flap opens) or to a jerrycan lying about, the nozzle goes into it; the right
- *    button held runs the pump's fuel into it, two litres a second, for nothing, as long as there is any and there is
- *    room. A vehicle that burns the other fuel is not given it (a can takes either, empty).
+ *    button held runs canonical petrol ("汽油") into it, two litres a second, for nothing, as long as there is any
+ *    and there is room.
  *  - Put down, put away, swapped for the other hand, taken into a vehicle's seat or more than eight metres from its
  *    holster, the nozzle is back on its holster (a nozzle found anywhere it should not be goes back too).
- *  - What each pump has left is kept (the save's slice `nd-fuel`): fifty litres at most, never filled again.
+ *  - All nozzles at the same gas station site share ONE single underground petrol reserve (kept in slice `nd-fuel`,
+ *    16-28 L decaying via V10_FUEL_DECAY in World v10, up to 50 L in legacy worlds, never refilled).
  */
 import * as THREE from 'three';
 import type { System } from '../../../../core/kernel/systems';
 import type { SaveSlice } from '../../../../core/kernel/slices';
-import type { FuelType, Text } from '../../../../core/modcar/types';
+import { CANONICAL_FUEL, type FuelType, type Text } from '../../../../core/modcar/types';
 import { pumpInto, tankRoomOf, TOOL_INFO } from '../../../../core/modcar/tools';
 import { ND_BUILDINGS } from '../../../../core/v3/nd/cards';
-import { ND_FUEL, hoseLength, pumpFound, pumpFuel, runFor } from '../../../../core/v3/nd/fuel';
+import { ND_FUEL, ND_FUEL_V10, fuelLabelZh, hoseLength, pumpFound, pumpFuel, runFor } from '../../../../core/v3/nd/fuel';
 import { ND_NOZZLE } from '../../../../core/v3/nd/items';
 import type { Site } from '../../../../core/world/sites';
 import type { GarageDevice } from '../../garageStub';
@@ -32,7 +33,6 @@ import { boxHit, markerOf, modelOf, type PartBox } from '../../nd/kit';
 import type { BuildingWatch, NdBuildings } from '../nd-build/system';
 
 const T = (zh: string, en: string): Text => ({ zh, en });
-const FUEL_ZH: Record<FuelType, string> = { petrol: '汽油', diesel: '柴油', mix2t: '混合油' };
 const UP = new THREE.Vector3(0, 1, 0);
 /** a jerrycan lying about: the box the mark finds it by and its mouth (its model's frame, as held.ts has its spout) */
 const CAN_BOX: PartBox = { min: [-0.11, 0, -0.22], max: [0.11, 0.52, 0.22] };
@@ -44,6 +44,10 @@ const HOSE_AT = new THREE.Vector3(-0.21, 0.086, 0);
 const TELL_S = 0.5;
 
 interface Pump {
+  /** unique pump/nozzle key (site.id for primary nozzle; site.id#N for any extra nozzles at the same station) */
+  key: string;
+  /** shared station reserve key (always site.id: every nozzle at this station reads & decrements the same tank) */
+  stationKey: string;
   site: Site;
   root: THREE.Group;
   /** the nozzle on its holster (the model's N_nozzle): hidden while it is out */
@@ -158,83 +162,139 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
   // ------------------------------------------------------------------ the stations, as nd-build draws them
 
   dressed(site: Site, model: THREE.Object3D, root: THREE.Group): void {
-    const nozzle = model.getObjectByName('N_nozzle') ?? null;
-    const holster = model.getObjectByName('M_holster');
-    if (!holster) return;
+    const specs: { suffix: string; holster: THREE.Object3D }[] = [];
+    const primary = model.getObjectByName('M_holster');
+    if (primary) specs.push({ suffix: '', holster: primary });
+    const numbered: { n: number; suffix: string; holster: THREE.Object3D }[] = [];
+    model.traverse((o) => {
+      const m = /^M_holster_(\d+)$/.exec(o.name);
+      if (m) numbered.push({ n: Number(m[1]), suffix: `_${m[1]}`, holster: o });
+    });
+    numbered.sort((a, b) => a.n - b.n);
+    for (const item of numbered) specs.push({ suffix: item.suffix, holster: item.holster });
+    if (!specs.length) return;
+
     const at = (name: string, fb: THREE.Vector3): THREE.Vector3 => {
       const o = model.getObjectByName(name);
       if (!o) return fb.clone();
       root.updateMatrixWorld(true);
       return root.worldToLocal(o.getWorldPosition(new THREE.Vector3()));
     };
-    const rest = at('M_holster', new THREE.Vector3());
-    const root0 = at('M_hose', rest.clone().add(new THREE.Vector3(0, 0.2, 0)));
-    const hangEnd = at('M_hosein', rest.clone().add(new THREE.Vector3(0, 0.2, 0)));
-    // (the pump's cabinet behind its holster, the nozzle hanging on it: Blender's +Y is the building's -z)
-    const c = { x: rest.x, y: rest.y - 0.32, z: rest.z + 0.305 };
-    const box: PartBox = { min: [c.x - 0.36, c.y - 0.84, c.z - 0.5], max: [c.x + 0.36, c.y + 0.84, c.z + 0.32] };
-    // (the hose drawn in the model's own rubber, as the nozzle's end of it is)
-    let hoseMat: THREE.Material | null = null;
-    let hoseMask = false;
-    nozzle?.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (hoseMat || !m.isMesh) return;
-      const names = (m.userData.mat as string[] | undefined) ?? [];
-      const k = names.indexOf('rubber');
-      if (k < 0) return;
-      hoseMat = Array.isArray(m.material) ? m.material[k] : m.material;
-      hoseMask = m.geometry.hasAttribute('aMaskUv');
-    });
     const ws = this.ctx?.world?.seed ?? 0;
-    const p: Pump = {
-      site,
-      root,
-      nozzle,
-      rest,
-      root0,
-      hangEnd,
-      // (the forecourt: its plinth under the shop's floor, the building's frame's zero)
-      floor: -(ND_BUILDINGS[site.prefab]?.geo.plinth ?? 0),
-      box,
-      fuel: pumpFuel(site.seed, ws),
-      device: null as unknown as GarageDevice,
-      hoseMat,
-      hoseMask,
-      tube: null,
-      hung: false,
-      ends: [new THREE.Vector3(Infinity, 0, 0), new THREE.Vector3()],
-    };
-    p.device = this.pumpDevice(p);
-    this.pumps.set(site.id, p);
-    // (a nozzle out when its station comes back into view: it was this one's)
-    if (this.out?.pump.site.id === site.id) this.out.pump = p;
-    if (nozzle) nozzle.visible = this.out?.pump.site.id !== site.id;
+
+    for (let i = 0; i < specs.length; i++) {
+      const { suffix, holster } = specs[i];
+      const nozzle = model.getObjectByName(`N_nozzle${suffix}`) ?? (suffix ? null : model.getObjectByName('N_nozzle')) ?? null;
+      root.updateMatrixWorld(true);
+      const rest = root.worldToLocal(holster.getWorldPosition(new THREE.Vector3()));
+      const root0 = at(`M_hose${suffix}`, rest.clone().add(new THREE.Vector3(0, 0.2, 0)));
+      const hangEnd = at(`M_hosein${suffix}`, rest.clone().add(new THREE.Vector3(0, 0.2, 0)));
+      // (the pump's cabinet behind its holster, the nozzle hanging on it: Blender's +Y is the building's -z)
+      const c = { x: rest.x, y: rest.y - 0.32, z: rest.z + 0.305 };
+      const box: PartBox = { min: [c.x - 0.36, c.y - 0.84, c.z - 0.5], max: [c.x + 0.36, c.y + 0.84, c.z + 0.32] };
+      // (the hose drawn in the model's own rubber, as the nozzle's end of it is)
+      let hoseMat: THREE.Material | null = null;
+      let hoseMask = false;
+      nozzle?.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (hoseMat || !m.isMesh) return;
+        const names = (m.userData.mat as string[] | undefined) ?? [];
+        const k = names.indexOf('rubber');
+        if (k < 0) return;
+        hoseMat = Array.isArray(m.material) ? m.material[k] : m.material;
+        hoseMask = m.geometry.hasAttribute('aMaskUv');
+      });
+      let key = i === 0 ? site.id : `${site.id}#${i + 1}`;
+      if (this.pumps.has(key) && this.pumps.get(key)!.root !== root) {
+        let n = 2;
+        while (this.pumps.has(`${site.id}#${n}`)) n++;
+        key = `${site.id}#${n}`;
+      }
+      const prev = this.pumps.get(key);
+      if (prev) {
+        prev.tube?.geometry.dispose();
+        prev.tube?.removeFromParent();
+      }
+      const p: Pump = {
+        key,
+        stationKey: site.id,
+        site,
+        root,
+        nozzle,
+        rest,
+        root0,
+        hangEnd,
+        // (the forecourt: its plinth under the shop's floor, the building's frame's zero)
+        floor: -(ND_BUILDINGS[site.prefab]?.geo.plinth ?? 0),
+        box,
+        fuel: pumpFuel(site.seed, ws),
+        device: null as unknown as GarageDevice,
+        hoseMat,
+        hoseMask,
+        tube: null,
+        hung: false,
+        ends: [new THREE.Vector3(Infinity, 0, 0), new THREE.Vector3()],
+      };
+      p.device = this.pumpDevice(p);
+      this.pumps.set(key, p);
+      // (a nozzle out when its station comes back into view: it was this one's)
+      if (this.out?.pump.key === key) this.out.pump = p;
+      if (nozzle) nozzle.visible = this.out?.pump.key !== key;
+    }
   }
 
   dropped(site: string): void {
-    const p = this.pumps.get(site);
-    if (!p) return;
-    if (this.out?.pump === p) this.hang('far');
-    p.tube?.geometry.dispose();
-    p.tube?.removeFromParent();
-    this.pumps.delete(site);
+    for (const [key, p] of [...this.pumps]) {
+      if (p.stationKey !== site && key !== site) continue;
+      if (this.out?.pump === p) this.hang('far');
+      p.tube?.geometry.dispose();
+      p.tube?.removeFromParent();
+      this.pumps.delete(key);
+    }
   }
 
-  /** what a pump has left (L) */
+  /** what this station's single shared underground petrol tank has left (L) */
   private litres(p: Pump): number {
-    return this.left.get(p.site.id) ?? pumpFound(p.site.seed, this.ctx?.world?.seed ?? 0);
+    const saved = this.left.get(p.stationKey);
+    if (saved !== undefined) return saved;
+    return pumpFound(p.site.seed, this.ctx?.world?.seed ?? 0, p.site.s, this.ctx?.world?.rules.version);
+  }
+
+  /** display capacity of the station's underground petrol tank (L) */
+  private tankCap(p: Pump): number {
+    const ver = this.ctx?.world?.rules.version ?? 0;
+    const baseCap = ver >= 10 ? ND_FUEL_V10.maxL : ND_FUEL.litres;
+    return Math.max(baseCap, Math.ceil(this.litres(p)));
+  }
+
+  /** Current remaining petrol (L) in a station site's single shared underground tank (null if site not loaded/recorded). */
+  stationLitres(siteId: string): number | null {
+    const stationKey = this.pumps.get(siteId)?.stationKey ?? siteId;
+    const saved = this.left.get(stationKey);
+    if (saved !== undefined) return saved;
+    for (const p of this.pumps.values()) {
+      if (p.stationKey === stationKey) return this.litres(p);
+    }
+    return null;
+  }
+
+  /** Set remaining petrol (L) in a station site's single shared underground tank (shared across all nozzles on the site). */
+  setStationLitres(siteId: string, litres: number): void {
+    const stationKey = this.pumps.get(siteId)?.stationKey ?? siteId;
+    const safe = Number.isFinite(litres) ? Math.max(0, Math.min(ND_FUEL.litres, litres)) : 0;
+    this.left.set(stationKey, safe);
   }
 
   private pumpDevice(p: Pump): GarageDevice {
     const sys = this;
     const world = (): THREE.Vector3 => {
       p.root.updateMatrixWorld(true);
-      const o = sys.ctx!.core.origin;
+      const o = sys.ctx?.core?.origin ?? { x: 0, y: 0, z: 0 };
       return p.root.localToWorld(sys.vc.copy(p.rest)).add(sys.va.set(o.x, o.y, o.z));
     };
     const w0 = world();
     return {
-      id: `nd-fuel:${p.site.id}`,
+      id: `nd-fuel:${p.key}`,
       x: w0.x,
       y: w0.y,
       z: w0.z,
@@ -246,16 +306,25 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
       },
       // (pressing does nothing: why, said when pressed)
       get why(): Text | null {
-        if (sys.out?.pump === p) return T('油枪在你手上', 'The nozzle is in your hand');
+        if (sys.out) {
+          return sys.out.pump === p ? T('油枪在你手上', 'The nozzle is in your hand') : T('先挂回手上的油枪', 'Hang up the nozzle in your hand first');
+        }
         return sys.litres(p) > 0.05 ? null : T('没油了', 'The pump is dry');
       },
       get state(): Text {
-        return T(`${FUEL_ZH[p.fuel]} ${sys.litres(p).toFixed(1)} / ${ND_FUEL.litres} L`, `${sys.litres(p).toFixed(1)} / ${ND_FUEL.litres} L of ${p.fuel}`);
+        const cur = sys.litres(p);
+        const cap = sys.tankCap(p);
+        return T(`${fuelLabelZh()} ${cur.toFixed(1)} / ${cap} L`, `${cur.toFixed(1)} / ${cap} L of petrol`);
       },
       use: () => sys.take(p),
-      take: (held) => (isNozzle(held) && sys.out?.pump === p ? { ok: true, word: T('挂回油枪', 'Hang the nozzle back'), keep: true } : isNozzle(held) ? null : { ok: false, word: T('先空出一只手', 'A hand free to take the nozzle') }),
+      take: (held) =>
+        isNozzle(held)
+          ? sys.out?.pump === p
+            ? { ok: true, word: T('挂回油枪', 'Hang the nozzle back'), keep: true }
+            : { ok: false, word: T('先挂回手上的油枪', 'Hang up the nozzle in your hand first') }
+          : { ok: false, word: T('先空出一只手', 'A hand free to take the nozzle') },
       useWith: (held) => {
-        if (isNozzle(held)) sys.hang('back');
+        if (isNozzle(held) && sys.out?.pump === p) sys.hang('back');
       },
       hit: (ray, reach) => boxHit(p.root, ray, p.box, reach),
     };
@@ -281,7 +350,7 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
       ctx.player.flashWhy('先空出一只手');
       return;
     }
-    const uid = `nd-nozzle-${p.site.id}`;
+    const uid = `nd-nozzle-${p.key}`;
     const left = ctx.player.receive({ kind: 'item', item: { uid, item: ND_NOZZLE } });
     if (left > 0) {
       ctx.player.flashWhy('手满了');
@@ -370,8 +439,8 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
       const room = this.room(into);
       const l = runFor(dt, this.litres(p), room);
       if (l > 0) {
-        this.give(into, p.fuel, l);
-        this.left.set(p.site.id, Math.max(0, this.litres(p) - l));
+        this.give(into, CANONICAL_FUEL, l);
+        this.left.set(p.stationKey, Math.max(0, this.litres(p) - l));
         o.run += l;
         this.given += l;
         o.tell += dt;
@@ -456,13 +525,15 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
   private canRun(p: Pump, into: Into): { ok: boolean; why?: string } {
     if (this.litres(p) <= 0.01) return { ok: false, why: '加油机没油了' };
     if (into.kind === 'filler') {
-      const burns = into.v.sys.derived.engine?.engine?.fuel as FuelType | undefined;
-      if (burns && burns !== p.fuel) return { ok: false, why: `这车烧${FUEL_ZH[burns]}` };
-      if (this.room(into) <= 0.01) return { ok: false, why: '油箱满了' };
+      const room = tankRoomOf(into.v.build);
+      if (room === null) return { ok: false, why: '没有油箱' };
+      if (room <= 0.01) return { ok: false, why: '油箱满了' };
       return { ok: true };
     }
     const t = into.l.tool!;
-    if ((t.litres ?? 0) > 0.01 && (t.fuel ?? 'petrol') !== p.fuel) return { ok: false, why: `桶里是${FUEL_ZH[t.fuel ?? 'petrol']}` };
+    if ((t.litres ?? 0) > 0.01 && (t.water || t.coolant || (t.coolantRatio ?? 0) > 1e-4)) {
+      return { ok: false, why: t.coolant || (t.coolantRatio ?? 0) > 1e-4 ? '油桶里装的是冷却液' : '油桶里装的是水' };
+    }
     if (this.room(into) <= 0.01) return { ok: false, why: '油桶满了' };
     return { ok: true };
   }
@@ -472,14 +543,18 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
     return Math.max(0, TOOL_INFO.jerrycan.capacity - (into.l.tool!.litres ?? 0));
   }
 
-  private give(into: Into, fuel: FuelType, l: number): void {
+  private give(into: Into, _fuel: FuelType, l: number): void {
     if (into.kind === 'filler') {
-      pumpInto(into.v.build, fuel, l);
+      pumpInto(into.v.build, CANONICAL_FUEL, l);
       return;
     }
     const t = into.l.tool!;
-    t.fuel = fuel;
+    delete t.water;
+    delete t.coolant;
+    delete t.coolantRatio;
+    t.fuel = CANONICAL_FUEL;
     t.litres = Math.min(TOOL_INFO.jerrycan.capacity, (t.litres ?? 0) + l);
+    this.ctx?.loose.touch(into.l);
   }
 
   /** the nozzle in the hands put into a mouth: its tip a little way in, its spout along the way in, its grip up */
@@ -521,7 +596,7 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
       const room = this.room(o.into);
       void room;
       if (!can.ok) acts.push({ keys: EKEY, hold: true, text: '加油', off: true, why: can.why ?? '加不进去' });
-      else acts.push({ keys: EKEY, hold: true, text: `加${FUEL_ZH[p.fuel]} <b>${what}</b>` });
+      else acts.push({ keys: EKEY, hold: true, text: `加${fuelLabelZh()} <b>${what}</b>` });
     }
     acts.push({ keys: ['Q'], text: '挂回去' });
     return acts;
@@ -607,17 +682,25 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
   }
 
   readonly harness = {
-    /** the pumps drawn: their place, their fuel, what is left, the holster (world) */
+    /** the pumps drawn: their place, their fuel (always canonical petrol), shared station litres left, and holster (world) */
     pumps: (): { site: string; fuel: FuelType; litres: number; x: number; y: number; z: number }[] =>
       [...this.pumps.values()].map((p) => {
         p.root.updateMatrixWorld(true);
         const o = this.ctx!.core.origin;
         const w = p.root.localToWorld(p.rest.clone());
-        return { site: p.site.id, fuel: p.fuel, litres: this.litres(p), x: w.x + o.x, y: w.y + o.y, z: w.z + o.z };
+        return { site: p.site.id, fuel: CANONICAL_FUEL, litres: this.litres(p), x: w.x + o.x, y: w.y + o.y, z: w.z + o.z };
       }),
     /** the nozzle taken off a pump into the hands (as E on it does) */
     take: (site: string): boolean => {
-      const p = this.pumps.get(site);
+      let p = this.pumps.get(site);
+      if (!p) {
+        for (const cand of this.pumps.values()) {
+          if (cand.stationKey === site) {
+            p = cand;
+            break;
+          }
+        }
+      }
       if (!p) return false;
       this.take(p);
       return this.out?.pump === p;
@@ -630,11 +713,14 @@ export class NdFuel implements System<GameContext>, InteractSource, BuildingWatc
       given: this.given,
       pinned: this.pinned,
     }),
-    /** a pump's fuel set (a test): how much is left, and which fuel it gives */
-    setPump: (site: string, litres: number, fuel?: FuelType): void => {
-      this.left.set(site, litres);
-      const p = this.pumps.get(site);
-      if (p && fuel) p.fuel = fuel;
+    /** a station's shared underground petrol tank set (a test): how much is left (always canonical petrol) */
+    setPump: (site: string, litres: number, _fuel?: FuelType): void => {
+      const target = this.pumps.get(site);
+      const stationKey = target?.stationKey ?? site;
+      this.left.set(stationKey, Math.max(0, litres));
+      for (const p of this.pumps.values()) {
+        if (p.stationKey === stationKey) p.fuel = CANONICAL_FUEL;
+      }
     },
   };
 

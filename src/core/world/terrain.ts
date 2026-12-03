@@ -27,6 +27,7 @@ import { floraTableOf } from './floraTables';
 import { GroundSample, SURFACES, Surface, type Ground } from './ground';
 import { Furniture } from './furniture';
 import { GalleryPlan } from './galleries';
+import { GatePlan } from './gates';
 import { LAND_SLOT, LandParams, LandformPlan } from './landform';
 import { duneMean, dunes, riserFor, terrace } from './operators';
 import { rulesFor, type WorldRules } from './rules';
@@ -38,6 +39,8 @@ import { DECK_HALF, KERB_AT, KERB_HEIGHT, WATER_SLOT, WaterEffect, WaterPlan, ty
 
 /** half width of the paved surface (m) */
 export const ROAD_HALF = 3.25;
+/** (world version 11) how much further from the road's edge the land begins to rise under a gate's tunnel (m): behind its walls */
+const TUNNEL_HOLD = 7;
 /** outer edge of the gravel shoulder (m from the centre line) */
 export const ROAD_EDGE = 4.5;
 /** beyond this distance from the road the cheaper far-field formula is used */
@@ -330,6 +333,8 @@ export class World implements Ground {
   readonly furniture: Furniture;
   /** (world version 5) where the road runs under the rock: a gallery, a tunnel through a spur, an avalanche shed (galleries.ts) */
   readonly galleries: GalleryPlan;
+  /** (world version 11) the gates between the journey's belts: a ridge across the road where the country changes (gates.ts) */
+  readonly gates: GatePlan;
   /**
    * The anchored landforms beside the road — tower clusters, buttes — in a world of version 2 (features.ts);
    * null in a world of version 1, which has none.
@@ -401,8 +406,9 @@ export class World implements Ground {
       throw new Error(`the stretches do not agree: landform ${LAND_SLOT} m, water ${WATER_SLOT} m, places ${SITE_SLOT} m, the world's rules ${this.rules.slot} m`);
     }
     this.spine = new RoadSpine(seed, opts, this.rules);
-    // (version 6 is version 5's road and land: its Earth is version 5's; version 7/8 begins gently at 12 km; version 9 at 20 km)
-    this.earth = this.rules.version >= 4 ? earthRoad(this.spine.plan.seed, this.spine.plan.scale, this.rules.slot, this.spine.plan.startRegion, this.rules.transition(this.spine.plan.scale), this.rules.version >= 9 ? 9 : this.rules.version >= 7 ? 7 : this.rules.version >= 5 ? 5 : 4) : null;
+    // (version 6 is version 5's road and land: its Earth is version 5's; version 7/8 begins gently at 12 km; version 9 at 20 km; version 10 is 1.7 km full-random tour)
+    const earthVer = this.rules.version >= 11 ? 11 : this.rules.version >= 10 ? 10 : this.rules.version >= 9 ? 9 : this.rules.version >= 7 ? 7 : this.rules.version >= 5 ? 5 : 4;
+    this.earth = this.rules.version >= 4 ? earthRoad(this.spine.plan.seed, this.spine.plan.scale, this.rules.slot, this.spine.plan.startRegion, this.rules.transition(this.spine.plan.scale), earthVer) : null;
     this.journey = this.rules.version === 3 ? journeyRoad(this.spine.plan.seed, this.spine.plan.scale, this.rules.regionCount, this.rules.slot, this.spine.plan.startRegion) : this.earth;
     this.sea = new SeaPlan(this.spine, this.seed);
     this.water = new WaterPlan(this.spine, this.seed, (k) => (this.sea.near(k) || this.quiet(k) ? 2 : this.sea.along(k) ? 1 : 0));
@@ -415,6 +421,8 @@ export class World implements Ground {
       (k) => this.water.viaductAt(k),
     );
     this.galleries = new GalleryPlan(this);
+    this.gates = new GatePlan(this);
+    this.water.bridgeGate = (k) => this.gates.bridgeAt(k);
     this.sites = new SitePlan(this, new TerrainPoint(), this.seed);
     this.furniture = new Furniture(this, new TerrainPoint(), this.seed);
     this.features = this.rules.version >= 2 ? this.featurePlan() : null;
@@ -456,7 +464,7 @@ export class World implements Ground {
     const region = BIOMES[plan.biomes[run.chapter]];
     const want = region.featureSlots ?? 0;
     if (want <= 0 || !region.features || region.features.length === 0) return null;
-    if (!featureSlots(this.seed, { chapter: run.chapter, k0: run.k0, k1: run.k1, features: want }).includes(k)) return null;
+    if (!featureSlots(this.seed, { ...run, features: want }).includes(k)) return null;
     if (this.sea.near(k) || this.sea.along(k)) return null;
     return region.features;
   }
@@ -808,6 +816,15 @@ export class World implements Ground {
       o.great = wo.rock;
       if (wo.verge < this.we.verge) this.we.verge = wo.verge;
     }
+    // (world version 11) The gate where the road leaves one belt for the next: a ridge across the road, in the far
+    // ring's land as by the road. It is land like any other — the road's cut through it is the road's own corridor.
+    if (this.rules.version >= 11) {
+      const add = this.gates.heightAt(x, z, s0);
+      if (add > 0) {
+        T += add;
+        o.relief += add;
+      }
+    }
     if (!near) {
       o.h = o.bed = T;
       if (o.frozen > 0.5 && o.wl > T) o.h = o.wl;
@@ -844,13 +861,16 @@ export class World implements Ground {
       if (pw > 0 && this.sites.padFlat === this.sites.padFlat) ext += (this.sites.padFlat - ext) * pw * smoothstep(ROAD_EDGE, ROAD_EDGE + 2, ad);
       // (world version 5: beside a river along the road, the verge short of its bank — water.ts WaterEffect.verge)
       if (this.we.verge < verge) verge = this.we.verge;
-      const m = smoothstep(ROAD_EDGE, ROAD_EDGE + verge, ad) * (1 - pw);
+      // (world version 11: under a gate's tunnel the land keeps off the road as far as the vault's walls stand and a
+      // little more — it rises behind them)
+      const hold = this.rules.version >= 11 && ad < ROAD_EDGE + 40 ? TUNNEL_HOLD * this.gates.tunnelAt(s) : 0;
+      const m = smoothstep(ROAD_EDGE + hold, ROAD_EDGE + hold + verge, ad) * (1 - pw);
       const u = (ad - (ROAD_EDGE + 2.4)) / 1.5;
       const ditch = ditchDepth * Math.exp(-u * u) * smoothstep(ROAD_EDGE, ROAD_EDGE + 1.2, ad) * (1 - pw);
       let h = ext + (T - ext) * m - ditch;
       // Ploughed snow piles up just beyond the wheelable shoulder. Keep the
       // bridge approaches and property entrances clear and taper at the snowline.
-      if (this.rules.version >= 2 && ad < 8.5 && bm === 0 && !coarse) {
+      if (this.rules.version >= 2 && ad < 8.5 && bm === 0 && !coarse && hold === 0) {
         const snow = (BIOMES[o.ba].id === 'alpine' ? 1-o.bt : 0) + (BIOMES[o.bb].id === 'alpine' ? o.bt : 0);
         if (snow > 0) {
           const ridge = (ad-5.45)/1.05;
@@ -872,6 +892,9 @@ export class World implements Ground {
         o.h = h;
       } else {
         o.h = o.bed = h;
+        // (world version 11: under a gate's tunnel the ground out to the vault's walls is the road's shoulder — gravel,
+        // no meadow, no plant: what grew by the road grew on through the tunnel)
+        if (hold > 0 && ad <= ROAD_EDGE + hold - 1.5) o.zone = 2;
       }
     }
     // a frozen lake carries the wheels on its ice

@@ -7,12 +7,13 @@
  * not drawn again; its bars move in place (fuel going in while the can pours). A card that says it is kept
  * (itemInfo.ts itemCardKept: the same object until something on it changes) is not even looked into again.
  */
+import { LEGACY_FUELS } from '../../core/modcar/types';
 import type { CardBar, CardCurve, CardColumns, CardIcon, ItemCard, Tone } from './itemInfo';
 
 export const TONE_COLOUR: Record<Tone, string> = {
+  ...(Object.fromEntries(LEGACY_FUELS.map((k) => [k, '#ff9a2a'])) as Record<(typeof LEGACY_FUELS)[number], string>),
   petrol: '#ff9a2a',
-  diesel: '#d9c23c',
-  mix2t: '#c77ddb',
+  alcohol: '#c77ddb',
   water: '#4f9cf2',
   oil: '#c9822f',
   charge: '#55cf6a',
@@ -76,6 +77,8 @@ export const CARD_CSS = `
 .mc-ic .br .t { font-size: 15px; font-weight: 700; }
 .mc-ic .tr { position: relative; display: flex; height: 8px; margin: 7px 0 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
 .mc-ic .tr i { display: block; height: 100%; transition: width 0.15s linear, background-color 0.2s linear; }
+.mc-ic .tr .cap-loss { position: absolute; top: 0; bottom: 0; pointer-events: none; background: repeating-linear-gradient(-45deg, rgba(255,107,90,0.28) 0 3px, rgba(0,0,0,0.45) 3px 6px); border-left: 1px solid rgba(255,255,255,0.25); transition: left 0.15s linear, width 0.15s linear; }
+.mc-ic .tr .cap-mark { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; pointer-events: none; background: #fff4c2; box-shadow: 0 0 4px rgba(0,0,0,0.85); transition: left 0.15s linear; }
 .mc-ic .br .n { font-size: 14px; font-weight: 700; }
 .mc-ic .lg { margin-top: 2px; font-size: 14px; }
 .mc-ic .lg div::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 3px; background: var(--c); vertical-align: 0; }
@@ -186,9 +189,21 @@ function columnsHtml(c: CardColumns): string {
 }
 
 function barFills(bar: CardBar): { colour: string; w: number }[] {
-  const max = Math.max(1e-6, bar.max);
-  if (bar.parts?.length) return bar.parts.map((p) => ({ colour: TONE_COLOUR[p.tone], w: Math.min(100, (p.value / max) * 100) }));
-  return [{ colour: bar.colour ?? TONE_COLOUR[bar.tone], w: Math.min(100, (Math.max(0, bar.value) / max) * 100) }];
+  const max = Number.isFinite(bar.max) ? Math.max(1e-6, bar.max) : 1;
+  if (bar.parts?.length) {
+    return bar.parts.map((p) => {
+      const v = Number.isFinite(p.value) ? Math.max(0, p.value) : 0;
+      return { colour: TONE_COLOUR[p.tone], w: Math.min(100, (v / max) * 100) };
+    });
+  }
+  const v = Number.isFinite(bar.value) ? Math.max(0, bar.value) : 0;
+  return [{ colour: bar.colour ?? TONE_COLOUR[bar.tone], w: Math.min(100, (v / max) * 100) }];
+}
+
+function barCapPct(bar: CardBar): number | null {
+  if (bar.cap === undefined || !Number.isFinite(bar.cap)) return null;
+  const max = Number.isFinite(bar.max) ? Math.max(1e-6, bar.max) : 1;
+  return Math.max(0, Math.min(100, (bar.cap / max) * 100));
 }
 
 /** legend = the line of each liquid's share under the bar (left out where the card is cut down) */
@@ -196,8 +211,13 @@ function barHtml(bar: CardBar, i: number, legend = true, attr = 'data-bar'): str
   const fills = barFills(bar)
     .map((f) => `<i style="width:${f.w.toFixed(1)}%;background-color:${f.colour}"></i>`)
     .join('');
+  const capPct = barCapPct(bar);
+  const capHtml =
+    capPct !== null
+      ? `<span class="cap-loss" style="left:${capPct.toFixed(1)}%;width:${Math.max(0, 100 - capPct).toFixed(1)}%${capPct >= 99.9 ? ';display:none' : ''}"></span><span class="cap-mark" style="left:${capPct.toFixed(1)}%"></span>`
+      : '';
   const lines = legend && bar.parts?.length ? `<div class="lg">${bar.parts.map((p) => `<div style="--c:${TONE_COLOUR[p.tone]}">${esc(p.text)}</div>`).join('')}</div>` : '';
-  return `<div class="br" ${attr}="${i}"><div class="t">${esc(bar.label)}</div><div class="tr">${fills}</div><div class="n">${esc(bar.text)}</div>${lines}</div>`;
+  return `<div class="br" ${attr}="${i}"><div class="t">${esc(bar.label)}</div><div class="tr">${fills}${capHtml}</div><div class="n">${esc(bar.text)}</div>${lines}</div>`;
 }
 
 /** the card's HTML without its bars' moving numbers/colours nor its state's percentage (what decides whether it is drawn again) */
@@ -205,8 +225,8 @@ function structureOf(c: ItemCard): string {
   return JSON.stringify({
     ...c,
     state: c.state === undefined ? undefined : stateOf(c.state).word,
-    topBars: c.topBars?.map((b) => ({ label: b.label, parts: b.parts?.map((p) => p.tone) })),
-    bars: c.bars.map((b) => ({ label: b.label, parts: b.parts?.map((p) => p.tone) })),
+    topBars: c.topBars?.map((b) => ({ label: b.label, cap: barCapPct(b) !== null, parts: b.parts?.map((p) => p.tone) })),
+    bars: c.bars.map((b) => ({ label: b.label, cap: barCapPct(b) !== null, parts: b.parts?.map((p) => p.tone) })),
   });
 }
 
@@ -263,7 +283,7 @@ export function cardHtml(c: ItemCard, compact = false, notes = true): string {
   const pinned: string[] = [];
   if (c.notes.length || c.wanting) pinned.push(`<div class="sec">${[...c.notes, ...(c.wanting ? [{ text: c.wanting, tone: 'info' }] : [])].map((n) => `<div class="nt ${n.tone}">${esc(n.text)}</div>`).join('')}</div>`);
   const f = c.foot;
-  if (f.fits) pinned.push(`<div class="sec"><div class="fits">${f.fits.startsWith('装在') ? esc(f.fits) : `能装：<b>${esc(f.fits)}</b>`}</div></div>`);
+  if (f.fits) pinned.push(`<div class="sec"><div class="fits">${f.fits.startsWith('装在') || f.fits.startsWith('要装在') ? esc(f.fits) : `能装：<b>${esc(f.fits)}</b>`}</div></div>`);
   const foot: string[] = [];
   if (f.cond !== undefined) foot.push(`<span>${COND}${Math.round(f.cond * 100)}%<em>${condWord(f.cond)}</em></span>`);
   if (f.mass !== undefined) foot.push(`<span>${MASS}${f.mass >= 100 ? f.mass.toFixed(0) : f.mass.toFixed(1)} kg</span>`);
@@ -306,6 +326,20 @@ export class CardView {
         if (x.style.width !== w) x.style.width = w;
         x.style.backgroundColor = fills[k].colour;
       });
+      const capPct = barCapPct(bar);
+      if (capPct !== null) {
+        const left = `${capPct.toFixed(1)}%`;
+        const lossW = `${Math.max(0, 100 - capPct).toFixed(1)}%`;
+        const lossDisp = capPct >= 99.9 ? 'none' : '';
+        const loss = e.querySelector<HTMLElement>('.tr .cap-loss');
+        if (loss) {
+          if (loss.style.left !== left) loss.style.left = left;
+          if (loss.style.width !== lossW) loss.style.width = lossW;
+          if (loss.style.display !== lossDisp) loss.style.display = lossDisp;
+        }
+        const mark = e.querySelector<HTMLElement>('.tr .cap-mark');
+        if (mark && mark.style.left !== left) mark.style.left = left;
+      }
       const lg = e.querySelectorAll<HTMLElement>('.lg div');
       bar.parts?.forEach((p, k) => {
         if (lg[k] && lg[k].textContent !== p.text) lg[k].textContent = p.text;

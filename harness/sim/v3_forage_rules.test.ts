@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { forageKind } from '../../src/core/v3/forage/kinds';
-import { doubleChance, forageShows, nextLowTide, NO_BONUS, PICK_XP, pickResult, regrown, tideAt, TIDE_S, type PickResult } from '../../src/core/v3/forage/rules';
+import { bonusStarChance, doubleChance, forageShows, fruitCountAt, nextLowTide, NO_BONUS, PICK_XP, pickResult, pickSpeedFactor, regrown, tideAt, TIDE_S, type PickResult } from '../../src/core/v3/forage/rules';
 import { LOW_TIDE } from '../../src/core/v3/forage/types';
 
 const cond = (hour: number, sinceRainH = 99, tide = 1) => ({ hour, sinceRainH, tide });
@@ -55,20 +55,19 @@ describe('when a point shows', () => {
 
 describe('a pick', () => {
   const out: PickResult = { n: 0, q: 0, xp: 0 };
-  it('gives within the plant\'s range, the same however often it is asked on the same day, and not the same every day', () => {
+  it('D1 WYSIWYG: fruitCountAt spans the plant\'s yield range deterministically, while every single pick gives 1 fruit', () => {
     const k = forageKind('wild_berry');
     const seen = new Set<number>();
     for (let key = 1; key < 400; key++) {
-      const a = pickResult(k, 7, key, 3, (key % 97) / 97, NO_BONUS, out).n;
-      expect(a).toBeGreaterThanOrEqual(k.yield[0]);
-      expect(a).toBeLessThanOrEqual(k.yield[1]);
-      expect(pickResult(k, 7, key, 3, (key % 97) / 97, NO_BONUS, out).n).toBe(a);
-      seen.add(a);
+      const size = 0.75 + ((key % 97) / 97) * 0.45;
+      const fruits = fruitCountAt(k, key, 0.5, size, 7);
+      expect(fruits).toBeGreaterThanOrEqual(k.yield[0]);
+      expect(fruits).toBeLessThanOrEqual(k.yield[1]);
+      expect(fruitCountAt(k, key, 0.5, size, 7)).toBe(fruits);
+      seen.add(fruits);
+      expect(pickResult(k, 7, key, 3, (key % 97) / 97, NO_BONUS, out).n).toBe(1);
     }
     expect(seen.size).toBe(k.yield[1] - k.yield[0] + 1);
-    let differs = 0;
-    for (let key = 1; key < 200; key++) if (pickResult(k, 7, key, 3, 0.5, NO_BONUS, out).n !== pickResult(k, 7, key, 9, 0.5, NO_BONUS, { n: 0, q: 0, xp: 0 }).n) differs++;
-    expect(differs).toBeGreaterThan(20);
   });
 
   it('bare-hand harvest merges former knife quality bonus (base 3★) with zero tool requirement (Round 4 #11)', () => {
@@ -81,30 +80,32 @@ describe('a pick', () => {
     expect(with_('wild_berry', { knife: true, trowel: true, sickle: true })).toEqual(base('wild_berry'));
   });
 
-  it('the perks: about a quarter of picks doubled, about a fifth a star better, quality never above four', () => {
+  it('D1 perks: forage_double speeds picking (1.35x) & boosts +1★ chance (never phantom doubles); quality never above four', () => {
     const k = forageKind('porcini');
-    let doubled = 0;
+    const bonus = { ...NO_BONUS, knife: true, level: 10, double: true, star: true };
+    expect(pickSpeedFactor(NO_BONUS)).toBe(1);
+    expect(pickSpeedFactor(bonus)).toBe(1.35);
+    const wantStar = bonusStarChance(bonus);
+    expect(wantStar).toBeCloseTo(0.45, 6);
     let starred = 0;
     const N = 4000;
     for (let key = 1; key <= N; key++) {
-      const plain = pickResult(k, 3, key, 2, 0.4, NO_BONUS, { n: 0, q: 0, xp: 0 }).n;
-      const r = pickResult(k, 3, key, 2, 0.4, { ...NO_BONUS, knife: true, level: 10, double: true, star: true }, out);
-      if (r.n === plain * 2) doubled++;
+      const r = pickResult(k, 3, key, 2, 0.4, bonus, out);
+      expect(r.n).toBe(1);
       if (r.q === 4) starred++;
       expect(r.q).toBeLessThanOrEqual(4);
     }
-    expect(doubled / N).toBeGreaterThan(0.2);
-    expect(doubled / N).toBeLessThan(0.3);
-    expect(starred / N).toBeGreaterThan(0.15);
-    expect(starred / N).toBeLessThan(0.25);
+    expect(starred / N).toBeGreaterThan(wantStar - 0.05);
+    expect(starred / N).toBeLessThan(wantStar + 0.05);
     expect(doubleChance(20)).toBeCloseTo(0.35, 6);
   });
 
-  it('is worth more proficiency the rarer the kind, and a plant bears again after its days', () => {
+  it('is worth more proficiency the rarer the kind, and D1 depleted wild plants never regrow', () => {
     expect(pickResult(forageKind('honeycomb'), 1, 1, 1, 0.5, NO_BONUS, out).xp).toBe(PICK_XP.rare);
     expect(pickResult(forageKind('wild_berry'), 1, 1, 1, 0.5, NO_BONUS, out).xp).toBe(PICK_XP.common);
     const k = forageKind('wild_berry');
     expect(regrown(k, 5, 5 + k.regrowDays - 1)).toBe(false);
-    expect(regrown(k, 5, 5 + k.regrowDays)).toBe(true);
+    expect(regrown(k, 5, 5 + k.regrowDays)).toBe(false);
+    expect(regrown(k, 5, 1_000_000)).toBe(false);
   });
 });

@@ -25,13 +25,15 @@
  */
 import { fitAxles, reserveUids, syncTireCond } from '../../core/modcar/build';
 import { frameDef } from '../../core/modcar/frames';
-import { cleanItem, forEachItem, hasItem, itemDef, newItem, reserveItemUids, retiredKind, stampFresh, type ItemInstance, type LoadLoss } from '../../core/modcar/items';
+import { cleanItem, hasItem, itemDef, itemIdNow, newItem, reserveItemUids, retiredKind, setFreshRate, stampFresh, type ItemInstance, type LoadLoss } from '../../core/modcar/items';
 import { difficultyOf, type Difficulty } from '../../core/modcar/difficulty';
 import { engineHeatOf, HEAT_UNLOCK } from '../../core/modcar/systems';
+import { GARAGE_GENERATOR } from '../../core/modcar/workshop';
 import type { BuffsSave } from '../../core/v3/cooking/buffs';
 import type { WearSlot } from '../../core/modcar/items';
 import type { Vitals } from '../../core/modcar/vitals';
 import { stockOf, type Stock } from '../../core/modcar/crafting';
+import { CREEL, CREEL_SLOTS, isLargeFish } from '../../core/v3/fishing/lite/items';
 import { GAS_FULL } from '../../core/v3/kitchen/items';
 import type { KitsState } from '../../core/modcar/kits';
 import type { RescueState } from '../../core/modcar/needs';
@@ -39,9 +41,9 @@ import type { PlannedFind } from '../../core/modcar/schedule';
 import type { WorkshopSave } from './workshop';
 import type { WrecksSave } from './wrecks';
 import type { PlacesSave } from './places';
-import { isManuallyCleanable, keepInsideClean, normalizePartId, partDef } from '../../core/modcar/parts';
+import { hasPart, isManuallyCleanable, keepInsideClean, normalizePartId, partDef } from '../../core/modcar/parts';
 import { SCRAPERS, TOOL_INFO, newTool, reserveToolUids, retireTool, type Tool } from '../../core/modcar/tools';
-import type { Build, PartInstance, Text } from '../../core/modcar/types';
+import { batteryCapShare, CANONICAL_FUEL, mergeLegacyFuel, normalizeFuelType, type Build, type LegacyFuelType, type PartDef, type PartInstance, type Text } from '../../core/modcar/types';
 import { WorldClock, type ClockSave } from '../../core/kernel/clock';
 import type { SliceRecord } from '../../core/kernel/slices';
 import { handRegions } from '../../core/world/biomes';
@@ -271,9 +273,31 @@ function walkThings(s: SaveV1, keep: (slot: SavedSlot) => boolean): void {
 
 /** every thing one carries that a save holds, wherever it is held, each with what is in it (nothing is changed) */
 export function forEachSavedItem(s: SaveV1, fn: (x: ItemInstance, box: ItemInstance | null) => void): void {
+  const visitedParts = new Set<PartInstance>();
+  const visitedItems = new Set<ItemInstance>();
+  const walkItem = (inst: ItemInstance | undefined, box: ItemInstance | null, depth = 0): void => {
+    if (!inst || typeof inst !== 'object' || visitedItems.has(inst) || depth > 12) return;
+    visitedItems.add(inst);
+    fn(inst, box);
+    if (Array.isArray(inst.inside)) {
+      for (const child of inst.inside) {
+        if (child && typeof child === 'object') walkItem(child, inst, depth + 1);
+      }
+    }
+    const st = inst.state as { carried?: unknown } | undefined;
+    if (st && typeof st === 'object' && Array.isArray(st.carried)) {
+      for (const c of st.carried) {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+        const co = c as { part?: PartInstance; item?: ItemInstance };
+        if (co.part && typeof co.part === 'object') walkPart(co.part);
+        if (co.item && typeof co.item === 'object') walkItem(co.item, inst, depth + 1);
+      }
+    }
+  };
   const walkPart = (p: PartInstance | undefined): void => {
-    if (!p || typeof p !== 'object') return;
-    if (p.tape && typeof p.tape === 'object') forEachItem(p.tape, fn);
+    if (!p || typeof p !== 'object' || visitedParts.has(p)) return;
+    visitedParts.add(p);
+    if (p.tape && typeof p.tape === 'object') walkItem(p.tape, null);
     if (p.sub && typeof p.sub === 'object') for (const sub of Object.values(p.sub)) walkPart(sub);
   };
   if (Array.isArray(s.vehicles)) {
@@ -286,13 +310,13 @@ export function forEachSavedItem(s: SaveV1, fn: (x: ItemInstance, box: ItemInsta
   for (const { list } of thingLists(s)) {
     for (const slot of list) {
       if (!slot || typeof slot !== 'object') continue;
-      if (slot.item) forEachItem(slot.item, fn);
+      if (slot.item) walkItem(slot.item, null);
       if (slot.part) walkPart(slot.part);
     }
   }
-  if (s.pack) forEachItem(s.pack, fn);
-  if (s.lamp) forEachItem(s.lamp, fn);
-  for (const it of Object.values(s.worn ?? {})) if (it) forEachItem(it, fn);
+  if (s.pack) walkItem(s.pack, null);
+  if (s.lamp) walkItem(s.lamp, null);
+  for (const it of Object.values(s.worn ?? {})) if (it) walkItem(it, null);
 }
 
 // ------------------------------------------------------------------ reading
@@ -335,7 +359,7 @@ export function worldOfSave(s: SaveV1): SavedWorld | null {
 function checkWorld(s: SaveV1): void {
   const w = worldOfSave(s);
   if (!w) return;
-  const version = w.version ?? 1;
+  const version = w.version === undefined ? 1 : w.version;
   try {
     rulesFor(version, { regionCount: w.regionCount });
   } catch {
@@ -560,6 +584,705 @@ export function migrateRetiredThings(s: SaveV1): void {
   }
 }
 
+// ------------------------------------------------------------------ v10 lossless migrations
+
+/** Summary returned by `migrateUnifiedPetrol`. */
+export interface FuelMigrationStats {
+  tanks: number;
+  tools: number;
+  pumps: number;
+  generators: number;
+  finds: number;
+}
+
+/** Summary returned by `migrateCreelOverflow`. */
+export interface CreelMigrationStats {
+  creels: number;
+  spilled: number;
+  spilledLarge: number;
+  spilledExcess: number;
+}
+
+/** Summary returned by `migrateBatteries`. */
+export interface BatteryMigrationStats {
+  checked: number;
+  defaultedCond: number;
+  clampedCharge: number;
+}
+
+/** Combined summary returned by `migrateSaveData`. */
+export interface SaveMigrationReport {
+  fuel: FuelMigrationStats;
+  creel: CreelMigrationStats;
+  battery: BatteryMigrationStats;
+}
+
+/** Walk every `Tool` instance anywhere in a save (loose, hands, wrecks, places, and recursively inside `state.carried[]`). */
+function forEachSavedTool(s: SaveV1, fn: (t: Tool) => void): void {
+  const visitedItems = new Set<ItemInstance>();
+  const visitedTools = new Set<Tool>();
+  const visitTool = (t: Tool | undefined): void => {
+    if (!t || typeof t !== 'object' || visitedTools.has(t)) return;
+    visitedTools.add(t);
+    fn(t);
+  };
+  const walkItem = (inst: ItemInstance | undefined, depth = 0): void => {
+    if (!inst || typeof inst !== 'object' || visitedItems.has(inst) || depth > 12) return;
+    visitedItems.add(inst);
+    if (Array.isArray(inst.inside)) {
+      for (const child of inst.inside) walkItem(child, depth + 1);
+    }
+    const st = inst.state as { carried?: unknown } | undefined;
+    if (st && typeof st === 'object' && Array.isArray(st.carried)) {
+      for (const c of st.carried) {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+        const co = c as { tool?: Tool; item?: ItemInstance };
+        if (co.tool) visitTool(co.tool);
+        if (co.item) walkItem(co.item, depth + 1);
+      }
+    }
+  };
+  for (const { list } of thingLists(s)) {
+    for (const slot of list) {
+      if (!slot || typeof slot !== 'object') continue;
+      if (slot.tool) visitTool(slot.tool);
+      if (slot.item) walkItem(slot.item, 0);
+    }
+  }
+  if (s.pack) walkItem(s.pack, 0);
+  if (s.lamp) walkItem(s.lamp, 0);
+  for (const it of Object.values(s.worn ?? {})) if (it) walkItem(it, 0);
+}
+
+/** True when a raw fuel map contains legacy keys (`diesel`/`mix2t`), non-finite/non-positive litres, or exceeds `maxL`. */
+function fuelMapNeedsMigration(fuel: unknown, maxL?: number): boolean {
+  if (fuel === undefined) return false;
+  if (fuel === null || typeof fuel !== 'object' || Array.isArray(fuel)) return true;
+  const rec = fuel as Record<string, unknown>;
+  const keys = Object.keys(rec);
+  if (keys.length === 0) return false;
+  if (keys.length !== 1 || keys[0] !== CANONICAL_FUEL) return true;
+  const val = rec[CANONICAL_FUEL];
+  if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return true;
+  if (maxL !== undefined && Number.isFinite(maxL) && maxL >= 0 && val > maxL) return true;
+  return false;
+}
+
+/** Losslessly normalize a single part's `fluids.fuel` map into canonical petrol clamped to tank capacity. */
+function migratePartFuel(p: PartInstance, def?: PartDef): boolean {
+  if (!p || typeof p !== 'object') return false;
+  const partId = typeof p.part === 'string' ? normalizePartId(p.part) : '';
+  const resolved = def ?? (partId && hasPart(partId) ? partDef(partId) : undefined);
+  const maxL = resolved?.fuelTank?.litres;
+  if (!p.fluids || typeof p.fluids !== 'object' || Array.isArray(p.fluids)) {
+    if (resolved?.fuelTank) {
+      p.fluids = {};
+      return true;
+    }
+    return false;
+  }
+  if (p.fluids.fuel === undefined) return false;
+  if (!fuelMapNeedsMigration(p.fluids.fuel, maxL)) return false;
+  if (p.fluids.fuel === null || typeof p.fluids.fuel !== 'object' || Array.isArray(p.fluids.fuel)) {
+    if (resolved?.fuelTank) p.fluids.fuel = {};
+    else delete p.fluids.fuel;
+    return true;
+  }
+  p.fluids.fuel = mergeLegacyFuel(p.fluids.fuel as Partial<Record<LegacyFuelType, number>>, maxL);
+  return true;
+}
+
+/** True when a single tool needs unified-petrol or litres sanitization. */
+function toolNeedsFuelMigration(t: Tool): boolean {
+  if (!t || typeof t !== 'object') return false;
+  if (t.kind === 'jerrycan') {
+    if (t.litres !== undefined && (typeof t.litres !== 'number' || !Number.isFinite(t.litres) || t.litres < 0 || t.litres > TOOL_INFO.jerrycan.capacity)) return true;
+    if (t.water) return t.fuel !== undefined;
+    const hasLitres = typeof t.litres === 'number' && Number.isFinite(t.litres) && t.litres > 0;
+    if (t.fuel !== undefined && t.fuel !== CANONICAL_FUEL) return true;
+    if (t.fuel === undefined && hasLitres) return true;
+    return false;
+  }
+  if (t.fuel !== undefined) {
+    if (t.fuel !== CANONICAL_FUEL) return true;
+    if (t.litres !== undefined && (typeof t.litres !== 'number' || !Number.isFinite(t.litres) || t.litres < 0)) return true;
+  }
+  return false;
+}
+
+/** Normalize any jerrycan or fuel-carrying tool in place to canonical `'petrol'` with sanitized litres. */
+function migrateToolFuel(t: Tool): boolean {
+  if (!t || typeof t !== 'object') return false;
+  let changed = false;
+  if (t.kind === 'jerrycan') {
+    if (t.litres !== undefined) {
+      if (typeof t.litres !== 'number' || !Number.isFinite(t.litres) || t.litres < 0) {
+        t.litres = 0;
+        changed = true;
+      } else if (t.litres > TOOL_INFO.jerrycan.capacity) {
+        t.litres = TOOL_INFO.jerrycan.capacity;
+        changed = true;
+      }
+    }
+    if (t.water) {
+      if (t.fuel !== undefined) {
+        delete t.fuel;
+        changed = true;
+      }
+    } else {
+      const hasLitres = typeof t.litres === 'number' && Number.isFinite(t.litres) && t.litres > 0;
+      if (t.fuel !== undefined || hasLitres) {
+        const next = normalizeFuelType(t.fuel);
+        if (t.fuel !== next) {
+          t.fuel = next;
+          changed = true;
+        }
+      }
+    }
+  } else if (t.fuel !== undefined) {
+    const next = normalizeFuelType(t.fuel);
+    if (t.fuel !== next) {
+      t.fuel = next;
+      changed = true;
+    }
+    if (t.litres !== undefined && (typeof t.litres !== 'number' || !Number.isFinite(t.litres) || t.litres < 0)) {
+      t.litres = 0;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** True when a gas station pump entry has unmerged `diesel`, stray `mix2t`, or non-finite/negative values. */
+function pumpNeedsFuelMigration(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return true;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.petrol !== 'number' || !Number.isFinite(rec.petrol) || rec.petrol < 0) return true;
+  if (typeof rec.diesel !== 'number' || !Number.isFinite(rec.diesel) || rec.diesel !== 0) return true;
+  if ('mix2t' in rec) return true;
+  return false;
+}
+
+/** Losslessly merge `diesel`/`mix2t` into `petrol` (`diesel: 0`) on all gas station pump records. */
+function migratePumpRecords(pumps: PlacesSave['pumps'] | undefined): number {
+  if (!pumps || typeof pumps !== 'object') return 0;
+  let migrated = 0;
+  for (const id of Object.keys(pumps)) {
+    const raw: unknown = pumps[id];
+    if (!pumpNeedsFuelMigration(raw)) continue;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      pumps[id] = { petrol: 0, diesel: 0 };
+      migrated++;
+      continue;
+    }
+    const rec = raw as Record<string, unknown>;
+    const pv = typeof rec.petrol === 'number' && Number.isFinite(rec.petrol) ? Math.max(0, rec.petrol) : 0;
+    const dv = typeof rec.diesel === 'number' && Number.isFinite(rec.diesel) ? Math.max(0, rec.diesel) : 0;
+    const mv = typeof rec.mix2t === 'number' && Number.isFinite(rec.mix2t) ? Math.max(0, rec.mix2t) : 0;
+    const mergedPetrol = Math.round((pv + dv + mv) * 1e6) / 1e6;
+    pumps[id] = {
+      petrol: mergedPetrol,
+      diesel: 0,
+      ...(rec.touched === true ? { touched: true } : {}),
+    };
+    migrated++;
+  }
+  return migrated;
+}
+
+/** True when a workshop generator tank holds legacy `diesel`/`mix2t`, invalid capacity, or invalid fuel map/litres. */
+function generatorNeedsFuelMigration(ws: WorkshopSave | undefined): boolean {
+  if (!ws || typeof ws !== 'object' || !ws.gen || typeof ws.gen !== 'object') return false;
+  const tank = ws.gen.tank;
+  if (!tank || typeof tank !== 'object') return false;
+  if (typeof tank.capacity !== 'number' || !Number.isFinite(tank.capacity) || tank.capacity < 0) return true;
+  if (!tank.fuel || typeof tank.fuel !== 'object' || Array.isArray(tank.fuel)) return true;
+  return fuelMapNeedsMigration(tank.fuel, tank.capacity);
+}
+
+/** Losslessly merge a workshop generator tank's `diesel`/`mix2t` into canonical `petrol`, sanitizing capacity and invalid litres. */
+function migrateGeneratorTank(ws: WorkshopSave | undefined): boolean {
+  if (!generatorNeedsFuelMigration(ws)) return false;
+  const tank = ws!.gen.tank;
+  if (typeof tank.capacity !== 'number' || !Number.isFinite(tank.capacity) || tank.capacity < 0) {
+    tank.capacity = GARAGE_GENERATOR.tankL;
+  }
+  tank.fuel = tank.fuel && typeof tank.fuel === 'object' && !Array.isArray(tank.fuel) ? mergeLegacyFuel(tank.fuel as Partial<Record<LegacyFuelType, number>>, tank.capacity) : {};
+  return true;
+}
+
+/** True when a single planned find thing carries legacy non-petrol `fuel` or invalid fuel-tool `litres`. */
+function plannedFindThingNeedsFuelMigration(t: unknown): boolean {
+  if (!t || typeof t !== 'object') return false;
+  const o = t as { tool?: unknown; fuel?: unknown; litres?: unknown };
+  const isFuelTool = o.tool === 'jerrycan' || o.fuel !== undefined;
+  if (!isFuelTool) return false;
+  if (o.fuel !== undefined && o.fuel !== CANONICAL_FUEL) return true;
+  if (o.litres !== undefined) {
+    if (typeof o.litres !== 'number' || !Number.isFinite(o.litres) || o.litres < 0) return true;
+    if (o.tool === 'jerrycan' && o.litres > TOOL_INFO.jerrycan.capacity) return true;
+  }
+  return false;
+}
+
+/** True when any planned find entry in `s.finds` carries a legacy non-petrol `fuel` field or invalid fuel-tool `litres`. */
+function findsNeedFuelMigration(finds: SaveV1['finds']): boolean {
+  if (!Array.isArray(finds)) return false;
+  for (const f of finds) {
+    if (!f || typeof f !== 'object') continue;
+    if (plannedFindThingNeedsFuelMigration(f.thing)) return true;
+    if (Array.isArray(f.with) && f.with.some(plannedFindThingNeedsFuelMigration)) return true;
+  }
+  return false;
+}
+
+/** Normalize any planned find fuel-tool `fuel` fields to canonical `'petrol'` and sanitize `litres`. */
+function migratePlannedFindFuels(finds: SaveV1['finds']): number {
+  if (!Array.isArray(finds)) return 0;
+  let migrated = 0;
+  const fix = (t: unknown): void => {
+    if (!plannedFindThingNeedsFuelMigration(t)) return;
+    const o = t as { tool?: unknown; fuel?: string; litres?: number };
+    let changed = false;
+    if (o.fuel !== undefined && o.fuel !== CANONICAL_FUEL) {
+      o.fuel = normalizeFuelType(o.fuel);
+      changed = true;
+    }
+    if (o.litres !== undefined) {
+      if (typeof o.litres !== 'number' || !Number.isFinite(o.litres) || o.litres < 0) {
+        o.litres = 0;
+        changed = true;
+      } else if (o.tool === 'jerrycan' && o.litres > TOOL_INFO.jerrycan.capacity) {
+        o.litres = TOOL_INFO.jerrycan.capacity;
+        changed = true;
+      }
+    }
+    if (changed) migrated++;
+  };
+  for (const f of finds) {
+    if (!f || typeof f !== 'object') continue;
+    fix(f.thing);
+    if (Array.isArray(f.with)) for (const w of f.with) fix(w);
+  }
+  return migrated;
+}
+
+/** Fast read-only predicate: true when `s` contains any legacy `'diesel'`/`'mix2t'` or invalid fuel values. */
+function needsFuelMigration(s: SaveV1): boolean {
+  let dirty = false;
+  forEachSavedPart(s, (p) => {
+    if (dirty) return;
+    const partId = typeof p.part === 'string' ? normalizePartId(p.part) : '';
+    const resolved = partId && hasPart(partId) ? partDef(partId) : undefined;
+    if (!p.fluids || typeof p.fluids !== 'object' || Array.isArray(p.fluids)) {
+      if (resolved?.fuelTank) dirty = true;
+      return;
+    }
+    if (p.fluids.fuel === undefined) return;
+    if (fuelMapNeedsMigration(p.fluids.fuel, resolved?.fuelTank?.litres)) dirty = true;
+  });
+  if (dirty) return true;
+  forEachSavedTool(s, (t) => {
+    if (!dirty && toolNeedsFuelMigration(t)) dirty = true;
+  });
+  if (dirty) return true;
+  if (s.places?.pumps && typeof s.places.pumps === 'object') {
+    for (const p of Object.values(s.places.pumps)) if (pumpNeedsFuelMigration(p)) return true;
+  }
+  if (generatorNeedsFuelMigration(s.workshop)) return true;
+  if (s.places?.shops && typeof s.places.shops === 'object') {
+    for (const ws of Object.values(s.places.shops)) if (generatorNeedsFuelMigration(ws)) return true;
+  }
+  return findsNeedFuelMigration(s.finds);
+}
+
+/**
+ * World v10 Migration #1 — 100% Unified Petrol (Lossless):
+ * Recursively migrates all vehicle & wreck fuel tanks (clamped to tank capacity via `mergeLegacyFuel`),
+ * loose/held/carried/nested jerrycans & fuel-tagged tools, gas station pump saves (`diesel` merged into
+ * `petrol` with `diesel: 0`), workshop generator tanks, and planned finds, sanitizing NaN/negative values
+ * so zero `'diesel'` or `'mix2t'` survives into live state. Idempotent.
+ */
+export function migrateUnifiedPetrol(s: SaveV1): FuelMigrationStats {
+  const stats: FuelMigrationStats = { tanks: 0, tools: 0, pumps: 0, generators: 0, finds: 0 };
+  forEachSavedPart(s, (p) => {
+    if (migratePartFuel(p)) stats.tanks++;
+  });
+  forEachSavedTool(s, (t) => {
+    if (migrateToolFuel(t)) stats.tools++;
+  });
+  stats.pumps += migratePumpRecords(s.places?.pumps);
+  if (migrateGeneratorTank(s.workshop)) stats.generators++;
+  if (s.places?.shops && typeof s.places.shops === 'object') {
+    for (const ws of Object.values(s.places.shops)) {
+      if (migrateGeneratorTank(ws)) stats.generators++;
+    }
+  }
+  stats.finds += migratePlannedFindFuels(s.finds);
+  return stats;
+}
+
+/** Normalize one battery part's permanent `cond` (default 1.0) and clamp `fluids.charge` to `<= batteryCapShare(cond)`. */
+function migrateBatteryPart(p: PartInstance, def?: PartDef): { isBattery: boolean; defaultedCond: boolean; clampedCharge: boolean } {
+  if (!p || typeof p !== 'object') return { isBattery: false, defaultedCond: false, clampedCharge: false };
+  const partId = typeof p.part === 'string' ? normalizePartId(p.part) : '';
+  const resolved = def ?? (partId && hasPart(partId) ? partDef(partId) : undefined);
+  if (!resolved?.battery) return { isBattery: false, defaultedCond: false, clampedCharge: false };
+  let defaultedCond = false;
+  let clampedCharge = false;
+  if (typeof p.cond !== 'number' || !Number.isFinite(p.cond)) {
+    p.cond = 1;
+    defaultedCond = true;
+  } else if (p.cond < 0 || p.cond > 1) {
+    p.cond = Math.max(0, Math.min(1, p.cond));
+    defaultedCond = true;
+  }
+  const cap = batteryCapShare(p.cond);
+  if (!p.fluids || typeof p.fluids !== 'object' || Array.isArray(p.fluids)) {
+    p.fluids = {};
+  }
+  if (p.fluids.charge !== undefined) {
+    const raw = p.fluids.charge;
+    const next = typeof raw !== 'number' || Number.isNaN(raw) || raw === -Infinity ? 0 : raw === Infinity ? cap : Math.max(0, Math.min(cap, raw));
+    if (next !== raw) {
+      p.fluids.charge = next;
+      clampedCharge = true;
+    }
+  }
+  return { isBattery: true, defaultedCond, clampedCharge };
+}
+
+/**
+ * World v10 Migration #3 — B7 Legacy Battery `cond` & Capacity Ceiling:
+ * Recursively inspects every battery part (installed in vehicles/wrecks, loose, held, in places, or inside
+ * `state.carried[]`): defaults missing/non-finite `cond` to `1.0`, clamps `cond` to `[0, 1]`, and clamps
+ * `fluids.charge` to `[0, batteryCapShare(cond)]`. Idempotent.
+ */
+export function migrateBatteries(s: SaveV1): BatteryMigrationStats {
+  const stats: BatteryMigrationStats = { checked: 0, defaultedCond: 0, clampedCharge: 0 };
+  forEachSavedPart(s, (p) => {
+    const r = migrateBatteryPart(p);
+    if (!r.isBattery) return;
+    stats.checked++;
+    if (r.defaultedCond) stats.defaultedCond++;
+    if (r.clampedCharge) stats.clampedCharge++;
+  });
+  return stats;
+}
+
+interface SpillAnchor {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  s?: number;
+  /** when true, `anchor` already sits beside a vehicle flank — spread fish along the side instead of wrapping under the chassis */
+  besideVehicle?: boolean;
+}
+
+function vehicleHalfWidthOf(build: Build | undefined): number {
+  const frameId = build?.frame;
+  if (typeof frameId !== 'string') return 1.0;
+  try {
+    return frameDef(frameId).body.halfWidth;
+  } catch {
+    return 1.0;
+  }
+}
+
+/**
+ * World v10 Migration #2 — 5-Slot Fish Creel Overflow & Giant Fish Spill (Lossless):
+ * Inspects every `fishing_creel` across player hotbar, equipped slots, loose world items, vehicle cargo,
+ * kept wrecks, place containers, and nested `inside[]` / `state.carried[]` containers/shelves.
+ * Keeps up to `CREEL_SLOTS` (5) valid non-large fish inside the creel and safely spills all oversized
+ * (`isLargeFish`) and excess fish right next to the creel (or beside the vehicle / at the player's feet)
+ * with open-air decay rate so ZERO fish are ever deleted. Idempotent.
+ */
+export function migrateCreelOverflow(s: SaveV1, nowS?: number): CreelMigrationStats {
+  const stats: CreelMigrationStats = { creels: 0, spilled: 0, spilledLarge: 0, spilledExcess: 0 };
+  const visited = new Set<ItemInstance>();
+  const spilledWorld: SavedLoose[] = [];
+  // Legacy non-seamless road saves (ModGame.ts:2071) only restore `s.loose` items with `on === 0` (restowed onto/beside vehicle 0).
+  const legacyRoadOnly = !s.world && s.place === 'road' && Array.isArray(s.vehicles) && s.vehicles.length > 0;
+
+  const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+  const vehicleFlankAnchor = (
+    veh: { build?: Build; x: number; z: number; yaw: number; s?: number },
+    fallbackY = 0,
+    fallbackS?: number,
+  ): SpillAnchor => {
+    const yaw = Number.isFinite(veh.yaw) ? veh.yaw : 0;
+    const side = vehicleHalfWidthOf(veh.build) + 0.75;
+    // Right flank of vehicle heading: road tangent is (cos(-yaw), sin(-yaw)), right normal is (sin(yaw), cos(yaw))
+    const rx = Math.sin(yaw);
+    const rz = Math.cos(yaw);
+    const arc = fallbackS ?? veh.s;
+    return {
+      x: round3(veh.x + rx * side),
+      y: fallbackY,
+      z: round3(veh.z + rz * side),
+      yaw,
+      ...(arc !== undefined && Number.isFinite(arc) ? { s: arc } : {}),
+      besideVehicle: true,
+    };
+  };
+
+  const playerAnchor = (): SpillAnchor => {
+    const px = Number.isFinite(s.player?.x) ? s.player.x : 0;
+    const pz = Number.isFinite(s.player?.z) ? s.player.z : 0;
+    const heading = Number.isFinite(s.player?.heading) ? s.player.heading : 0;
+    if (s.seat !== undefined && Array.isArray(s.vehicles) && s.vehicles[s.seat]) {
+      const v = s.vehicles[s.seat];
+      if (Number.isFinite(v.x) && Number.isFinite(v.z)) {
+        return vehicleFlankAnchor(v, 0, v.s ?? s.player?.s);
+      }
+    }
+    if (s.aboard && Array.isArray(s.vehicles) && s.vehicles[s.aboard.v]) {
+      const v = s.vehicles[s.aboard.v];
+      if (Number.isFinite(v.x) && Number.isFinite(v.z) && Math.hypot(px - v.x, pz - v.z) > 8) {
+        return vehicleFlankAnchor(v, 0, v.s ?? s.player?.s);
+      }
+    }
+    return { x: px, y: 0, z: pz, yaw: heading, ...(s.player?.s !== undefined && Number.isFinite(s.player.s) ? { s: s.player.s } : {}) };
+  };
+
+  const looseAnchor = (l: SavedLoose, veh?: { build?: Build; x: number; z: number; yaw: number; s?: number }): SpillAnchor => {
+    const ly = Number.isFinite(l.y) ? l.y : 0;
+    const arc = l.s ?? veh?.s;
+    if (veh && Number.isFinite(veh.x) && Number.isFinite(veh.z)) {
+      return vehicleFlankAnchor(veh, ly, arc);
+    }
+    const x = Number.isFinite(l.x) ? l.x : 0;
+    const z = Number.isFinite(l.z) ? l.z : 0;
+    const yaw = Number.isFinite(l.yaw) ? l.yaw : 0;
+    return { x, y: ly, z, yaw, ...(arc !== undefined && Number.isFinite(arc) ? { s: arc } : {}) };
+  };
+
+  const worldEmitter = (anchor: SpillAnchor): ((fish: ItemInstance) => void) => {
+    let idx = 0;
+    return (fish: ItemInstance): void => {
+      let x: number;
+      let z: number;
+      if (anchor.besideVehicle) {
+        const fx = Math.cos(anchor.yaw);
+        const fz = -Math.sin(anchor.yaw);
+        const rx = Math.sin(anchor.yaw);
+        const rz = Math.cos(anchor.yaw);
+        const along = ((idx % 5) - 2) * 0.42;
+        const out = Math.floor(idx / 5) * 0.42;
+        x = round3(anchor.x + fx * along + rx * out);
+        z = round3(anchor.z + fz * along + rz * out);
+      } else {
+        const angle = idx * 2.399963229728653;
+        const dist = 0.35 + 0.16 * Math.floor(idx / 6);
+        x = round3(anchor.x + Math.cos(angle) * dist);
+        z = round3(anchor.z + Math.sin(angle) * dist);
+      }
+      const entry: SavedLoose = {
+        item: fish,
+        x,
+        y: anchor.y,
+        z,
+        yaw: round3((anchor.yaw + idx * 0.6) % (Math.PI * 2)),
+        ...(legacyRoadOnly ? { on: 0 } : {}),
+        ...(anchor.s !== undefined && Number.isFinite(anchor.s) ? { s: anchor.s } : {}),
+      };
+      idx++;
+      spilledWorld.push(entry);
+    };
+  };
+
+  const visitItem = (inst: ItemInstance | undefined, emit: (fish: ItemInstance) => void, depth = 0): void => {
+    if (!inst || typeof inst !== 'object' || visited.has(inst) || depth > 12) return;
+    visited.add(inst);
+    if (inst.item === CREEL && Array.isArray(inst.inside)) {
+      const kept: ItemInstance[] = [];
+      const spilled: ItemInstance[] = [];
+      let droppedMalformed = false;
+      for (const entry of inst.inside) {
+        if (!entry || typeof entry !== 'object') {
+          droppedMalformed = true;
+          continue;
+        }
+        if (isLargeFish(entry)) {
+          spilled.push(entry);
+          stats.spilledLarge++;
+        } else if (kept.length < CREEL_SLOTS) {
+          kept.push(entry);
+        } else {
+          spilled.push(entry);
+          stats.spilledExcess++;
+        }
+      }
+      if (spilled.length > 0) {
+        stats.creels++;
+        stats.spilled += spilled.length;
+        if (kept.length > 0) inst.inside = kept;
+        else delete inst.inside;
+        const st = inst.state as { spots?: Record<string, unknown> } | undefined;
+        if (st && typeof st === 'object' && st.spots && typeof st.spots === 'object') {
+          for (const f of spilled) {
+            if (typeof f.uid === 'string') delete st.spots[f.uid];
+          }
+          if (Object.keys(st.spots).length === 0) delete st.spots;
+          if (Object.keys(st).length === 0) delete inst.state;
+        }
+        for (const f of spilled) {
+          if (nowS !== undefined && Number.isFinite(nowS) && hasItem(f.item)) {
+            setFreshRate(f, nowS, 1);
+          } else if (f.fk !== undefined) {
+            delete f.fk;
+          }
+          emit(f);
+        }
+      } else if (droppedMalformed) {
+        if (kept.length > 0) inst.inside = kept;
+        else delete inst.inside;
+      }
+    }
+    if (Array.isArray(inst.inside)) {
+      for (const child of inst.inside) visitItem(child, emit, depth + 1);
+    }
+    const st = inst.state as { carried?: unknown } | undefined;
+    if (st && typeof st === 'object' && Array.isArray(st.carried)) {
+      for (const c of st.carried) {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+        const co = c as { item?: ItemInstance };
+        if (co.item) visitItem(co.item, emit, depth + 1);
+      }
+    }
+  };
+
+  const pEmit = worldEmitter(playerAnchor());
+  if (Array.isArray(s.hands)) {
+    for (const slot of s.hands) if (slot?.item) visitItem(slot.item, pEmit, 0);
+  }
+  if (s.pack) visitItem(s.pack, pEmit, 0);
+  if (s.lamp) visitItem(s.lamp, pEmit, 0);
+  for (const it of Object.values(s.worn ?? {})) if (it) visitItem(it, pEmit, 0);
+
+  if (Array.isArray(s.loose)) {
+    for (const l of s.loose) {
+      if (!l || typeof l !== 'object' || !l.item) continue;
+      const veh = l.on !== undefined && Array.isArray(s.vehicles) ? s.vehicles[l.on] : undefined;
+      visitItem(l.item, worldEmitter(looseAnchor(l, veh)), 0);
+    }
+  }
+
+  const keptWrecks = s.wrecks?.kept;
+  if (keptWrecks && typeof keptWrecks === 'object') {
+    for (const w of Object.values(keptWrecks)) {
+      if (!w || !Array.isArray(w.loose)) continue;
+      for (const l of w.loose) {
+        if (!l || typeof l !== 'object' || !l.item) continue;
+        visitItem(l.item, worldEmitter(looseAnchor(l, w)), 0);
+      }
+    }
+  }
+
+  const leftPlaces = s.places?.left;
+  if (leftPlaces && typeof leftPlaces === 'object') {
+    for (const list of Object.values(leftPlaces)) {
+      if (!Array.isArray(list)) continue;
+      const spilledHere: { item: ItemInstance }[] = [];
+      const emitHere = (fish: ItemInstance): void => void spilledHere.push({ item: fish });
+      for (const slot of list) {
+        if (slot && typeof slot === 'object' && slot.item) visitItem(slot.item, emitHere, 0);
+      }
+      if (spilledHere.length > 0) list.push(...spilledHere);
+    }
+  }
+
+  if (spilledWorld.length > 0) {
+    (s.loose ??= []).push(...spilledWorld);
+  }
+  return stats;
+}
+
+/**
+ * Pure composite v10 save-data migration helper (runs Migrations #1, #2, and #3 in deterministic order in place):
+ *   1. `migrateUnifiedPetrol(s)` — lossless unified petrol across tanks, tools, pumps, generators, and finds.
+ *   2. `migrateBatteries(s)` — B7 default missing/non-finite `cond = 1.0` & clamp `charge <= batteryCapShare(cond)`.
+ *   3. `migrateCreelOverflow(s, nowS)` — D7 keep <= 5 non-large fish in creels, spilling oversized/excess fish safely.
+ * Idempotent on already-migrated saves.
+ */
+export function migrateSaveData(s: SaveV1, nowS?: number): SaveMigrationReport {
+  const fuel = migrateUnifiedPetrol(s);
+  const battery = migrateBatteries(s);
+  const creel = migrateCreelOverflow(s, nowS);
+  return { fuel, creel, battery };
+}
+
+/**
+ * Clean a raw saved item via `cleanItem` while preserving any valid fish stored inside a nested `fishing_creel`
+ * placed in an outer container's `inside[]` (so `cleanItem`'s 1-level `inner` strip never deletes creel fish before
+ * `migrateCreelOverflow` can safely spill overflow/oversized fish).
+ */
+function cleanItemPreservingNestedCreels(raw: unknown, loss: LoadLoss, kinds: Set<string>): ItemInstance | null {
+  const detached: { creel: Record<string, unknown>; fish: unknown[] }[] = [];
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const r = raw as Record<string, unknown>;
+    const outerId = typeof r.item === 'string' ? r.item : '';
+    const notDepleted = !(typeof r.n === 'number' && !Number.isNaN(r.n) && r.n < 1);
+    const resolvedOuter = outerId ? itemIdNow(outerId) : null;
+    const outerMayHold = notDepleted && ((resolvedOuter !== null && !!itemDef(resolvedOuter).holds) || retiredKind(outerId));
+    if (outerMayHold && Array.isArray(r.inside)) {
+      for (const ch of r.inside) {
+        if (!ch || typeof ch !== 'object' || Array.isArray(ch)) continue;
+        const co = ch as Record<string, unknown>;
+        if (co.item === CREEL && Array.isArray(co.inside) && co.inside.length > 0) {
+          detached.push({ creel: co, fish: co.inside });
+          delete co.inside;
+        }
+      }
+    }
+  }
+  unknownKinds(raw, kinds);
+  const cleaned = cleanItem(raw, loss);
+  if (detached.length > 0) {
+    if (cleaned && Array.isArray(cleaned.inside)) {
+      for (const { creel, fish } of detached) {
+        if (!cleaned.inside.includes(creel as unknown as ItemInstance)) continue;
+        const kept: ItemInstance[] = [];
+        for (const f of fish) {
+          unknownKinds(f, kinds);
+          const cf = cleanItem(f, loss);
+          if (cf) kept.push(cf);
+        }
+        if (kept.length > 0) (creel as unknown as ItemInstance).inside = kept;
+      }
+    } else {
+      // Outer container did not survive (or does not hold items): account for any detached children cleanly
+      for (const { fish } of detached) {
+        for (const f of fish) {
+          unknownKinds(f, kinds);
+          const cf = cleanItem(f, loss);
+          if (cf) loss.unknown++;
+        }
+      }
+    }
+  }
+  return cleaned;
+}
+
+/** Recursively walk `inst` and every nested `inside[]` child with reference cycle/dedup protection. */
+function walkItemTree(
+  inst: ItemInstance,
+  fn: (x: ItemInstance, box: ItemInstance | null) => void,
+  seen: Set<ItemInstance>,
+  box: ItemInstance | null = null,
+  depth = 0,
+): void {
+  if (!inst || typeof inst !== 'object' || seen.has(inst) || depth > 12) return;
+  seen.add(inst);
+  fn(inst, box);
+  if (Array.isArray(inst.inside)) {
+    for (const child of inst.inside) {
+      if (child && typeof child === 'object') walkItemTree(child, fn, seen, inst, depth + 1);
+    }
+  }
+}
+
 /**
  * A save made ready to be played on, in place. Throws when a vehicle or a part in it is of a kind this build
  * does not have (the save is then set aside). Otherwise: every thing one carries is cleaned and what cannot
@@ -570,7 +1293,54 @@ export function migrateRetiredThings(s: SaveV1): void {
 function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
   const partIds: string[] = [];
   const items: ItemInstance[] = [];
+  const tools: Tool[] = [];
   const visitedParts = new Set<PartInstance>();
+  const cleanCarried = (inst: ItemInstance, depth = 0): void => {
+    if (depth > 8) return;
+    const st = inst.state;
+    if (!st || typeof st !== 'object' || Array.isArray(st)) return;
+    const so = st as Record<string, unknown>;
+    if (!Array.isArray(so.carried)) return;
+    const kept: unknown[] = [];
+    for (const c of so.carried) {
+      if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+      const co = c as Record<string, unknown>;
+      if (co.part && typeof co.part === 'object') {
+        part(co.part as PartInstance);
+        delete co.tool;
+        delete co.item;
+        kept.push(co);
+        continue;
+      }
+      if (co.tool !== undefined) {
+        delete co.item;
+        if (!isTool(co.tool)) {
+          loss.unknown++;
+          kinds.add(`tool:${String((co.tool as { kind?: unknown } | null)?.kind)}`);
+          continue;
+        }
+        retireTool(co.tool);
+        migrateToolFuel(co.tool);
+        tools.push(co.tool);
+        kept.push(co);
+        continue;
+      }
+      if (co.item !== undefined) {
+        const cc = cleanItemPreservingNestedCreels(co.item, loss, kinds);
+        if (!cc) continue;
+        co.item = cc;
+        items.push(cc);
+        cleanCarried(cc, depth + 1);
+        if (Array.isArray(cc.inside)) {
+          for (const inner of cc.inside) cleanCarried(inner, depth + 2);
+        }
+        kept.push(co);
+      }
+    }
+    if (kept.length) so.carried = kept;
+    else delete so.carried;
+    if (Object.keys(so).length === 0) delete inst.state;
+  };
   const part = (i: PartInstance): void => {
     if (visitedParts.has(i)) return;
     visitedParts.add(i);
@@ -595,12 +1365,16 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
       }
       syncTireCond(i);
     }
+    // v10 Migration #1 (part fuel tanks -> unified petrol) & #3 (B7 battery cond & charge ceiling)
+    migratePartFuel(i, def);
+    migrateBatteryPart(i, def);
     if (i.tape !== undefined) {
       unknownKinds(i.tape, kinds);
       const c = cleanItem(i.tape, loss);
       if (c) {
         i.tape = c;
         items.push(c);
+        cleanCarried(c, 0);
       } else {
         delete i.tape;
         delete i.tapeAt;
@@ -634,7 +1408,6 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
   // Milestone 3 lossless migration BEFORE unknownKinds()/cleanItem() so retired items credit stock with 0 unknown loss
   migrateRetiredThings(s);
 
-  const tools: Tool[] = [];
   walkThings(s, (slot) => {
     // one thing to a slot: the first there is, as the game takes them (a part, else a tool, else a thing)
     if (slot.part) {
@@ -653,23 +1426,36 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
       }
       // (the sponge, the brush and the better scrapers are retired: a plastic scraper in their place)
       retireTool(slot.tool);
+      migrateToolFuel(slot.tool);
       tools.push(slot.tool);
       return true;
     }
     if (slot.item === undefined) return false;
-    unknownKinds(slot.item, kinds);
-    const c = cleanItem(slot.item, loss);
+    const c = cleanItemPreservingNestedCreels(slot.item, loss, kinds);
     if (!c) return false;
     slot.item = c;
     items.push(c);
+    cleanCarried(c, 0);
+    if (Array.isArray(c.inside)) {
+      for (const inner of c.inside) cleanCarried(inner, 1);
+    }
     return true;
   });
+
+  // v10 Migration #1 (pumps, workshop generators, planned finds -> 100% unified petrol)
+  migratePumpRecords(s.places?.pumps);
+  migrateGeneratorTank(s.workshop);
+  if (s.places?.shops && typeof s.places.shops === 'object') {
+    for (const ws of Object.values(s.places.shops)) migrateGeneratorTank(ws);
+  }
+  migratePlannedFindFuels(s.finds);
 
   // (parts, tools and things made from now on get ids past the ones read back)
   reserveUids(partIds);
   reserveToolUids(tools.map((t) => t.uid));
   const itemIds: string[] = [];
-  for (const c of items) forEachItem(c, (x) => void itemIds.push(x.uid));
+  const seenReserveObj = new Set<ItemInstance>();
+  for (const c of items) walkItemTree(c, (x) => void itemIds.push(x.uid), seenReserveObj);
   reserveItemUids(itemIds);
   // one uid, one thing: where a save holds one twice (tools' uids were not kept from being given out again
   // before this was written, so older saves do), the second gets a new one
@@ -679,11 +1465,25 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
     seenTools.add(t.uid);
   }
   const seenItems = new Set<string>();
+  const seenDedupObj = new Set<ItemInstance>();
   for (const c of items) {
-    forEachItem(c, (x) => {
-      if (seenItems.has(x.uid)) x.uid = newItem(x.item).uid;
-      seenItems.add(x.uid);
-    });
+    walkItemTree(
+      c,
+      (x, box) => {
+        if (seenItems.has(x.uid)) {
+          const oldUid = x.uid;
+          const nextUid = newItem(x.item).uid;
+          x.uid = nextUid;
+          const spots = (box?.state as { spots?: Record<string, unknown> } | undefined)?.spots;
+          if (spots && typeof spots === 'object' && Object.prototype.hasOwnProperty.call(spots, oldUid) && !Object.prototype.hasOwnProperty.call(spots, nextUid)) {
+            spots[nextUid] = spots[oldUid];
+            delete spots[oldUid];
+          }
+        }
+        seenItems.add(x.uid);
+      },
+      seenDedupObj,
+    );
   }
   // (one from before the axles had parts of their own: their factory ones fitted, docs/MODCAR.md §22)
   for (const v of builds) fitAxles(v.build);
@@ -691,12 +1491,20 @@ function readThings(s: SaveV1, loss: LoadLoss, kinds: Set<string>): void {
   // what goes off: none of it written as of a time the clock has not reached (a save whose clock was lost
   // would hold it fresh until the clock caught up), and what has no time starts now
   const now = worldSecondsOf(s);
+  const seenFreshObj = new Set<ItemInstance>();
   for (const c of items) {
-    forEachItem(c, (x) => {
-      if (x.t0 !== undefined && x.t0 > now) x.t0 = now;
-    });
+    walkItemTree(
+      c,
+      (x) => {
+        if (x.t0 !== undefined && x.t0 > now) x.t0 = now;
+      },
+      seenFreshObj,
+    );
     stampFresh(c, now);
   }
+
+  // v10 Migration #2 (D7 5-slot creel overflow & giant fish spill — after cleaning, UID dedup & freshness stamp)
+  migrateCreelOverflow(s, now);
 }
 
 /** which of the save's copies the last loadSave read: 0 the save itself, 1 or 2 an older copy (the save would not be read) */
@@ -705,10 +1513,67 @@ export function loadedFromBackup(): number {
   return readFrom;
 }
 
+/** Shared structural guard for both `writeSave` and `readSave` so corrupt/mid-teardown snapshots never poison primary storage. */
+function hasValidCoreShape(s: unknown): s is SaveV1 {
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+  const o = s as Partial<SaveV1>;
+  if (
+    o.v !== SAVE_VERSION ||
+    !Array.isArray(o.vehicles) ||
+    !o.vehicles.length ||
+    !Array.isArray(o.loose) ||
+    !o.player ||
+    typeof o.player !== 'object' ||
+    Array.isArray(o.player) ||
+    typeof o.player.x !== 'number' ||
+    !Number.isFinite(o.player.x) ||
+    typeof o.player.z !== 'number' ||
+    !Number.isFinite(o.player.z)
+  ) {
+    return false;
+  }
+  for (const v of o.vehicles) {
+    if (
+      !v ||
+      typeof v !== 'object' ||
+      Array.isArray(v) ||
+      typeof v.x !== 'number' ||
+      !Number.isFinite(v.x) ||
+      typeof v.z !== 'number' ||
+      !Number.isFinite(v.z) ||
+      !v.build ||
+      typeof v.build !== 'object' ||
+      Array.isArray(v.build) ||
+      !v.build.parts ||
+      typeof v.build.parts !== 'object' ||
+      Array.isArray(v.build.parts)
+    ) {
+      return false;
+    }
+  }
+  if (o.world !== undefined) {
+    if (!o.world || typeof o.world !== 'object' || Array.isArray(o.world) || typeof o.world.seed !== 'number' || !Number.isFinite(o.world.seed)) {
+      return false;
+    }
+  }
+  if (o.road !== undefined) {
+    if (!o.road || typeof o.road !== 'object' || Array.isArray(o.road) || typeof o.road.seed !== 'number' || !Number.isFinite(o.road.seed)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** a save's text read: the save, or what it throws (not a save; a world this build cannot make) */
 function readSave(raw: string): SaveV1 {
   const s = JSON.parse(raw) as SaveV1;
-  if (s?.v !== SAVE_VERSION || !Array.isArray(s.vehicles) || !s.vehicles.length || !Array.isArray(s.loose)) throw new Error('not a save');
+  if (!hasValidCoreShape(s)) {
+    throw new Error('not a save');
+  }
+  if (typeof s.player.heading !== 'number' || !Number.isFinite(s.player.heading)) s.player.heading = 0;
+  for (const v of s.vehicles) {
+    if (typeof v.yaw !== 'number' || !Number.isFinite(v.yaw)) v.yaw = 0;
+  }
   // (a world this build cannot make again: nothing of the save is read)
   checkWorld(s);
   if (s.difficulty !== undefined) s.difficulty = difficultyOf(s.difficulty);
@@ -728,7 +1593,7 @@ export function loadSave(): SaveV1 | null {
   const KEY = key();
   try {
     raw = localStorage.getItem(KEY);
-    if (!raw) return null;
+    if (raw === null) return null;
     return readSave(raw);
   } catch (e) {
     if (e instanceof Refusal) refused = e.words;
@@ -746,11 +1611,20 @@ export function loadSave(): SaveV1 | null {
         try {
           const b = localStorage.getItem(backupKeyOf(n));
           if (!b) continue;
+          lost = { unknown: 0, kinds: [] };
           const s = readSave(b);
           readFrom = n;
-          putKept(KEY, b);
+          if (!putKept(KEY, b)) {
+            try {
+              localStorage.removeItem(`${KEY}.unread`);
+            } catch {
+              // ignore
+            }
+            putKept(KEY, b);
+          }
           return s;
         } catch {
+          lost = { unknown: 0, kinds: [] };
           // the next one
         }
       }
@@ -774,12 +1648,32 @@ export function backInTheWorld(inst: ItemInstance): ItemInstance {
 /** a stack used up (its count reads 0): whoever held it should have let go of it; it is never written */
 const usedUp = (x: ItemInstance): boolean => (x.n ?? 1) <= 0;
 
-/** every part instance a save holds (vehicle builds, kept wrecks, loose/hands/places, and their sub-parts) */
+/** every part instance a save holds (vehicle builds, kept wrecks, loose/hands/places, `state.carried[]`, and their sub-parts) */
 function forEachSavedPart(s: SaveV1, fn: (p: PartInstance) => void): void {
+  const visitedParts = new Set<PartInstance>();
+  const visitedItems = new Set<ItemInstance>();
   const walkPart = (p: PartInstance | undefined): void => {
-    if (!p || typeof p !== 'object') return;
+    if (!p || typeof p !== 'object' || visitedParts.has(p)) return;
+    visitedParts.add(p);
     fn(p);
+    if (p.tape && typeof p.tape === 'object') walkItem(p.tape, 0);
     if (p.sub && typeof p.sub === 'object') for (const sub of Object.values(p.sub)) walkPart(sub);
+  };
+  const walkItem = (inst: ItemInstance | undefined, depth = 0): void => {
+    if (!inst || typeof inst !== 'object' || visitedItems.has(inst) || depth > 12) return;
+    visitedItems.add(inst);
+    if (Array.isArray(inst.inside)) {
+      for (const child of inst.inside) walkItem(child, depth + 1);
+    }
+    const st = inst.state as { carried?: unknown } | undefined;
+    if (st && typeof st === 'object' && Array.isArray(st.carried)) {
+      for (const c of st.carried) {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+        const co = c as { part?: PartInstance; item?: ItemInstance };
+        if (co.part) walkPart(co.part);
+        if (co.item) walkItem(co.item, depth + 1);
+      }
+    }
   };
   if (Array.isArray(s.vehicles)) {
     for (const v of s.vehicles) if (v?.build?.parts && typeof v.build.parts === 'object') for (const p of Object.values(v.build.parts)) walkPart(p);
@@ -792,14 +1686,18 @@ function forEachSavedPart(s: SaveV1, fn: (p: PartInstance) => void): void {
     for (const slot of list) {
       if (!slot || typeof slot !== 'object') continue;
       if (slot.part) walkPart(slot.part);
+      if (slot.item) walkItem(slot.item, 0);
     }
   }
+  if (s.pack) walkItem(s.pack, 0);
+  if (s.lamp) walkItem(s.lamp, 0);
+  for (const it of Object.values(s.worn ?? {})) if (it) walkItem(it, 0);
 }
 
 /**
- * The save as it may be written: itself when nothing in it is a stack used up or a non-cleanable grime flag —
- * the usual case, and nothing is copied — otherwise a copy without them. The game's own things are never changed
- * by being saved.
+ * The save as it may be written: itself when nothing in it is a stack used up, a non-cleanable grime flag,
+ * or legacy non-petrol fuel — the usual case, and nothing is copied — otherwise a clean copy without them.
+ * The game's own things are never changed by being saved.
  */
 export function writableSave(s: SaveV1): SaveV1 {
   let bad = false;
@@ -811,12 +1709,39 @@ export function writableSave(s: SaveV1): SaveV1 {
       if (p.grime && typeof p.part === 'string' && !isManuallyCleanable(p.part)) bad = true;
     });
   }
+  if (!bad && needsFuelMigration(s)) bad = true;
   if (!bad) return s;
   const copy = JSON.parse(JSON.stringify(s)) as SaveV1;
+  const cleanItemWrite = (x: ItemInstance, depth = 0): boolean => {
+    if (usedUp(x)) return false;
+    if (depth > 12) return true;
+    if (Array.isArray(x.inside)) {
+      x.inside = x.inside.filter((y) => y && typeof y === 'object' && cleanItemWrite(y, depth + 1));
+      if (!x.inside.length) delete x.inside;
+    }
+    const st = x.state as Record<string, unknown> | undefined;
+    if (st && typeof st === 'object' && !Array.isArray(st) && Array.isArray(st.carried)) {
+      const kept: unknown[] = [];
+      for (const c of st.carried) {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) {
+          kept.push(c);
+          continue;
+        }
+        const co = c as { part?: PartInstance; item?: ItemInstance };
+        if (co.part) cleanPart(co.part);
+        if (co.item && !cleanItemWrite(co.item, depth + 1)) continue;
+        kept.push(c);
+      }
+      if (kept.length) st.carried = kept;
+      else delete st.carried;
+      if (Object.keys(st).length === 0) delete x.state;
+    }
+    return true;
+  };
   const cleanPart = (p: PartInstance | undefined): void => {
     if (!p || typeof p !== 'object') return;
     if (p.grime && typeof p.part === 'string' && !isManuallyCleanable(p.part)) p.grime = false;
-    if (p.tape && typeof p.tape === 'object' && usedUp(p.tape)) {
+    if (p.tape && typeof p.tape === 'object' && !cleanItemWrite(p.tape, 0)) {
       delete p.tape;
       delete p.tapeAt;
     }
@@ -833,24 +1758,25 @@ export function writableSave(s: SaveV1): SaveV1 {
     if (slot.part) cleanPart(slot.part);
     const x = slot.item;
     if (!x) return true;
-    if (usedUp(x)) return false;
-    if (x.inside) {
-      x.inside = x.inside.filter((y) => !usedUp(y));
-      if (!x.inside.length) delete x.inside;
-    }
-    return true;
+    return cleanItemWrite(x, 0);
   });
+  // Normalize any legacy diesel/mix2t or non-finite fuel on save so persisted JSON is 100% unified petrol
+  migrateUnifiedPetrol(copy);
   return copy;
 }
 
 /** write the save; false when the browser would not keep it (its storage full or unavailable): the game goes on unsaved */
 export function writeSave(s: SaveV1): boolean {
+  if (!hasValidCoreShape(s)) {
+    return false;
+  }
   let text: string;
   try {
     text = JSON.stringify(writableSave(s));
   } catch {
     return false;
   }
+  if (!text) return false;
   const slot = activeSlot();
   const k = key();
   let prev: string | null = null;
@@ -859,9 +1785,20 @@ export function writeSave(s: SaveV1): boolean {
   } catch {
     prev = null;
   }
+  if (prev === text) return true;
   if (prev && prev !== text) rotateBackups(slot);
   // (room made for it when the storage is full: the other places' restore points and older copies go first)
-  return putKept(k, text, slot);
+  if (putKept(k, text, slot)) return true;
+  // Last-resort quota recovery: evict any stale `.unread` diagnostic blob on this slot and retry once
+  try {
+    if (localStorage.getItem(`${k}.unread`) !== null) {
+      localStorage.removeItem(`${k}.unread`);
+      return putKept(k, text, slot);
+    }
+  } catch {
+    // storage unavailable
+  }
+  return false;
 }
 
 export function clearSave(): void {

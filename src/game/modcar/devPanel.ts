@@ -17,8 +17,9 @@ import { SPRAY_TIERS, sprayColours } from '../../core/modcar/paint';
 import { ITEM_CATS, ITEMS, itemCats, type ItemCat, type ItemDef } from '../../core/modcar/items';
 import { PARTS } from '../../core/modcar/parts';
 import { newTool, SCRAPERS, TOOL_INFO, toolName, type ToolKind } from '../../core/modcar/tools';
+import { ND_BAT_REPAIR } from '../../core/v3/nd/items';
 import { toolLook } from './loose';
-import type { Category, PartDef } from '../../core/modcar/types';
+import { CANONICAL_FUEL, normalizeFuelType, type Category, type FuelType, type PartDef } from '../../core/modcar/types';
 import { panelPaint } from './assets';
 import { LAB_CSS, LabPane, type LabHost } from './devLab';
 import { PROVING_CSS, ProvingPane, type ProvingPaneHost } from './devProving';
@@ -28,7 +29,7 @@ import { PartThumbs } from './thumbs';
 
 export type DevItem =
   | { kind: 'part'; id: string }
-  | { kind: 'tool'; tool: ToolKind; fuel?: 'petrol' | 'diesel'; litres?: number; tier?: 1 | 2 | 3; colour?: number }
+  | { kind: 'tool'; tool: ToolKind; fuel?: FuelType; litres?: number; tier?: 1 | 2 | 3; colour?: number }
   | { kind: 'item'; id: string }
   | { kind: 'vehicle'; frame: string; stock: boolean };
 
@@ -67,7 +68,10 @@ export function devItemOf(key: string): DevItem | null {
   if (k === 'part' && a) return { kind: 'part', id: a };
   if (k === 'item' && a) return { kind: 'item', id: a };
   if (k === 'tool' && a === 'scraper') return { kind: 'tool', tool: 'scraper', tier: b === '3' ? 3 : b === '2' ? 2 : 1 };
-  if (k === 'tool' && a) return { kind: 'tool', tool: a as ToolKind, fuel: b === 'diesel' ? 'diesel' : b === 'petrol' ? 'petrol' : undefined, litres: c !== undefined ? Number(c) : undefined };
+  if (k === 'tool' && a) {
+    const fuel = a === 'jerrycan' && b ? normalizeFuelType(b) : undefined;
+    return { kind: 'tool', tool: a as ToolKind, fuel, litres: c !== undefined ? Number(c) : undefined };
+  }
   if (k === 'vehicle' && a) return { kind: 'vehicle', frame: a, stock: b !== 'bare' };
   return null;
 }
@@ -75,6 +79,7 @@ export function devItemOf(key: string): DevItem | null {
 /** a tile's second line for an item: what it does, in a few words */
 function itemMeta(d: (typeof ITEMS)[number]): string {
   const star = d.stars ? `${'★'.repeat(d.stars)} · ` : '';
+  if (d.id === ND_BAT_REPAIR) return `${star}电瓶耐久 +50%`;
   if (d.eat && d.eat.food) return `${star}饱腹 +${d.eat.food}`;
   if (d.drink) return `${star}${d.drink.litres} L`;
   if (d.heal?.hp) return `${star}生命 +${d.heal.hp}`;
@@ -185,7 +190,7 @@ interface Tile {
   el: HTMLElement;
   group: string;
   text: string;
-  /** the picture's paint, where the item's own colour shows (a diesel can, a frame's factory colour) */
+  /** the picture's paint, where the item's own colour shows (a petrol can, a frame's factory colour) */
   paint?: number;
   paint2?: number;
   asked: boolean;
@@ -509,9 +514,8 @@ ${n ? `<label class="check"><input type="checkbox" data-act="dials"> 同时把�
     }
     const tool = (key: string, item: DevItem, name: string, meta: string, paint?: number, paint2?: number): { key: string; item: DevItem; name: string; meta: string; text: string; paint?: number; paint2?: number } => ({ key, item, name, meta, text: `${name} ${key}`, paint, paint2 });
     add('tools', '工具', [
-      tool('tool:jerrycan:petrol:20', { kind: 'tool', tool: 'jerrycan', fuel: 'petrol', litres: 20 }, '汽油桶（满）', '20 L 汽油', 0xb8302a),
-      tool('tool:jerrycan:diesel:20', { kind: 'tool', tool: 'jerrycan', fuel: 'diesel', litres: 20 }, '柴油桶（满）', '20 L 柴油', 0x2f6a3a),
-      tool('tool:jerrycan:petrol:0', { kind: 'tool', tool: 'jerrycan', fuel: 'petrol', litres: 0 }, '空油桶', '空的', 0xb8302a),
+      tool('tool:jerrycan:petrol:20', { kind: 'tool', tool: 'jerrycan', fuel: CANONICAL_FUEL, litres: 20 }, '汽油桶（满）', '20 L 汽油', 0xb8302a),
+      tool('tool:jerrycan:petrol:0', { kind: 'tool', tool: 'jerrycan', fuel: CANONICAL_FUEL, litres: 0 }, '空油桶', '空的', 0xb8302a),
       tool('tool:bottle', { kind: 'tool', tool: 'bottle' }, TOOL_INFO.bottle.name.zh, '5 L 水'),
       tool('tool:oilcan', { kind: 'tool', tool: 'oilcan' }, TOOL_INFO.oilcan.name.zh, '4 L 机油', 0xd8a531),
       tool('tool:scraper:1', { kind: 'tool', tool: 'scraper', tier: 1 }, SCRAPERS[1].name.zh, '刀口 10 cm', toolLook(newTool('scraper', { tier: 1 })).paint),

@@ -25,10 +25,10 @@ import { quietSlot } from './quiet';
 import type { ChapterPlan } from './spine';
 
 /** the versions of the generator there are */
-export type WorldVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type WorldVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 
 /** the version a new game's world is made by (an address may ask for an older one, a save keeps its own) */
-export const NEWEST_WORLD: WorldVersion = 9;
+export const NEWEST_WORLD: WorldVersion = 11;
 
 /**
  * The revision of the generator of version 2: raised by one whenever a world of version 2 comes out
@@ -38,7 +38,12 @@ export const NEWEST_WORLD: WorldVersion = 9;
  * it (harness/sim/world-golden.json): a change to version 2 that was not meant shows there. Version 1 has
  * no revisions: it never changes.
  */
-export const WORLD_REV = 27;
+export const WORLD_REV = 28;
+
+/** World v10 compact pacing chapter length along the road (m): 1.7 km continuous scenic biome chapters */
+export const V10_CHAPTER_M = 1700;
+/** World v10 chapter border transition share (25% = 425 m at 1.7 km) */
+export const V10_TRANSITION_SHARE = 0.25;
 
 /** one chapter as its dealer hands it over */
 export interface DealtChapter {
@@ -296,15 +301,65 @@ export const RULES_V9: WorldRules = Object.freeze({
 });
 
 /**
+ * Version 10 dealer proxy: distinct object (`DEALER_V10 !== DEALER_V9`) forwarding `deal` (with `deal.rules.version === 10`)
+ * to `earth/road.ts` without circular imports. Wave 1A branches `DEALER_V9` / `earthRoad` on `deal.rules.version >= 10`
+ * to activate `EarthVersion = 10` (1.7 km continuous scenic chapters, 25% transition, 0 km full-random biome start).
+ */
+export const DEALER_V10: ChapterDealer = Object.freeze<ChapterDealer>({
+  first(deal) {
+    return DEALER_V9.first(deal);
+  },
+  next(deal) {
+    return DEALER_V9.next(deal);
+  },
+});
+
+/**
+ * Version 10 (Compact Pacing & Full-Random Scenic Tour): 0-60 km 3-hour progression arc + endless 60+ km,
+ * 1.7 km scenic biome chapters (25% = 425 m blend), 0 km random biome start (GENTLE_M_V9 removed),
+ * decoupled 4/15/28 km temperature envelope, unified petrol, V10 survival curves, and 8-dim needs director.
+ * Saves of v9 and earlier stay untouched.
+ */
+export const RULES_V10: WorldRules = Object.freeze({
+  ...RULES_V9,
+  version: 10,
+  dealer: DEALER_V10,
+});
+
+/** Version 11's dealer: its own object, forwarding to earth/road.ts as version 10's does (which lays belts when `deal.rules.version >= 11`). */
+export const DEALER_V11: ChapterDealer = Object.freeze<ChapterDealer>({
+  first(deal) {
+    return DEALER_V9.first(deal);
+  },
+  next(deal) {
+    return DEALER_V9.next(deal);
+  },
+});
+
+/**
+ * Version 11 (the play-test of 2026-12-03, "乙"): version 10's game — its 0-60 km arc, its curves, its petrol, its
+ * loot, all it gates on `version >= 10` — on another road: the journey goes by belts (core/earth/belts.ts), two or
+ * three places of one country and then another country beyond a gate (world/gates.ts); a belt's great place five
+ * kilometres of road, its lesser places two and a half, every place a whole number of stretches; no place's road more
+ * than four in a hundred of its length above or below its neighbour's; a mild place to begin in. Version 10's worlds
+ * are untouched: a save of one stays the world it was made in.
+ */
+export const RULES_V11: WorldRules = Object.freeze({
+  ...RULES_V10,
+  version: 11,
+  dealer: DEALER_V11,
+});
+
+/**
  * The rules of a world: its version's, with its own region count. Without a count a world of version 1
  * knows the six regions there were when version 1 was closed, and a world of version 2 every region
  * registered when it is made — which is why a save must keep the count (WorldOptions.regionCount).
  */
 export function rulesFor(version: WorldVersion = 1, opts: { regionCount?: number } = {}): WorldRules {
-  if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) {
-    throw new RangeError(`world version ${String(version)}: there are versions 1 to 9`);
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11) {
+    throw new RangeError(`world version ${String(version)}: there are versions 1 to 11`);
   }
-  const base = version === 9 ? RULES_V9 : version === 8 ? RULES_V8 : version === 7 ? RULES_V7 : version === 6 ? RULES_V6 : version === 5 ? RULES_V5 : version === 4 ? RULES_V4 : version === 3 ? RULES_V3 : version === 2 ? RULES_V2 : RULES_V1;
+  const base = version === 11 ? RULES_V11 : version === 10 ? RULES_V10 : version === 9 ? RULES_V9 : version === 8 ? RULES_V8 : version === 7 ? RULES_V7 : version === 6 ? RULES_V6 : version === 5 ? RULES_V5 : version === 4 ? RULES_V4 : version === 3 ? RULES_V3 : version === 2 ? RULES_V2 : RULES_V1;
   // (the regions written by hand: the emergent Earth's, after them in the registry, are no world's to count)
   const hand = handRegions();
   const count = opts.regionCount ?? (version >= 2 ? hand : V1_REGIONS);

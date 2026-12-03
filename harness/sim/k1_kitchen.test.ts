@@ -89,13 +89,13 @@ describe('the kitchen: what a pot comes to', () => {
     expect(cook({ way: 'fry', items: ['beef'], done: 0.1 }).food).toBeLessThanOrEqual(8);
   });
 
-  it('calls perfect a pot cooked just right, stirred, with >= 2 ingredients or a single whole protein in fry, and feeds a quarter more', () => {
+  it('calls perfect a pot cooked just right, stirred, with >= 2 ingredients or a single whole protein in fry, and feeds more (+12% v10)', () => {
     const plain = cook({ way: 'fry', items: ['tomato', 'egg'] });
     const fine = cook({ way: 'fry', items: ['tomato', 'egg'], done: 1, stirred: true });
     expect(plain.perfect).toBe(false);
     expect(fine.perfect).toBe(true);
     expect(fine.stars).toBe(plain.stars);
-    expect(fine.food / plain.food).toBeGreaterThan(1.15);
+    expect(fine.food / plain.food).toBeGreaterThan(1.1);
     expect(cook({ way: 'fry', items: ['tomato', 'egg'], done: 1.3, stirred: true }).perfect).toBe(false);
     // Single whole protein fry can be perfect; single veg fry or single item mix/boil cannot
     expect(cook({ way: 'fry', items: ['beef'], done: 1, stirred: true }).perfect).toBe(true);

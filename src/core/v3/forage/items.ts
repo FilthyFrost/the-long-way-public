@@ -4,7 +4,7 @@
  * registerItems). A forage kind and its item share one id, so "what was picked" needs no second table.
  * Pure data.
  */
-import type { ItemRow } from '../../modcar/items';
+import { RAW_EXEMPT_IDS, rawUnsafeEffect, type ItemRow } from '../../modcar/items';
 import { FORAGE_KINDS } from './kinds';
 import { FORAGE_CATS, type ForageCat } from './types';
 
@@ -54,7 +54,20 @@ export function forageItemRows(): ItemRow[] {
       carry: 'small',
       tags: ['forage', k.cat, ...(k.item.tags ?? [])],
       ...(k.item.perishHours ? { perish: { hours: k.item.perishHours, into: SPOILED_FORAGE } } : {}),
-      ...(k.item.eat ? { eat: { food: k.item.eat.food, hp: k.item.eat.hp, sec: EAT_S, ...(k.item.eat.effect ? { effect: k.item.eat.effect } : {}) } } : {}),
+      ...(k.item.eat
+        ? {
+            eat: {
+              food: k.item.eat.food,
+              hp: RAW_EXEMPT_IDS.has(k.id) ? k.item.eat.hp : Math.min(0, k.item.eat.hp),
+              sec: EAT_S,
+              ...(!RAW_EXEMPT_IDS.has(k.id)
+                ? { effect: rawUnsafeEffect(k.item.eat.effect) }
+                : k.item.eat.effect
+                  ? { effect: k.item.eat.effect }
+                  : {}),
+            },
+          }
+        : {}),
       salvage: mineral ? { scrap: 1 } : {},
       model: `forage_${k.look.item}`,
       paint: k.look.colours[0],

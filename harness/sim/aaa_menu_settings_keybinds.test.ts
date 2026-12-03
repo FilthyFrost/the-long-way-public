@@ -62,7 +62,7 @@ describe('Phase 1: Unified Single Loading Screen HTML contract', () => {
     it(`${file} keeps only the warm cel-ink #mc-load screen and has zero legacy #boot`, () => {
       const html = readFileSync(resolve(process.cwd(), file), 'utf8');
       expect(html).toContain('id="mc-load"');
-      expect(html).toContain('公路旅行');
+      expect(html).toContain('驶向风的那头');
       expect(html).toContain('前方三百公里，再无修理厂');
       expect(html).toContain('正在把零件搬进车库……');
       expect(html).not.toContain('id="boot"');

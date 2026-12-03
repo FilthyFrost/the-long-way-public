@@ -120,11 +120,14 @@ describe('ND5 filling station pump (core/v3/nd/fuel.ts)', () => {
     expect(pumpFound(77, 5)).toBe(pumpFound(77, 5));
   });
 
-  it('one station in three gives diesel', () => {
+  it('every station pump delivers unified petrol (zero diesel)', () => {
     let d = 0;
-    for (let k = 0; k < 900; k++) if (pumpFuel(k * 13 + 1, 9) === 'diesel') d++;
-    expect(d / 900).toBeGreaterThan(0.25);
-    expect(d / 900).toBeLessThan(0.42);
+    for (let k = 0; k < 900; k++) {
+      const f = pumpFuel(k * 13 + 1, 9);
+      expect(f).toBe('petrol');
+      if (f !== 'petrol') d++;
+    }
+    expect(d).toBe(0);
   });
 
   it('two litres a second, no more than there is nor than there is room for; the hose never shorter than 2.1 m', () => {

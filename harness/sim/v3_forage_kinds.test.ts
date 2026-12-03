@@ -46,11 +46,17 @@ describe('the 43 active biome-spawned kinds of forage (zero zombies)', () => {
     expect(mean * 15).toBeLessThan(160);
   });
 
-  it('poisonous fly_agaric makes one ill and hurts at once', () => {
-    const toxic = FORAGE_KINDS.filter((k) => k.item.eat?.effect?.startsWith('sick'));
-    expect(toxic.map((k) => k.id)).toEqual(['fly_agaric']);
+  it('poisonous fly_agaric makes one severely ill (sick2) and hurts at once, while all other non-exempt D3 raw wild foods trigger sick1', () => {
+    const severe = FORAGE_KINDS.filter((k) => k.item.eat?.effect === 'sick2');
+    expect(severe.map((k) => k.id)).toEqual(['fly_agaric']);
     expect(forageKind('fly_agaric').item.eat!.hp).toBeLessThan(0);
     expect(forageKind('fly_agaric').item.eat!.food).toBe(1);
+    const edible = FORAGE_KINDS.filter((k) => k.item.eat !== undefined);
+    const rawMild = edible.filter((k) => k.item.eat!.effect === 'sick1');
+    const rawSafe = edible.filter((k) => !k.item.eat!.effect);
+    // Only honeycomb (D3 whitelist ing_honey) is raw-safe edible; all other 35 non-toxic edible wild plants cause sick1
+    expect(rawSafe.map((k) => k.id)).toEqual(['honeycomb']);
+    expect(rawMild.length).toBe(edible.length - 2);
   });
 
   it('register as items: standalone species + unified kitchen twins + spoiled forage, with nothing wrong in the catalogue', () => {

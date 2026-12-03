@@ -16,7 +16,7 @@ import { MATERIAL_IDS, salvageOf, type ItemInstance, type Material } from './ite
 import { spraySalvage } from './paint';
 import { partDef } from './parts';
 import { SCRAPERS, type Tool, type ToolKind } from './tools';
-import type { Category, PartInstance, Text } from './types';
+import type { Category, PartInstance, Text, UnifiedFuelType } from './types';
 
 /** how much of each material there is */
 export type Stock = Record<Material, number>;
@@ -134,13 +134,23 @@ export function partStars(id: string): number {
   return Math.max(1, Math.min(5, PART_BLURB[id]?.stars ?? 2));
 }
 
-/** what the recycler gives for a part: its own scrap and components, and what is on it (a wheel's tyre, an engine's turbo); the liquids in it give nothing */
+/** v10 salvage anti-inflation base scale & wear floor: `0.65 * (0.35 + 0.65 * cond)`. */
+export const PART_SALVAGE_BASE = 0.65;
+export const PART_SALVAGE_WEAR_MIN = 0.35;
+
+/** what the recycler gives for a part: its own scrap and components scaled by condition/tread wear, and what is on it (a wheel's tyre, an engine's turbo); the liquids in it give nothing */
 export function partSalvage(inst: PartInstance): Cost {
   const d = partDef(inst.part);
   const stars = partStars(inst.part);
-  let out: Cost = { scrap: PART_SCRAP[d.cat][stars - 1] };
-  const comp = PART_COMPONENTS_OWN[inst.part] ?? PART_COMPONENTS[d.cat]?.[stars - 1] ?? 0;
-  if (comp > 0) out.components = comp;
+  const rawCond = Number.isFinite(inst.cond) ? Math.max(0, Math.min(1, inst.cond)) : 1;
+  const effCond = d.cat === 'tire' && inst.tread !== undefined && Number.isFinite(inst.tread) ? Math.min(rawCond, Math.max(0, Math.min(1, inst.tread))) : rawCond;
+  const scale = PART_SALVAGE_BASE * (PART_SALVAGE_WEAR_MIN + (1 - PART_SALVAGE_WEAR_MIN) * effCond);
+  let out: Cost = { scrap: Math.max(1, Math.round(PART_SCRAP[d.cat][stars - 1] * scale)) };
+  const baseComp = PART_COMPONENTS_OWN[inst.part] ?? PART_COMPONENTS[d.cat]?.[stars - 1] ?? 0;
+  if (baseComp > 0) {
+    const comp = Math.round(baseComp * scale);
+    if (comp > 0) out.components = comp;
+  }
   for (const sub of Object.values(inst.sub ?? {})) out = plus(out, partSalvage(sub));
   return out;
 }
@@ -170,7 +180,7 @@ export function itemSalvage(inst: ItemInstance): Cost {
 
 /** what a recipe makes */
 export type Makes =
-  | { kind: 'tool'; tool: ToolKind; tier?: 1 | 2 | 3; fuel?: 'petrol' | 'diesel'; colour?: number }
+  | { kind: 'tool'; tool: ToolKind; tier?: 1 | 2 | 3; fuel?: UnifiedFuelType; colour?: number }
   | { kind: 'part'; part: string; tire?: string }
   | { kind: 'item'; item: string };
 
@@ -178,7 +188,7 @@ export interface Recipe {
   readonly id: string;
   /** what it makes, in a word (its blueprint is called by it) */
   readonly name: Text;
-  /** the chapter of the journey its blueprint is first found in (Milestone 3 6-chapter scale); 0: known from the start */
+  /** the chapter of the journey its blueprint is first found in (v10 6-chapter scale); 0: known from the start */
   readonly chapter: number;
   readonly makes: Makes;
   readonly cost: Cost;
@@ -190,24 +200,55 @@ export interface Recipe {
   readonly minKm?: number;
 }
 
-/** where each of the 6 Milestone 3 chapters begins (km): Ch.1 0-14, Ch.2 14-35, Ch.3 35-60, Ch.4 60-90, Ch.5 90-125, Ch.6 125-150+ */
-export const CHAPTER_KM: readonly number[] = [0, 0, 14, 35, 60, 90, 125];
+/** where each of the 6 World v10 compact chapters begins (km): Ch.1 0-8, Ch.2 8-16, Ch.3 16-26, Ch.4 26-36, Ch.5 36-48, Ch.6 48-60+ */
+export const CHAPTER_KM: readonly number[] = [0, 0, 8, 16, 26, 36, 48];
+/** Explicit alias for World v10 6-chapter km boundaries. */
+export const CHAPTER_KM_V10: readonly number[] = CHAPTER_KM;
+/** Frozen legacy v9 6-chapter km boundaries (0-150 km Milestone 3 scale). */
+export const CHAPTER_KM_V9: readonly number[] = [0, 0, 14, 35, 60, 90, 125];
 /** Frozen legacy v7/v8 8-chapter km boundaries (for backward-compatible v7/v8 schedules & saves). */
 export const CHAPTER_KM_V8: readonly number[] = [0, 0, 12, 30, 50, 75, 105, 140, 190];
-/** end of the 6-chapter main progression arc (km); 150 km+ enters endless Ch.6 expedition */
-export const CHAPTER_END_KM = 150;
+/** end of the 6-chapter World v10 main progression arc (km); 60 km+ enters endless Ch.6 expedition */
+export const CHAPTER_END_KM = 60;
+/** Explicit alias for World v10 main progression arc end (km). */
+export const CHAPTER_END_KM_V10 = CHAPTER_END_KM;
+/** Frozen legacy v9 main progression arc end (km). */
+export const CHAPTER_END_KM_V9 = 150;
 
-/** inclusive/exclusive kilometre bounds [startKm, endKm] of chapter 1..6 */
+/** inclusive/exclusive kilometre bounds [startKm, endKm] of chapter 1..6 (v10 compact 0-60 km scale) */
 export function chapterRange(chapter: number): readonly [number, number] {
   const c = Math.max(1, Math.min(6, Math.floor(chapter)));
   return [CHAPTER_KM[c] ?? 0, CHAPTER_KM[c + 1] ?? CHAPTER_END_KM];
 }
 
-/** the chapter one is in so far down the road (1 … 6, capped at 6 for 150 km+ endless) */
+/** inclusive/exclusive kilometre bounds [startKm, endKm] of chapter 1..6 on legacy v9 0-150 km scale */
+export function chapterRangeV9(chapter: number): readonly [number, number] {
+  const c = Math.max(1, Math.min(6, Math.floor(chapter)));
+  return [CHAPTER_KM_V9[c] ?? 0, CHAPTER_KM_V9[c + 1] ?? CHAPTER_END_KM_V9];
+}
+
+/** version-aware chapter bounds (v10: 0-60 km; v9 and earlier: 0-150 km) */
+export function chapterRangeFor(chapter: number, version: number): readonly [number, number] {
+  return version >= 10 ? chapterRange(chapter) : chapterRangeV9(chapter);
+}
+
+/** the chapter one is in so far down the road (1 … 6, capped at 6 for 60 km+ endless on v10 scale) */
 export function chapterAt(km: number): number {
   let c = 1;
   for (let i = 2; i < CHAPTER_KM.length; i++) if (km >= CHAPTER_KM[i]) c = i;
   return Math.min(6, c);
+}
+
+/** legacy v9 chapter lookup (0-150 km scale) */
+export function chapterAtV9(km: number): number {
+  let c = 1;
+  for (let i = 2; i < CHAPTER_KM_V9.length; i++) if (km >= CHAPTER_KM_V9[i]) c = i;
+  return Math.min(6, c);
+}
+
+/** version-aware chapter lookup (v10: 0-60 km; v9 and earlier: 0-150 km) */
+export function chapterAtFor(km: number, version: number): number {
+  return version >= 10 ? chapterAt(km) : chapterAtV9(km);
 }
 
 const R = (id: string, zh: string, en: string, chapter: number, makes: Makes, cost: Cost, o: { open?: boolean; rare?: boolean; minKm?: number } = {}): Recipe => ({ id, name: { zh, en }, chapter, makes, cost, ...o });
@@ -215,55 +256,57 @@ const item = (id: string): Makes => ({ kind: 'item', item: id });
 const part = (id: string): Makes => ({ kind: 'part', part: id });
 
 /**
- * All 39 Milestone 3 recipes (§4.1): 1 Ch.0 open + 37 road blueprints (Ch.1-6 = 3/6/8/9/8/3) + 1 rare lake-lord rod_heron.
- * Total first-craft cost: 3,310 scrap, 184 components; every recipe satisfies salvage < 0.55 * cost (zero arbitrage).
+ * All 40 World v10 recipes (0-60 km compact progression):
+ * 1 Ch.0 open + 38 road blueprints (Ch.1-6 = 3/6/8/9/9/3, incl. Ch.3 nd_bat_repair) + 1 rare lake-lord rod_heron.
+ * Total first-craft cost: 3,345 scrap, 185 components; every recipe satisfies salvage < 0.50 * cost (zero arbitrage).
  */
 export const RECIPES: readonly Recipe[] = [
   // Ch.0 open (1)
   R('scraper_1', '塑料铲', 'Plastic scraper', 0, { kind: 'tool', tool: 'scraper', tier: 1 }, { scrap: 50 }, { open: true }),
-  // Ch.1 — 0–14 km (3 road)
+  // Ch.1 — 0–8 km (3 road)
   R('crowbar', '撬棍', 'Crowbar', 1, item('nd_crowbar'), { scrap: 40 }),
   R('jerrycan', '油桶', 'Jerrycan', 1, { kind: 'tool', tool: 'jerrycan', fuel: 'petrol' }, { scrap: 60 }),
   R('battery', '干电池', 'Battery cell', 1, item('nd_battery'), { scrap: 20, components: 2 }),
-  // Ch.2 — 14–35 km (6 road)
+  // Ch.2 — 8–16 km (6 road)
   R('roof_rack', '车顶行李架', 'Roof rack', 2, part('roof_rack'), { scrap: 70 }),
   R('ladder', '梯子', 'Ladder', 2, part('ladder'), { scrap: 45 }),
   R('grinder', '打磨机', 'Grinder', 2, item('nd_grinder'), { scrap: 90, components: 8 }),
   R('polisher', '抛光机', 'Polisher', 2, item('nd_polisher'), { scrap: 90, components: 8 }),
   R('bat_std', '普通电瓶', 'Car battery', 2, part('bat_std'), { scrap: 40, components: 2 }),
   R('rad_std', '普通水箱', 'Radiator', 2, part('rad_std'), { scrap: 60 }),
-  // Ch.3 — 35–60 km (8 road)
+  // Ch.3 — 16–26 km (8 road)
   R('cot', '折叠床', 'Folding cot', 3, item('nd_cot'), { scrap: 70 }),
   R('wall_shelf', '壁挂置物架', 'Wall shelf', 3, item('nd_wall_shelf'), { scrap: 40 }),
   R('pegboard', '工具挂板', 'Tool board', 3, item('nd_pegboard'), { scrap: 40 }),
   R('tire_kit', '轮胎修理包', 'Tyre repair kit', 3, item('nd_tire_kit'), { scrap: 35 }),
+  R('bat_repair', '电瓶维修包', 'Battery repair kit', 3, item('nd_bat_repair'), { scrap: 35, components: 1 }),
   R('rain_bucket', '接雨桶', 'Rain bucket', 3, item('nd_bucket'), { scrap: 50, components: 2 }),
   R('coffee_machine', '咖啡机', 'Coffee machine', 3, item('nd_coffee_machine'), { scrap: 70, components: 6 }),
-  R('moto_rack', '摩托车架', 'Motorcycle rack', 3, part('moto_rack'), { scrap: 80 }, { minKm: 45 }),
-  R('van_bench', '车载工作台', 'Van workbench', 3, item('nd_workbench'), { scrap: 150, components: 10 }, { minKm: 50 }),
-  // Ch.4 — 60–90 km (9 road)
+  R('moto_rack', '摩托车架', 'Motorcycle rack', 3, part('moto_rack'), { scrap: 80 }, { minKm: 20 }),
+  // Ch.4 — 26–36 km (9 road)
+  R('van_bench', '车载工作台', 'Van workbench', 4, item('nd_workbench'), { scrap: 150, components: 10 }),
   R('engine_kit', '引擎修理包', 'Engine repair kit', 4, item('nd_engine_kit'), { scrap: 60, components: 3 }),
   R('rad_big', '加大水箱', 'Big radiator', 4, part('rad_big'), { scrap: 95, components: 4 }),
   R('creel', '鱼篓', 'Creel', 4, item('fishing_creel'), { scrap: 30 }),
-  R('spoon', '亮片鱼饵', 'Spoon lure', 4, item('bait_spoon'), { scrap: 15 }, { minKm: 63 }),
-  R('fridge', '圆顶冰箱', 'Round-top fridge', 4, item('nd_fridge'), { scrap: 100, components: 12 }, { minKm: 65 }),
-  R('bat_house', '深循环大电瓶', 'Deep-cycle battery', 4, part('bat_house'), { scrap: 80, components: 10 }, { minKm: 68 }),
-  R('hitch_ball', '挂钩', 'Tow hitch', 4, part('hitch_ball'), { scrap: 40 }, { minKm: 68 }),
-  R('rod_swift', '「飞燕」碳素竿', 'Swift carbon rod', 4, item('rod_swift'), { scrap: 120, components: 6 }, { minKm: 76 }),
-  R('planter', '三槽种植箱', 'Planter box', 4, item('nd_planter'), { scrap: 60 }, { minKm: 78 }),
-  // Ch.5 — 90–125 km (8 road)
+  R('spoon', '亮片鱼饵', 'Spoon lure', 4, item('bait_spoon'), { scrap: 15 }, { minKm: 26 }),
+  R('rod_swift', '「飞燕」碳素竿', 'Swift carbon rod', 4, item('rod_swift'), { scrap: 120, components: 6 }, { minKm: 27 }),
+  R('fridge', '圆顶冰箱', 'Round-top fridge', 4, item('nd_fridge'), { scrap: 100, components: 12 }, { minKm: 29 }),
+  R('hitch_ball', '挂钩', 'Tow hitch', 4, part('hitch_ball'), { scrap: 40 }, { minKm: 29 }),
+  R('planter', '三槽种植箱', 'Planter box', 4, item('nd_planter'), { scrap: 60 }, { minKm: 30 }),
+  // Ch.5 — 36–48 km (9 road)
+  R('bat_house', '深循环大电瓶', 'Deep-cycle battery', 5, part('bat_house'), { scrap: 80, components: 10 }),
+  R('roof_solar', '车顶太阳能板', 'Solar panel', 5, part('roof_solar'), { scrap: 120, components: 15 }),
   R('charger', '电瓶充电器', 'Battery charger', 5, item('nd_charger'), { scrap: 40, components: 4 }),
   R('wheel_road', '普通车轮', 'Plain wheel', 5, { kind: 'part', part: 'rim_steel13', tire: 'tire_road' }, { scrap: 80 }),
-  R('van_recycler', '车载迷你回收机', 'Mini van recycler', 5, item('nd_recycler'), { scrap: 160, components: 14 }, { minKm: 92 }),
-  R('roof_solar', '车顶太阳能板', 'Solar panel', 5, part('roof_solar'), { scrap: 120, components: 15 }, { minKm: 95 }),
-  R('hob', '车载电磁炉', 'Induction hob', 5, item('kit_hob'), { scrap: 80, components: 8 }, { minKm: 98 }),
-  R('shovel', '铁锹', 'Shovel', 5, item('nd_shovel'), { scrap: 50 }, { minKm: 100 }),
-  R('rod_rack', '鱼竿架', 'Rod rack', 5, item('nd_rod_rack'), { scrap: 30 }, { minKm: 104 }),
-  R('rod_pro', '「镜心」专业竿', 'Mirrorheart pro rod', 5, item('rod_pro'), { scrap: 220, components: 14 }, { minKm: 110 }),
-  // Ch.6 — 125–150+ km (3 road)
-  R('metal_detector', '金属探测器', 'Metal detector', 6, item('nd_metal_detector'), { scrap: 110, components: 12 }, { minKm: 125 }),
-  R('locker', '双门储物柜', 'Cupboard', 6, item('nd_cabinet'), { scrap: 90 }, { minKm: 128 }),
-  R('rod_sea', '「镇海」海竿', 'Sea Anchor boat rod', 6, item('rod_sea'), { scrap: 350, components: 24 }, { minKm: 132 }),
+  R('van_recycler', '车载迷你回收机', 'Mini van recycler', 5, item('nd_recycler'), { scrap: 160, components: 14 }, { minKm: 37 }),
+  R('hob', '车载电磁炉', 'Induction hob', 5, item('kit_hob'), { scrap: 80, components: 8 }, { minKm: 38 }),
+  R('shovel', '铁锹', 'Shovel', 5, item('nd_shovel'), { scrap: 50 }, { minKm: 38 }),
+  R('rod_rack', '鱼竿架', 'Rod rack', 5, item('nd_rod_rack'), { scrap: 30 }, { minKm: 40 }),
+  R('rod_pro', '「镜心」专业竿', 'Mirrorheart pro rod', 5, item('rod_pro'), { scrap: 220, components: 14 }, { minKm: 41 }),
+  // Ch.6 — 48–60+ km (3 road)
+  R('metal_detector', '金属探测器', 'Metal detector', 6, item('nd_metal_detector'), { scrap: 110, components: 12 }, { minKm: 48 }),
+  R('locker', '双门储物柜', 'Cupboard', 6, item('nd_cabinet'), { scrap: 90 }, { minKm: 48 }),
+  R('rod_sea', '「镇海」海竿', 'Sea Anchor boat rod', 6, item('rod_sea'), { scrap: 350, components: 24 }, { minKm: 50 }),
   // Rare — 3rd lake lord chest (1)
   R('rod_heron', '「夜鹭」夜钓竿', 'Night Heron rod', 6, item('rod_heron'), { scrap: 280, components: 20 }, { rare: true }),
 ];
@@ -310,8 +353,8 @@ export function nextBlueprint(chapter: number, learned: ReadonlySet<string>, tak
   return null;
 }
 
-/** how far from a place a sheet it was found to have is not given at another (m): compressed to 6 km in Milestone 3 so Ch.1 tolerance slots work cleanly */
-export const SHEET_KEPT_M = 6_000;
+/** how far from a place a sheet it was found to have is not given at another (m): compressed to 3.5 km in World v10 so 0-60 km chapter tolerance slots recover missed sheets cleanly */
+export const SHEET_KEPT_M = 3_500;
 
 /**
  * The sheet one of the plan's blueprint places has for one who comes to it now (docs/V3/plan/finish.md §六 2). `kept`

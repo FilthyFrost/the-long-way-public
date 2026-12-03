@@ -36,12 +36,40 @@ import type { System } from '../../../../core/kernel/systems';
 import { blueprintOf } from '../../../../core/modcar/crafting';
 import { DIFFICULTY, difficultyOf } from '../../../../core/modcar/difficulty';
 import { DURABILITY_SPECS, drainDurability, durabilityOf, isBroken, rodCatchWearFraction } from '../../../../core/modcar/durability';
-import { countOf, itemDef, itemModelOf, newItem, putInside, takeInside, type ItemInstance } from '../../../../core/modcar/items';
+import { countOf, effectiveDecayOf, itemDef, itemModelOf, newItem, putInside, roomInside, setFreshRate, stampFresh, takeInside, type ItemInstance } from '../../../../core/modcar/items';
 import type { WeatherState } from '../../../../core/env/weather';
 import { againstOf, GOLD_AT, holdOf, LAND_AT, pullOf, RED_AT } from '../../../../core/v3/fishing/lite/fight';
 import { FISH, FISH_INDEX, kgOf } from '../../../../core/v3/fishing/lite/fish';
 import { BAITS, RODS } from '../../../../core/v3/fishing/lite/gear';
-import { BAIT_MAX_USES, baitOfItem, baitUsesLeft, canGoLive, CRATE, fishItem, fishOfItem, JUNK_ITEM, PANTRY_BAIT, ROD_CAT, rodOfItem, BOTTLE, SPOON_MAX_USES, TIER_STARS, wearBait, wearSpoonLure, type LiveBait } from '../../../../core/v3/fishing/lite/items';
+import {
+  BAIT_MAX_USES,
+  baitOfItem,
+  baitUsesLeft,
+  BOTTLE,
+  canGoLive,
+  CRATE,
+  CREEL,
+  CREEL_FULL_GROUND_HINT,
+  CREEL_FULL_HAND_HINT,
+  CREEL_FULL_HINT,
+  creelRejectReason,
+  fishItem,
+  fishOfItem,
+  GIANT_FISH_CREEL_HINT,
+  GIANT_FISH_GROUND_HINT,
+  isLargeFish,
+  JUNK_ITEM,
+  PANTRY_BAIT,
+  ROD_CAT,
+  rodOfItem,
+  SPOON_MAX_USES,
+  TIER_STARS,
+  wearBait,
+  wearSpoonLure,
+  type LiveBait,
+} from '../../../../core/v3/fishing/lite/items';
+import { WILD_FRESH_TABLES, WILD_SEA_TABLE, WILD_STEP, wildWaterTable } from '../../../../core/v3/fishing/waters';
+import { CREEL_FLOOR } from '../../../../core/v3/nd/store';
 import { bottleNote, crateContents, found, newLog, rigOf, settle, type FishLog, type Hook } from '../../../../core/v3/fishing/lite/log';
 import { Pond, PondShape } from '../../../../core/v3/fishing/lite/pond';
 import { fullMoon, skyMoment } from '../../../../core/v3/fishing/lite/progress';
@@ -184,6 +212,8 @@ interface Flying {
   yaw: number;
   obj: THREE.Object3D | null;
   big: boolean;
+  /** true when the caller already displayed the creel/hands-full toast for this dropped item */
+  notified?: boolean;
 }
 
 /** the fish on the line as it is seen fighting at the surface: its bending body, and what it is doing for the eye */
@@ -316,6 +346,10 @@ export class Fishing implements System<GameContext> {
   /** the weather drawn towards a water's moment: the dials' own function first (env.tune), then this */
   private prevTune: ((w: WeatherState) => void) | null = null;
   private skyTuned = false;
+  private moonOverridden = false;
+  private moonOwned = false;
+  private moonClock: { moonOverride: number | null } | null = null;
+  private prevMoonOverride: number | null = null;
   private readonly tuneFn = (w: WeatherState): void => {
     this.prevTune?.(w);
     if (this.momentNow && this.spot >= 0) this.shapeWeather(w);
@@ -362,18 +396,28 @@ export class Fishing implements System<GameContext> {
   };
 
   /**
-   * a fish caught: the right button puts a small one onto the rod's hook alive (the same rod a bait would go onto); Q
-   * with water ahead lets it go back in (no water there: the hands' own put-down)
+   * a fish caught: the right button puts a small one onto the rod's hook alive (the same rod a bait would go onto);
+   * Q aimed at a creel rejects oversized giant fish (`carry === 'large'`) with a clear Q/R prompt and rejects a 6th
+   * fish on a full open creel (5-fish cap); Q with water ahead lets a small/medium fish go back in (large fish keep
+   * normal Q drop/throw so catching a giant fish on a jetty never accidentally releases it when pressing Q).
    */
   readonly fishUse: HeldUse = {
     buttons: (it, slot, b) => (b.takeEdge && this.liveOnHook(it, slot) ? 2 : 0),
-    takesQ: (it) => fishOfItem(it.item) >= 0 && this.waterNear(),
-    drop: (it, slot) => this.fishBack(it, slot),
+    takesQ: (it) => {
+      if (fishOfItem(it.item) < 0) return false;
+      if (this.creelQReject(it)) return true;
+      if (isLargeFish(it)) return false;
+      return !this.aimedContainer(this.ctx) && this.waterNear();
+    },
+    drop: (it, slot) => this.fishDrop(it, slot),
     keys: (it, slot, out) => {
       const i = fishOfItem(it.item);
       if (i >= 0 && canGoLive(i) && this.targetRod(slot) >= 0) out.push({ keys: F, text: '当活饵' });
       else if (itemDef(it.item).eat) out.push({ keys: F, text: '生吃' });
-      if (i >= 0 && this.waterNear()) out.push({ keys: ['Q'], text: '放回水里' });
+      if (i < 0) return;
+      const rej = this.creelQReject(it);
+      if (rej) out.push({ keys: ['Q'], text: '放进鱼篓', off: true, why: rej.why });
+      else if (!isLargeFish(it) && !this.aimedContainer(this.ctx) && this.waterNear()) out.push({ keys: ['Q'], text: '放回水里' });
     },
   };
 
@@ -391,18 +435,21 @@ export class Fishing implements System<GameContext> {
   // ================================================================ the frame
 
   setup(ctx: GameContext): void {
+    this.releaseMoonOverride();
     this.ctx = ctx;
     if (typeof location !== 'undefined') {
       const f = new URLSearchParams(location.search).get('fish');
       if (f !== null && /^\d+$/.test(f)) this.wantSpot = Math.min(SPOTS.length - 1, Number(f));
     }
     ctx.events.on('game:new', () => {
+      this.releaseMoonOverride();
       this.log = newLog();
       this.ponds.clear();
     });
   }
 
   init(ctx: GameContext): void {
+    if (this.moonOverridden && this.moonClock !== ctx.env?.clock) this.releaseMoonOverride();
     this.ctx = ctx;
     if (typeof document === 'undefined') return;
     this.rod = new RodView();
@@ -586,6 +633,7 @@ export class Fishing implements System<GameContext> {
   }
 
   dispose(): void {
+    this.releaseMoonOverride();
     FISH_HUSH.length = 0;
     this.journal?.dispose();
     this.journal = null;
@@ -702,7 +750,7 @@ export class Fishing implements System<GameContext> {
     const st: Stand = { spot: -1, x: w.x, y: w.y, z: w.z, fx, fz, rx: -fz, rz: fx, level: Number.isFinite(lv) ? lv : w.y - 0.6, shape: new PondShape(() => -1) };
     let pond: Pond;
     if (kind > 0) {
-      const table = kind === 3 ? 7 : FRESH[Math.max(0, Math.min(FRESH.length - 1, Math.floor(world.spine.sAtX(w.x) / WILD_STEP)))];
+      const table = wildWaterTable(world.spine.sAtX(w.x), kind);
       const key = `${table}:${Math.round(w.x / 80)},${Math.round(w.z / 80)}`;
       st.shape = new PondShape((x, z) => waterDepth(world, st.x + st.fx * z + st.rx * x, st.z + st.fz * z + st.rz * x));
       pond = new Pond(table, st.shape);
@@ -1014,7 +1062,34 @@ export class Fishing implements System<GameContext> {
   private rodKeys(it: ItemInstance, out: Action[]): void {
     const s = this.session;
     if (this.holding && this.rodUid === it.uid) {
-      out.push({ keys: E, text: '放进鱼篓' }, { keys: ['Q'], text: '放回水里' });
+      const heldFish = this.holding.item;
+      const slots = this.ctx?.player?.slots;
+      let hasFreeSlot = false;
+      let hasCreel = false;
+      let creelRoom = false;
+      if (Array.isArray(slots)) {
+        const large = isLargeFish(heldFish);
+        const now = large ? 0 : itemNow();
+        for (let i = 0; i < slots.length; i++) {
+          const sl = slots[i];
+          if (!sl) {
+            hasFreeSlot = true;
+          } else if (!large && sl.kind === 'item' && sl.item.item === CREEL) {
+            hasCreel = true;
+            if (!creelRoom && roomInside(sl.item, heldFish, now) > 0) creelRoom = true;
+          }
+        }
+      }
+      let keepText: string;
+      if (isLargeFish(heldFish)) {
+        keepText = hasFreeSlot ? '拿到手里' : '放到脚边';
+      } else if (creelRoom) {
+        keepText = '放进鱼篓';
+      } else {
+        const canHold = hasFreeSlot || (this.ctx?.player?.roomFor?.({ kind: 'item', item: heldFish }) ?? 0) > 0;
+        keepText = hasCreel ? (canHold ? '收起（鱼篓已满）' : '放到脚边（鱼篓已满）') : canHold ? '收起' : '放到脚边';
+      }
+      out.push({ keys: E, text: keepText }, { keys: ['Q'], text: '放回水里' });
       if (canGoLive(this.holding.fish)) out.push({ keys: F, text: '当活饵' });
       return;
     }
@@ -1052,6 +1127,135 @@ export class Fishing implements System<GameContext> {
       this.nearIs = !!this.waterAhead(ctx, this.nearV);
     }
     return this.nearIs;
+  }
+
+  private readonly creelM4 = new THREE.Matrix4();
+  private readonly creelRo = new THREE.Vector3();
+  private readonly creelRd = new THREE.Vector3();
+
+  /** all fishing creels currently carried in the player's hotbar slots */
+  private carriedCreels(ctx: GameContext | null): ItemInstance[] {
+    const slots = ctx?.player?.slots;
+    if (!Array.isArray(slots)) return [];
+    const out: ItemInstance[] = [];
+    for (let i = 0; i < slots.length; i++) {
+      const h = slots[i];
+      if (h?.kind === 'item' && h.item.item === CREEL) out.push(h.item);
+    }
+    return out;
+  }
+
+  /**
+   * The fishing creel currently under the player's crosshair: loose body, hinged lid, item inside, OR ray entering
+   * the empty open cavity from above (matching `NdStore.aimedOpenBoard` for `CREEL_FLOOR`). Zero-alloc.
+   */
+  private aimedCreel(ctx: GameContext | null): ItemInstance | null {
+    const t = ctx?.player?.target as { kind?: string; loose?: Loose; device?: { id?: string; loose?: Loose } } | null | undefined;
+    if (t) {
+      if (t.kind === 'loose' && t.loose?.item?.item === CREEL) return t.loose.item;
+      if (t.kind === 'device' && t.device) {
+        if (t.device.loose?.item?.item === CREEL) return t.device.loose.item;
+        const id = t.device.id ?? '';
+        const m = /^(?:lids|nd-store):([^:]+)/.exec(id);
+        if (m) {
+          const list = ctx?.loose?.list;
+          if (list) {
+            for (let i = 0; i < list.length; i++) {
+              if (list[i].uid === m[1] && list[i].item?.item === CREEL) return list[i].item!;
+            }
+          }
+        }
+      }
+    }
+    // Ray-check empty open creel cavities (`state.open` contains 'LID') within reach
+    const list = ctx?.loose?.list;
+    const eye = ctx?.player?.eye;
+    const dir = ctx?.player?.dir;
+    if (!list || !eye || !dir) return null;
+    const o = ctx.core?.origin;
+    const ox = o?.x ?? 0;
+    const oy = o?.y ?? 0;
+    const oz = o?.z ?? 0;
+    let best: ItemInstance | null = null;
+    let bestT = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const l = list[i];
+      const it = l.item;
+      if (!it || it.item !== CREEL || !isCreelOpen(it)) continue;
+      const dx = l.x - eye.x;
+      const dz = l.z - eye.z;
+      if (dx * dx + dz * dz > 16) continue;
+      // Use loaded model matrixWorld when in live scene; fall back to analytical (x, y, z, yaw) when headless
+      let model: THREE.Object3D | null = null;
+      const obj = l.obj;
+      if (obj && obj.parent && obj.children.length > 0) {
+        for (let ci = obj.children.length - 1; ci >= 0; ci--) {
+          if (obj.children[ci].name !== 'nd:extra') {
+            model = obj.children[ci];
+            break;
+          }
+        }
+      }
+      if (model) {
+        model.updateWorldMatrix(true, false);
+        this.creelM4.copy(model.matrixWorld).invert();
+        this.creelRo.set(eye.x - ox, eye.y - oy, eye.z - oz).applyMatrix4(this.creelM4);
+        this.creelRd.set(dir.x, dir.y, dir.z).transformDirection(this.creelM4);
+      } else {
+        const c = Math.cos(l.yaw);
+        const s = Math.sin(l.yaw);
+        const rx = eye.x - l.x;
+        const rz = eye.z - l.z;
+        this.creelRo.set(rx * c + rz * s, eye.y - l.y, -rx * s + rz * c);
+        this.creelRd.set(dir.x * c + dir.z * s, dir.y, -dir.x * s + dir.z * c);
+      }
+      const hitT = enterCreelTop(this.creelRo, this.creelRd);
+      if (hitT >= 0 && hitT < bestT) {
+        bestT = hitT;
+        best = it;
+      }
+    }
+    return best;
+  }
+
+  /** Whether pressing Q while holding `it` must be rejected by an aimed fishing creel (oversized or open 5/5 full). */
+  private creelQReject(it: ItemInstance): typeof REJ_CREEL_LARGE | typeof REJ_CREEL_FULL | null {
+    const creel = this.aimedCreel(this.ctx);
+    if (!creel) return null;
+    const reason = creelRejectReason(creel, it);
+    if (reason === 'too_large') return REJ_CREEL_LARGE;
+    if (reason === 'full' && isCreelOpen(creel)) return REJ_CREEL_FULL;
+    return null;
+  }
+
+  /** true when the player is aiming at a creel or any open physical container that accepts Q-stowing */
+  private aimedContainer(ctx: GameContext | null): boolean {
+    if (!ctx?.player) return false;
+    if (this.aimedCreel(ctx)) return true;
+    return !!ctx.player.shelver?.word?.(ctx.player.target);
+  }
+
+  /**
+   * Q with a fish in the hands:
+   * - If aimed at a creel (body, lid, item inside, or empty open cavity): reject oversized giant fish (`carry === 'large'`)
+   *   with `GIANT_FISH_CREEL_HINT` and reject a 6th fish on a full open creel with `CREEL_FULL_HINT` (keeping fish in hand);
+   *   let fitting small/medium fish pass through to NdStore's open-creel stow instead of releasing into water behind it.
+   * - Otherwise for `large` fish: return false so normal Q drop/throw runs (never insta-releasing a freshly caught giant
+   *   fish on a jetty right after prompting "按 Q 扔出或按 R 摆放"); tossing into water still releases via `lookForReleased`.
+   * - For small/medium fish facing water (not aiming at a container): release back into water via `fishBack`.
+   */
+  private fishDrop(it: ItemInstance, slot: number): boolean {
+    const ctx = this.ctx;
+    if (!ctx || fishOfItem(it.item) < 0) return false;
+    const rej = this.creelQReject(it);
+    if (rej) {
+      if (rej.reason === 'too_large') announce(ctx, rej.hint, 3.6);
+      ctx.player.flashWhy?.(rej.hint);
+      return true;
+    }
+    if (this.aimedContainer(ctx)) return false;
+    if (isLargeFish(it)) return false;
+    return this.fishBack(it, slot);
   }
 
   /** Q with a fish in the hands and water ahead: it goes back in (kernel/heldUse.ts drop); no water: the hands' own put-down */
@@ -1511,28 +1715,24 @@ export class Fishing implements System<GameContext> {
       const wearFrac = rodCatchWearFraction(rod.item, def.tier, rodOverTier(rod.item, def.tier));
       const drain = drainDurability(rod, wearFrac, wearKOf(ctx));
       if (drain.depletedNow || drain.left <= 0) {
-        // 1. Finish awarding the caught fish first (creel/hand, else swung onto jetty/bank at feet)
-        const left = ctx.player.receive({ kind: 'item', item });
-        if (left > 0) this.throwDown(ctx, item, from, 0.55, false);
-        else ctx.sound('pickup', 0.3);
-        // 2. Cleanly exit the fishing session
+        // 1. Cleanly exit the fishing session and free the broken rod's slot first (so a giant fish can land in hand)
         this.holding = null;
         this.hold?.end();
         s.done();
-        // 3. Verify the rod's exact slot index before clearing it
         const pl = ctx.player;
         let rodSlotIdx = pl.slots[pl.sel]?.kind === 'item' && (pl.slots[pl.sel] as { kind: 'item'; item: ItemInstance }).item === rod ? pl.sel : -1;
         if (rodSlotIdx < 0) rodSlotIdx = pl.slots.findIndex((sl) => sl?.kind === 'item' && sl.item.uid === rod.uid);
         if (rodSlotIdx >= 0) pl.slots[rodSlotIdx] = null;
         this.rodUid = '';
         if (this.heldRodUid === rod.uid) this.heldRodUid = '';
-        // 4. Rod-snap animation + 3D splinters + SFX + toast
+        // 2. Rod-snap animation + 3D splinters + SFX
         this.rod?.snap();
         this.shake.kick(1.8, 0, 1);
         this.sounds.play('snap', 1.0);
         ctx.sound('tool_worn', 0.9);
         this.spawnRodSnapShards(ctx, itemDef(rod.item).paint);
-        announce(ctx, '鱼竿咔嚓折断了！', 3.2);
+        // 3. Award the caught fish enforcing 5-fish creel cap & large-fish rejection + combined rod-break toast
+        this.stowCaughtFish(ctx, item, from, { heldDrop: false, prefix: '鱼竿咔嚓折断了！' });
         return;
       }
     }
@@ -1617,11 +1817,12 @@ export class Fishing implements System<GameContext> {
   }
 
   /** a thing swung (or dropped) from `from` (render space) down beside one's feet, where it lies (a fish flopping) */
-  private throwDown(ctx: GameContext, item: ItemInstance, from: THREE.Vector3, dur: number, held: boolean): void {
+  private throwDown(ctx: GameContext, item: ItemInstance, from: THREE.Vector3, dur: number, held: boolean, notified = false): void {
     const to = this.landingSpot(ctx);
-    const o = ctx.core.origin;
+    const o = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
     const big = itemDef(item.item).carry !== 'small';
-    this.flying.push({ item, from: from.clone(), to: new THREE.Vector3(to.x - o.x, to.y - o.y, to.z - o.z), t: 0, dur, yaw: ctx.player.walker.heading + Math.PI / 2, obj: null, big: big && !held });
+    this.flying.push({ item, from: from.clone(), to: new THREE.Vector3(to.x - o.x, to.y - o.y, to.z - o.z), t: 0, dur, yaw: ctx.player.walker.heading + Math.PI / 2, obj: null, big: big && !held, notified });
+    if (typeof document === 'undefined') return;
     const fl = this.flying[this.flying.length - 1];
     void itemGlb(itemModelOf(item)).then((m) => {
       if (!m || !this.flying.includes(fl)) return;
@@ -1672,25 +1873,109 @@ export class Fishing implements System<GameContext> {
       if (waterDepth(world, x, z) < 0.3) continue;
       const level = waterLevel(world, x, z);
       if (!Number.isFinite(level)) continue;
-      const o = ctx.core.origin;
+      const o = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
       return out.set(x - o.x, level - o.y, z - o.z);
     }
     return null;
   }
 
-  /** E: into the creel (or a free hand); no room, down at one's feet */
-  private keepHeld(ctx: GameContext): void {
-    const h = this.holding!;
-    const left = ctx.player.receive({ kind: 'item', item: h.item });
-    this.holding = null;
-    if (left > 0) {
-      this.dropHeldThing(ctx, h.item);
-      this.tip('toobig', '鱼篓装不下，放在脚边了', 3);
-    } else {
+  /**
+   * Stow a caught fish following D7 rules:
+   * - Oversized/giant fish (`carry === 'large'`, e.g. giant fish & Lake Lords) are rejected from any creel, handed
+   *   directly into a free hand slot (selected so Q throws / R places right away), or dropped safely at feet when all
+   *   slots are full, with a clear Chinese Q/R hint.
+   * - Small/medium fish try carried creels first (enforcing the 5-fish cap, 25 kg limit, and 0.35× decay), then fall
+   *   back to a free slot / other carried container, or drop safely at feet with a clear creel-full hint.
+   */
+  stowCaughtFish(
+    ctx: GameContext,
+    item: ItemInstance,
+    dropFrom: THREE.Vector3 | null = null,
+    opts: { heldDrop?: boolean; prefix?: string } = {},
+  ): 'creel' | 'hand' | 'ground' {
+    const p = ctx.player;
+    const now = itemNow();
+    const prefix = opts.prefix ?? '';
+    const isFish = fishOfItem(item.item) >= 0;
+    const dropAtFeet = (): void => {
+      if (opts.heldDrop || !dropFrom) this.dropHeldThing(ctx, item, true);
+      else this.throwDown(ctx, item, dropFrom, 0.55, false, true);
+    };
+
+    if (isLargeFish(item)) {
+      const slots = p.slots;
+      let freeIdx = -1;
+      if (Array.isArray(slots)) {
+        const existing = slots.findIndex((sl) => sl?.kind === 'item' && sl.item === item);
+        if (existing >= 0) {
+          p.select?.(existing);
+          return 'hand';
+        }
+        if (p.sel >= 0 && p.sel < slots.length && !slots[p.sel]) freeIdx = p.sel;
+        else freeIdx = slots.findIndex((sl) => !sl);
+      }
+      if (freeIdx >= 0) {
+        stampFresh(item, now);
+        setFreshRate(item, now, effectiveDecayOf(null));
+        slots[freeIdx] = { kind: 'item', item };
+        const switched = freeIdx !== p.sel;
+        p.select?.(freeIdx);
+        if (!switched || !p.select) ctx.sound('pickup', 0.3);
+        this.sounds.play('splash', 0.35);
+        announce(ctx, `${prefix}${GIANT_FISH_CREEL_HINT}`, 3.8);
+        p.flashWhy?.(GIANT_FISH_CREEL_HINT);
+        return 'hand';
+      }
+      dropAtFeet();
+      announce(ctx, `${prefix}${GIANT_FISH_GROUND_HINT}`, 3.8);
+      p.flashWhy?.(GIANT_FISH_GROUND_HINT);
+      return 'ground';
+    }
+
+    const creels = isFish ? this.carriedCreels(ctx) : [];
+    const hasCreel = creels.length > 0;
+    for (let i = 0; i < creels.length; i++) {
+      if (putInside(creels[i], item, now) <= 0) {
+        ctx.sound('pickup', 0.3);
+        this.sounds.play('splash', 0.35);
+        if (prefix) announce(ctx, prefix, 3.2);
+        return 'creel';
+      }
+    }
+
+    const left = p.receive({ kind: 'item', item });
+    if (left <= 0) {
       ctx.sound('pickup', 0.3);
       this.sounds.play('splash', 0.35);
-      this.hold?.end();
+      if (hasCreel) {
+        const slots = Array.isArray(p.slots) ? p.slots : [];
+        const inSlot = slots.some((sl) => sl?.kind === 'item' && sl.item === item);
+        let msg = CREEL_FULL_HAND_HINT;
+        if (!inSlot) {
+          const box = slots.find((sl) => sl?.kind === 'item' && sl.item.inside?.includes(item));
+          if (box && box.kind === 'item') msg = `鱼篓已满（最多 5 条），已放入${itemDef(box.item.item).name.zh}`;
+        }
+        announce(ctx, `${prefix}${msg}`, 2.8);
+        p.flashWhy?.(msg);
+      } else if (prefix) {
+        announce(ctx, prefix, 3.2);
+      }
+      return 'hand';
     }
+
+    dropAtFeet();
+    const groundMsg = hasCreel ? CREEL_FULL_GROUND_HINT : isFish ? '手满了，鱼已放在脚边' : '手满了，已放在脚边';
+    announce(ctx, `${prefix}${groundMsg}`, 3.0);
+    p.flashWhy?.(groundMsg);
+    return 'ground';
+  }
+
+  /** E / LMB: into a carried creel (<= 5 small/medium fish), into hand (giant fish / creel full), or down at one's feet */
+  private keepHeld(ctx: GameContext): void {
+    const h = this.holding!;
+    this.holding = null;
+    const where = this.stowCaughtFish(ctx, h.item, null, { heldDrop: true });
+    if (where !== 'ground') this.hold?.end();
     this.session?.done();
   }
 
@@ -1737,12 +2022,19 @@ export class Fishing implements System<GameContext> {
     this.dropHeldThing(ctx, h.item);
   }
 
-  private dropHeldThing(ctx: GameContext, item: ItemInstance): void {
-    const cam = ctx.core.camera;
-    cam.updateMatrixWorld();
-    const from = new THREE.Vector3(0, -0.25, -0.45).applyMatrix4(cam.matrixWorld);
+  private dropHeldThing(ctx: GameContext, item: ItemInstance, notified = false): void {
+    const cam = ctx.core?.camera;
+    let from: THREE.Vector3;
+    if (cam) {
+      cam.updateMatrixWorld();
+      from = new THREE.Vector3(0, -0.25, -0.45).applyMatrix4(cam.matrixWorld);
+    } else {
+      const w = ctx.player.walker;
+      const o = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
+      from = new THREE.Vector3(w.x - o.x, w.y + 1.2 - o.y, w.z - o.z);
+    }
     this.hold?.end();
-    this.throwDown(ctx, item, from, 0.35, true);
+    this.throwDown(ctx, item, from, 0.35, true, notified);
   }
 
   /** a fish put back into the water: counted, and said */
@@ -1822,14 +2114,17 @@ export class Fishing implements System<GameContext> {
       if (fl.t < fl.dur) continue;
       this.flying.splice(i, 1);
       fl.obj?.removeFromParent();
-      const o = ctx.core.origin;
+      const o = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
       const l = ctx.loose.addItem(fl.item, fl.to.x + o.x, fl.to.y + o.y, fl.to.z + o.z, fl.yaw);
       ctx.loose.drop(l);
       this.thrown.add(l.uid);
       ctx.sound('putdown', fl.big ? 4 : 0.6);
       if (fishOfItem(fl.item.item) >= 0) this.flops.push({ loose: l, t: 0, dur: fl.big ? 3.4 : 2.6, phase: Math.random() * 6, k: fl.big ? 0.55 : 1 });
-      // (too big for the creel and both hands full: nothing would show it why the mark passes it by)
-      if (ctx.player.roomFor({ kind: 'item', item: fl.item }) <= 0) this.tip('toobig', '太大了，鱼篓装不下', 3);
+      // (too big for the creel or creel/hands full: explain clearly when not already announced on stow)
+      if (!fl.notified && fishOfItem(fl.item.item) >= 0 && ctx.player.roomFor({ kind: 'item', item: fl.item }) <= 0) {
+        if (isLargeFish(fl.item)) announce(ctx, GIANT_FISH_GROUND_HINT, 3.6);
+        else announce(ctx, this.carriedCreels(ctx).length > 0 ? CREEL_FULL_GROUND_HINT : '手满了，鱼已放在脚边', 2.8);
+      }
     }
   }
 
@@ -1847,7 +2142,7 @@ export class Fishing implements System<GameContext> {
       const level = waterLevel(world, l.x, l.z);
       if (!Number.isFinite(level) || l.y > level - 0.05 || waterDepth(world, l.x, l.z) < 0.2) continue;
       ctx.loose.remove(l);
-      const o = ctx.core.origin;
+      const o = ctx.core?.origin ?? { x: 0, y: 0, z: 0 };
       this.signs?.splash(l.x - o.x, level - o.y, l.z - o.z, 0.5);
       this.signs?.ring(l.x - o.x, level - o.y, l.z - o.z, 1.2, 1.6);
       this.sounds.play('splash', 0.7);
@@ -1913,8 +2208,40 @@ export class Fishing implements System<GameContext> {
       env.skyTune = null;
       this.skyTuned = false;
     }
-    // the crater's full moon
-    env.clock.moonOverride = this.spot === 9 && this.cond.events.has('fullmoon') ? 0.5 : null;
+    // the crater's full moon (only override while spot-9 fullmoon is active; never clobber external ?moon=/__rtSky.setMoon)
+    const clock = env.clock;
+    if (clock) {
+      if (this.moonClock && this.moonClock !== clock) this.releaseMoonOverride();
+      const wantMoon = this.spot === 9 && this.cond.events.has('fullmoon');
+      if (wantMoon) {
+        if (!this.moonOverridden) {
+          this.moonClock = clock;
+          this.moonOverridden = true;
+          if (clock.moonOverride !== 0.5) {
+            this.prevMoonOverride = clock.moonOverride ?? null;
+            clock.moonOverride = 0.5;
+            this.moonOwned = true;
+          }
+        } else if (this.moonOwned && clock.moonOverride !== 0.5) {
+          this.moonOwned = false;
+          this.prevMoonOverride = null;
+        }
+      } else if (this.moonOverridden) {
+        this.releaseMoonOverride();
+      }
+    } else if (this.moonOverridden) {
+      this.releaseMoonOverride();
+    }
+  }
+
+  private releaseMoonOverride(): void {
+    if (this.moonOwned && this.moonClock && this.moonClock.moonOverride === 0.5) {
+      this.moonClock.moonOverride = this.prevMoonOverride;
+    }
+    this.moonOverridden = false;
+    this.moonOwned = false;
+    this.moonClock = null;
+    this.prevMoonOverride = null;
   }
 
   /** the weather of a water's moment, drawn towards it (from the first build: docs/V3/nodes/F2-fishing-lite.md §5) */
@@ -2523,7 +2850,7 @@ export class Fishing implements System<GameContext> {
     const baitInst = maxU ? newItem(bait, { state: { baitUses: Math.min(maxU, Math.max(1, n)) } }) : newItem(bait);
     putInside(rod, baitInst, itemNow());
     ctx.player.receive({ kind: 'item', item: rod });
-    ctx.player.receive({ kind: 'item', item: newItem('fishing_creel') });
+    ctx.player.receive({ kind: 'item', item: newItem(CREEL) });
     const i = ctx.player.slots.findIndex((h) => h?.kind === 'item' && h.item === rod);
     if (i >= 0) ctx.player.select(i);
   }
@@ -2607,9 +2934,85 @@ export class Fishing implements System<GameContext> {
 
 const NO_SHADOWS: ShadowSpec[] = [];
 
-/** the waters of the ten inland, in their order: a wild lake's fish by how far down the road it lies, one every WILD_STEP m */
-const FRESH: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 8, 9];
-const WILD_STEP = 30_000;
+const REJ_CREEL_LARGE = Object.freeze({ reason: 'too_large' as const, hint: GIANT_FISH_CREEL_HINT, why: '鱼太大装不进鱼篓' });
+const REJ_CREEL_FULL = Object.freeze({ reason: 'full' as const, hint: CREEL_FULL_HINT, why: CREEL_FULL_HINT });
+const CREEL_REACH = 2.8;
+const CREEL_BOARD = CREEL_FLOOR[0];
+const CREEL_Y_HI = CREEL_BOARD.y + CREEL_BOARD.clear;
+
+function isCreelOpen(creel: ItemInstance): boolean {
+  return !!creel.state?.open?.includes('LID');
+}
+
+/** Ray-vs-open-creel top-entry cavity test in the creel's model frame (matches NdStore.enterRoom for from==='top'). */
+function enterCreelTop(ro: THREE.Vector3, rd: THREE.Vector3): number {
+  let t0 = -Infinity;
+  let t1 = Infinity;
+  let axis = -1;
+  let side = 0;
+  if (Math.abs(rd.x) < 1e-9) {
+    if (ro.x < CREEL_BOARD.x[0] || ro.x > CREEL_BOARD.x[1]) return -1;
+  } else {
+    let a = (CREEL_BOARD.x[0] - ro.x) / rd.x;
+    let b = (CREEL_BOARD.x[1] - ro.x) / rd.x;
+    let s = -1;
+    if (a > b) {
+      const tmp = a;
+      a = b;
+      b = tmp;
+      s = 1;
+    }
+    if (a > t0) {
+      t0 = a;
+      axis = 0;
+      side = s;
+    }
+    if (b < t1) t1 = b;
+  }
+  if (Math.abs(rd.y) < 1e-9) {
+    if (ro.y < CREEL_BOARD.y || ro.y > CREEL_Y_HI) return -1;
+  } else {
+    let a = (CREEL_BOARD.y - ro.y) / rd.y;
+    let b = (CREEL_Y_HI - ro.y) / rd.y;
+    let s = -1;
+    if (a > b) {
+      const tmp = a;
+      a = b;
+      b = tmp;
+      s = 1;
+    }
+    if (a > t0) {
+      t0 = a;
+      axis = 1;
+      side = s;
+    }
+    if (b < t1) t1 = b;
+  }
+  if (Math.abs(rd.z) < 1e-9) {
+    if (ro.z < CREEL_BOARD.z[0] || ro.z > CREEL_BOARD.z[1]) return -1;
+  } else {
+    let a = (CREEL_BOARD.z[0] - ro.z) / rd.z;
+    let b = (CREEL_BOARD.z[1] - ro.z) / rd.z;
+    let s = -1;
+    if (a > b) {
+      const tmp = a;
+      a = b;
+      b = tmp;
+      s = 1;
+    }
+    if (a > t0) {
+      t0 = a;
+      axis = 2;
+      side = s;
+    }
+    if (b < t1) t1 = b;
+  }
+  if (!(t1 > t0) || t0 < 0 || t0 > CREEL_REACH) return -1;
+  return axis === 1 && side > 0 ? t0 : -1;
+}
+
+/** re-exported from core/v3/fishing/waters.ts: wild freshwater fish table progression (WILD_STEP = 7_500 m, 0–60 km) */
+export { WILD_FRESH_TABLES, WILD_SEA_TABLE, WILD_STEP, wildWaterTable };
 
 /** a length (cm) as said: "48 厘米", "1.2 米" */
 export function fmtCm(cm: number): string {

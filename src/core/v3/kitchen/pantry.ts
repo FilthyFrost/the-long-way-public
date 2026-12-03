@@ -18,7 +18,7 @@ export interface Food {
   readonly star: number;
   /** base food points of one portion when raw/in-pot */
   readonly food: number;
-  /** safe to eat without heat (false = raw meat/seafood/egg/uncooked grain; still emergency-edible) */
+  /** safe to toss in an unheated mixing bowl without heat (false = raw meat/seafood/egg/uncooked grain; eating raw unmixed ingredients directly still triggers D3 unless in RAW_EXEMPT_IDS) */
   readonly raw: boolean;
   readonly tags: readonly string[];
   readonly from: readonly Source[];

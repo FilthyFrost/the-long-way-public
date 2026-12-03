@@ -26,6 +26,7 @@ import { getActiveKeybinds } from '../keybinds';
 import type { EquipStudio } from './equipStudio';
 import { itemLabel } from './itemInfo';
 import { HEADLAMP_RELOAD_BELOW, type Held } from './player';
+import { playUiSfx } from './uiAudio';
 
 export type EquipSlotId = WearSlot | 'pack' | 'lamp';
 
@@ -375,11 +376,13 @@ export class EquipUi {
       const tabBtn = target.closest('[data-tab]') as HTMLElement | null;
       if (tabBtn) {
         e.stopPropagation();
+        playUiSfx('ui_tab');
         this.host.selectTab(tabBtn.dataset.tab as 'equip' | 'cargo' | 'car');
         return;
       }
       if (target.closest('[data-close]')) {
         e.stopPropagation();
+        playUiSfx('ui_close');
         this.host.close();
         return;
       }
@@ -502,14 +505,17 @@ export class EquipUi {
         : null;
     const res = this.host.equipSlot(index);
     if (res.ok) {
+      playUiSfx('ui_confirm');
       if (targetSlot) this.triggerPop(targetSlot);
       if (res.kind === 'pack') this.host.studio.peekBack();
       if (res.kind === 'reload_lamp') this.host.say('头灯已换上新电池（100%）', 2.0);
       this.lastKey = '';
     } else if (res.reason === 'pack_occupied') {
+      playUiSfx('ui_error');
       this.triggerPackWarn();
       this.host.say('先把多余背包格里的东西移出或右键丢弃，再更换小背包。', 2.6);
     } else if (res.reason === 'lamp_full') {
+      playUiSfx('ui_error');
       this.host.say('头灯电量已满。', 1.8);
     }
   }
@@ -517,12 +523,15 @@ export class EquipUi {
   private tryUnequip(slot: EquipSlotId, toGround: boolean): void {
     const res = toGround ? this.host.unequipToGround(slot) : this.host.unequipToHand(slot);
     if (res.ok) {
+      playUiSfx('ui_click');
       this.triggerPop(slot);
       this.lastKey = '';
     } else if (res.reason === 'pack_occupied') {
+      playUiSfx('ui_error');
       this.triggerPackWarn();
       this.host.say('背包格里还有物品！可右键点击底部背包格丢到地上清空后再卸下。', 2.8);
     } else if (res.reason === 'hands_full') {
+      playUiSfx('ui_error');
       this.host.say('手上和快捷栏已满！可右键点击该装备槽直接脱到地上。', 2.6);
     }
   }

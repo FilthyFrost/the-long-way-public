@@ -163,7 +163,15 @@ export const V9_STAGE1_MAX_M = 20_000;
 export const V9_STAGE2_MAX_M = 40_000;
 export const V9_STAGE3_FULL_M = 50_000;
 
-/** Stage 1 (0–20 km) suppressed severe/extreme event kinds in worldVersion >= 9 */
+/** V10 decoupled thermal safety envelope boundaries (m) */
+export const V10_STAGE1_MAX_M = 4_000;
+export const V10_STAGE2_MAX_M = 15_000;
+export const V10_STAGE3_MAX_M = 28_000;
+export const V10_STAGE3_FULL_M = 29_000;
+/** Smooth distance ramp width (m) at V10 stage boundaries so continuous driving/backtracking never snaps temperature or snow */
+const V10_RAMP_M = 800;
+
+/** Stage 1 (0–20 km in v9; 0–4 km in v10) suppressed severe/extreme event kinds */
 const V9_STAGE1_SUPPRESSED: ReadonlySet<WeatherKind> = new Set([
   'blizzard',
   'sandstorm',
@@ -198,6 +206,33 @@ export function gateV9Temp(temp: number, roadS: number): number {
   if (s < V9_STAGE3_FULL_M) {
     const u = smoothstep(V9_STAGE2_MAX_M, V9_STAGE3_FULL_M, s);
     return lerp(clamp(temp, 4, 33), temp, u);
+  }
+  return temp;
+}
+
+/**
+ * V10 decoupled thermal safety envelope: visual biome is 100% random from 0 km, while ambient temperature is
+ * clamped by road distance s with C1 smoothstep transitions at stage boundaries so driving forward or back never snaps:
+ * - 0 .. 4 km:     strictly [10, 26]°C (no blizzard/sandstorm/severe storms)
+ * - 4 .. 15 km:    strictly [2, 34]°C  (ramps smoothly [10, 26] → [2, 34] over 4.0–4.8 km)
+ * - 15 .. 28 km:   strictly [-8, 38]°C (ramps smoothly [2, 34] → [-8, 38] over 15.0–15.8 km)
+ * - 28 .. 29 km:   ramps smoothly [-8, 38]°C → full unclamped biome temperature
+ * - >= 29 km:      completely unclamped (full extremes: -25°C blizzard / +42°C sandstorm)
+ */
+export function gateV10Temp(temp: number, roadS: number): number {
+  const s = roadS > 0 ? roadS : 0;
+  if (s < V10_STAGE1_MAX_M) return clamp(temp, 10, 26);
+  if (s < V10_STAGE2_MAX_M) {
+    const u = smoothstep(V10_STAGE1_MAX_M, V10_STAGE1_MAX_M + V10_RAMP_M, s);
+    return clamp(temp, lerp(10, 2, u), lerp(26, 34, u));
+  }
+  if (s < V10_STAGE3_MAX_M) {
+    const u = smoothstep(V10_STAGE2_MAX_M, V10_STAGE2_MAX_M + V10_RAMP_M, s);
+    return clamp(temp, lerp(2, -8, u), lerp(34, 38, u));
+  }
+  if (s < V10_STAGE3_FULL_M) {
+    const u = smoothstep(V10_STAGE3_MAX_M, V10_STAGE3_FULL_M, s);
+    return lerp(clamp(temp, -8, 38), temp, u);
   }
   return temp;
 }
@@ -313,9 +348,32 @@ export class WeatherSystem {
     this.worldVersion = opts.worldVersion ?? 0;
   }
 
-  /** Whether V9 3-stage distance climate gating applies for this call. */
+  /** Whether V9/V10 distance climate gating applies for this call. */
   private isV9Gated(roadS?: number): roadS is number {
     return this.worldVersion >= 9 && roadS !== undefined && Number.isFinite(roadS);
+  }
+
+  /** Stage 1 safe-envelope ceiling (20 km in v9; 4 km in v10). */
+  private stage1MaxM(): number {
+    return this.worldVersion >= 10 ? V10_STAGE1_MAX_M : V9_STAGE1_MAX_M;
+  }
+
+  /** Clamp raw ambient temperature by road distance according to worldVersion (v9 vs v10). */
+  private gateTemp(temp: number, roadS: number): number {
+    return this.worldVersion >= 10 ? gateV10Temp(temp, roadS) : gateV9Temp(temp, roadS);
+  }
+
+  /** Downgrade extreme blizzard/sandstorm events before 28 km in v10. */
+  private gateV10Event(evKind: WeatherKind, roadS: number): WeatherKind {
+    if (roadS < V10_STAGE1_MAX_M) return V9_STAGE1_SUPPRESSED.has(evKind) ? 'clear' : evKind;
+    if (roadS < V10_STAGE2_MAX_M) {
+      if (evKind === 'blizzard') return 'rain';
+      if (evKind === 'sandstorm') return 'dusthaze';
+    } else if (roadS < V10_STAGE3_MAX_M) {
+      if (evKind === 'blizzard') return 'snow';
+      if (evKind === 'sandstorm') return 'dusthaze';
+    }
+    return evKind;
   }
 
   /** The event (if any) belonging to schedule window k. */
@@ -350,7 +408,7 @@ export class WeatherSystem {
    */
   private manifest(biome: number, t: number, hour: number, daylight: number, out: WeatherState, as: WeatherKind | null = null, fade = 1, roadS?: number): void {
     const gated = !this.force && this.isV9Gated(roadS);
-    const stage1 = gated && roadS < V9_STAGE1_MAX_M;
+    const stage1 = gated && roadS < this.stage1MaxM();
     const B = BIOMES[biome];
     const id = B.id;
     const calm = calmOf(B);
@@ -433,8 +491,11 @@ export class WeatherSystem {
       }
     } else if (this.eventInWindow(k, ev) && t >= ev.t0 && t < ev.t3) {
       evKind = as ?? WeatherSystem.kindFor(id, ev.pick);
-      if (stage1 && V9_STAGE1_SUPPRESSED.has(evKind)) {
-        // V9 Stage 1 (0–20 km): suppress all severe storms / snow / sandstorms
+      if (gated && this.worldVersion >= 10 && roadS < V10_STAGE3_MAX_M) {
+        evKind = this.gateV10Event(evKind, roadS);
+      }
+      if ((stage1 && V9_STAGE1_SUPPRESSED.has(evKind)) || evKind === 'clear') {
+        // V9 Stage 1 (0–20 km) / V10 Stage 1 (0–4 km): suppress severe storms / snow / sandstorms
         evKind = 'clear';
       } else {
         has = true;
@@ -626,6 +687,17 @@ export class WeatherSystem {
       if (V9_STAGE1_SUPPRESSED.has(kind)) {
         kind = rain > 0.05 ? 'rain' : fog > 0.3 ? 'fog' : overcast > 0.3 ? 'overcast' : cloud > 0.45 ? 'cloudy' : 'clear';
       }
+    } else if (gated && this.worldVersion >= 10 && roadS < V10_STAGE1_MAX_M + V10_RAMP_M) {
+      // Smoothly open Stage 1 severe precipitation/dust/wind caps across 4.0–4.8 km
+      const open = smoothstep(V10_STAGE1_MAX_M, V10_STAGE1_MAX_M + V10_RAMP_M, roadS);
+      snow *= open;
+      hail *= open;
+      dust *= open;
+      murkSnow *= open;
+      murkDust *= open;
+      lightning *= open;
+      if (wind > V9_STAGE1_MAX_WIND) wind = lerp(V9_STAGE1_MAX_WIND, wind, open);
+      falling = Math.min(falling, rain + snow + hail + dust);
     }
     out.cloud = cloud;
     out.overcast = overcast;
@@ -650,7 +722,11 @@ export class WeatherSystem {
     // (the road runs towards +x: a wind out of the east brings its weather on from ahead, where it can be watched coming)
     out.windDir = Math.PI + 0.95 * fbm1(t / 1900, this.seed + 3, 1);
     const rawTemp = lerp(B.tempNight, B.tempDay, daylight) - 5 * overcast - 3 * Math.max(rain, snow) - 0.25 * wind * (snow > 0.2 ? 1 : 0.3);
-    out.temp = gated ? gateV9Temp(rawTemp, roadS) : rawTemp;
+    // (world version 11: a new game begins under a clear sky held by hand (ModGame.ts) — and held weather took the
+    // warmth as its country has it, the first kilometres' bounds left out: a journey begun by the snow froze its
+    // traveller within a minute of stepping out. Its warmth is in bounds there as any weather's is.)
+    const held = !gated && this.force === 'clear' && this.worldVersion >= 11 && this.isV9Gated(roadS);
+    out.temp = gated || held ? this.gateTemp(rawTemp, roadS!) : rawTemp;
   }
 
   /**
@@ -677,6 +753,18 @@ export class WeatherSystem {
   cut(): void {
     this.lastT = NaN;
   }
+
+  /**
+   * (world version 11) The traveller is in a gate between two countries (world/gates.ts): the next step is a cut, and
+   * what had settled in the country left behind does not come through with them — its snow where the new country is
+   * above freezing and nothing is falling, its wet where no rain is.
+   */
+  cutCountry(): void {
+    this.lastT = NaN;
+    this.newCountry = true;
+  }
+
+  private newCountry = false;
 
   /** the kinds an event may be in a biome: is this one of them */
   static hasKind(biomeId: string, kind: WeatherKind): boolean {
@@ -712,7 +800,8 @@ export class WeatherSystem {
       this.evWindow = NaN;
       return 1;
     }
-    const stage1 = this.isV9Gated(roadS) && roadS < V9_STAGE1_MAX_M;
+    const gated = this.isV9Gated(roadS);
+    const stage1 = gated && roadS < this.stage1MaxM();
     const here = BIOMES[bt > 0.5 ? bb : ba].id;
     if (this.evWindow !== k) {
       const picked = WeatherSystem.kindFor(here, ev.pick);
@@ -728,7 +817,7 @@ export class WeatherSystem {
       this.evFadeAt = Infinity;
       this.evByTemp = 0;
     } else if (stage1 && V9_STAGE1_SUPPRESSED.has(this.evKind)) {
-      // Backtracked from > 20 km into V9 Stage 1 while carrying a severe storm: clear latch immediately
+      // Backtracked into Stage 1 (0–20 km in v9 / 0–4 km in v10) while carrying a severe storm: clear latch immediately
       this.evWindow = NaN;
       this.evKind = 'clear';
       this.evFadeAt = Infinity;
@@ -752,7 +841,7 @@ export class WeatherSystem {
     const cover = s.snowCover;
     const a = this.a;
     const gated = !this.force && this.isV9Gated(roadS);
-    const stage1 = gated && roadS < V9_STAGE1_MAX_M;
+    const stage1 = gated && roadS < this.stage1MaxM();
     if (!this.slow) {
       // (the schedule itself, as it ever was)
       this.targets(t, hour, daylight, ba, bb, bt, a, null, 1, roadS);
@@ -771,7 +860,10 @@ export class WeatherSystem {
     // temperature — the one followed slowly, below —, so it passes from the one to the other over minutes)
     if (!Number.isNaN(this.evWindow) && this.evByTemp > 0) {
       let lagged = !this.force && gone >= 0 && gone <= WEATHER_CUT ? s.temp + (a.temp - s.temp) * (1 - Math.exp(-gone / WEATHER_LAG.temp)) : a.temp;
-      if (gated && roadS < V9_STAGE2_MAX_M) lagged = clamp(lagged, roadS < V9_STAGE1_MAX_M ? 10 : 4, roadS < V9_STAGE1_MAX_M ? 26 : 33);
+      if (gated) {
+        if (this.worldVersion >= 10) lagged = gateV10Temp(lagged, roadS);
+        else if (roadS < V9_STAGE2_MAX_M) lagged = clamp(lagged, roadS < V9_STAGE1_MAX_M ? 10 : 4, roadS < V9_STAGE1_MAX_M ? 26 : 33);
+      }
       const cold = 1 - smoothstep(COLD_FROM, COLD_TO, lagged);
       const k = this.evByTemp;
       const fall = a.rain + a.snow;
@@ -796,10 +888,53 @@ export class WeatherSystem {
         a[key] = s[key] + (a[key] - s[key]) * (1 - Math.exp(-gone / LAG_OF[i][1]));
       }
     }
-    // V9 post-lag envelope guard: prevents extreme temperature / storm bleed-through when backtracking
+    // V9/V10 post-lag envelope guard: prevents extreme temperature / storm bleed-through when backtracking
     if (gated) {
       const dist = roadS > 0 ? roadS : 0;
-      if (dist < V9_STAGE1_MAX_M) {
+      if (this.worldVersion >= 10) {
+        if (dist < V10_STAGE1_MAX_M) {
+          a.temp = clamp(a.temp, 10, 26);
+          a.snow = 0;
+          a.hail = 0;
+          a.dust = 0;
+          a.murkSnow = 0;
+          a.murkDust = 0;
+          a.lightning = 0;
+          a.wind = Math.min(a.wind, V9_STAGE1_MAX_WIND);
+          a.rain = Math.min(a.rain, 0.6);
+          a.fall = Math.min(a.fall, a.rain);
+          if (V9_STAGE1_SUPPRESSED.has(a.kind)) {
+            a.kind = a.rain > 0.05 ? 'rain' : a.fog > 0.3 ? 'fog' : a.overcast > 0.3 ? 'overcast' : a.cloud > 0.45 ? 'cloudy' : 'clear';
+            a.act = 0;
+            a.severity = 0;
+            a.front = 0;
+          }
+        } else if (dist < V10_STAGE2_MAX_M) {
+          const u = smoothstep(V10_STAGE1_MAX_M, V10_STAGE1_MAX_M + V10_RAMP_M, dist);
+          a.temp = clamp(a.temp, lerp(10, 2, u), lerp(26, 34, u));
+          if (u < 1) {
+            // Monotonic non-compounding ceiling across 4.0–4.8 km so continuous backtracking never snaps
+            a.snow = Math.min(a.snow, u);
+            a.hail = Math.min(a.hail, u);
+            a.dust = Math.min(a.dust, u);
+            a.murkSnow = Math.min(a.murkSnow, u);
+            a.murkDust = Math.min(a.murkDust, u);
+            a.lightning = Math.min(a.lightning, u);
+            a.wind = Math.min(a.wind, lerp(V9_STAGE1_MAX_WIND, 30, u));
+            a.fall = Math.min(a.fall, a.rain + a.snow + a.hail + a.dust);
+          }
+          if (a.kind === 'blizzard') a.kind = 'rain';
+          else if (a.kind === 'sandstorm') a.kind = 'dusthaze';
+        } else if (dist < V10_STAGE3_MAX_M) {
+          const u = smoothstep(V10_STAGE2_MAX_M, V10_STAGE2_MAX_M + V10_RAMP_M, dist);
+          a.temp = clamp(a.temp, lerp(2, -8, u), lerp(34, 38, u));
+          if (a.kind === 'blizzard') a.kind = 'snow';
+          else if (a.kind === 'sandstorm') a.kind = 'dusthaze';
+        } else if (dist < V10_STAGE3_FULL_M) {
+          const u = smoothstep(V10_STAGE3_MAX_M, V10_STAGE3_FULL_M, dist);
+          a.temp = clamp(a.temp, lerp(-8, Math.min(-8, targetTemp), u), lerp(38, Math.max(38, targetTemp), u));
+        }
+      } else if (dist < V9_STAGE1_MAX_M) {
         a.temp = clamp(a.temp, 10, 26);
         a.snow = 0;
         a.hail = 0;
@@ -838,6 +973,11 @@ export class WeatherSystem {
     if (!stage1) {
       if (s.snow > 0.02) c += s.snow * 0.0065 * dt;
       else c -= (s.temp > 1 ? 0.004 : 0.0012) * dt;
+    }
+    if (this.newCountry) {
+      this.newCountry = false;
+      if (s.snow <= 0.02 && s.temp > 1) c = 0;
+      if (s.rain <= 0.02 && c <= 0) w = 0;
     }
     if (this.force) {
       // forced weather shows its settled state at once (a build-up has not wetted anything yet)

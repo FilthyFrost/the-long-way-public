@@ -26,11 +26,14 @@
 import { frameVariant } from './assets';
 import * as THREE from 'three';
 import { fitPart, fitSub, mountsFor, removePart, removeSub, subMountsOf } from '../../core/modcar/build';
+import { tankFuel } from '../../core/modcar/derive';
+import { frameDef, hubsOf } from '../../core/modcar/frames';
 import { installSeconds, partDef, TYRE_SWAP_S } from '../../core/modcar/parts';
 import { CAN_NOZZLES, DEFAULT_NOZZLE, nozzleOf, SPRAY_TIERS, sprayLeft, sprayTier, type SprayResult } from '../../core/modcar/paint';
 import { paintHex } from '../../core/modcar/palette';
+import { batteryCharge } from '../../core/modcar/rules';
 import { compare, perfWith, quickPerf } from '../../core/modcar/stats';
-import { countOf, itemDef, itemMass, putInside, roomInside, setFreshRate, settleItem, stampFresh, itemVeil, type DrinkLiquid, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
+import { countOf, insideMass, itemDef, itemMass, putInside, roomInside, setFreshRate, settleItem, stampFresh, itemVeil, type DrinkLiquid, type ItemDef, type ItemInstance, type WearSlot } from '../../core/modcar/items';
 import { BAIT_MAX_USES, baitUsesLeft, SPOON_MAX_USES } from '../../core/v3/fishing/lite/items';
 import { BATTERY, chargeLeft, ND_BATTERY } from '../../core/v3/nd/battery';
 import { BUFF_WORTH } from '../../core/v3/cooking/buffs';
@@ -38,13 +41,13 @@ import { cleanerOf, liquidOf, pour, pourTank, siphon, siphonTank, siphonUse, tan
 import { engineHeatOf } from '../../core/modcar/systems';
 import { injure, medicineRejectWhy, type Vitals } from '../../core/modcar/vitals';
 import { isCoolantContaminated, itemCoolantRatio } from '../../core/v3/nd/water';
-import type { MountDef, PartInstance, FuelType } from '../../core/modcar/types';
+import { CANONICAL_FUEL, type Build, type MountDef, type PartInstance } from '../../core/modcar/types';
 import { FootWalker, ND_FOOT, type FootInput } from '../../core/onfoot/walker';
 import type { Land } from '../../core/onfoot/land';
 import { Push, pushOut, SolidSet, type SolidSource } from '../../core/world/solids';
 import { GhostLayer, type GhostSpec } from './ghosts';
 import type { Action, SlotView, TransferView } from './hudItems';
-import { boxFullness, deviceCard, drinkTone, fitCard, FUEL_BADGE, FUEL_ZH, hexCss, itemCardKept, itemLabel, itemLabelPlain, partCard, toolCard, vehicleCard, type ItemCard, type Tone } from './itemInfo';
+import { boxFullness, deviceCard, drinkTone, fitCard, FUEL_BADGE, FUEL_ZH, hexCss, instanceMass, itemCardKept, itemLabel, itemLabelPlain, partCard, toolCard, toolMass, vehicleCard, type ItemCard, type Tone } from './itemInfo';
 import { drinkLabel, medUseLabel } from './i18n';
 import { itemNow } from './itemTime';
 import { DROP_BLOCKED, type Loose, type LooseThings } from './loose';
@@ -206,25 +209,156 @@ export function heldName(h: NonNullable<Held>): string {
   return h.kind === 'part' ? partDef(h.inst.part).name.zh : h.kind === 'tool' ? toolName(h.tool) : itemLabel(h.item);
 }
 
+/** A2: seconds to keep the bottom-right held-item card hidden after the liquid transfer bar disappears. */
+export const XFER_CARD_RESTORE_S = 0.3;
+
+/** B4: hold duration (seconds) for tyre / wheel mounting and direct swap. */
+export const TYRE_SWAP_HOLD_S = 0.4;
+
+/** B4: live tyre/wheel swap action state for HUD feedback & Wave 3A held-item animation hooks. */
+export interface TyreSwapState {
+  readonly active: boolean;
+  readonly progress: number;
+  readonly replace: boolean;
+  readonly where: 'vehicle' | 'ground';
+  readonly nextLabel: string;
+  readonly prevLabel: string;
+}
+
+/** B4: immutable idle fallback for `ModPlayer.tyreSwap` (safe even on `Object.create(ModPlayer.prototype)` test stubs). */
+const IDLE_TYRE_SWAP: Readonly<TyreSwapState> = Object.freeze({
+  active: false,
+  progress: 0,
+  replace: false,
+  where: 'vehicle',
+  nextLabel: '',
+  prevLabel: '',
+});
+
+/** B4: concise condition / tread readout for a tyre ("69%" or "爆胎"). */
+export function tireConditionText(t: PartInstance, lang: 'zh' | 'en' = 'zh'): string {
+  if (t.flat) return lang === 'en' ? 'Flat' : '爆胎';
+  const raw = Number.isFinite(t.tread) ? t.tread! : Number.isFinite(t.cond) ? t.cond : 1;
+  const pct = Math.round(Math.max(0, Math.min(1, raw)) * 100);
+  return `${pct}%`;
+}
+
+/**
+ * B10: Essential parts/fluids a vehicle needs before it can be driven away.
+ * Ordered so the most actionable missing pieces (driver seat, engine, battery, ignition, fuel, gearbox, diff, steering, wheels) appear first.
+ */
+export function missingEssentialParts(build: Build, lang: 'zh' | 'en' = 'zh'): string[] {
+  const frame = frameDef(build.frame);
+  if (frame.towed) return [];
+  const zh = lang !== 'en';
+  const out: string[] = [];
+  const firstOf = (cat: MountDef['cat']): MountDef | undefined => frame.mounts.find((m) => m.cat === cat);
+  const driverSeat = frame.mounts.find((m) => m.driver);
+  if (driverSeat && !build.parts[driverSeat.id]) out.push(zh ? '驾驶座' : 'Driver seat');
+  const eng = firstOf('engine');
+  if (eng && !build.parts[eng.id]) out.push(zh ? '发动机' : 'Engine');
+  const bat = firstOf('battery');
+  if (bat) {
+    if (!build.parts[bat.id]) out.push(zh ? '电瓶' : 'Battery');
+    else if (batteryCharge(build) < 0.08) out.push(zh ? '电瓶电量' : 'Battery charge');
+  }
+  const ign = firstOf('ignition');
+  if (ign && !build.parts[ign.id]) out.push(zh ? '点火开关' : 'Ignition');
+  const tank = firstOf('fuelTank');
+  if (tank) {
+    if (!build.parts[tank.id]) out.push(zh ? '油箱' : 'Fuel tank');
+    else if (tankFuel(build).total <= 1e-6) out.push(zh ? '汽油' : 'Petrol');
+  }
+  const gb = firstOf('gearbox');
+  if (gb && !build.parts[gb.id]) out.push(zh ? '变速箱' : 'Gearbox');
+  const diffs = frame.mounts.filter((m) => m.cat === 'diff');
+  if (diffs.some((m) => !build.parts[m.id])) out.push(zh ? '差速器' : 'Differential');
+  const steer = firstOf('steering');
+  if (steer && !build.parts[steer.id]) out.push(zh ? '方向盘' : 'Steering');
+  const h = hubsOf(frame);
+  const seenHubs = new Set<string>();
+  let missingWheels = 0;
+  for (const hub of [h.fl, h.fr, h.rl, h.rr]) {
+    if (seenHubs.has(hub.id)) continue;
+    seenHubs.add(hub.id);
+    if (!build.parts[hub.id]) missingWheels++;
+  }
+  if (missingWheels === 1) out.push(zh ? '车轮' : '1 wheel');
+  else if (missingWheels > 1) out.push(zh ? `车轮×${missingWheels}` : `${missingWheels} wheels`);
+  return out;
+}
+
+/** B10: Format up to `maxShown` (default 3) missing essential parts into a concise crosshair/toast string. */
+export function formatMissingParts(missing: readonly string[], lang: 'zh' | 'en' = 'zh', maxShown = 3): string {
+  if (!missing.length) return '';
+  const zh = lang !== 'en';
+  const shown = missing.slice(0, Math.max(1, maxShown)).join(zh ? '、' : ', ');
+  if (missing.length > maxShown) {
+    return zh ? `还缺：${shown} 等${missing.length}样` : `Missing: ${shown} (+${missing.length - maxShown})`;
+  }
+  return zh ? `还缺：${shown}` : `Missing: ${shown}`;
+}
+
+type CarriedEntry = { part?: PartInstance; tool?: Tool; item?: ItemInstance };
+
+/** D5: Total weight (kg) of physical contents stored in `item.state.carried` (including nested containers inside `inside[]`). */
+export function carriedMassOf(inst: ItemInstance, depth = 0): number {
+  if (depth >= 3) return 0;
+  let kg = 0;
+  const carried = (inst.state as { carried?: readonly CarriedEntry[] } | undefined)?.carried;
+  if (carried && carried.length > 0) {
+    for (let i = 0; i < carried.length; i++) {
+      const c = carried[i];
+      if (!c) continue;
+      if (c.part) kg += instanceMass(c.part);
+      else if (c.tool) kg += toolMass(c.tool);
+      else if (c.item) kg += itemMass(c.item) + carriedMassOf(c.item, depth + 1);
+    }
+  }
+  const ins = inst.inside;
+  if (ins && ins.length > 0) {
+    for (let i = 0; i < ins.length; i++) {
+      kg += carriedMassOf(ins[i], depth + 1);
+    }
+  }
+  return kg;
+}
+
+/** D5: Total carry weight (kg) of a Held thing, including both `inside[]` and `state.carried` contents. */
+export function heldMassOf(h: Held): number {
+  return partMass(h);
+}
+
 /**
  * A thing looked at, as it is by now: it and what is in it. One that has turned becomes what its kind says,
  * in place (settleItem); true when the thing itself changed kind. `start`: it is in the hands, so one that
  * goes off and was never started is started (stampFresh) — a thing only looked at where it lies is not.
  * Nothing is made: this is asked every frame.
  */
-function settleThing(it: ItemInstance, now: number, start: boolean): boolean {
+function settleThing(it: ItemInstance, now: number, start: boolean, depth = 0): boolean {
   let changed = false;
   if (it.fresh !== undefined) {
     if (start && it.t0 === undefined) stampFresh(it, now);
     changed = settleItem(it, now);
   }
+  if (depth >= 3) return changed;
   const ins = it.inside;
   if (ins) {
     for (let i = 0; i < ins.length; i++) {
       const x = ins[i];
-      if (x.fresh === undefined) continue;
-      if (start && x.t0 === undefined) stampFresh(x, now);
-      settleItem(x, now);
+      if (x.fresh !== undefined || x.inside || (x.state as { carried?: readonly CarriedEntry[] } | undefined)?.carried?.length) {
+        settleThing(x, now, start, depth + 1);
+      }
+    }
+  }
+  const carried = (it.state as { carried?: readonly CarriedEntry[] } | undefined)?.carried;
+  if (carried) {
+    for (let i = 0; i < carried.length; i++) {
+      const x = carried[i]?.item;
+      if (!x) continue;
+      if (x.fresh !== undefined || x.inside || (x.state as { carried?: readonly CarriedEntry[] } | undefined)?.carried?.length) {
+        settleThing(x, now, start, depth + 1);
+      }
     }
   }
   return changed;
@@ -239,7 +373,15 @@ function boxFill(it: ItemInstance, holds: NonNullable<ItemDef['holds']>): { valu
     f = { value: 0, max: 1, tone: 'mid' };
     BOX_FILL.set(it, f);
   }
-  f.value = boxFullness(it, holds);
+  const carried = (it.state as { carried?: readonly CarriedEntry[] } | undefined)?.carried;
+  const extraKg = carriedMassOf(it);
+  if ((!carried || carried.length === 0) && extraKg <= 0) {
+    f.value = boxFullness(it, holds);
+  } else {
+    const used = (it.inside ? it.inside.length : 0) + (carried ? carried.length : 0);
+    const kg = insideMass(it) + extraKg;
+    f.value = Math.min(1, Math.max(used / holds.slots, holds.maxKg !== undefined ? kg / holds.maxKg : 0));
+  }
   return f;
 }
 
@@ -252,7 +394,9 @@ export function heldOf(l: Loose): NonNullable<Held> {
 type Target = (
   | { kind: 'loose'; loose: Loose; dist: number }
   | { kind: 'ghost'; v: ModVehicle; mount: MountDef; sub: string | null; replace: boolean; dist: number }
-  | { kind: 'looseSub'; loose: Loose; sub: string; dist: number }
+  | { kind: 'looseSub'; loose: Loose; sub: string; replace?: boolean; dist: number }
+  /** B4: holding a bare tyre aimed at an empty wheel hub (no rim fitted yet) -> prompt "先装钢圈" */
+  | { kind: 'emptyHub'; v: ModVehicle; mount: MountDef; dist: number }
   | { kind: 'part'; v: ModVehicle; mount: MountDef; dist: number; seatIntent?: 'sit' | 'detach' }
   /** a can at the filler its liquid goes into (open: the flap or cap is open, no shut bonnet over it) */
   | { kind: 'filler'; v: ModVehicle; liquid: LiquidKind; open: boolean; dist: number }
@@ -365,8 +509,14 @@ export interface PlayerHost {
   changed(v: ModVehicle, what: string): void;
   /** into a front seat: the driver's, or the passenger's (docs/V3/nodes/M1-interact.md) */
   enter(v: ModVehicle, at?: 'driver' | 'pass'): void;
-  /** a wreck by the road, for its parts only: not got into (docs/V3/plan/growth.md 定案 2); absent: every vehicle may be */
+  /** a wreck by the road, for its parts only (legacy pre-B10 hook; kept backward-compatible for Wave 3A) */
   partsOnly?(v: ModVehicle): boolean;
+  /** B10: true when `v` is an unclaimed roadside wreck (requires essential parts fitted before boarding/claiming) */
+  isWreck?(v: ModVehicle): boolean;
+  /** B4: optional held-view animation callback driven during the 0.4 s tyre/wheel swap hold */
+  onTyreSwapWork?(active: boolean, progress: number): void;
+  /** D5: optional pre-pickup hook before a Loose container is picked up (return false to cancel) */
+  beforeTakeLoose?(l: Loose): boolean;
   /** into a vehicle's living space by a door, and out of it (docs/V3/nodes/M2-rv.md) */
   /** in by a doorway: standing just inside it, facing the way one came in (`lookYaw`, the view's; none: straight in) */
   board(v: ModVehicle, door: BoardDoor, lookYaw?: number): void;
@@ -446,6 +596,10 @@ const SEAT_NEAR = 1.7;
 const SEAT_HIT = 0.95;
 /** how far round the drawn hologram's box the mark still counts as on it (m) */
 const GHOST_PAD = 0.05;
+/** B4: hit sphere radius (m) around an empty wheel hub when holding a bare tyre */
+const EMPTY_HUB_HIT_R = 0.32;
+/** B10: forgiving snap radius (m) around an empty seat mount when holding a seat part */
+const EMPTY_SEAT_HIT_R = 0.55;
 /** the card of what the mark is on shows as far as the hand reaches it (m: Nomad Drive's card is up whenever a part is aimed at) */
 const CARD_NEAR = REACH_STEEP;
 const GHOST_RANGE = 4.2;
@@ -713,6 +867,28 @@ export class ModPlayer {
   progress = 0;
   private progressKey = '';
   private dropT = 0;
+  /** A2: remaining cooldown (s) keeping the bottom-right held-item card hidden after the liquid transfer strip disappears */
+  private xferHideT = 0;
+  private xferHideHeld: Held = null;
+  /** A2: true while the bottom-right held-item card is suppressed by an active or cooling-down liquid transfer strip */
+  get heldCardSuppressed(): boolean {
+    return (this.xferHideT ?? 0) > 0;
+  }
+  /** B4: active 0.4 s tyre/wheel swap action state (zero-alloc updated in place) */
+  private _tyreSwap: {
+    active: boolean;
+    progress: number;
+    replace: boolean;
+    where: 'vehicle' | 'ground';
+    nextLabel: string;
+    prevLabel: string;
+  } = { active: false, progress: 0, replace: false, where: 'vehicle', nextLabel: '', prevLabel: '' };
+  private tyreSwapSounded = false;
+  private tyreSwapWorkWas = false;
+  /** B4: live read-only view of the active 0.4 s tyre/wheel swap progress */
+  get tyreSwap(): Readonly<TyreSwapState> {
+    return this._tyreSwap ?? IDLE_TYRE_SWAP;
+  }
   /**
    * A fit or a take-off just finished with the button still down: nothing more until it is let go (with
    * holds this short, a button held on would put the part on, the old one back, and so on). A hands use sets it
@@ -870,14 +1046,14 @@ export class ModPlayer {
   private goes = 0;
   private goesSlot = -1;
 
-  /** could anything in the slots take more than a free slot does: a stack, or a thing that holds things? (With neither, room is a free slot and nothing else, as it always was.) */
+  /** could anything in the slots take more than a free slot does: a stack, or an auto-absorbing basket/creel? (Excludes shut drawers and D5 open crates.) */
   private handsTakeIn(): boolean {
     const s = this.slots;
     for (let i = 0; i < s.length; i++) {
       const h = s[i];
       if (h?.kind !== 'item') continue;
       const d = itemDef(h.item.item);
-      if ((d.stack ?? 1) > 1 || d.holds) return true;
+      if ((d.stack ?? 1) > 1 || (d.holds && !d.holds.shut && !d.holds.open)) return true;
     }
     return false;
   }
@@ -906,11 +1082,11 @@ export class ModPlayer {
     if (this.handsTakeIn()) {
       const s = this.slots;
       const now = itemNow();
-      // into the things that hold its sort (open containers like fishing creel or rod bait slot; global zero-stacking means no stack merge)
+      // into the things that hold its sort (fishing creel / rod bait / foraging basket; excludes holds.shut drawers and holds.open D5 crates)
       for (let i = 0; i < s.length && left > 0; i++) {
         const h = s[i];
-        // (not one that is opened to be put into — a nightstand's drawer: ItemDef.holds.shut)
-        if (h?.kind !== 'item' || h.item === it || h.item === not || !itemDef(h.item.item).holds || itemDef(h.item.item).holds!.shut) continue;
+        const holds = h?.kind === 'item' ? itemDef(h.item.item).holds : undefined;
+        if (h?.kind !== 'item' || h.item === it || h.item === not || !holds || holds.shut || holds.open) continue;
         const k = Math.min(left, roomInside(h.item, it, now));
         if (k <= 0) continue;
         if (!this.goes) {
@@ -970,7 +1146,8 @@ export class ModPlayer {
       if (left <= 0) return 0;
       for (let i = 0; i < s.length && left > 0; i++) {
         const x = s[i];
-        if (x?.kind === 'item' && x.item !== not && itemDef(x.item.item).holds && !itemDef(x.item.item).holds!.shut) left = putInside(x.item, it, now);
+        const holds = x?.kind === 'item' ? itemDef(x.item.item).holds : undefined;
+        if (x?.kind === 'item' && x.item !== not && holds && !holds.shut && !holds.open) left = putInside(x.item, it, now);
       }
       if (left <= 0) return 0;
       const slot = this.freeSlot();
@@ -1009,7 +1186,8 @@ export class ModPlayer {
       if (h?.kind !== 'item') continue;
       const it = h.item;
       // (a thing that neither goes off nor has anything in it: nothing to look at, the clock is not even read)
-      if (it.fresh === undefined && !it.inside) continue;
+      const carried = (it.state as { carried?: readonly CarriedEntry[] } | undefined)?.carried;
+      if (it.fresh === undefined && !it.inside && (!carried || carried.length === 0)) continue;
       if (settleThing(it, itemNow(), true) && this.use?.item === it) {
         this.use = null;
         this.progress = 0;
@@ -1228,7 +1406,12 @@ export class ModPlayer {
   dropSlotToGround(index: number): boolean {
     const h = this.slots[index];
     if (!h) return false;
-    if (index === this.sel && this.flow) this.endFlow();
+    if (index === this.sel) {
+      if (this.flow) this.endFlow();
+      this.clearTyreSwap();
+      this.xferHideT = 0;
+      this.xferHideHeld = null;
+    }
     if (this.use && this.use.slot === index) this.use = null;
     this.slots[index] = null;
     this.dropThing(h);
@@ -1243,6 +1426,10 @@ export class ModPlayer {
     this.sel = i;
     this.progress = 0;
     this.dropT = 0;
+    this.clearTyreSwap();
+    // A2: switching hotbar slots immediately restores the held-item card (no 0.3 s lag)
+    this.xferHideT = 0;
+    this.xferHideHeld = null;
     this.host.sound('pickup', 0.3);
   }
 
@@ -1284,10 +1471,12 @@ export class ModPlayer {
     return false;
   }
 
-  /** true when holding `held` permits sitting directly into a front seat without overriding tools/kits */
+  /** true when holding `held` permits sitting directly into a front seat without overriding tools/kits/seats */
   private mayEnterWith(held: Held): boolean {
     if (!canEnterWithHeld(held)) return false;
     if (!held) return true;
+    // B10: holding a car seat is for installing/replacing a seat (e.g. seatless wrecks), never hijacked by sitting
+    if (held.kind === 'part' && partDef(held.inst.part).cat === 'seat') return false;
     if (held.kind === 'tool' && (liquidOf(held.tool) || cleanerOf(held.tool) || held.tool.kind === 'spray')) return false;
     if (this.handsAimParts(held)) return false;
     return true;
@@ -1333,13 +1522,16 @@ export class ModPlayer {
     // next thing the mark was on with empty hands was taken off as by a hold — a door off its car after a grind)
     if (hu?.release && this.held && hu.release(this.held, from)) {
       this.primary = false;
+      this.clearTyreSwap();
       return;
     }
     if (from === 'mouse' && this.scrub) {
       this.endScrub();
+      this.clearTyreSwap();
       return;
     }
     this.primary = false;
+    this.clearTyreSwap();
   }
 
   /** the mouse moved while scrubbing (px): the tool goes with it over the surface */
@@ -1808,13 +2000,16 @@ export class ModPlayer {
     const better = (t: Target): void => {
       if (!best || t.dist < best.dist) best = t;
     };
-    // a tyre onto a rim lying about, a turbo onto an engine lying about
+    // a tyre onto any rim lying about (bare or with tyre to swap, B4), a turbo onto a bare engine lying about
     if (held?.kind === 'part') {
       const sub = subOf(held.inst);
       if (sub) {
-        const takes = (l: Loose): boolean => !!l.part && !l.part.sub[sub] && (sub === 'tire' ? !!partDef(l.part.part).rim?.tire : !!partDef(l.part.part).engine?.turbo);
+        const takes = (l: Loose): boolean =>
+          !!l.part && (sub === 'tire' ? !!partDef(l.part.part).rim?.tire : !l.part.sub[sub] && !!partDef(l.part.part).engine?.turbo);
         const r = this.host.loose.pick(this.eye, this.dir, reach, takes);
-        if (r) better({ kind: 'looseSub', loose: r.loose, sub, dist: r.dist, at: r.dist });
+        if (r && !this.host.wallBlocked?.(this.eye.x, this.eye.y, this.eye.z, r.loose.x, r.loose.y, r.loose.z)) {
+          better({ kind: 'looseSub', loose: r.loose, sub, replace: !!r.loose.part?.sub[sub], dist: r.dist, at: r.dist });
+        }
       }
     }
     // things lying about: picked up into a free slot (with something in the hands too); with no slot free,
@@ -1825,7 +2020,8 @@ export class ModPlayer {
       if (r && !this.host.wallBlocked?.(this.eye.x, this.eye.y, this.eye.z, r.loose.x, r.loose.y, r.loose.z)) {
         // (the mark is on it, its card is about to be drawn: a thing that turned while it lay there is what it turned into)
         const it = r.loose.item;
-        if (it && (it.fresh !== undefined || it.inside)) settleThing(it, itemNow(), false);
+        const hasCarried = !!(it?.state as { carried?: readonly CarriedEntry[] } | undefined)?.carried?.length;
+        if (it && (it.fresh !== undefined || it.inside || hasCarried)) settleThing(it, itemNow(), false);
         better({ kind: 'loose', loose: r.loose, dist: r.dist, at: r.dist });
       }
     }
@@ -1919,12 +2115,76 @@ export class ModPlayer {
           }
         }
       }
+      // B10: holding a seat part aimed through an open/absent doorway at an empty seat mount (e.g. seatless wreck)
+      // snaps cleanly directly from vehicle mounts (works on frame 1 and even when holograms are toggled off),
+      // while respecting closed doors (redirecting to open first) and solid body occlusion (hood/roof/rear wall).
+      if (chosen?.kind !== 'ghost' && partDef(held.inst.part).cat === 'seat') {
+        let bestSeat: { v: ModVehicle; mount: MountDef; dist: number } | null = null;
+        for (let vi = 0; vi < allVehicles.length; vi++) {
+          const v = allVehicles[vi];
+          if (Math.hypot(v.sim.px - wx, v.sim.pz - wz) >= reach + 1 + v.sim.spec.body.halfLength) continue;
+          const mounts = v.view.frame.mounts;
+          for (let mi = 0; mi < mounts.length; mi++) {
+            const m = mounts[mi];
+            if (m.cat !== 'seat' || v.build.parts[m.id] || v.view.shutOver(m.id)) continue;
+            const node = v.view.mountNode(m.id);
+            if (!node) continue;
+            node.updateWorldMatrix(true, false);
+            node.getWorldPosition(this.v3);
+            this.v3b.subVectors(this.v3, this.ray.origin);
+            const along = this.v3b.dot(this.ray.direction);
+            if (along <= 0 || along > reach + 0.5 || along > thingAt + 0.05) continue;
+            const perpSq = this.v3b.lengthSq() - along * along;
+            if (perpSq > EMPTY_SEAT_HIT_R * EMPTY_SEAT_HIT_R) continue;
+            if (!bestSeat || along < bestSeat.dist) bestSeat = { v, mount: m, dist: along };
+          }
+        }
+        if (bestSeat) {
+          const hitBefore = !!surf && surf.v === bestSeat.v && surf.dist < bestSeat.dist - 0.02;
+          const over = hitBefore ? surfMount(surf!) : null;
+          const shut = !!over && over.id !== bestSeat.mount.id && bestSeat.v.view.hasPanel(over.id) && bestSeat.v.view.panelOpen(over.id) < 0.5;
+          const solidBlocked = hitBefore && !shut && surf!.dist < bestSeat.dist - 0.45 && (!over || (over.cat !== 'steering' && over.cat !== 'seat'));
+          if (shut) {
+            chosen = { kind: 'part', v: bestSeat.v, mount: over!, dist: surf!.dist };
+          } else if (!solidBlocked) {
+            chosen = { kind: 'ghost', v: bestSeat.v, mount: bestSeat.mount, sub: null, replace: false, dist: bestSeat.dist };
+          }
+        }
+      }
+      // B4: holding a bare tyre aimed at an empty wheel hub (no rim fitted) -> offer explicit "先装钢圈" prompt
+      if (chosen?.kind !== 'ghost' && chosen?.kind !== 'looseSub' && subOf(held.inst) === 'tire') {
+        let bestHub: { v: ModVehicle; mount: MountDef; dist: number } | null = null;
+        const surfM = surf ? surfMount(surf) : null;
+        for (let vi = 0; vi < allVehicles.length; vi++) {
+          const v = allVehicles[vi];
+          if (Math.hypot(v.sim.px - wx, v.sim.pz - wz) >= reach + 1 + v.sim.spec.body.halfLength) continue;
+          const mounts = v.view.frame.mounts;
+          for (let mi = 0; mi < mounts.length; mi++) {
+            const m = mounts[mi];
+            if (m.cat !== 'rim' || v.build.parts[m.id] || v.view.shutOver(m.id)) continue;
+            const node = v.view.mountNode(m.id);
+            if (!node) continue;
+            node.updateWorldMatrix(true, false);
+            node.getWorldPosition(this.v3);
+            this.v3b.subVectors(this.v3, this.ray.origin);
+            const along = this.v3b.dot(this.ray.direction);
+            if (along <= 0 || along > reach + 0.35 || along > thingAt + 0.05) continue;
+            const perpSq = this.v3b.lengthSq() - along * along;
+            if (perpSq > EMPTY_HUB_HIT_R * EMPTY_HUB_HIT_R) continue;
+            // Ignore hubs hidden behind the opposite side of the car body (allow brake rotor unconditionally & wheel arch clearance)
+            const archTol = m.hubFace !== undefined ? 0.48 : 0.38;
+            if (surf && surf.v === v && surfM?.cat !== 'brakes' && surf.dist < along - archTol) continue;
+            if (!bestHub || along < bestHub.dist) bestHub = { v, mount: m, dist: along };
+          }
+        }
+        if (bestHub) chosen = { kind: 'emptyHub', v: bestHub.v, mount: bestHub.mount, dist: bestHub.dist, at: bestHub.dist };
+      }
     }
 
     // ---- a vehicle's own surface: a part fitted (empty hands: open it, sit in it, take it off), the body (get in),
     // a door or a lid (opened and shut up to 6 km/h, with most things in the hands), front-seat entry (up to 6 km/h,
     // empty-handed or holding non-large items), and PartUse functional parts (e.g. cassette deck outside / aboard)
-    if (surf && surf.dist <= reach && (!chosen || surf.dist < thingAt - 0.005) && chosen?.kind !== 'ghost') {
+    if (surf && surf.dist <= reach && (!chosen || surf.dist < thingAt - 0.005) && chosen?.kind !== 'ghost' && chosen?.kind !== 'emptyHub') {
       const m = surfMount(surf);
       const v = surf.v;
       const still = !moving(v);
@@ -1962,7 +2222,7 @@ export class ModPlayer {
         else if (m && isPanel && slow) t = { kind: 'part', v, mount: m, dist: surf.dist };
         else if (m && aimsParts && still) t = { kind: 'part', v, mount: m, dist: surf.dist };
         else if (liquid && still) t = { kind: 'pour', v, dist: surf.dist };
-        else if (!liquid && !aimsParts && canEnterWithHeld(held) && slow && canBoardVeh) {
+        else if (!liquid && !aimsParts && this.mayEnterWith(held) && slow && canBoardVeh) {
           if (m && (m.cat === 'seat' || m.cat === 'steering') && this.seatFor(v, m, null)) t = { kind: 'part', v, mount: m, dist: surf.dist, seatIntent: 'sit' };
           else if (!m && this.aboard?.v !== v) {
             const seat = this.seatFor(v, null, this.v3b.copy(this.ray.direction).multiplyScalar(surf.dist).add(this.ray.origin));
@@ -2068,7 +2328,11 @@ export class ModPlayer {
       case 'part':
         return !!t.v.build.parts[t.mount.id] && this.host.vehicles.includes(t.v);
       case 'ghost':
-        return this.ghostInfo.has(`${t.v.build.uid}:${t.mount.id}:${t.sub ? `${t.sub}:` : ''}${this.held?.kind === 'part' ? this.held.inst.part : ''}`) && this.held?.kind === 'part';
+        if (this.held?.kind !== 'part') return false;
+        if (this.ghostInfo.has(`${t.v.build.uid}:${t.mount.id}:${t.sub ? `${t.sub}:` : ''}${this.held.inst.part}`)) return true;
+        return !this.showGhostsOn && this.host.vehicles.includes(t.v) && !t.v.view.shutOver(t.mount.id) && (t.sub ? !!t.v.build.parts[t.mount.id] : partDef(this.held.inst.part).cat === t.mount.cat);
+      case 'emptyHub':
+        return !t.v.build.parts[t.mount.id] && this.host.vehicles.includes(t.v) && this.held?.kind === 'part' && subOf(this.held.inst) === 'tire';
       case 'device':
         return true;
       default:
@@ -2138,9 +2402,11 @@ export class ModPlayer {
     if (dv.hit) {
       const d = dv.hit(this.ray, reach + 0.3);
       if (d !== null) {
-        const hx = this.eye.x + this.dir.x * d;
-        const hy = this.eye.y + this.dir.y * d;
-        const hz = this.eye.z + this.dir.z * d;
+        // (where the line of sight really meets it: an open container says it is further off than it is)
+        const real = Math.max(0, d - (dv.behind ?? 0));
+        const hx = this.eye.x + this.dir.x * real;
+        const hy = this.eye.y + this.dir.y * real;
+        const hz = this.eye.z + this.dir.z * real;
         if (!this.host.wallBlocked?.(this.eye.x, this.eye.y, this.eye.z, hx, hy, hz)) {
           better(own ? { kind: 'device', device: dv, dist: d, own } : { kind: 'device', device: dv, dist: d });
         }
@@ -2314,18 +2580,20 @@ export class ModPlayer {
           this.ghostInfo.set(key, { v, mount: m, sub: null, replace: !!v.build.parts[m.id], empty: kind === 'empty', node });
         }
       }
-      // Also light compatible bare loose rims (for tyres) and loose engines (for turbos) within 15 m.
+      // Also light compatible loose rims (bare = empty, mounted tyre = replace for B4 direct swap) and bare loose engines (for turbos) within 15 m.
       if (sub) {
         const ex = this.walker.x;
         const ez = this.walker.z;
         for (const l of this.host.loose.list) {
-          if (l.shut || !l.part || l.part.sub[sub]) continue;
+          if (l.shut || !l.part) continue;
           const pd = partDef(l.part.part);
           if (sub === 'tire' ? !pd.rim?.tire : !pd.engine?.turbo) continue;
+          const hasSub = !!l.part.sub[sub];
+          if (sub !== 'tire' && hasSub) continue;
           if (Math.hypot(l.x - ex, l.z - ez) > GHOST_NEAR) continue;
           const node = sub === 'turbo' ? (l.obj.getObjectByName('M_turbo') ?? l.obj) : l.obj;
           const key = `loose:${l.uid}:${sub}:${def.id}`;
-          list.push({ node, mount: null, partId: def.id, variant: sub === 'tire' ? l.part.part : '', kind: 'empty', key });
+          list.push({ node, mount: null, partId: def.id, variant: sub === 'tire' ? l.part.part : '', kind: hasSub ? 'replace' : 'empty', key });
         }
       }
       this.ghosts.show(list);
@@ -2368,6 +2636,8 @@ export class ModPlayer {
         return `${t.kind}:${t.loose.uid}`;
       case 'ghost':
         return `ghost:${t.v.build.uid}:${t.mount.id}:${t.sub ?? ''}`;
+      case 'emptyHub':
+        return `emptyHub:${t.v.build.uid}:${t.mount.id}`;
       case 'part':
         return `part:${t.v.build.uid}:${t.mount.id}`;
       case 'paint':
@@ -2388,13 +2658,35 @@ export class ModPlayer {
     }
   }
 
+  /** D5: check whether a carryable open container exceeds the player's carry capacity (respects sturdy buff). */
+  private openContainerOverweight(it: ItemInstance): boolean {
+    const holds = itemDef(it.item).holds;
+    if (!holds?.open || holds.maxKg === undefined) return false;
+    const contentKg = insideMass(it) + carriedMassOf(it);
+    const sturdy = this.host.sturdyStrength?.() ?? 0;
+    const limitKg = holds.maxKg * (sturdy > 0 ? 1 + sturdy : 1);
+    return contentKg > limitKg + 1e-6;
+  }
+
   /**
    * A thing lying about picked up (E on it; F held on an appliance): into a free slot, onto a stack or into a
    * basket in the hands; the part of a stack there is no room for lies where it was. False: no room for any of it.
+   * D5: preserves `inside[]` and `state.carried` on open containers and guards against overweight pickups.
    */
   takeLoose(l: Loose): boolean {
     const host = this.host;
     const h = heldOf(l);
+    const heavyMsg = (host.ui?.lang ?? 'zh') === 'en' ? 'Too heavy' : '太重了';
+    if (h.kind === 'item' && this.openContainerOverweight(h.item)) {
+      this.flashWhy(heavyMsg);
+      return false;
+    }
+    if (this.roomFor(h) <= 0) return false;
+    if (host.beforeTakeLoose && host.beforeTakeLoose(l) === false) return false;
+    if (h.kind === 'item' && this.openContainerOverweight(h.item)) {
+      this.flashWhy(heavyMsg);
+      return false;
+    }
     const all = h.kind === 'item' ? countOf(h.item) : 1;
     const kg = partMass(h);
     const left = this.receive(h);
@@ -2509,6 +2801,103 @@ export class ModPlayer {
     return false;
   }
 
+  /**
+   * B10: Evaluate boarding eligibility and concise missing-essential-parts prompt for `v` at front seat `at`.
+   * - Seatless vehicles cannot be boarded until a seat is installed.
+   * - Unclaimed wrecks (`host.isWreck`) require all essential parts before boarding/claiming, listing up to 3 missing items.
+   * - Owned vehicles with a seat remain boardable while still surfacing concise missing-part hints under the crosshair.
+   */
+  private boardCheck(v: ModVehicle, at: 'driver' | 'pass', lang: 'zh' | 'en'): { ok: boolean; text: string; why: string; showOff: boolean } {
+    const zh = lang !== 'en';
+    const seatM = seatMount(v, at);
+    const hasSeat = !!seatM && !!v.build.parts[seatM.id];
+    const missing = missingEssentialParts(v.build, lang);
+    const missingText = formatMissingParts(missing, lang, 3);
+    const isWreck = !!this.host.isWreck?.(v);
+    const partsOnly = !!this.host.partsOnly?.(v);
+    const vName = v.view.frame.name[lang];
+    const base = at === 'pass' ? (zh ? '坐进副驾' : 'Sit passenger') : zh ? `上车 <b>${vName}</b>` : `Enter <b>${vName}</b>`;
+    const withMissing = missingText ? (zh ? `${base}（${missingText}）` : `${base} (${missingText})`) : base;
+    if (!hasSeat) {
+      const noSeat = at === 'pass' ? (zh ? '没有副驾座椅' : 'No passenger seat') : missingText || (zh ? '没有驾驶座' : 'No driver seat');
+      return { ok: false, text: at === 'driver' ? withMissing : base, why: noSeat, showOff: at === 'driver' };
+    }
+    if (isWreck && missing.length > 0) {
+      return { ok: false, text: withMissing, why: missingText, showOff: true };
+    }
+    if (partsOnly) {
+      const why = missing.length > 0 ? missingText : zh ? '只能拆零件' : 'Parts only';
+      return { ok: false, text: missing.length > 0 ? withMissing : base, why, showOff: missing.length > 0 };
+    }
+    return { ok: true, text: at === 'driver' ? withMissing : base, why: '', showOff: false };
+  }
+
+  /** B4: true when the active ghost / looseSub target is a tyre or wheel mount/swap action (0.4 s hold). */
+  private isTyreAction(t: Target | null, held: Held): boolean {
+    if (!t || held?.kind !== 'part') return false;
+    if (t.kind === 'ghost') return t.sub === 'tire' || t.mount.cat === 'rim';
+    if (t.kind === 'looseSub') return t.sub === 'tire';
+    return false;
+  }
+
+  /** B4: clear active tyre-swap telemetry and notify Wave 3A held-view hook if previously active. */
+  private clearTyreSwap(): void {
+    this.tyreSwapSounded = false;
+    if (this._tyreSwap?.active || this.tyreSwapWorkWas) {
+      if (this._tyreSwap) {
+        this._tyreSwap.active = false;
+        this._tyreSwap.progress = 0;
+        this._tyreSwap.replace = false;
+        this._tyreSwap.nextLabel = '';
+        this._tyreSwap.prevLabel = '';
+      }
+      this.tyreSwapWorkWas = false;
+      this.host?.onTyreSwapWork?.(false, 0);
+    }
+  }
+
+  /** B4: return a swapped-out part to the active slot, or into another free slot / at feet if hands are full. */
+  private putOldPartInHandsOrDrop(installed: PartInstance, old: PartInstance | null): void {
+    const cameFromSel = this.held?.kind === 'part' && this.held.inst === installed;
+    if (cameFromSel) {
+      this.held = old ? { kind: 'part', inst: old } : null;
+      return;
+    }
+    if (!old) return;
+    const oldHeld: NonNullable<Held> = { kind: 'part', inst: old };
+    if (this.receive(oldHeld) > 0) this.dropThing(oldHeld);
+  }
+
+  /** B4: show unmistakable completion feedback after mounting or swapping a tyre / wheel. */
+  private showTyreSwapDone(installed: PartInstance, old: PartInstance | null, isRim = false): void {
+    const lang = this.host.ui.lang ?? 'zh';
+    const zh = lang !== 'en';
+    if (!isRim) {
+      if (old) {
+        const cond = tireConditionText(old, lang);
+        const condSuffix = old.flat ? (zh ? `（${cond}）` : ` (${cond})`) : ` ${cond}`;
+        this.host.ui.items.showDone(zh ? `换下 <b>${partDef(old.part).name.zh}</b>${condSuffix}` : `Removed <b>${partDef(old.part).name.en}</b>${condSuffix}`);
+      } else {
+        const cond = tireConditionText(installed, lang);
+        this.host.ui.items.showDone(zh ? `装上 <b>${partDef(installed.part).name.zh}</b> ${cond}` : `Fitted <b>${partDef(installed.part).name.en}</b> ${cond}`);
+      }
+      return;
+    }
+    if (old) {
+      const oldTire = old.sub.tire;
+      const oldDetail = oldTire
+        ? `${partDef(oldTire.part).name[lang]} ${tireConditionText(oldTire, lang)}`
+        : zh
+          ? '无胎'
+          : 'bare rim';
+      this.host.ui.items.showDone(zh ? `换下 <b>${partDef(old.part).name.zh}</b>（${oldDetail}）` : `Removed <b>${partDef(old.part).name.en}</b> (${oldDetail})`);
+    } else {
+      const newTire = installed.sub.tire;
+      const detail = newTire ? (zh ? `（${partDef(newTire.part).name.zh} ${tireConditionText(newTire, lang)}）` : ` (${partDef(newTire.part).name.en} ${tireConditionText(newTire, lang)})`) : '';
+      this.host.ui.items.showDone(zh ? `装上 <b>${partDef(installed.part).name.zh}</b>${detail}` : `Fitted <b>${partDef(installed.part).name.en}</b>${detail}`);
+    }
+  }
+
   /** the press that waited, done now the button is up */
   private tapNow(t: Target): void {
     const host = this.host;
@@ -2536,7 +2925,12 @@ export class ModPlayer {
         if (rest) this.flashWhy(`盖不上：${partDef(rest).name[host.ui.lang]}太高`);
         return;
       }
-      if (this.mayEnterWith(this.held) && t.seatIntent !== 'detach' && (t.mount.cat === 'seat' || t.mount.cat === 'steering')) host.enter(t.v, t.mount === passengerSeat(t.v) ? 'pass' : 'driver');
+      if (this.mayEnterWith(this.held) && t.seatIntent !== 'detach' && (t.mount.cat === 'seat' || t.mount.cat === 'steering')) {
+        const at = t.mount === passengerSeat(t.v) ? 'pass' : 'driver';
+        const chk = this.boardCheck(t.v, at, host.ui.lang ?? 'zh');
+        if (!chk.ok) this.flashWhy(chk.why);
+        else host.enter(t.v, at);
+      }
     }
   }
 
@@ -2575,7 +2969,7 @@ export class ModPlayer {
       this.grabT = 0;
       this.pendingTap = null;
       const took = dv.grab ? dv.grab() : !!dv.loose && this.takeLoose(dv.loose);
-      if (!took) this.flashWhy('手满了');
+      if (!took && !(dv.loose?.item && this.openContainerOverweight(dv.loose.item))) this.flashWhy('手满了');
     }
     return true;
   }
@@ -2688,6 +3082,7 @@ export class ModPlayer {
     const y = this.eye.y - 0.14;
     const z = this.eye.z + fz * ahead;
     if (this.flow) this.endFlow();
+    this.clearTyreSwap();
     const l =
       held.kind === 'part'
         ? this.host.loose.addPart(held.inst, x, y, z, this.walker.heading)
@@ -2827,6 +3222,13 @@ export class ModPlayer {
     const t = this.target;
     const key = this.keyOf(t);
     const host = this.host;
+    const holdingTyre =
+      !this.spent &&
+      this.primary &&
+      this.held?.kind === 'part' &&
+      this.isTyreAction(t, this.held) &&
+      !(t?.kind === 'ghost' && (moving(t.v) || t.v.view.shutOver(t.mount.id)));
+    if (!holdingTyre) this.clearTyreSwap();
     // the liquid stops when the buttons are let go or the can is off the filler
     // (a thing that holds water: the left button pours it into a radiator; the right one is still to drink it)
     const flowing =
@@ -2865,8 +3267,17 @@ export class ModPlayer {
         this.takeLoose(t.loose);
         return;
       }
+      if (t.kind === 'emptyHub') {
+        const lang = host.ui?.lang ?? 'zh';
+        this.flashWhy(
+          moving(t.v) ? (lang === 'en' ? 'Stop vehicle first' : '先停车') : lang === 'en' ? 'Fit rim first' : '先装钢圈',
+        );
+        return;
+      }
       if (t.kind === 'enter' && this.mayEnterWith(this.held)) {
-        host.enter(t.v, t.seat);
+        const chk = this.boardCheck(t.v, t.seat, host.ui.lang ?? 'zh');
+        if (!chk.ok) this.flashWhy(chk.why);
+        else host.enter(t.v, t.seat);
         return;
       }
       if (t.kind === 'part') {
@@ -2885,7 +3296,9 @@ export class ModPlayer {
           // (the driver's seat or its wheel from beside it, the passenger's by its own; a seat behind lets no one in)
           const seat = this.seatFor(t.v, t.mount, null);
           if (seat) {
-            host.enter(t.v, seat);
+            const chk = this.boardCheck(t.v, seat, host.ui.lang ?? 'zh');
+            if (!chk.ok) this.flashWhy(chk.why);
+            else host.enter(t.v, seat);
             return;
           }
         }
@@ -2940,6 +3353,7 @@ export class ModPlayer {
     if (key !== this.progressKey) {
       this.progress = 0;
       this.progressKey = key;
+      this.tyreSwapSounded = false;
     }
     const held = this.held;
     this.spraying = null;
@@ -3113,22 +3527,65 @@ export class ModPlayer {
       if (this.spent) return;
       if (t.kind === 'ghost' && (moving(t.v) || t.v.view.shutOver(t.mount.id))) {
         this.progress = 0;
+        this.clearTyreSwap();
         return;
       }
-      const need = ND_HOLD_S.attach;
+      const isTyre = this.isTyreAction(t, held);
+      const need = isTyre ? TYRE_SWAP_HOLD_S : ND_HOLD_S.attach;
+      if (isTyre && !this.tyreSwapSounded) {
+        this.tyreSwapSounded = true;
+        host.sound('tyre_swap', 0.9);
+      }
       this.progress += dt / need;
+      if (isTyre) {
+        const lang = host.ui.lang ?? 'zh';
+        const curPrev =
+          t.kind === 'ghost'
+            ? t.sub === 'tire'
+              ? t.v.build.parts[t.mount.id]?.sub.tire ?? null
+              : t.v.build.parts[t.mount.id] ?? null
+            : t.loose.part?.sub.tire ?? null;
+        const ts = (this._tyreSwap ??= { active: false, progress: 0, replace: false, where: 'vehicle', nextLabel: '', prevLabel: '' });
+        ts.active = true;
+        ts.progress = Math.min(1, this.progress);
+        ts.replace = !!curPrev;
+        ts.where = t.kind === 'ghost' ? 'vehicle' : 'ground';
+        ts.nextLabel = partDef(held.inst.part).name[lang];
+        ts.prevLabel = curPrev ? partDef(curPrev.part).name[lang] : '';
+        this.tyreSwapWorkWas = true;
+        host.onTyreSwapWork?.(true, ts.progress);
+      }
       if (this.progress >= 1) {
         this.progress = 0;
         this.spent = true;
+        this.clearTyreSwap();
         if (t.kind === 'ghost') this.fit(t.v, t.mount, t.sub, held.inst);
         else {
-          fitSub(t.loose.part!, t.sub, held.inst);
-          // redraw the loose wheel with its new tyre
+          const old = fitSub(t.loose.part!, t.sub, held.inst);
+          // redraw the loose wheel with its new tyre while preserving riding vehicle / stow / pose
           const l = t.loose;
+          const lx = l.x;
+          const ly = l.y;
+          const lz = l.z;
+          const lyaw = l.yaw;
+          const lie = l.lie;
+          const stow = l.stow;
+          const ridingOn = l.riding?.on as ModVehicle | undefined;
           host.loose.remove(l);
-          host.loose.addPart(l.part!, l.x, l.y, l.z, l.yaw).resting = true;
-          this.held = null;
+          const rebuilt = host.loose.addPart(l.part!, lx, ly, lz, lyaw);
+          if (lie) rebuilt.lie = lie;
+          if (stow) rebuilt.stow = stow;
+          rebuilt.resting = true;
+          if (ridingOn && host.vehicles.includes(ridingOn)) {
+            host.loose.ride?.(rebuilt, ridingOn);
+            host.cargoChanged(ridingOn);
+          }
+          host.loose.touch?.(rebuilt);
+          this.putOldPartInHandsOrDrop(held.inst, old);
+          this.ghostTick = 0;
+          this.ghostHeld = null;
           host.sound('ratchet_done');
+          if (t.sub === 'tire') this.showTyreSwapDone(held.inst, old, false);
         }
       }
       return;
@@ -3191,8 +3648,19 @@ export class ModPlayer {
         this.spent = true;
         const off = removeSub(t.loose.part!, looseSub);
         const l = t.loose;
+        const lie = l.lie;
+        const stow = l.stow;
+        const ridingOn = l.riding?.on as ModVehicle | undefined;
         host.loose.remove(l);
-        host.loose.addPart(l.part!, l.x, l.y, l.z, l.yaw).resting = true;
+        const rebuilt = host.loose.addPart(l.part!, l.x, l.y, l.z, l.yaw);
+        if (lie) rebuilt.lie = lie;
+        if (stow) rebuilt.stow = stow;
+        rebuilt.resting = true;
+        if (ridingOn && host.vehicles.includes(ridingOn)) {
+          host.loose.ride?.(rebuilt, ridingOn);
+          host.cargoChanged(ridingOn);
+        }
+        host.loose.touch?.(rebuilt);
         if (off) {
           this.held = { kind: 'part', inst: off };
           host.sound('remove_done', partDef(off.part).mass);
@@ -3228,7 +3696,7 @@ export class ModPlayer {
       this.lastMoved = moved;
       if (moved > 0) {
         this.flow.moved += moved;
-        this.flow.fuel = FUEL_ZH[held.tool.fuel ?? 'petrol'];
+        this.flow.fuel = FUEL_ZH[CANONICAL_FUEL];
         t.port.changed();
         host.sound('pour', moved);
       }
@@ -3250,7 +3718,7 @@ export class ModPlayer {
       if (moved > 0) {
         this.flow.moved += moved;
         const waterWord = coolantRatio > 1e-4 || toolCoolantRatio(can) > 1e-4 ? '冷却液' : LIQUID[t.liquid].zh;
-        this.flow.fuel = can.kind === 'jerrycan' && !can.water ? FUEL_ZH[can.fuel ?? 'petrol'] : t.liquid === 'water' ? waterWord : LIQUID[t.liquid].zh;
+        this.flow.fuel = can.kind === 'jerrycan' && !can.water ? FUEL_ZH[CANONICAL_FUEL] : t.liquid === 'water' ? waterWord : LIQUID[t.liquid].zh;
         if (dir === 'in' && t.liquid === 'water') t.v.sys.absorbRadiatorFill(moved, coolantRatio);
         t.v.sys.rebuild();
         t.v.awake = 1;
@@ -3281,7 +3749,7 @@ export class ModPlayer {
     this.host.ui.items.showDone(f.port?.pump ? `灌进油桶 <b>${f.moved.toFixed(1)} L</b> ${what}` : f.dir === 'in' ? `加进去 <b>${f.moved.toFixed(1)} L</b> ${what}` : `抽出来 <b>${f.moved.toFixed(1)} L</b> ${what}`);
   }
 
-  /** fit the held part to a mount (or a sub-mount); what was there comes into the hands */
+  /** fit the held part to a mount (or a sub-mount); what was there comes into the hands (or drops at feet if full) */
   private fit(v: ModVehicle, mount: MountDef, sub: string | null, inst: PartInstance): void {
     let old: PartInstance | null;
     if (sub) {
@@ -3298,11 +3766,13 @@ export class ModPlayer {
       old = fitPart(v.build, mount.id, inst);
       if (mount.cat === 'radio') v.radioOn = false;
     }
-    this.held = old ? { kind: 'part', inst: old } : null;
+    this.putOldPartInHandsOrDrop(inst, old);
     this.ghostTick = 0;
     this.ghostHeld = null;
     this.host.changed(v, `on:${mount.id}${sub ? `:${sub}` : ''}`);
     this.host.sound('ratchet_done');
+    if (sub === 'tire') this.showTyreSwapDone(inst, old, false);
+    else if (!sub && mount.cat === 'rim') this.showTyreSwapDone(inst, old, true);
   }
 
   /** a meal, a drink or a pill going on: bites, swallows, and what it does at the end */
@@ -3441,6 +3911,7 @@ export class ModPlayer {
       return false;
     }
     if (this.flow) this.endFlow();
+    this.clearTyreSwap();
     const l = held.kind === 'part' ? this.host.loose.addPart(held.inst, x, y, z, w.heading) : held.kind === 'item' ? this.host.loose.addItem(held.item, x, y, z, w.heading) : this.host.loose.addTool(held.tool, x, y, z, w.heading);
     this.host.loose.drop(l);
     this.held = null;
@@ -3500,7 +3971,7 @@ export class ModPlayer {
   private containerCard(v: ModVehicle, liquid: LiquidKind): ItemCard | null {
     const m = v.view.fillerMount(liquid);
     const inst = m ? v.build.parts[m] : null;
-    const engineFuel = liquid === 'fuel' ? v.sys.derived.engine?.engine?.fuel : undefined;
+    const engineFuel = liquid === 'fuel' && v.sys.derived.engine ? CANONICAL_FUEL : undefined;
     return inst ? partCard(inst, { mount: v.view.frame.name.zh, place: 'mounted', engineFuel }) : null;
   }
 
@@ -3549,6 +4020,7 @@ export class ModPlayer {
     const both = this.freeSlot() < 0;
     // (the thing lying about that the mark is on: whether the hands have room for any of it)
     let noRoom = false;
+    let looseOverweight = false;
     // a cleaning tool: the left button scrubs what the mark is on (E keeps opening doors and lids)
     if (held?.kind === 'tool' && cleanerOf(held.tool)) {
       const c = cleanerOf(held.tool)!;
@@ -3563,7 +4035,14 @@ export class ModPlayer {
           aim = this.cardOf(h, t.loose.riding ? 'cargo' : 'ground');
           const room = this.roomFor(h);
           noRoom = room <= 0;
-          acts.push({ keys: E, text: this.pickWords(heldName(h), !!held, h.kind === 'item' && room < countOf(h.item) ? room : 0) });
+          const tooHeavy = h.kind === 'item' && this.openContainerOverweight(h.item);
+          looseOverweight = tooHeavy;
+          if (tooHeavy) {
+            const heavyMsg = (ui.lang ?? 'zh') === 'en' ? 'Too heavy' : '太重了';
+            acts.push({ keys: E, text: heavyMsg, off: true, showOff: true, why: heavyMsg });
+          } else {
+            acts.push({ keys: E, text: this.pickWords(heldName(h), !!held, h.kind === 'item' && room < countOf(h.item) ? room : 0) });
+          }
           const off = held ? null : subOff(t.loose);
           if (off) acts.push({ keys: F, hold: true, text: off === 'tire' ? '拆下轮胎' : '拆下涡轮' });
           if (held?.kind === 'item' && held.item.item === ND_BATTERY && t.loose.item && itemDef(t.loose.item.item).lamp) {
@@ -3572,27 +4051,128 @@ export class ModPlayer {
           }
           break;
         }
-        case 'looseSub':
+        case 'looseSub': {
           aim = partCard(t.loose.part!, { place: t.loose.riding ? 'cargo' : 'ground' });
-          acts.push({ keys: E, hold: true, text: `装到 <b>${name(t.loose.part!)}</b> 上` });
+          if (t.sub === 'tire' && held?.kind === 'part') {
+            const lang = ui.lang ?? 'zh';
+            const curTire = t.loose.part?.sub.tire;
+            const heldCond = tireConditionText(held.inst, lang);
+            if (curTire) {
+              const curCond = tireConditionText(curTire, lang);
+              const curPrefix = curTire.part === held.inst.part ? '' : `${name(curTire)} `;
+              acts.push({
+                keys: E,
+                hold: true,
+                text:
+                  lang === 'en'
+                    ? `Swap <b>${name(held.inst)}</b> ${heldCond} (on rim ${curPrefix}${curCond})`
+                    : `换上 <b>${name(held.inst)}</b> ${heldCond}（钢圈上 ${curPrefix}${curCond}）`,
+              });
+            } else {
+              acts.push({
+                keys: E,
+                hold: true,
+                text:
+                  lang === 'en'
+                    ? `Fit <b>${name(held.inst)}</b> ${heldCond} onto ${name(t.loose.part!)}`
+                    : `装上 <b>${name(held.inst)}</b> ${heldCond} 到 <b>${name(t.loose.part!)}</b>`,
+              });
+            }
+          } else {
+            acts.push({ keys: E, hold: true, text: `装到 <b>${name(t.loose.part!)}</b> 上` });
+          }
           break;
+        }
+        case 'emptyHub': {
+          const lang = ui.lang ?? 'zh';
+          const stop = moving(t.v);
+          const msg = stop ? (lang === 'en' ? 'Stop vehicle first' : '先停车') : lang === 'en' ? 'Fit rim first' : '先装钢圈';
+          acts.push({ keys: E, text: msg, off: true, showOff: true, why: msg });
+          break;
+        }
         case 'ghost': {
           if (held?.kind !== 'part') break;
           const inst = held.inst;
+          const lang = ui.lang ?? 'zh';
           const lid = t.v.view.shutOver(t.mount.id);
-          const lidName = lid ? (t.v.view.frame.mounts.find((m) => m.id === lid)?.label[ui.lang] ?? '') : '';
+          const lidName = lid ? (t.v.view.frame.mounts.find((m) => m.id === lid)?.label[lang] ?? '') : '';
           // (before → after: an assist, off unless one turns it on — F2)
-          aim = this.showCardOn ? fitCard(t.v, t.mount.label[ui.lang], inst, this.compareLines(t.v, t.mount, t.sub, inst)) : null;
+          aim = this.showCardOn ? fitCard(t.v, t.mount.label[lang], inst, this.compareLines(t.v, t.mount, t.sub, inst)) : null;
           if (moving(t.v)) acts.push({ keys: E, hold: true, text: '装上', off: true, why: '先停车' });
           else if (lid) acts.push({ keys: E, hold: true, text: '装上', off: true, why: `先开${lidName}` });
-          else acts.push({ keys: E, hold: true, text: `${t.replace ? '换上' : '装上'} <b>${name(inst)}</b>` });
+          else if (t.sub === 'tire') {
+            const curTire = t.v.build.parts[t.mount.id]?.sub.tire;
+            const heldCond = tireConditionText(inst, lang);
+            if (t.replace && curTire) {
+              const curCond = tireConditionText(curTire, lang);
+              const curPrefix = curTire.part === inst.part ? '' : `${name(curTire)} `;
+              acts.push({
+                keys: E,
+                hold: true,
+                text:
+                  lang === 'en'
+                    ? `Swap <b>${name(inst)}</b> ${heldCond} (mounted ${curPrefix}${curCond})`
+                    : `换上 <b>${name(inst)}</b> ${heldCond}（车上 ${curPrefix}${curCond}）`,
+              });
+            } else {
+              acts.push({ keys: E, hold: true, text: `${lang === 'en' ? 'Fit' : '装上'} <b>${name(inst)}</b> ${heldCond}` });
+            }
+          } else if (!t.sub && t.mount.cat === 'rim') {
+            const curWheel = t.v.build.parts[t.mount.id];
+            const newTire = inst.sub.tire;
+            const curTire = curWheel?.sub.tire;
+            if (t.replace && curWheel) {
+              if (newTire && curTire) {
+                acts.push({
+                  keys: E,
+                  hold: true,
+                  text:
+                    lang === 'en'
+                      ? `Swap <b>${name(inst)}</b> (${tireConditionText(newTire, lang)} vs ${tireConditionText(curTire, lang)})`
+                      : `换上 <b>${name(inst)}</b>（胎 ${tireConditionText(newTire, lang)} / 车上 ${tireConditionText(curTire, lang)}）`,
+                });
+              } else if (newTire && !curTire) {
+                acts.push({
+                  keys: E,
+                  hold: true,
+                  text:
+                    lang === 'en'
+                      ? `Swap <b>${name(inst)}</b> (${tireConditionText(newTire, lang)} vs bare rim)`
+                      : `换上 <b>${name(inst)}</b>（胎 ${tireConditionText(newTire, lang)} / 车上 无胎）`,
+                });
+              } else if (!newTire && curTire) {
+                acts.push({
+                  keys: E,
+                  hold: true,
+                  text:
+                    lang === 'en'
+                      ? `Swap <b>${name(inst)}</b> (keeps ${tireConditionText(curTire, lang)} tyre)`
+                      : `换上 <b>${name(inst)}</b>（保留车上轮胎 ${tireConditionText(curTire, lang)}）`,
+                });
+              } else {
+                acts.push({ keys: E, hold: true, text: `换上 <b>${name(inst)}</b>` });
+              }
+            } else {
+              acts.push({
+                keys: E,
+                hold: true,
+                text: newTire
+                  ? lang === 'en'
+                    ? `Fit <b>${name(inst)}</b> (${tireConditionText(newTire, lang)})`
+                    : `装上 <b>${name(inst)}</b>（胎 ${tireConditionText(newTire, lang)}）`
+                  : `装上 <b>${name(inst)}</b>`,
+              });
+            }
+          } else {
+            acts.push({ keys: E, hold: true, text: `${t.replace ? '换上' : '装上'} <b>${name(inst)}</b>` });
+          }
           break;
         }
         case 'part': {
           const inst = t.v.build.parts[t.mount.id];
           if (!inst) break;
           const pu = this.partUseFor(t.v, t.mount, held);
-          const engineFuel = t.mount.cat === 'fuelTank' ? t.v.sys.derived.engine?.engine?.fuel : undefined;
+          const engineFuel = t.mount.cat === 'fuelTank' && t.v.sys.derived.engine ? CANONICAL_FUEL : undefined;
           aim = pu?.card?.(t.v, t.mount) ?? partCard(inst, { mount: t.mount.label[ui.lang], place: 'mounted', engineFuel });
           if (pu) {
             acts.push(...pu.actions(t.v, t.mount, held));
@@ -3605,7 +4185,10 @@ export class ModPlayer {
             if (panel && can) acts.push({ keys: E, hold: true, text: '倒', off: true, why: `对着${LIQUID[can].filler}` });
             else if (seat && this.mayEnterWith(held) && t.seatIntent !== 'detach') {
               const at = this.seatFor(t.v, t.mount, null);
-              if (at) acts.push({ keys: E, text: at === 'pass' ? '坐进副驾' : `上车 <b>${t.v.view.frame.name[ui.lang]}</b>`, ...(this.host.partsOnly?.(t.v) ? { off: true, why: '只能拆零件' } : {}) });
+              if (at) {
+                const chk = this.boardCheck(t.v, at, ui.lang ?? 'zh');
+                acts.push(chk.ok ? { keys: E, text: chk.text } : { keys: E, text: chk.text, off: true, ...(chk.showOff ? { showOff: true } : {}), why: chk.why });
+              }
             }
           }
           if (!held) {
@@ -3629,8 +4212,7 @@ export class ModPlayer {
           const L = LIQUID[t.liquid];
           aim = this.containerCard(t.v, t.liquid);
           if (!t.open) {
-            const ft = t.liquid === 'fuel' ? t.v.sys.derived.engine?.engine?.fuel : undefined;
-            const fTag = ft ? ` ${FUEL_BADGE[ft]}` : '';
+            const fTag = t.liquid === 'fuel' && t.v.sys.derived.engine ? ` ${FUEL_BADGE[CANONICAL_FUEL]}` : '';
             if (t.liquid === 'fuel' && t.v.view.hasFlap) acts.push({ keys: E, text: `打开 <b>加油口盖${fTag}</b>` });
             else if (t.liquid === 'fuel') acts.push({ keys: E, hold: true, text: '倒', off: true, why: `先开${L.filler}盖` });
             else acts.push({ keys: E, hold: true, text: '倒', off: true, why: '先开引擎盖' });
@@ -3663,8 +4245,7 @@ export class ModPlayer {
         }
         case 'cap': {
           const open = t.v.view.capOpen;
-          const ft = t.v.sys.derived.engine?.engine?.fuel;
-          const fTag = ft ? ` ${FUEL_BADGE[ft]}` : '';
+          const fTag = t.v.sys.derived.engine ? ` ${FUEL_BADGE[CANONICAL_FUEL]}` : '';
           aim = this.containerCard(t.v, 'fuel');
           acts.push({ keys: E, text: `${open ? '关上' : '打开'} <b>加油口盖${fTag}</b>` });
           break;
@@ -3685,10 +4266,12 @@ export class ModPlayer {
           // (looked at from anywhere but beside a front seat: what it is and what it still needs, and no press)
           aim = this.vehicleCard(t.v);
           break;
-        case 'enter':
+        case 'enter': {
           aim = this.vehicleCard(t.v);
-          acts.push({ keys: E, text: t.seat === 'pass' ? '坐进副驾' : `上车 <b>${t.v.view.frame.name[ui.lang]}</b>`, ...(this.host.partsOnly?.(t.v) ? { off: true, why: '只能拆零件' } : {}) });
+          const chk = this.boardCheck(t.v, t.seat, ui.lang ?? 'zh');
+          acts.push(chk.ok ? { keys: E, text: chk.text } : { keys: E, text: chk.text, off: true, ...(chk.showOff ? { showOff: true } : {}), why: chk.why });
           break;
+        }
         case 'device': {
           if (t.own) {
             // (a system's device: its words and its card are its own code — one that throws is reported and shown without them)
@@ -3709,12 +4292,10 @@ export class ModPlayer {
           }
           if (held.kind !== 'tool' || held.tool.kind !== 'jerrycan') break;
           if (p.pump) {
-            // a filling station's pump: the can filled from it
-            const pf = (Object.keys(p.tank.fuel)[0] ?? 'petrol') as FuelType;
-            const has = (held.tool.litres ?? 0) > 0.01 ? (held.tool.fuel ?? 'petrol') : null;
+            // a filling station's pump: unified v10 petrol tank fills the can
             const u = tankUse(held.tool, p.tank).out;
-            const why = has && has !== pf ? `这台是${FUEL_ZH[pf]}` : (p.tank.fuel[pf] ?? 0) <= 0.01 ? '没油了' : (u.why?.[ui.lang] ?? '');
-            acts.push(u.can ? { keys: E, hold: true, text: `灌${FUEL_ZH[pf]}` } : { keys: E, hold: true, text: '灌油', off: true, why });
+            const why = tankLitres(p.tank) <= 0.01 ? '没油了' : (u.why?.[ui.lang] ?? '');
+            acts.push(u.can ? { keys: E, hold: true, text: `灌${FUEL_ZH[CANONICAL_FUEL]}` } : { keys: E, hold: true, text: '灌油', off: true, why });
             if (this.flow?.port === p) xfer = this.tankTransfer(p, held.tool);
             break;
           }
@@ -3729,7 +4310,7 @@ export class ModPlayer {
           }
           const u = tankUse(held.tool, p.tank);
           if (this.pourOut) acts.push(u.out.can ? { keys: E, hold: true, text: '抽回' } : { keys: E, hold: true, text: '抽回', off: true, why: u.out.why?.[ui.lang] });
-          else acts.push(u.in.can ? { keys: E, hold: true, text: `加${FUEL_ZH[held.tool.fuel ?? 'petrol']}` } : { keys: E, hold: true, text: '加油', off: true, why: u.in.why?.[ui.lang] });
+          else acts.push(u.in.can ? { keys: E, hold: true, text: `加${FUEL_ZH[CANONICAL_FUEL]}` } : { keys: E, hold: true, text: '加油', off: true, why: u.in.why?.[ui.lang] });
           acts.push({ keys: ['Wheel'], text: this.pourOut ? '切为倒入' : '切为抽回' });
           if (this.flow?.port === p) xfer = this.tankTransfer(p, held.tool);
           break;
@@ -3758,9 +4339,33 @@ export class ModPlayer {
     const handsAim = hands && held ? (hands.aims?.(held) ?? null) : null;
     if (handsAim) acts.splice(0, acts.length, ...handsAim);
     if (!xfer && hands && held) xfer = hands.transfer?.(held) ?? null;
+    if (!xfer && held && this.hands) {
+      for (let i = 0; i < this.hands.length; i++) {
+        const u = this.hands[i];
+        if (u === hands || !u.transfer) continue;
+        const tx = u.transfer(held);
+        if (tx) {
+          xfer = tx;
+          break;
+        }
+      }
+    }
+    // A2: Hide the bottom-right held-item card whenever the liquid transfer bar is active,
+    // and restore it 0.3 s after the bar disappears (or immediately if the held item/slot changed).
+    if (xfer) {
+      this.xferHideT = XFER_CARD_RESTORE_S;
+      this.xferHideHeld = held;
+    } else if (held !== (this.xferHideHeld ?? null)) {
+      this.xferHideT = 0;
+      this.xferHideHeld = null;
+    } else if ((this.xferHideT ?? 0) > 0) {
+      this.xferHideT = Math.max(0, (this.xferHideT ?? 0) - (this.frameDt ?? 0));
+      if (this.xferHideT <= 0) this.xferHideHeld = null;
+    }
+    const hideHeldCard = !!xfer || (this.xferHideT ?? 0) > 0;
     // (the card only for what is close by: from further off it would stand in the way of the view)
     if (aim && t && (t.at ?? t.dist) > CARD_NEAR) aim = null;
-    if (t?.kind === 'loose' && noRoom && !handsAim) acts.splice(0, acts.length, { keys: E, text: '拿起', off: true, why: '手满了' });
+    if (t?.kind === 'loose' && noRoom && !handsAim && !looseOverweight) acts.splice(0, acts.length, { keys: E, text: '拿起', off: true, why: '手满了' });
     if (this.dropT > 0 && held) acts.splice(0, acts.length, { keys: ['Q'], text: '放下' });
     // (while liquid flows the strip saying from what into what stands where these words are)
     if (xfer) acts.length = 0;
@@ -3784,7 +4389,8 @@ export class ModPlayer {
     // (the held thing's card cut down to what it is and what is in it: the whole of it is the Tab list's — docs/V3/plan/prompts.md 定案 4;
     // what the mark is on has its whole card, whatever it is — a thing lying about, a part on a vehicle, a piece of furniture,
     // a machine — as our first cards were, Arctic Drive's: docs/V3/plan/finish.md §十九)
-    items.showCards(shown ? this.cardOf({ kind: 'item', item: shown }) : held && !this.huBusy ? this.cardOf(held) : null, aim, this.cardsOn, true, false);
+    const heldCard = hideHeldCard ? null : shown ? this.cardOf({ kind: 'item', item: shown }) : held && !this.huBusy ? this.cardOf(held) : null;
+    items.showCards(heldCard, aim, this.cardsOn, true, false);
     // (the thing in the hands may have the HUD step aside: a fish on the line, a catch held up — only its own keys then)
     const quiet = hu && held?.kind === 'item' ? heldCall(false, () => hu.quiet?.(held.item, this.sel) ?? false) : false;
     items.showKeys(quiet ? this.heldKeys(true) : keys);
@@ -3816,8 +4422,8 @@ export class ModPlayer {
     }
     const isWaterCan = tool.kind === 'jerrycan' && !!tool.water;
     const isCool = liquid === 'water' && toolCoolantRatio(tool) > 1e-4;
-    const tone: Tone = tool.kind === 'jerrycan' && !isWaterCan ? (tool.fuel ?? 'petrol') : isCool ? 'charge' : L.tone;
-    const canName = tool.kind === 'jerrycan' ? (isWaterCan ? (isCool ? '油桶 · 冷却液' : '油桶 · 水') : `油桶 · ${FUEL_ZH[tool.fuel ?? 'petrol']}`) : info.name.zh;
+    const tone: Tone = tool.kind === 'jerrycan' && !isWaterCan ? CANONICAL_FUEL : isCool ? 'charge' : L.tone;
+    const canName = tool.kind === 'jerrycan' ? (isWaterCan ? (isCool ? '油桶 · 冷却液' : '油桶 · 水') : `油桶 · ${FUEL_ZH[CANONICAL_FUEL]}`) : info.name.zh;
     const can = { name: canName, amount: `${(tool.litres ?? 0).toFixed(1)} / ${info.capacity} L`, fill: (tool.litres ?? 0) / info.capacity };
     const box = { name: `${v.view.frame.name.zh}的${L.into}`, amount: `${have.toFixed(1)} / ${max.toFixed(max >= 10 ? 0 : 1)} L`, fill: have / Math.max(1e-6, max) };
     return this.flow?.dir === 'out' ? { from: box, to: can, tone } : { from: can, to: box, tone };
@@ -3827,8 +4433,8 @@ export class ModPlayer {
   private tankTransfer(p: TankPort, tool: Tool): TransferView {
     const info = TOOL_INFO.jerrycan;
     const have = tankLitres(p.tank);
-    const tone: Tone = tool.fuel ?? 'petrol';
-    const can = { name: `油桶 · ${FUEL_ZH[tool.fuel ?? 'petrol']}`, amount: `${(tool.litres ?? 0).toFixed(1)} / ${info.capacity} L`, fill: (tool.litres ?? 0) / info.capacity };
+    const tone: Tone = CANONICAL_FUEL;
+    const can = { name: `油桶 · ${FUEL_ZH[CANONICAL_FUEL]}`, amount: `${(tool.litres ?? 0).toFixed(1)} / ${info.capacity} L`, fill: (tool.litres ?? 0) / info.capacity };
     const box = { name: p.name, amount: `${have.toFixed(1)} / ${p.tank.capacity.toFixed(0)} L`, fill: have / Math.max(1e-6, p.tank.capacity) };
     return this.flow?.dir === 'out' ? { from: box, to: can, tone } : { from: can, to: box, tone };
   }
@@ -4022,7 +4628,7 @@ export class ModPlayer {
           ? {
               value: t.litres ?? 0,
               max: TOOL_INFO[t.kind].capacity,
-              tone: (t.kind === 'jerrycan' && !t.water ? (t.fuel ?? 'petrol') : liquid === 'water' && toolCoolantRatio(t) > 1e-4 ? 'charge' : LIQUID[liquid].tone) as Tone,
+              tone: (t.kind === 'jerrycan' && !t.water ? CANONICAL_FUEL : liquid === 'water' && toolCoolantRatio(t) > 1e-4 ? 'charge' : LIQUID[liquid].tone) as Tone,
             }
           : drink && h.kind === 'item'
             ? { value: h.item.litres ?? 0, max: drink.litres, tone: (isCoolantContaminated(h.item) ? 'charge' : drinkTone(h.item.state?.liquid ?? drink.liquid)) as Tone }
@@ -4105,7 +4711,7 @@ export function walkShare(kg: number): number {
 function partMass(h: Held): number {
   if (!h) return 0;
   if (h.kind === 'part') return partDef(h.inst.part).mass;
-  if (h.kind === 'item') return itemMass(h.item);
+  if (h.kind === 'item') return itemMass(h.item) + carriedMassOf(h.item);
   return h.tool.kind === 'jerrycan' ? 4 + (h.tool.litres ?? 0) * 0.75 : 1;
 }
 

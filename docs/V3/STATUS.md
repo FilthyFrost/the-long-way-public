@@ -37,7 +37,7 @@
 
 **还没开始的**：第 2+3 步（键位换成 ND 的＋一个裁决器统一中间提示和右侧列表＋对准高亮照 ND，K1–K13 冲突全消）、第 4 步（装配全息：15 米内所有空位亮绿虚影、长按 E 0.35 秒装）、第 5 步（人物数值照 ND、所有车可站可走的碰撞、脚踩在车上跟着走、去掉进车厢动画和走动区、车厢里能跑能跳、后门车斗跳得上去、梯子照 ND）、第 8 步（全部验证、更新试玩版）。顺序建议：先合 step1，再做 2+3（依赖 step1 的维修包规则），再做 4；step7 合并后做 5；step6 独立。
 
-**做事的规矩**（见 `D:/cindy-scratch/nd-ref/BRIEF-COMMON.md` 和记忆）：只本地提交、用户说"推送"才推；英文提交说明、英文代码注释、游戏内中文；保持各文件换行（多数 CRLF）；不把 ND 的模型贴图音频放进仓库，代码注释和文档不写 ND 内部类名或反编译来源；界面/键位/镜头改动要有前后对比图；测试要走真键鼠那一路。走查跑法：`bash /d/cindy-scratch/finish/rungate.sh <工作副本> <输出目录> <脚本...>`，整套列表见 `D:/cindy-scratch/finish/gate-full2/summary.txt` 加 nd_cluster_sight。已知老问题：modcar_seat（骡子关门听不到胎噪）、m1_interact（下车提示等 11 处）、v3_items 的"每帧不分配"在整套跑时偶发。
+**做事的规矩**（见 `D:/cindy-scratch/nd-ref/BRIEF-COMMON.md` 和记忆）：只本地提交、用户说"推送"才推；英文提交说明、英文代码注释、游戏内中文；保持各文件换行（多数 CRLF）；不把 ND 的模型贴图音频放进仓库，代码注释和文档不写原版的内部类名或来源细节；界面/键位/镜头改动要有前后对比图；测试要走真键鼠那一路。走查跑法：`bash /d/cindy-scratch/finish/rungate.sh <工作副本> <输出目录> <脚本...>`，整套列表见 `D:/cindy-scratch/finish/gate-full2/summary.txt` 加 nd_cluster_sight。已知老问题：modcar_seat（骡子关门听不到胎噪）、m1_interact（下车提示等 11 处）、v3_items 的"每帧不分配"在整套跑时偶发。
 
 ## 2026-11-27 凌晨：照 Nomad Drive 的第二批全部合进 `v3/finish`，试玩版已更新到 16b63227（先读这一节）
 

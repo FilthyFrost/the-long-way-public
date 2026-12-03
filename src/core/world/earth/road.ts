@@ -26,9 +26,16 @@ import { earthRegionId, regionOfPlace, settingsOf, templateOf, type EarthVersion
 
 /** a place's stretches (the chapters' scale reckoned in) */
 export const PLACE_SLOTS = 4;
-/** how much of the shorter of two chapters their blend may take: version 4's most of it; version 5's a third, each place's road its own for most of its length */
+/** how much of the shorter of two chapters their blend may take: version 4's most of it; version 5's a third; version 10's a quarter (matches rules.ts V10_TRANSITION_SHARE) */
 const BLEND_SHARE = 0.7;
 const BLEND_SHARE_V5 = 0.35;
+/** World v10 chapter length and transition share (kept in sync with rules.ts V10_CHAPTER_M / V10_TRANSITION_SHARE without a circular runtime import) */
+const CHAPTER_M_V10 = 1700;
+const BLEND_SHARE_V10 = 0.25;
+/** (world version 11) the length over which the country changes at a gate between two belts (m): within its ridge */
+export const GATE_BLEND_M = 150;
+/** … and at a soft gate, between two green countries: a neighbours' blend, a bridge in the midst of it */
+export const GATE_SOFT_M = 520;
 
 /** what the screen and the developer's tools read of a place (journey/road.ts SceneCard's name and tag) */
 export interface EarthCard {
@@ -79,7 +86,7 @@ export function regionOfPlaceIn(seed: number, k: number, sc: Scene, road?: RoadT
     registerEarthProfile(profileOfPlace(sc, id));
     aliasRouteProfile(id, template);
     setSceneMonth(id, sc.macro.month);
-    setRouteSettings(id, settingsOf(sc, road), road ? firstSlot : undefined);
+    setRouteSettings(id, settingsOf(sc, road, version), road ? firstSlot : undefined);
     setSceneSnowLine(id, def.relief?.snow ?? 1e5);
     // (its weather its place's: its sky, its showers, its mist and fog, its dust, its storms)
     const weather = weatherOfPlace(sc);
@@ -93,10 +100,10 @@ export const GENTLE_M = 12_000;
 /** how far down the road a journey of version 9 is a gentle one (m): Milestone 3 20 km gentle start */
 export const GENTLE_M_V9 = 20_000;
 
-/** the journey of a world of version 4, 5, 7/8 or 9, on its road */
+/** the journey of a world of version 4, 5, 7/8, 9 or 10, on its road */
 export class EarthRoad {
   readonly earth: EarthJourney;
-  /** version 5's director of the roads (null: version 4's journey, its roads its regions' written by hand) */
+  /** version 5+'s director of the roads (null: version 4's journey, its roads its regions' written by hand) */
   readonly roads: RoadDirector | null;
   readonly pieces: EarthPiece[] = [];
   readonly chapters: EarthChapter[] = [];
@@ -109,25 +116,71 @@ export class EarthRoad {
     readonly home = 0,
     /** the widest blend the chapter plan allows (rules.ts transition at the world's scale) */
     readonly widest = 2000,
-    /** the journey's version: 4, 5 (scenic roads), 7 (12 km gentle) or 9 (20 km gentle) */
+    /** the journey's version: 4, 5 (scenic roads), 7 (12 km gentle), 9 (20 km gentle), 10 (1.7 km full-random tour) or 11 (belts) */
     readonly version: EarthVersion = 4,
   ) {
     this.earth = new EarthJourney(
       seed | 0,
-      version === 9 ? { drama: true, gentle: GENTLE_M_V9 } : version === 7 ? { drama: true, gentle: GENTLE_M } : version === 5 ? { drama: true } : {},
+      version === 11
+        ? { drama: true, compact: true, belts: true }
+        : version === 10
+        ? { drama: true, compact: true }
+        : version === 9
+          ? { drama: true, gentle: GENTLE_M_V9 }
+          : version === 7
+            ? { drama: true, gentle: GENTLE_M }
+            : version === 5
+              ? { drama: true }
+              : {},
     );
     this.roads = version >= 5 ? new RoadDirector(this.earth, seed | 0) : null;
-    this.push({ kind: 'home', scene: null, buffer: null, index: 0, region: home, slots: this.slotsOf(PLACE_SLOTS), border: 0, threshold: null, thresholdLength: 0 });
+    if (version === 11) {
+      if (home !== 0) {
+        // (an address that names the country to begin in, ?biome=…: that region written by hand, a lesser place long)
+        this.push({ kind: 'home', scene: null, buffer: null, index: 0, region: home, slots: this.slotsOf(PLACE_SLOTS / 2), border: 0, threshold: null, thresholdLength: 0 });
+      } else {
+        // (the journey's first place: its first belt's mild doorstep — core/earth/belts.ts)
+        const sc0 = this.earth.sceneAt(1);
+        const road0 = this.roads?.roadOf(0);
+        const region0 = regionOfPlaceIn(this.seed, 0, sc0, road0, 0, 11);
+        const tag0 = road0 ? `${road0.zh}·${sc0.tag}` : sc0.tag;
+        this.push({ kind: 'scene', scene: { name: sc0.name, tag: tag0, place: sc0, ...(road0 ? { road: road0 } : {}) }, buffer: null, index: 0, region: region0, slots: this.slotsOf(sc0.big ? PLACE_SLOTS : PLACE_SLOTS / 2), border: 0, threshold: null, thresholdLength: 0 });
+      }
+    } else if (version === 10) {
+      const len = this.chapterLenV10();
+      const slots = len / this.slot;
+      if (home !== 0) {
+        // Explicit startBiome override (?biome=...) keeps the requested authored biome for chapter 0
+        this.push({ kind: 'home', scene: null, buffer: null, index: 0, region: home, slots, border: 0, threshold: null, thresholdLength: 0 }, len);
+      } else {
+        // Default 0 km start: full-random scenic biome from startOf(seed)
+        const sc0 = this.earth.sceneAt(1);
+        const road0 = this.roads?.roadOf(0);
+        const region0 = regionOfPlaceIn(this.seed, 0, sc0, road0, 0, 10);
+        const tag0 = road0 ? `${road0.zh}·${sc0.tag}` : sc0.tag;
+        this.push(
+          { kind: 'scene', scene: { name: sc0.name, tag: tag0, place: sc0, ...(road0 ? { road: road0 } : {}) }, buffer: null, index: 0, region: region0, slots, border: 0, threshold: null, thresholdLength: 0 },
+          len,
+        );
+      }
+    } else {
+      this.push({ kind: 'home', scene: null, buffer: null, index: 0, region: home, slots: this.slotsOf(PLACE_SLOTS), border: 0, threshold: null, thresholdLength: 0 });
+    }
   }
 
   private slotsOf(n: number): number {
     return Math.max(1, Math.round(n * this.scale));
   }
 
-  private push(p: Omit<EarthPiece, 'start' | 'end'>): void {
+  private chapterLenV10(): number {
+    return Math.max(400, Math.round(CHAPTER_M_V10 * this.scale));
+  }
+
+  private push(p: Omit<EarthPiece, 'start' | 'end'>, length?: number): void {
     const last = this.pieces[this.pieces.length - 1];
     const start = last ? last.end : 0;
-    const piece: EarthPiece = { ...p, start, end: start + p.slots * this.slot };
+    const len = length ?? p.slots * this.slot;
+    const piece: EarthPiece = { ...p, start, end: start + len };
     this.pieces.push(piece);
     this.chapters.push({ region: piece.region, length: piece.end - piece.start, border: piece.border, first: this.pieces.length - 1, end: this.pieces.length });
   }
@@ -138,6 +191,31 @@ export class EarthRoad {
     const sc = this.earth.sceneAt(k * 5000 + 1);
     const road = this.roads?.roadOf(k);
     const last = this.pieces[this.pieces.length - 1];
+    if (this.version === 11) {
+      // (a great place four stretches, a lesser two: every place a whole number of them, so that the land's
+      // cross-sections, the water and the places by the road are laid on its own stretches and no neighbour's)
+      const slots = this.slotsOf(sc.big ? PLACE_SLOTS : PLACE_SLOTS / 2);
+      const region = regionOfPlaceIn(this.seed, k, sc, road, Math.round(last.end / this.slot), 11);
+      // (within a belt two places blend over a third of the shorter, as neighbours of one country do; at a gate the
+      // country changes within the gate's own length — a ridge and its tunnel, a pass, a bridge: world/gates.ts)
+      const shorter = Math.min(slots * this.slot, last.end - last.start);
+      const border = Math.min(this.widest, sc.gate ? Math.min(sc.soft ? GATE_SOFT_M : GATE_BLEND_M, BLEND_SHARE_V5 * shorter) : BLEND_SHARE_V5 * shorter);
+      const tag = road ? `${road.zh}·${sc.tag}` : sc.tag;
+      this.push({ kind: 'scene', scene: { name: sc.name, tag, place: sc, ...(road ? { road } : {}) }, buffer: null, index: k, region, slots, border, threshold: null, thresholdLength: 0 });
+      return;
+    }
+    if (this.version === 10) {
+      const firstSlot = Math.max(0, Math.ceil(last.end / this.slot - 0.5));
+      const region = regionOfPlaceIn(this.seed, k, sc, road, firstSlot, 10);
+      const len = this.chapterLenV10();
+      const border = Math.min(this.widest, BLEND_SHARE_V10 * Math.min(len, last.end - last.start));
+      const tag = road ? `${road.zh}·${sc.tag}` : sc.tag;
+      this.push(
+        { kind: 'scene', scene: { name: sc.name, tag, place: sc, ...(road ? { road } : {}) }, buffer: null, index: k, region, slots: len / this.slot, border, threshold: null, thresholdLength: 0 },
+        len,
+      );
+      return;
+    }
     const region = regionOfPlaceIn(this.seed, k, sc, road, Math.round(last.end / this.slot), this.version);
     const slots = this.slotsOf(PLACE_SLOTS);
     const border = Math.min(this.widest, (road ? BLEND_SHARE_V5 : BLEND_SHARE) * Math.min(slots * this.slot, last.end - last.start));
@@ -223,14 +301,17 @@ export const DEALER_V7: ChapterDealer = {
 };
 
 /**
- * The dealer of world version 9 (Milestone 3): scenic Earth roads with a 20 km gentle start (GENTLE_M_V9).
+ * The dealer of world version 9 (Milestone 3: 20 km gentle start) and version 10 (forwarded via DEALER_V10 proxy
+ * in rules.ts when deal.rules.version >= 10: 1.7 km compact chapters, 25% border blend, 0 km random biome start).
  */
 export const DEALER_V9: ChapterDealer = {
   first(deal) {
-    return dealt(earthRoad(deal.seed, deal.scale, deal.rules.slot, deal.startRegion, deal.rules.transition(deal.scale), 9).chapter(0));
+    const version: EarthVersion = deal.rules.version >= 11 ? 11 : deal.rules.version >= 10 ? 10 : 9;
+    return dealt(earthRoad(deal.seed, deal.scale, deal.rules.slot, deal.startRegion, deal.rules.transition(deal.scale), version).chapter(0));
   },
   next(deal) {
-    return dealt(earthRoad(deal.seed, deal.scale, deal.rules.slot, deal.startRegion, deal.rules.transition(deal.scale), 9).chapter(deal.regions.length));
+    const version: EarthVersion = deal.rules.version >= 11 ? 11 : deal.rules.version >= 10 ? 10 : 9;
+    return dealt(earthRoad(deal.seed, deal.scale, deal.rules.slot, deal.startRegion, deal.rules.transition(deal.scale), version).chapter(deal.regions.length));
   },
 };
 
